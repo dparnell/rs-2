@@ -296,7 +296,9 @@ pub fn answer_sent() {
         let s = st();
         let q = s.my_queue();
         let Some(m) = s.queues.get_mut(&q).and_then(|x| x.sent.pop_front()) else { return };
+        s.queues.get_mut(&q).into_iter().for_each(|x| x.answering += 1);
         let r = if st().desk.exists(m.hwnd) { deliver(m.hwnd, m.msg, m.mp1, m.mp2) } else { 0 };
+        st().queues.get_mut(&q).into_iter().for_each(|x| x.answering -= 1);
         if m.reply {
             let s = st();
             s.replies.push((m.id, r));
@@ -424,6 +426,7 @@ pub extern "C" fn WinCreateMsgQueue(_hab: u32, _cmsg: i32) -> u32 {
         awaiting: None,
         cp: crate::misc::queue_cp(),
         read: false,
+        answering: 0,
     };
     s.queues.insert(h, q);
     // A PM program: the PM server runs while there are any.

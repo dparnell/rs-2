@@ -1,0 +1,4 @@
+; PMPIC.DLL: IBM's ordinals (the Toolkit's os2386.lib)
+PicPrint=__a_PicPrint @11
+PicIchg=__a_PicIchg @12
+PrfPif2Met=__a_PrfPif2Met @13

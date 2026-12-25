@@ -236,6 +236,10 @@ pub fn track_window(s: &mut State, hps: u32, upd: Option<pmwin::Region>) {
 pub fn refresh(s: &mut State, hps: u32) {
     let g = s.desk.generation;
     let Some(e) = entry(s, hps) else { return };
+    if e.gpi.seg.ed.picking() {
+        // Correlating: the clip is the pick aperture.
+        return;
+    }
     let h = e.hwnd;
     if h == 0 && e.gpi.screen && !e.gpi.memory {
         let r = Rect::new(0, 0, s.surface.width, s.surface.height);
@@ -296,6 +300,9 @@ pub enum Target {
 }
 
 pub fn target(e: &PsEntry) -> Target {
+    if e.gpi.seg.ed.picking() {
+        return Target::Nowhere;
+    }
     if e.hwnd == 0 && !e.gpi.memory && e.gpi.hdc != 0 && gpiobj::draws_vectors(e.gpi.hdc) {
         return Target::Printer(e.gpi.hdc);
     }
@@ -596,7 +603,7 @@ fn point_out(p: *mut i32, v: (i32, i32)) -> bool {
 }
 
 /// GpiSetPickAperturePosition(hps, pptlPick): the centre of the pick
-/// aperture (correlation is not done, the aperture is kept).
+/// aperture (gpielem.rs correlates).
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiSetPickAperturePosition(hps: u32, p: *const i32) -> u32 {
     let Some(e) = entry(st(), hps) else { return 0 };
@@ -659,6 +666,9 @@ pub extern "C" fn GpiRestorePS(hps: u32, id: i32) -> u32 {
 pub extern "C" fn GpiSetDrawControl(hps: u32, ctl: i32, val: i32) -> u32 {
     let Some(e) = entry(st(), hps) else { return 0 };
     match ctl {
+        1 => e.gpi.seg.ed.erase = val != 0,
+        4 => e.gpi.seg.ed.dynamic = val != 0,
+        5 => e.gpi.seg.ed.correlate = val != 0,
         2 => e.ps.display = val != 0,
         3 => e.ps.collect_bounds = val != 0,
         _ => {}
@@ -671,7 +681,9 @@ pub extern "C" fn GpiQueryDrawControl(hps: u32, ctl: i32) -> i32 {
     query(
         hps,
         |e| match ctl {
-            1 => 1,
+            1 => e.gpi.seg.ed.erase as i32,
+            4 => e.gpi.seg.ed.dynamic as i32,
+            5 => e.gpi.seg.ed.correlate as i32,
             2 => e.ps.display as i32,
             3 => e.ps.collect_bounds as i32,
             _ => 0,
@@ -1427,17 +1439,17 @@ pub extern "C" fn GpiEndArea(hps: u32) -> i32 {
 }
 
 /// GpiQueryBitmapDimension(hbm, psizlBitmapDimension): the size in 0.1 mm
-/// set for the bitmap; rs2 keeps none (GpiSetBitmapDimension is not
-/// there): 0 by 0.
+/// set for the bitmap with GpiSetBitmapDimension (0 by 0 before).
 #[unsafe(no_mangle)]
-pub extern "C" fn GpiQueryBitmapDimension(_hbm: u32, psize: *mut i32) -> u32 {
-    if psize.is_null() {
-        return 0;
-    }
-    unsafe {
-        psize.write_unaligned(0);
-        psize.add(1).write_unaligned(0);
-    }
+pub extern "C" fn GpiQueryBitmapDimension(hbm: u32, psize: *mut i32) -> u32 {
+    let Some(d) = crate::gpiobj::bitmap_dimension(hbm) else { return 0 };
+    point_out(psize, *d) as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn GpiSetBitmapDimension(hbm: u32, psize: *const i32) -> u32 {
+    let (Some(d), Some(v)) = (crate::gpiobj::bitmap_dimension(hbm), point_in(psize)) else { return 0 };
+    *d = v;
     1
 }
 

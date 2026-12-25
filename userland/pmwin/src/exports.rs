@@ -172,372 +172,434 @@ aligned! {
     __a_GpiBeginArea => crate::gpiapi::GpiBeginArea, 2, 143;
     __a_GpiEndArea => crate::gpiapi::GpiEndArea, 1, 144;
     __a_GpiQueryBitmapDimension => crate::gpiapi::GpiQueryBitmapDimension, 2, 145;
-    __a_GpiBeginPath => crate::gpiapi::GpiBeginPath, 2, 146;
-    __a_GpiEndPath => crate::gpiapi::GpiEndPath, 1, 147;
-    __a_GpiCloseFigure => crate::gpiapi::GpiCloseFigure, 1, 148;
-    __a_GpiAbortPath => crate::gpiapi::GpiAbortPath, 1, 149;
-    __a_GpiFillPath => crate::gpiapi::GpiFillPath, 3, 150;
-    __a_GpiStrokePath => crate::gpiapi::GpiStrokePath, 3, 151;
-    __a_GpiOutlinePath => crate::gpiapi::GpiOutlinePath, 3, 152;
-    __a_GpiModifyPath => crate::gpiapi::GpiModifyPath, 3, 153;
-    __a_GpiSetClipPath => crate::gpiapi::GpiSetClipPath, 3, 154;
-    __a_GpiSetModelTransformMatrix => crate::gpiapi::GpiSetModelTransformMatrix, 4, 155;
-    __a_GpiQueryModelTransformMatrix => crate::gpiapi::GpiQueryModelTransformMatrix, 3, 156;
-    __a_GpiSetDefaultViewMatrix => crate::gpiapi::GpiSetDefaultViewMatrix, 4, 157;
-    __a_GpiQueryDefaultViewMatrix => crate::gpiapi::GpiQueryDefaultViewMatrix, 3, 158;
-    __a_GpiSetPageViewport => crate::gpiapi::GpiSetPageViewport, 2, 159;
-    __a_GpiQueryPageViewport => crate::gpiapi::GpiQueryPageViewport, 2, 160;
-    __a_GpiConvert => crate::gpiapi::GpiConvert, 5, 161;
-    __a_GpiConvertWithMatrix => crate::gpiapi::GpiConvertWithMatrix, 5, 162;
-    __a_GpiTranslate => crate::gpiapi::GpiTranslate, 4, 163;
-    __a_GpiScale => crate::gpiapi::GpiScale, 5, 164;
-    __a_GpiRotate => crate::gpiapi::GpiRotate, 5, 165;
-    __a_GpiCreateRegion => crate::gpiobj::GpiCreateRegion, 3, 166;
-    __a_GpiCreateEllipticRegion => crate::gpiobj::GpiCreateEllipticRegion, 2, 167;
-    __a_GpiCreateRoundRectRegion => crate::gpiobj::GpiCreateRoundRectRegion, 4, 168;
-    __a_GpiDestroyRegion => crate::gpiobj::GpiDestroyRegion, 2, 169;
-    __a_GpiSetRegion => crate::gpiobj::GpiSetRegion, 4, 170;
-    __a_GpiCombineRegion => crate::gpiobj::GpiCombineRegion, 5, 171;
-    __a_GpiEqualRegion => crate::gpiobj::GpiEqualRegion, 3, 172;
-    __a_GpiOffsetRegion => crate::gpiobj::GpiOffsetRegion, 3, 173;
-    __a_GpiPaintRegion => crate::gpiobj::GpiPaintRegion, 2, 174;
-    __a_GpiFrameRegion => crate::gpiobj::GpiFrameRegion, 3, 175;
-    __a_GpiQueryRegionBox => crate::gpiobj::GpiQueryRegionBox, 3, 176;
-    __a_GpiQueryRegionRects => crate::gpiobj::GpiQueryRegionRects, 5, 177;
-    __a_GpiPtInRegion => crate::gpiobj::GpiPtInRegion, 3, 178;
-    __a_GpiRectInRegion => crate::gpiobj::GpiRectInRegion, 3, 179;
-    __a_GpiSetClipRegion => crate::gpiobj::GpiSetClipRegion, 3, 180;
-    __a_GpiQueryClipRegion => crate::gpiobj::GpiQueryClipRegion, 1, 181;
-    __a_GpiOffsetClipRegion => crate::gpiobj::GpiOffsetClipRegion, 2, 182;
-    __a_GpiQueryClipBox => crate::gpiobj::GpiQueryClipBox, 2, 183;
-    __a_GpiIntersectClipRectangle => crate::gpiobj::GpiIntersectClipRectangle, 2, 184;
-    __a_GpiExcludeClipRectangle => crate::gpiobj::GpiExcludeClipRectangle, 2, 185;
-    __a_GpiPtVisible => crate::gpiobj::GpiPtVisible, 2, 186;
-    __a_GpiRectVisible => crate::gpiobj::GpiRectVisible, 2, 187;
-    __a_GpiPathToRegion => crate::gpiobj::GpiPathToRegion, 3, 188;
-    __a_WinSetClipRegion => crate::gpiobj::WinSetClipRegion, 2, 189;
-    __a_Rs2WinSetWindowRgn => crate::gpiobj::Rs2WinSetWindowRgn, 2, 190;
-    __a_WinQueryClipRegion => crate::gpiobj::WinQueryClipRegion, 2, 191;
-    __a_WinQueryVisibleRegion => crate::gpiobj::WinQueryVisibleRegion, 2, 192;
-    __a_WinQueryUpdateRegion => crate::gpiobj::WinQueryUpdateRegion, 2, 193;
-    __a_WinValidateRegion => crate::gpiobj::WinValidateRegion, 3, 194;
-    __a_WinExcludeUpdateRegion => crate::gpiobj::WinExcludeUpdateRegion, 2, 195;
-    __a_WinScrollWindow => crate::gpiobj::WinScrollWindow, 8, 196;
-    __a_DevOpenDC => crate::gpiobj::DevOpenDC, 6, 197;
-    __a_DevCloseDC => crate::gpiobj::DevCloseDC, 1, 198;
-    __a_WinOpenWindowDC => crate::gpiobj::WinOpenWindowDC, 1, 199;
-    __a_WinWindowFromDC => crate::gpiobj::WinWindowFromDC, 1, 200;
-    __a_WinQueryWindowDC => crate::gpiobj::WinQueryWindowDC, 1, 201;
-    __a_DevQueryCaps => crate::gpiobj::DevQueryCaps, 4, 202;
-    __a_DevEscape => crate::gpiobj::DevEscape, 6, 203;
-    __a_DevPostDeviceModes => crate::gpiobj::DevPostDeviceModes, 6, 204;
-    __a_DevQueryDeviceNames => crate::gpiobj::DevQueryDeviceNames, 7, 205;
-    __a_DevQueryHardcopyCaps => crate::gpiobj::DevQueryHardcopyCaps, 4, 206;
-    __a_GpiCreateBitmap => crate::gpiobj::GpiCreateBitmap, 5, 207;
-    __a_GpiDeleteBitmap => crate::gpiobj::GpiDeleteBitmap, 1, 208;
-    __a_GpiSetBitmap => crate::gpiobj::GpiSetBitmap, 2, 209;
-    __a_GpiSetBitmapId => crate::gpiobj::GpiSetBitmapId, 3, 210;
-    __a_GpiQueryBitmapHandle => crate::gpiobj::GpiQueryBitmapHandle, 2, 211;
-    __a_GpiQueryBitmapParameters => crate::gpiobj::GpiQueryBitmapParameters, 2, 212;
-    __a_GpiQueryBitmapInfoHeader => crate::gpiobj::GpiQueryBitmapInfoHeader, 2, 213;
-    __a_GpiSetBitmapBits => crate::gpiobj::GpiSetBitmapBits, 5, 214;
-    __a_GpiQueryBitmapBits => crate::gpiobj::GpiQueryBitmapBits, 5, 215;
-    __a_GpiQueryDeviceBitmapFormats => crate::gpiobj::GpiQueryDeviceBitmapFormats, 3, 216;
-    __a_GpiLoadBitmap => crate::gpiobj::GpiLoadBitmap, 5, 217;
-    __a_GpiBitBlt => crate::gpiobj::GpiBitBlt, 6, 218;
-    __a_GpiWCBitBlt => crate::gpiobj::GpiWCBitBlt, 6, 219;
-    __a_GpiDrawBits => crate::gpiobj::GpiDrawBits, 7, 220;
-    __a_WinDrawBitmap => crate::gpiobj::WinDrawBitmap, 7, 221;
-    __a_GpiCreateLogColorTable => crate::gpiobj::GpiCreateLogColorTable, 6, 222;
-    __a_GpiQueryLogColorTable => crate::gpiobj::GpiQueryLogColorTable, 5, 223;
-    __a_GpiQueryColorData => crate::gpiobj::GpiQueryColorData, 3, 224;
-    __a_GpiQueryRGBColor => crate::gpiobj::GpiQueryRGBColor, 3, 225;
-    __a_GpiQueryColorIndex => crate::gpiobj::GpiQueryColorIndex, 3, 226;
-    __a_GpiQueryNearestColor => crate::gpiobj::GpiQueryNearestColor, 3, 227;
-    __a_GpiQueryRealColors => crate::gpiobj::GpiQueryRealColors, 5, 228;
-    __a_GpiCreatePalette => crate::gpiobj::GpiCreatePalette, 5, 229;
-    __a_GpiDeletePalette => crate::gpiobj::GpiDeletePalette, 1, 230;
-    __a_GpiSelectPalette => crate::gpiobj::GpiSelectPalette, 2, 231;
-    __a_GpiQueryPalette => crate::gpiobj::GpiQueryPalette, 1, 232;
-    __a_GpiAnimatePalette => crate::gpiobj::GpiAnimatePalette, 5, 233;
-    __a_GpiSetPaletteEntries => crate::gpiobj::GpiSetPaletteEntries, 5, 234;
-    __a_GpiQueryPaletteInfo => crate::gpiobj::GpiQueryPaletteInfo, 6, 235;
-    __a_WinRealizePalette => crate::gpiobj::WinRealizePalette, 3, 236;
-    __a_GpiSetDrawingMode => crate::gpiseg::GpiSetDrawingMode, 2, 237;
-    __a_GpiQueryDrawingMode => crate::gpiseg::GpiQueryDrawingMode, 1, 238;
-    __a_GpiOpenSegment => crate::gpiseg::GpiOpenSegment, 2, 239;
-    __a_GpiCloseSegment => crate::gpiseg::GpiCloseSegment, 1, 240;
-    __a_GpiDeleteSegment => crate::gpiseg::GpiDeleteSegment, 2, 241;
-    __a_GpiDeleteSegments => crate::gpiseg::GpiDeleteSegments, 3, 242;
-    __a_GpiDrawChain => crate::gpiseg::GpiDrawChain, 1, 243;
-    __a_GpiDrawSegment => crate::gpiseg::GpiDrawSegment, 2, 244;
-    __a_GpiDrawFrom => crate::gpiseg::GpiDrawFrom, 3, 245;
-    __a_GpiQuerySegmentNames => crate::gpiseg::GpiQuerySegmentNames, 5, 246;
-    __a_GpiSetInitialSegmentAttrs => crate::gpiseg::GpiSetInitialSegmentAttrs, 3, 247;
-    __a_GpiQueryInitialSegmentAttrs => crate::gpiseg::GpiQueryInitialSegmentAttrs, 2, 248;
-    __a_GpiSetSegmentAttrs => crate::gpiseg::GpiSetSegmentAttrs, 4, 249;
-    __a_GpiQuerySegmentAttrs => crate::gpiseg::GpiQuerySegmentAttrs, 3, 250;
-    __a_GpiSetSegmentTransformMatrix => crate::gpiseg::GpiSetSegmentTransformMatrix, 5, 251;
-    __a_GpiQuerySegmentTransformMatrix => crate::gpiseg::GpiQuerySegmentTransformMatrix, 4, 252;
-    __a_GpiGetData => crate::gpiseg::GpiGetData, 6, 253;
-    __a_GpiPutData => crate::gpiseg::GpiPutData, 4, 254;
-    __a_GpiSetViewingTransformMatrix => crate::gpiseg::GpiSetViewingTransformMatrix, 4, 255;
-    __a_GpiQueryViewingTransformMatrix => crate::gpiseg::GpiQueryViewingTransformMatrix, 3, 256;
-    __a_GpiSetDefViewingLimits => crate::gpiseg::GpiSetDefViewingLimits, 2, 257;
-    __a_GpiQueryDefViewingLimits => crate::gpiseg::GpiQueryDefViewingLimits, 2, 258;
-    __a_GpiSetDefAttrs => crate::gpiseg::GpiSetDefAttrs, 4, 259;
-    __a_GpiQueryDefAttrs => crate::gpiseg::GpiQueryDefAttrs, 4, 260;
-    __a_GpiImage => crate::gpiseg::GpiImage, 5, 261;
-    __a_GpiLoadMetaFile => crate::gpiseg::GpiLoadMetaFile, 2, 262;
-    __a_GpiDeleteMetaFile => crate::gpiseg::GpiDeleteMetaFile, 1, 263;
-    __a_GpiCopyMetaFile => crate::gpiseg::GpiCopyMetaFile, 1, 264;
-    __a_GpiQueryMetaFileLength => crate::gpiseg::GpiQueryMetaFileLength, 1, 265;
-    __a_GpiQueryMetaFileBits => crate::gpiseg::GpiQueryMetaFileBits, 4, 266;
-    __a_GpiSetMetaFileBits => crate::gpiseg::GpiSetMetaFileBits, 4, 267;
-    __a_GpiSaveMetaFile => crate::gpiseg::GpiSaveMetaFile, 2, 268;
-    __a_GpiPlayMetaFile => crate::gpiseg::GpiPlayMetaFile, 7, 269;
-    __a_GpiCharStringAt => crate::gpitext::GpiCharStringAt, 4, 270;
-    __a_Rs2GpiCharAtU => crate::gpitext::Rs2GpiCharAtU, 4, 271;
-    __a_Rs2GpiCharWidthU => crate::gpitext::Rs2GpiCharWidthU, 3, 272;
-    __a_GpiCharString => crate::gpitext::GpiCharString, 3, 273;
-    __a_GpiCharStringPos => crate::gpitext::GpiCharStringPos, 6, 274;
-    __a_GpiCharStringPosAt => crate::gpitext::GpiCharStringPosAt, 7, 275;
-    __a_GpiQueryCharStringPos => crate::gpitext::GpiQueryCharStringPos, 6, 276;
-    __a_GpiQueryCharStringPosAt => crate::gpitext::GpiQueryCharStringPosAt, 7, 277;
-    __a_GpiQueryTextBox => crate::gpitext::GpiQueryTextBox, 5, 278;
-    __a_GpiQueryWidthTable => crate::gpitext::GpiQueryWidthTable, 4, 279;
-    __a_GpiSetCharBox => crate::gpitext::GpiSetCharBox, 2, 280;
-    __a_GpiQueryCharBox => crate::gpitext::GpiQueryCharBox, 2, 281;
-    __a_GpiQueryDefCharBox => crate::gpitext::GpiQueryDefCharBox, 2, 282;
-    __a_GpiSetCharAngle => crate::gpitext::GpiSetCharAngle, 2, 283;
-    __a_GpiQueryCharAngle => crate::gpitext::GpiQueryCharAngle, 2, 284;
-    __a_GpiSetCharShear => crate::gpitext::GpiSetCharShear, 2, 285;
-    __a_GpiQueryCharShear => crate::gpitext::GpiQueryCharShear, 2, 286;
-    __a_GpiSetCharDirection => crate::gpitext::GpiSetCharDirection, 2, 287;
-    __a_GpiQueryCharDirection => crate::gpitext::GpiQueryCharDirection, 1, 288;
-    __a_GpiSetCharMode => crate::gpitext::GpiSetCharMode, 2, 289;
-    __a_GpiQueryCharMode => crate::gpitext::GpiQueryCharMode, 1, 290;
-    __a_GpiSetCharExtra => crate::gpitext::GpiSetCharExtra, 2, 291;
-    __a_GpiQueryCharExtra => crate::gpitext::GpiQueryCharExtra, 2, 292;
-    __a_GpiSetCharBreakExtra => crate::gpitext::GpiSetCharBreakExtra, 2, 293;
-    __a_GpiQueryCharBreakExtra => crate::gpitext::GpiQueryCharBreakExtra, 2, 294;
-    __a_GpiSetTextAlignment => crate::gpitext::GpiSetTextAlignment, 3, 295;
-    __a_GpiQueryTextAlignment => crate::gpitext::GpiQueryTextAlignment, 3, 296;
-    __a_GpiSetCp => crate::gpitext::GpiSetCp, 2, 297;
-    __a_GpiQueryCp => crate::gpitext::GpiQueryCp, 1, 298;
-    __a_GpiCreateLogFont => crate::gpitext::GpiCreateLogFont, 4, 299;
-    __a_GpiSetCharSet => crate::gpitext::GpiSetCharSet, 2, 300;
-    __a_GpiQueryCharSet => crate::gpitext::GpiQueryCharSet, 1, 301;
-    __a_GpiDeleteSetId => crate::gpitext::GpiDeleteSetId, 2, 302;
-    __a_GpiQueryNumberSetIds => crate::gpitext::GpiQueryNumberSetIds, 1, 303;
-    __a_GpiQuerySetIds => crate::gpitext::GpiQuerySetIds, 5, 304;
-    __a_GpiQueryLogicalFont => crate::gpitext::GpiQueryLogicalFont, 5, 305;
-    __a_GpiQueryKerningPairs => crate::gpitext::GpiQueryKerningPairs, 3, 306;
-    __a_GpiQueryFaceString => crate::gpitext::GpiQueryFaceString, 5, 307;
-    __a_GpiQueryFontMetrics => crate::gpitext::GpiQueryFontMetrics, 3, 308;
-    __a_GpiQueryFonts => crate::gpitext::GpiQueryFonts, 6, 309;
-    __a_Rs2GpiLoadFontData => crate::gpitext::Rs2GpiLoadFontData, 3, 310;
-    __a_GpiLoadFonts => crate::gpitext::GpiLoadFonts, 2, 311;
-    __a_GpiUnloadFonts => crate::gpitext::GpiUnloadFonts, 2, 312;
-    __a_GpiLoadPublicFonts => crate::gpitext::GpiLoadPublicFonts, 2, 313;
-    __a_GpiUnloadPublicFonts => crate::gpitext::GpiUnloadPublicFonts, 2, 314;
-    __a_Rs2GreEntry => crate::gre::Rs2GreEntry, 2, 315;
-    __a_WinSetHook => crate::hooks::WinSetHook, 5, 316;
-    __a_WinReleaseHook => crate::hooks::WinReleaseHook, 5, 317;
-    __a_WinCallMsgFilter => crate::hooks::WinCallMsgFilter, 3, 318;
-    __a_WinLoadLibrary => crate::hooks::WinLoadLibrary, 2, 319;
-    __a_WinDeleteLibrary => crate::hooks::WinDeleteLibrary, 2, 320;
-    __a_WinLoadProcedure => crate::hooks::WinLoadProcedure, 3, 321;
-    __a_WinDeleteProcedure => crate::hooks::WinDeleteProcedure, 2, 322;
-    __a_WinRegisterUserDatatype => crate::hooks::WinRegisterUserDatatype, 4, 323;
-    __a_WinRegisterUserMsg => crate::hooks::WinRegisterUserMsg, 7, 324;
-    __a_WinJiggleMouse => crate::input::WinJiggleMouse, 0, 325;
-    __a_Rs2QueryIdleTime => crate::input::Rs2QueryIdleTime, 0, 326;
-    __a_WinGetKeyState => crate::input::WinGetKeyState, 2, 327;
-    __a_Rs2WinGetAsyncKeyState => crate::input::Rs2WinGetAsyncKeyState, 1, 328;
-    __a_WinGetPhysKeyState => crate::input::WinGetPhysKeyState, 2, 329;
-    __a_WinSetKeyboardStateTable => crate::input::WinSetKeyboardStateTable, 3, 330;
-    __a_WinLoadMenu => crate::menu::WinLoadMenu, 3, 331;
-    __a_WinCreateMenu => crate::menu::WinCreateMenu, 2, 332;
-    __a_WinPopupMenu => crate::menu::WinPopupMenu, 7, 333;
-    __a_Rs2MenuHover => crate::menu::Rs2MenuHover, 1, 334;
-    __a_WinInitialize => crate::misc::WinInitialize, 1, 335;
-    __a_WinTerminate => crate::misc::WinTerminate, 1, 336;
-    __a_WinQueryAnchorBlock => crate::misc::WinQueryAnchorBlock, 1, 337;
-    __a_WinGetLastError => crate::misc::WinGetLastError, 1, 338;
-    __a_WinSetErrorInfo => crate::misc::WinSetErrorInfo, 2, 339;
-    __a_WinGetErrorInfo => crate::misc::WinGetErrorInfo, 1, 340;
-    __a_WinFreeErrorInfo => crate::misc::WinFreeErrorInfo, 1, 341;
-    __a_WinAlarm => crate::misc::WinAlarm, 2, 342;
-    __a_WinSetSysValue => crate::misc::WinSetSysValue, 3, 343;
-    __a_WinSetSysColors => crate::misc::WinSetSysColors, 6, 344;
-    __a_WinQuerySysValue => crate::misc::WinQuerySysValue, 2, 345;
-    __a_WinQuerySysColor => crate::misc::WinQuerySysColor, 3, 346;
-    __a_WinQueryClassInfo => crate::misc::WinQueryClassInfo, 3, 347;
-    __a_WinSubclassWindow => crate::misc::WinSubclassWindow, 2, 348;
-    __a_WinLoadString => crate::misc::WinLoadString, 5, 349;
-    __a_WinLoadMessage => crate::misc::WinLoadMessage, 5, 350;
-    __a_WinWaitEventSem => crate::misc::WinWaitEventSem, 2, 351;
-    __a_WinRequestMutexSem => crate::misc::WinRequestMutexSem, 2, 352;
-    __a_WinMessageBox => crate::misc::WinMessageBox, 6, 353;
-    __a_WinQueryVersion => crate::misc::WinQueryVersion, 1, 354;
-    __a_WinQueryObjectWindow => crate::misc::WinQueryObjectWindow, 1, 355;
-    __a_WinQueryCp => crate::misc::WinQueryCp, 1, 356;
-    __a_WinSetCp => crate::misc::WinSetCp, 2, 357;
-    __a_WinCpTranslateChar => crate::misc::WinCpTranslateChar, 4, 358;
-    __a_WinCpTranslateString => crate::misc::WinCpTranslateString, 6, 359;
-    __a_WinQueryCpList => crate::misc::WinQueryCpList, 3, 360;
-    __a_WinUpper => crate::misc::WinUpper, 4, 361;
-    __a_WinUpperChar => crate::misc::WinUpperChar, 4, 362;
-    __a_WinNextChar => crate::misc::WinNextChar, 4, 363;
-    __a_WinPrevChar => crate::misc::WinPrevChar, 5, 364;
-    __a_WinCompareStrings => crate::misc::WinCompareStrings, 6, 365;
-    __a_WinCancelShutdown => crate::misc::WinCancelShutdown, 2, 366;
-    __a_WinEnableWindowUpdate => crate::misc::WinEnableWindowUpdate, 2, 367;
-    __a_WinLockWindowUpdate => crate::misc::WinLockWindowUpdate, 2, 368;
-    __a_WinIsWindowShowing => crate::misc::WinIsWindowShowing, 1, 369;
-    __a_WinSetOwner => crate::misc::WinSetOwner, 2, 370;
-    __a_WinQueryUpdateRect => crate::misc::WinQueryUpdateRect, 2, 371;
-    __a_WinInvertRect => crate::misc::WinInvertRect, 2, 372;
-    __a_WinGetScreenPS => crate::misc::WinGetScreenPS, 1, 373;
-    __a_WinTrackRect => crate::misc::WinTrackRect, 3, 374;
-    __a_WinXxCreateHeap2 => crate::misc::WinXxCreateHeap2, 5, 375;
-    __a_WinQueueFromID => crate::msg::WinQueueFromID, 3, 376;
-    __a_WinThreadAssocQueue => crate::msg::WinThreadAssocQueue, 2, 377;
-    __a_WinQuerySendMsg => crate::msg::WinQuerySendMsg, 4, 378;
-    __a_WinReplyMsg => crate::msg::WinReplyMsg, 4, 379;
-    __a_WinWakeThread => crate::msg::WinWakeThread, 1, 380;
-    __a_WinLockInput => crate::msg::WinLockInput, 2, 381;
-    __a_WinCreateMsgQueue => crate::msg::WinCreateMsgQueue, 2, 382;
-    __a_WinDestroyMsgQueue => crate::msg::WinDestroyMsgQueue, 1, 383;
-    __a_WinPostMsg => crate::msg::WinPostMsg, 4, 384;
-    __a_WinPostQueueMsg => crate::msg::WinPostQueueMsg, 4, 385;
-    __a_WinSendMsg => crate::msg::WinSendMsg, 4, 386;
-    __a_WinBroadcastMsg => crate::msg::WinBroadcastMsg, 5, 387;
-    __a_WinDispatchMsg => crate::msg::WinDispatchMsg, 2, 388;
-    __a_WinDefWindowProc => crate::msg::WinDefWindowProc, 4, 389;
-    __a_WinStartTimer => crate::msg::WinStartTimer, 4, 390;
-    __a_WinStopTimer => crate::msg::WinStopTimer, 3, 391;
-    __a_WinGetMsg => crate::msg::WinGetMsg, 5, 392;
-    __a_WinWaitMsg => crate::msg::WinWaitMsg, 3, 393;
-    __a_WinPeekMsg => crate::msg::WinPeekMsg, 6, 394;
-    __a_WinQueryQueueStatus => crate::msg::WinQueryQueueStatus, 1, 395;
-    __a_WinQueryPointerPos => crate::msg::WinQueryPointerPos, 2, 396;
-    __a_WinQueryMsgPos => crate::msg::WinQueryMsgPos, 2, 397;
-    __a_WinQueryMsgTime => crate::msg::WinQueryMsgTime, 1, 398;
-    __a_WinGetCurrentTime => crate::msg::WinGetCurrentTime, 1, 399;
-    __a_WinSetCapture => crate::msg::WinSetCapture, 2, 400;
-    __a_WinQueryCapture => crate::msg::WinQueryCapture, 1, 401;
-    __a_WinQueryQueueInfo => crate::msg::WinQueryQueueInfo, 3, 402;
-    __a_WinLoadPointer => crate::pointer::WinLoadPointer, 3, 403;
-    __a_WinQuerySysPointer => crate::pointer::WinQuerySysPointer, 3, 404;
-    __a_WinDestroyPointer => crate::pointer::WinDestroyPointer, 1, 405;
-    __a_WinSetPointerOwner => crate::pointer::WinSetPointerOwner, 3, 406;
-    __a_WinQueryPointerInfo => crate::pointer::WinQueryPointerInfo, 2, 407;
-    __a_WinCreatePointer => crate::pointer::WinCreatePointer, 5, 408;
-    __a_Rs2TemplateIcon => crate::pointer::Rs2TemplateIcon, 1, 409;
-    __a_WinCreatePointerIndirect => crate::pointer::WinCreatePointerIndirect, 2, 410;
-    __a_WinDrawPointer => crate::pointer::WinDrawPointer, 5, 411;
-    __a_WinStretchPointer => crate::pointer::WinStretchPointer, 7, 412;
-    __a_WinBuildPtrHandle => crate::pointer::WinBuildPtrHandle, 1, 413;
-    __a_WinQueryPointer => crate::pointer::WinQueryPointer, 1, 414;
-    __a_WinSetPointer => crate::pointer::WinSetPointer, 2, 415;
-    __a_WinSetPointerPos => crate::pointer::WinSetPointerPos, 3, 416;
-    __a_WinQuerySysPointerData => crate::pointer::WinQuerySysPointerData, 3, 417;
-    __a_Rs2DragImages => crate::pointer::Rs2DragImages, 4, 418;
-    __a_Rs2HoldPointer => crate::pointer::Rs2HoldPointer, 1, 419;
-    __a_Rs2LazyPointer => crate::pointer::Rs2LazyPointer, 1, 420;
-    __a_WinShowPointer => crate::pointer::WinShowPointer, 2, 421;
-    __a_WinSetPresParam => crate::pp::WinSetPresParam, 4, 422;
-    __a_WinQueryPresParam => crate::pp::WinQueryPresParam, 7, 423;
-    __a_WinRemovePresParam => crate::pp::WinRemovePresParam, 2, 424;
-    __a_WinGetFrameTreePPSize => crate::pp::WinGetFrameTreePPSize, 1, 425;
-    __a_WinGetFrameTreePPs => crate::pp::WinGetFrameTreePPs, 3, 426;
-    __a_WinSetRect => crate::rect::WinSetRect, 6, 427;
-    __a_WinSetRectEmpty => crate::rect::WinSetRectEmpty, 2, 428;
-    __a_WinCopyRect => crate::rect::WinCopyRect, 3, 429;
-    __a_WinIsRectEmpty => crate::rect::WinIsRectEmpty, 2, 430;
-    __a_WinEqualRect => crate::rect::WinEqualRect, 3, 431;
-    __a_WinOffsetRect => crate::rect::WinOffsetRect, 4, 432;
-    __a_WinInflateRect => crate::rect::WinInflateRect, 4, 433;
-    __a_WinPtInRect => crate::rect::WinPtInRect, 3, 434;
-    __a_WinIntersectRect => crate::rect::WinIntersectRect, 4, 435;
-    __a_WinUnionRect => crate::rect::WinUnionRect, 4, 436;
-    __a_WinSubtractRect => crate::rect::WinSubtractRect, 4, 437;
-    __a_Rs2PmServer => crate::server::Rs2PmServer, 0, 438;
-    __a_Rs2SwitchToProcess => crate::server::Rs2SwitchToProcess, 1, 439;
-    __a_WinAddSwitchEntry => crate::switch::WinAddSwitchEntry, 1, 440;
-    __a_WinChangeSwitchEntry => crate::switch::WinChangeSwitchEntry, 2, 441;
-    __a_WinQuerySwitchEntry => crate::switch::WinQuerySwitchEntry, 2, 442;
-    __a_WinRemoveSwitchEntry => crate::switch::WinRemoveSwitchEntry, 1, 443;
-    __a_WinQuerySwitchHandle => crate::switch::WinQuerySwitchHandle, 2, 444;
-    __a_WinQuerySwitchList => crate::switch::WinQuerySwitchList, 3, 445;
-    __a_WinSwitchToProgram => crate::switch::WinSwitchToProgram, 1, 446;
-    __a_WinDrawBorder => crate::sysdraw::WinDrawBorder, 7, 447;
-    __a_WinGetSysBitmap => crate::sysdraw::WinGetSysBitmap, 2, 448;
-    __a_Rs2PmVioWindow => crate::viowin::Rs2PmVioWindow, 3, 449;
-    __a_WinRegisterClass => crate::win::WinRegisterClass, 5, 450;
-    __a_WinCreateWindow => crate::win::WinCreateWindow, 13, 451;
-    __a_WinCreateStdWindow => crate::win::WinCreateStdWindow, 9, 452;
-    __a_Rs2SetMinimizeViewer => crate::win::Rs2SetMinimizeViewer, 1, 453;
-    __a_Rs2SetDesktopWindow => crate::win::Rs2SetDesktopWindow, 1, 454;
-    __a_WinWindowFromPoint => crate::win::WinWindowFromPoint, 3, 455;
-    __a_WinQueryWindowProcess => crate::win::WinQueryWindowProcess, 3, 456;
-    __a_Rs2ShellPosition => crate::win::Rs2ShellPosition, 1, 457;
-    __a_WinDestroyWindow => crate::win::WinDestroyWindow, 1, 458;
-    __a_WinSetWindowPos => crate::win::WinSetWindowPos, 7, 459;
-    __a_WinShowWindow => crate::win::WinShowWindow, 2, 460;
-    __a_WinSetActiveWindow => crate::win::WinSetActiveWindow, 2, 461;
-    __a_WinQueryActiveWindow => crate::win::WinQueryActiveWindow, 1, 462;
-    __a_WinIsThreadActive => crate::win::WinIsThreadActive, 1, 463;
-    __a_WinSetFocus => crate::win::WinSetFocus, 2, 464;
-    __a_WinFocusChange => crate::win::WinFocusChange, 3, 465;
-    __a_WinQueryFocus => crate::win::WinQueryFocus, 1, 466;
-    __a_WinQueryWindowRect => crate::win::WinQueryWindowRect, 2, 467;
-    __a_WinQueryWindowPos => crate::win::WinQueryWindowPos, 2, 468;
-    __a_WinSetMultWindowPos => crate::win::WinSetMultWindowPos, 3, 469;
-    __a_WinIsWindow => crate::win::WinIsWindow, 2, 470;
-    __a_WinIsWindowVisible => crate::win::WinIsWindowVisible, 1, 471;
-    __a_WinEnableWindow => crate::win::WinEnableWindow, 2, 472;
-    __a_WinIsWindowEnabled => crate::win::WinIsWindowEnabled, 1, 473;
-    __a_WinIsChild => crate::win::WinIsChild, 2, 474;
-    __a_WinWindowFromID => crate::win::WinWindowFromID, 2, 475;
-    __a_WinQueryWindow => crate::win::WinQueryWindow, 2, 476;
-    __a_WinBeginEnumWindows => crate::win::WinBeginEnumWindows, 1, 477;
-    __a_WinGetNextWindow => crate::win::WinGetNextWindow, 1, 478;
-    __a_WinEndEnumWindows => crate::win::WinEndEnumWindows, 1, 479;
-    __a_WinQueryClassName => crate::win::WinQueryClassName, 3, 480;
-    __a_WinQueryDesktopWindow => crate::win::WinQueryDesktopWindow, 2, 481;
-    __a_WinSetParent => crate::win::WinSetParent, 3, 482;
-    __a_WinMapWindowPoints => crate::win::WinMapWindowPoints, 4, 483;
-    __a_WinSetWindowText => crate::win::WinSetWindowText, 2, 484;
-    __a_WinQueryWindowText => crate::win::WinQueryWindowText, 3, 485;
-    __a_WinQueryWindowTextLength => crate::win::WinQueryWindowTextLength, 1, 486;
-    __a_WinQueryWindowULong => crate::win::WinQueryWindowULong, 2, 487;
-    __a_WinSetWindowULong => crate::win::WinSetWindowULong, 3, 488;
-    __a_WinSetWindowBits => crate::win::WinSetWindowBits, 4, 489;
-    __a_WinQueryWindowPtr => crate::win::WinQueryWindowPtr, 2, 490;
-    __a_WinSetWindowPtr => crate::win::WinSetWindowPtr, 3, 491;
-    __a_WinQueryWindowUShort => crate::win::WinQueryWindowUShort, 2, 492;
-    __a_WinSetWindowUShort => crate::win::WinSetWindowUShort, 3, 493;
-    __a_WinBeginPaint => crate::win::WinBeginPaint, 3, 494;
-    __a_WinEndPaint => crate::win::WinEndPaint, 1, 495;
-    __a_WinSetSysModalWindow => crate::win::WinSetSysModalWindow, 2, 496;
-    __a_WinQuerySysModalWindow => crate::win::WinQuerySysModalWindow, 1, 497;
-    __a_WinGetPS => crate::win::WinGetPS, 1, 498;
-    __a_WinGetClipPS => crate::win::WinGetClipPS, 3, 499;
-    __a_WinReleasePS => crate::win::WinReleasePS, 1, 500;
-    __a_WinFillRect => crate::win::WinFillRect, 3, 501;
-    __a_WinInvalidateRect => crate::win::WinInvalidateRect, 3, 502;
-    __a_WinInvalidateRegion => crate::win::WinInvalidateRegion, 3, 503;
-    __a_WinValidateRect => crate::win::WinValidateRect, 3, 504;
-    __a_WinUpdateWindow => crate::win::WinUpdateWindow, 1, 505;
-    __a_WinDrawText => crate::win::WinDrawText, 7, 506;
-    __a_Rs2WinSetTopmost => crate::win::Rs2WinSetTopmost, 2, 507;
+    __a_GpiSetBitmapDimension => crate::gpiapi::GpiSetBitmapDimension, 2, 146;
+    __a_GpiBeginPath => crate::gpiapi::GpiBeginPath, 2, 147;
+    __a_GpiEndPath => crate::gpiapi::GpiEndPath, 1, 148;
+    __a_GpiCloseFigure => crate::gpiapi::GpiCloseFigure, 1, 149;
+    __a_GpiAbortPath => crate::gpiapi::GpiAbortPath, 1, 150;
+    __a_GpiFillPath => crate::gpiapi::GpiFillPath, 3, 151;
+    __a_GpiStrokePath => crate::gpiapi::GpiStrokePath, 3, 152;
+    __a_GpiOutlinePath => crate::gpiapi::GpiOutlinePath, 3, 153;
+    __a_GpiModifyPath => crate::gpiapi::GpiModifyPath, 3, 154;
+    __a_GpiSetClipPath => crate::gpiapi::GpiSetClipPath, 3, 155;
+    __a_GpiSetModelTransformMatrix => crate::gpiapi::GpiSetModelTransformMatrix, 4, 156;
+    __a_GpiQueryModelTransformMatrix => crate::gpiapi::GpiQueryModelTransformMatrix, 3, 157;
+    __a_GpiSetDefaultViewMatrix => crate::gpiapi::GpiSetDefaultViewMatrix, 4, 158;
+    __a_GpiQueryDefaultViewMatrix => crate::gpiapi::GpiQueryDefaultViewMatrix, 3, 159;
+    __a_GpiSetPageViewport => crate::gpiapi::GpiSetPageViewport, 2, 160;
+    __a_GpiQueryPageViewport => crate::gpiapi::GpiQueryPageViewport, 2, 161;
+    __a_GpiConvert => crate::gpiapi::GpiConvert, 5, 162;
+    __a_GpiConvertWithMatrix => crate::gpiapi::GpiConvertWithMatrix, 5, 163;
+    __a_GpiTranslate => crate::gpiapi::GpiTranslate, 4, 164;
+    __a_GpiScale => crate::gpiapi::GpiScale, 5, 165;
+    __a_GpiRotate => crate::gpiapi::GpiRotate, 5, 166;
+    __a_GpiSetEditMode => crate::gpielem::GpiSetEditMode, 2, 167;
+    __a_GpiQueryEditMode => crate::gpielem::GpiQueryEditMode, 1, 168;
+    __a_GpiSetElementPointer => crate::gpielem::GpiSetElementPointer, 2, 169;
+    __a_GpiQueryElementPointer => crate::gpielem::GpiQueryElementPointer, 1, 170;
+    __a_GpiOffsetElementPointer => crate::gpielem::GpiOffsetElementPointer, 2, 171;
+    __a_GpiSetElementPointerAtLabel => crate::gpielem::GpiSetElementPointerAtLabel, 2, 172;
+    __a_GpiDeleteElement => crate::gpielem::GpiDeleteElement, 1, 173;
+    __a_GpiDeleteElementRange => crate::gpielem::GpiDeleteElementRange, 3, 174;
+    __a_GpiDeleteElementsBetweenLabels => crate::gpielem::GpiDeleteElementsBetweenLabels, 3, 175;
+    __a_GpiQueryElementType => crate::gpielem::GpiQueryElementType, 4, 176;
+    __a_GpiQueryElement => crate::gpielem::GpiQueryElement, 4, 177;
+    __a_GpiBeginElement => crate::gpielem::GpiBeginElement, 3, 178;
+    __a_GpiEndElement => crate::gpielem::GpiEndElement, 1, 179;
+    __a_GpiElement => crate::gpielem::GpiElement, 5, 180;
+    __a_GpiLabel => crate::gpielem::GpiLabel, 2, 181;
+    __a_GpiComment => crate::gpielem::GpiComment, 3, 182;
+    __a_GpiErrorSegmentData => crate::gpielem::GpiErrorSegmentData, 3, 183;
+    __a_GpiCallSegmentMatrix => crate::gpielem::GpiCallSegmentMatrix, 5, 184;
+    __a_GpiSetSegmentPriority => crate::gpielem::GpiSetSegmentPriority, 4, 185;
+    __a_GpiQuerySegmentPriority => crate::gpielem::GpiQuerySegmentPriority, 3, 186;
+    __a_GpiSetTag => crate::gpielem::GpiSetTag, 2, 187;
+    __a_GpiQueryTag => crate::gpielem::GpiQueryTag, 2, 188;
+    __a_GpiSetDefTag => crate::gpielem::GpiSetDefTag, 2, 189;
+    __a_GpiQueryDefTag => crate::gpielem::GpiQueryDefTag, 2, 190;
+    __a_GpiSetGraphicsField => crate::gpielem::GpiSetGraphicsField, 2, 191;
+    __a_GpiQueryGraphicsField => crate::gpielem::GpiQueryGraphicsField, 2, 192;
+    __a_GpiSetViewingLimits => crate::gpielem::GpiSetViewingLimits, 2, 193;
+    __a_GpiQueryViewingLimits => crate::gpielem::GpiQueryViewingLimits, 2, 194;
+    __a_GpiDrawDynamics => crate::gpielem::GpiDrawDynamics, 1, 195;
+    __a_GpiRemoveDynamics => crate::gpielem::GpiRemoveDynamics, 3, 196;
+    __a_GpiCorrelateChain => crate::gpielem::GpiCorrelateChain, 6, 197;
+    __a_GpiCorrelateFrom => crate::gpielem::GpiCorrelateFrom, 8, 198;
+    __a_GpiCorrelateSegment => crate::gpielem::GpiCorrelateSegment, 7, 199;
+    __a_GpiSuspendPlay => crate::gpielem::GpiSuspendPlay, 1, 200;
+    __a_GpiResumePlay => crate::gpielem::GpiResumePlay, 1, 201;
+    __a_GpiCreateRegion => crate::gpiobj::GpiCreateRegion, 3, 202;
+    __a_GpiCreateEllipticRegion => crate::gpiobj::GpiCreateEllipticRegion, 2, 203;
+    __a_GpiCreateRoundRectRegion => crate::gpiobj::GpiCreateRoundRectRegion, 4, 204;
+    __a_GpiDestroyRegion => crate::gpiobj::GpiDestroyRegion, 2, 205;
+    __a_GpiSetRegion => crate::gpiobj::GpiSetRegion, 4, 206;
+    __a_GpiCombineRegion => crate::gpiobj::GpiCombineRegion, 5, 207;
+    __a_GpiEqualRegion => crate::gpiobj::GpiEqualRegion, 3, 208;
+    __a_GpiOffsetRegion => crate::gpiobj::GpiOffsetRegion, 3, 209;
+    __a_GpiPaintRegion => crate::gpiobj::GpiPaintRegion, 2, 210;
+    __a_GpiFrameRegion => crate::gpiobj::GpiFrameRegion, 3, 211;
+    __a_GpiQueryRegionBox => crate::gpiobj::GpiQueryRegionBox, 3, 212;
+    __a_GpiQueryRegionRects => crate::gpiobj::GpiQueryRegionRects, 5, 213;
+    __a_GpiPtInRegion => crate::gpiobj::GpiPtInRegion, 3, 214;
+    __a_GpiRectInRegion => crate::gpiobj::GpiRectInRegion, 3, 215;
+    __a_GpiSetClipRegion => crate::gpiobj::GpiSetClipRegion, 3, 216;
+    __a_GpiQueryClipRegion => crate::gpiobj::GpiQueryClipRegion, 1, 217;
+    __a_GpiOffsetClipRegion => crate::gpiobj::GpiOffsetClipRegion, 2, 218;
+    __a_GpiQueryClipBox => crate::gpiobj::GpiQueryClipBox, 2, 219;
+    __a_GpiIntersectClipRectangle => crate::gpiobj::GpiIntersectClipRectangle, 2, 220;
+    __a_GpiExcludeClipRectangle => crate::gpiobj::GpiExcludeClipRectangle, 2, 221;
+    __a_GpiPtVisible => crate::gpiobj::GpiPtVisible, 2, 222;
+    __a_GpiRectVisible => crate::gpiobj::GpiRectVisible, 2, 223;
+    __a_GpiPathToRegion => crate::gpiobj::GpiPathToRegion, 3, 224;
+    __a_WinSetClipRegion => crate::gpiobj::WinSetClipRegion, 2, 225;
+    __a_Rs2WinSetWindowRgn => crate::gpiobj::Rs2WinSetWindowRgn, 2, 226;
+    __a_WinQueryClipRegion => crate::gpiobj::WinQueryClipRegion, 2, 227;
+    __a_WinQueryVisibleRegion => crate::gpiobj::WinQueryVisibleRegion, 2, 228;
+    __a_WinQueryUpdateRegion => crate::gpiobj::WinQueryUpdateRegion, 2, 229;
+    __a_WinValidateRegion => crate::gpiobj::WinValidateRegion, 3, 230;
+    __a_WinExcludeUpdateRegion => crate::gpiobj::WinExcludeUpdateRegion, 2, 231;
+    __a_WinScrollWindow => crate::gpiobj::WinScrollWindow, 8, 232;
+    __a_DevOpenDC => crate::gpiobj::DevOpenDC, 6, 233;
+    __a_DevCloseDC => crate::gpiobj::DevCloseDC, 1, 234;
+    __a_WinOpenWindowDC => crate::gpiobj::WinOpenWindowDC, 1, 235;
+    __a_WinWindowFromDC => crate::gpiobj::WinWindowFromDC, 1, 236;
+    __a_WinQueryWindowDC => crate::gpiobj::WinQueryWindowDC, 1, 237;
+    __a_DevQueryCaps => crate::gpiobj::DevQueryCaps, 4, 238;
+    __a_DevEscape => crate::gpiobj::DevEscape, 6, 239;
+    __a_DevPostDeviceModes => crate::gpiobj::DevPostDeviceModes, 6, 240;
+    __a_DevQueryDeviceNames => crate::gpiobj::DevQueryDeviceNames, 7, 241;
+    __a_DevQueryHardcopyCaps => crate::gpiobj::DevQueryHardcopyCaps, 4, 242;
+    __a_GpiCreateBitmap => crate::gpiobj::GpiCreateBitmap, 5, 243;
+    __a_GpiDeleteBitmap => crate::gpiobj::GpiDeleteBitmap, 1, 244;
+    __a_GpiSetBitmap => crate::gpiobj::GpiSetBitmap, 2, 245;
+    __a_GpiSetBitmapId => crate::gpiobj::GpiSetBitmapId, 3, 246;
+    __a_GpiQueryBitmapHandle => crate::gpiobj::GpiQueryBitmapHandle, 2, 247;
+    __a_GpiQueryBitmapParameters => crate::gpiobj::GpiQueryBitmapParameters, 2, 248;
+    __a_GpiQueryBitmapInfoHeader => crate::gpiobj::GpiQueryBitmapInfoHeader, 2, 249;
+    __a_GpiSetBitmapBits => crate::gpiobj::GpiSetBitmapBits, 5, 250;
+    __a_GpiQueryBitmapBits => crate::gpiobj::GpiQueryBitmapBits, 5, 251;
+    __a_GpiQueryDeviceBitmapFormats => crate::gpiobj::GpiQueryDeviceBitmapFormats, 3, 252;
+    __a_GpiLoadBitmap => crate::gpiobj::GpiLoadBitmap, 5, 253;
+    __a_GpiBitBlt => crate::gpiobj::GpiBitBlt, 6, 254;
+    __a_GpiWCBitBlt => crate::gpiobj::GpiWCBitBlt, 6, 255;
+    __a_GpiDrawBits => crate::gpiobj::GpiDrawBits, 7, 256;
+    __a_WinDrawBitmap => crate::gpiobj::WinDrawBitmap, 7, 257;
+    __a_GpiCreateLogColorTable => crate::gpiobj::GpiCreateLogColorTable, 6, 258;
+    __a_GpiQueryLogColorTable => crate::gpiobj::GpiQueryLogColorTable, 5, 259;
+    __a_GpiQueryColorData => crate::gpiobj::GpiQueryColorData, 3, 260;
+    __a_GpiQueryRGBColor => crate::gpiobj::GpiQueryRGBColor, 3, 261;
+    __a_GpiQueryColorIndex => crate::gpiobj::GpiQueryColorIndex, 3, 262;
+    __a_GpiQueryNearestColor => crate::gpiobj::GpiQueryNearestColor, 3, 263;
+    __a_GpiQueryRealColors => crate::gpiobj::GpiQueryRealColors, 5, 264;
+    __a_GpiCreatePalette => crate::gpiobj::GpiCreatePalette, 5, 265;
+    __a_GpiDeletePalette => crate::gpiobj::GpiDeletePalette, 1, 266;
+    __a_GpiSelectPalette => crate::gpiobj::GpiSelectPalette, 2, 267;
+    __a_GpiQueryPalette => crate::gpiobj::GpiQueryPalette, 1, 268;
+    __a_GpiAnimatePalette => crate::gpiobj::GpiAnimatePalette, 5, 269;
+    __a_GpiSetPaletteEntries => crate::gpiobj::GpiSetPaletteEntries, 5, 270;
+    __a_GpiQueryPaletteInfo => crate::gpiobj::GpiQueryPaletteInfo, 6, 271;
+    __a_WinRealizePalette => crate::gpiobj::WinRealizePalette, 3, 272;
+    __a_GpiSetDrawingMode => crate::gpiseg::GpiSetDrawingMode, 2, 273;
+    __a_GpiQueryDrawingMode => crate::gpiseg::GpiQueryDrawingMode, 1, 274;
+    __a_GpiOpenSegment => crate::gpiseg::GpiOpenSegment, 2, 275;
+    __a_GpiCloseSegment => crate::gpiseg::GpiCloseSegment, 1, 276;
+    __a_GpiDeleteSegment => crate::gpiseg::GpiDeleteSegment, 2, 277;
+    __a_GpiDeleteSegments => crate::gpiseg::GpiDeleteSegments, 3, 278;
+    __a_GpiDrawChain => crate::gpiseg::GpiDrawChain, 1, 279;
+    __a_GpiDrawSegment => crate::gpiseg::GpiDrawSegment, 2, 280;
+    __a_GpiDrawFrom => crate::gpiseg::GpiDrawFrom, 3, 281;
+    __a_GpiQuerySegmentNames => crate::gpiseg::GpiQuerySegmentNames, 5, 282;
+    __a_GpiSetInitialSegmentAttrs => crate::gpiseg::GpiSetInitialSegmentAttrs, 3, 283;
+    __a_GpiQueryInitialSegmentAttrs => crate::gpiseg::GpiQueryInitialSegmentAttrs, 2, 284;
+    __a_GpiSetSegmentAttrs => crate::gpiseg::GpiSetSegmentAttrs, 4, 285;
+    __a_GpiQuerySegmentAttrs => crate::gpiseg::GpiQuerySegmentAttrs, 3, 286;
+    __a_GpiSetSegmentTransformMatrix => crate::gpiseg::GpiSetSegmentTransformMatrix, 5, 287;
+    __a_GpiQuerySegmentTransformMatrix => crate::gpiseg::GpiQuerySegmentTransformMatrix, 4, 288;
+    __a_GpiGetData => crate::gpiseg::GpiGetData, 6, 289;
+    __a_GpiPutData => crate::gpiseg::GpiPutData, 4, 290;
+    __a_GpiSetViewingTransformMatrix => crate::gpiseg::GpiSetViewingTransformMatrix, 4, 291;
+    __a_GpiQueryViewingTransformMatrix => crate::gpiseg::GpiQueryViewingTransformMatrix, 3, 292;
+    __a_GpiSetDefViewingLimits => crate::gpiseg::GpiSetDefViewingLimits, 2, 293;
+    __a_GpiQueryDefViewingLimits => crate::gpiseg::GpiQueryDefViewingLimits, 2, 294;
+    __a_GpiSetDefAttrs => crate::gpiseg::GpiSetDefAttrs, 4, 295;
+    __a_GpiQueryDefAttrs => crate::gpiseg::GpiQueryDefAttrs, 4, 296;
+    __a_GpiImage => crate::gpiseg::GpiImage, 5, 297;
+    __a_GpiLoadMetaFile => crate::gpiseg::GpiLoadMetaFile, 2, 298;
+    __a_GpiDeleteMetaFile => crate::gpiseg::GpiDeleteMetaFile, 1, 299;
+    __a_GpiCopyMetaFile => crate::gpiseg::GpiCopyMetaFile, 1, 300;
+    __a_GpiQueryMetaFileLength => crate::gpiseg::GpiQueryMetaFileLength, 1, 301;
+    __a_GpiQueryMetaFileBits => crate::gpiseg::GpiQueryMetaFileBits, 4, 302;
+    __a_GpiSetMetaFileBits => crate::gpiseg::GpiSetMetaFileBits, 4, 303;
+    __a_GpiSaveMetaFile => crate::gpiseg::GpiSaveMetaFile, 2, 304;
+    __a_GpiPlayMetaFile => crate::gpiseg::GpiPlayMetaFile, 7, 305;
+    __a_GpiCharStringAt => crate::gpitext::GpiCharStringAt, 4, 306;
+    __a_Rs2GpiCharAtU => crate::gpitext::Rs2GpiCharAtU, 4, 307;
+    __a_Rs2GpiCharWidthU => crate::gpitext::Rs2GpiCharWidthU, 3, 308;
+    __a_GpiCharString => crate::gpitext::GpiCharString, 3, 309;
+    __a_GpiCharStringPos => crate::gpitext::GpiCharStringPos, 6, 310;
+    __a_GpiCharStringPosAt => crate::gpitext::GpiCharStringPosAt, 7, 311;
+    __a_GpiQueryCharStringPos => crate::gpitext::GpiQueryCharStringPos, 6, 312;
+    __a_GpiQueryCharStringPosAt => crate::gpitext::GpiQueryCharStringPosAt, 7, 313;
+    __a_GpiQueryTextBox => crate::gpitext::GpiQueryTextBox, 5, 314;
+    __a_GpiQueryWidthTable => crate::gpitext::GpiQueryWidthTable, 4, 315;
+    __a_GpiSetCharBox => crate::gpitext::GpiSetCharBox, 2, 316;
+    __a_GpiQueryCharBox => crate::gpitext::GpiQueryCharBox, 2, 317;
+    __a_GpiQueryDefCharBox => crate::gpitext::GpiQueryDefCharBox, 2, 318;
+    __a_GpiSetCharAngle => crate::gpitext::GpiSetCharAngle, 2, 319;
+    __a_GpiQueryCharAngle => crate::gpitext::GpiQueryCharAngle, 2, 320;
+    __a_GpiSetCharShear => crate::gpitext::GpiSetCharShear, 2, 321;
+    __a_GpiQueryCharShear => crate::gpitext::GpiQueryCharShear, 2, 322;
+    __a_GpiSetCharDirection => crate::gpitext::GpiSetCharDirection, 2, 323;
+    __a_GpiQueryCharDirection => crate::gpitext::GpiQueryCharDirection, 1, 324;
+    __a_GpiSetCharMode => crate::gpitext::GpiSetCharMode, 2, 325;
+    __a_GpiQueryCharMode => crate::gpitext::GpiQueryCharMode, 1, 326;
+    __a_GpiSetCharExtra => crate::gpitext::GpiSetCharExtra, 2, 327;
+    __a_GpiQueryCharExtra => crate::gpitext::GpiQueryCharExtra, 2, 328;
+    __a_GpiSetCharBreakExtra => crate::gpitext::GpiSetCharBreakExtra, 2, 329;
+    __a_GpiQueryCharBreakExtra => crate::gpitext::GpiQueryCharBreakExtra, 2, 330;
+    __a_GpiSetTextAlignment => crate::gpitext::GpiSetTextAlignment, 3, 331;
+    __a_GpiQueryTextAlignment => crate::gpitext::GpiQueryTextAlignment, 3, 332;
+    __a_GpiSetCp => crate::gpitext::GpiSetCp, 2, 333;
+    __a_GpiQueryCp => crate::gpitext::GpiQueryCp, 1, 334;
+    __a_GpiCreateLogFont => crate::gpitext::GpiCreateLogFont, 4, 335;
+    __a_GpiSetCharSet => crate::gpitext::GpiSetCharSet, 2, 336;
+    __a_GpiQueryCharSet => crate::gpitext::GpiQueryCharSet, 1, 337;
+    __a_GpiDeleteSetId => crate::gpitext::GpiDeleteSetId, 2, 338;
+    __a_GpiQueryNumberSetIds => crate::gpitext::GpiQueryNumberSetIds, 1, 339;
+    __a_GpiQuerySetIds => crate::gpitext::GpiQuerySetIds, 5, 340;
+    __a_GpiQueryLogicalFont => crate::gpitext::GpiQueryLogicalFont, 5, 341;
+    __a_GpiQueryKerningPairs => crate::gpitext::GpiQueryKerningPairs, 3, 342;
+    __a_GpiQueryFaceString => crate::gpitext::GpiQueryFaceString, 5, 343;
+    __a_GpiQueryFontMetrics => crate::gpitext::GpiQueryFontMetrics, 3, 344;
+    __a_GpiQueryFonts => crate::gpitext::GpiQueryFonts, 6, 345;
+    __a_Rs2GpiLoadFontData => crate::gpitext::Rs2GpiLoadFontData, 3, 346;
+    __a_GpiLoadFonts => crate::gpitext::GpiLoadFonts, 2, 347;
+    __a_GpiUnloadFonts => crate::gpitext::GpiUnloadFonts, 2, 348;
+    __a_GpiQueryFontAction => crate::gpitext::GpiQueryFontAction, 2, 349;
+    __a_GpiQueryFontFileDescriptions => crate::gpitext::GpiQueryFontFileDescriptions, 4, 350;
+    __a_GpiQueryFullFontFileDescs => crate::gpitext::GpiQueryFullFontFileDescs, 5, 351;
+    __a_GpiLoadPublicFonts => crate::gpitext::GpiLoadPublicFonts, 2, 352;
+    __a_GpiUnloadPublicFonts => crate::gpitext::GpiUnloadPublicFonts, 2, 353;
+    __a_Rs2GreEntry => crate::gre::Rs2GreEntry, 2, 354;
+    __a_WinSetHook => crate::hooks::WinSetHook, 5, 355;
+    __a_WinReleaseHook => crate::hooks::WinReleaseHook, 5, 356;
+    __a_WinCallMsgFilter => crate::hooks::WinCallMsgFilter, 3, 357;
+    __a_WinLoadLibrary => crate::hooks::WinLoadLibrary, 2, 358;
+    __a_WinDeleteLibrary => crate::hooks::WinDeleteLibrary, 2, 359;
+    __a_WinLoadProcedure => crate::hooks::WinLoadProcedure, 3, 360;
+    __a_WinDeleteProcedure => crate::hooks::WinDeleteProcedure, 2, 361;
+    __a_WinRegisterUserDatatype => crate::hooks::WinRegisterUserDatatype, 4, 362;
+    __a_WinRegisterUserMsg => crate::hooks::WinRegisterUserMsg, 7, 363;
+    __a_WinJiggleMouse => crate::input::WinJiggleMouse, 0, 364;
+    __a_Rs2QueryIdleTime => crate::input::Rs2QueryIdleTime, 0, 365;
+    __a_WinGetKeyState => crate::input::WinGetKeyState, 2, 366;
+    __a_Rs2WinGetAsyncKeyState => crate::input::Rs2WinGetAsyncKeyState, 1, 367;
+    __a_WinGetPhysKeyState => crate::input::WinGetPhysKeyState, 2, 368;
+    __a_WinSetKeyboardStateTable => crate::input::WinSetKeyboardStateTable, 3, 369;
+    __a_WinLoadMenu => crate::menu::WinLoadMenu, 3, 370;
+    __a_WinCreateMenu => crate::menu::WinCreateMenu, 2, 371;
+    __a_WinPopupMenu => crate::menu::WinPopupMenu, 7, 372;
+    __a_Rs2MenuHover => crate::menu::Rs2MenuHover, 1, 373;
+    __a_WinInitialize => crate::misc::WinInitialize, 1, 374;
+    __a_WinTerminate => crate::misc::WinTerminate, 1, 375;
+    __a_WinQueryAnchorBlock => crate::misc::WinQueryAnchorBlock, 1, 376;
+    __a_WinGetLastError => crate::misc::WinGetLastError, 1, 377;
+    __a_WinSetErrorInfo => crate::misc::WinSetErrorInfo, 2, 378;
+    __a_WinGetErrorInfo => crate::misc::WinGetErrorInfo, 1, 379;
+    __a_WinFreeErrorInfo => crate::misc::WinFreeErrorInfo, 1, 380;
+    __a_WinAlarm => crate::misc::WinAlarm, 2, 381;
+    __a_WinSetSysValue => crate::misc::WinSetSysValue, 3, 382;
+    __a_WinSetSysColors => crate::misc::WinSetSysColors, 6, 383;
+    __a_WinQuerySysValue => crate::misc::WinQuerySysValue, 2, 384;
+    __a_WinQuerySysColor => crate::misc::WinQuerySysColor, 3, 385;
+    __a_WinQueryClassInfo => crate::misc::WinQueryClassInfo, 3, 386;
+    __a_WinSubclassWindow => crate::misc::WinSubclassWindow, 2, 387;
+    __a_WinLoadString => crate::misc::WinLoadString, 5, 388;
+    __a_WinLoadMessage => crate::misc::WinLoadMessage, 5, 389;
+    __a_WinWaitEventSem => crate::misc::WinWaitEventSem, 2, 390;
+    __a_WinRequestMutexSem => crate::misc::WinRequestMutexSem, 2, 391;
+    __a_WinMessageBox => crate::misc::WinMessageBox, 6, 392;
+    __a_WinQueryVersion => crate::misc::WinQueryVersion, 1, 393;
+    __a_WinQueryObjectWindow => crate::misc::WinQueryObjectWindow, 1, 394;
+    __a_WinQueryCp => crate::misc::WinQueryCp, 1, 395;
+    __a_WinSetCp => crate::misc::WinSetCp, 2, 396;
+    __a_WinCpTranslateChar => crate::misc::WinCpTranslateChar, 4, 397;
+    __a_WinCpTranslateString => crate::misc::WinCpTranslateString, 6, 398;
+    __a_WinQueryCpList => crate::misc::WinQueryCpList, 3, 399;
+    __a_WinUpper => crate::misc::WinUpper, 4, 400;
+    __a_WinUpperChar => crate::misc::WinUpperChar, 4, 401;
+    __a_WinNextChar => crate::misc::WinNextChar, 4, 402;
+    __a_WinPrevChar => crate::misc::WinPrevChar, 5, 403;
+    __a_WinCompareStrings => crate::misc::WinCompareStrings, 6, 404;
+    __a_WinCancelShutdown => crate::misc::WinCancelShutdown, 2, 405;
+    __a_WinEnableWindowUpdate => crate::misc::WinEnableWindowUpdate, 2, 406;
+    __a_WinLockWindowUpdate => crate::misc::WinLockWindowUpdate, 2, 407;
+    __a_WinIsWindowShowing => crate::misc::WinIsWindowShowing, 1, 408;
+    __a_WinSetOwner => crate::misc::WinSetOwner, 2, 409;
+    __a_WinQueryUpdateRect => crate::misc::WinQueryUpdateRect, 2, 410;
+    __a_WinInvertRect => crate::misc::WinInvertRect, 2, 411;
+    __a_WinGetScreenPS => crate::misc::WinGetScreenPS, 1, 412;
+    __a_WinTrackRect => crate::misc::WinTrackRect, 3, 413;
+    __a_WinXxCreateHeap2 => crate::misc::WinXxCreateHeap2, 5, 414;
+    __a_WinQueueFromID => crate::msg::WinQueueFromID, 3, 415;
+    __a_WinThreadAssocQueue => crate::msg::WinThreadAssocQueue, 2, 416;
+    __a_WinQuerySendMsg => crate::msg::WinQuerySendMsg, 4, 417;
+    __a_WinReplyMsg => crate::msg::WinReplyMsg, 4, 418;
+    __a_WinWakeThread => crate::msg::WinWakeThread, 1, 419;
+    __a_WinLockInput => crate::msg::WinLockInput, 2, 420;
+    __a_WinCreateMsgQueue => crate::msg::WinCreateMsgQueue, 2, 421;
+    __a_WinDestroyMsgQueue => crate::msg::WinDestroyMsgQueue, 1, 422;
+    __a_WinPostMsg => crate::msg::WinPostMsg, 4, 423;
+    __a_WinPostQueueMsg => crate::msg::WinPostQueueMsg, 4, 424;
+    __a_WinSendMsg => crate::msg::WinSendMsg, 4, 425;
+    __a_WinBroadcastMsg => crate::msg::WinBroadcastMsg, 5, 426;
+    __a_WinDispatchMsg => crate::msg::WinDispatchMsg, 2, 427;
+    __a_WinDefWindowProc => crate::msg::WinDefWindowProc, 4, 428;
+    __a_WinStartTimer => crate::msg::WinStartTimer, 4, 429;
+    __a_WinStopTimer => crate::msg::WinStopTimer, 3, 430;
+    __a_WinGetMsg => crate::msg::WinGetMsg, 5, 431;
+    __a_WinWaitMsg => crate::msg::WinWaitMsg, 3, 432;
+    __a_WinPeekMsg => crate::msg::WinPeekMsg, 6, 433;
+    __a_WinQueryQueueStatus => crate::msg::WinQueryQueueStatus, 1, 434;
+    __a_WinQueryPointerPos => crate::msg::WinQueryPointerPos, 2, 435;
+    __a_WinQueryMsgPos => crate::msg::WinQueryMsgPos, 2, 436;
+    __a_WinQueryMsgTime => crate::msg::WinQueryMsgTime, 1, 437;
+    __a_WinGetCurrentTime => crate::msg::WinGetCurrentTime, 1, 438;
+    __a_WinSetCapture => crate::msg::WinSetCapture, 2, 439;
+    __a_WinQueryCapture => crate::msg::WinQueryCapture, 1, 440;
+    __a_WinQueryQueueInfo => crate::msg::WinQueryQueueInfo, 3, 441;
+    __a_WinLoadPointer => crate::pointer::WinLoadPointer, 3, 442;
+    __a_WinQuerySysPointer => crate::pointer::WinQuerySysPointer, 3, 443;
+    __a_WinDestroyPointer => crate::pointer::WinDestroyPointer, 1, 444;
+    __a_WinSetPointerOwner => crate::pointer::WinSetPointerOwner, 3, 445;
+    __a_WinQueryPointerInfo => crate::pointer::WinQueryPointerInfo, 2, 446;
+    __a_WinCreatePointer => crate::pointer::WinCreatePointer, 5, 447;
+    __a_Rs2TemplateIcon => crate::pointer::Rs2TemplateIcon, 1, 448;
+    __a_WinCreatePointerIndirect => crate::pointer::WinCreatePointerIndirect, 2, 449;
+    __a_WinDrawPointer => crate::pointer::WinDrawPointer, 5, 450;
+    __a_WinStretchPointer => crate::pointer::WinStretchPointer, 7, 451;
+    __a_WinBuildPtrHandle => crate::pointer::WinBuildPtrHandle, 1, 452;
+    __a_WinQueryPointer => crate::pointer::WinQueryPointer, 1, 453;
+    __a_WinSetPointer => crate::pointer::WinSetPointer, 2, 454;
+    __a_WinSetPointerPos => crate::pointer::WinSetPointerPos, 3, 455;
+    __a_WinQuerySysPointerData => crate::pointer::WinQuerySysPointerData, 3, 456;
+    __a_Rs2DragImages => crate::pointer::Rs2DragImages, 4, 457;
+    __a_Rs2HoldPointer => crate::pointer::Rs2HoldPointer, 1, 458;
+    __a_Rs2LazyPointer => crate::pointer::Rs2LazyPointer, 1, 459;
+    __a_WinShowPointer => crate::pointer::WinShowPointer, 2, 460;
+    __a_WinSetPresParam => crate::pp::WinSetPresParam, 4, 461;
+    __a_WinQueryPresParam => crate::pp::WinQueryPresParam, 7, 462;
+    __a_WinRemovePresParam => crate::pp::WinRemovePresParam, 2, 463;
+    __a_WinGetFrameTreePPSize => crate::pp::WinGetFrameTreePPSize, 1, 464;
+    __a_WinGetFrameTreePPs => crate::pp::WinGetFrameTreePPs, 3, 465;
+    __a_WinWaitMuxWaitSem => crate::rare::WinWaitMuxWaitSem, 3, 466;
+    __a_WinInSendMsg => crate::rare::WinInSendMsg, 1, 467;
+    __a_WinMultWindowFromIDs => crate::rare::WinMultWindowFromIDs, 4, 468;
+    __a_WinSubstituteStrings => crate::rare::WinSubstituteStrings, 4, 469;
+    __a_WinGetDlgMsg => crate::rare::WinGetDlgMsg, 2, 470;
+    __a_WinMakePoints => crate::rare::WinMakePoints, 3, 471;
+    __a_WinMakeRect => crate::rare::WinMakeRect, 2, 472;
+    __a_WinQueryWindowModel => crate::rare::WinQueryWindowModel, 1, 473;
+    __a_WinEnablePhysInput => crate::rare::WinEnablePhysInput, 2, 474;
+    __a_WinIsPhysInputEnabled => crate::rare::WinIsPhysInputEnabled, 1, 475;
+    __a_WinLockVisRegions => crate::rare::WinLockVisRegions, 2, 476;
+    __a_WinShowTrackRect => crate::rare::WinShowTrackRect, 2, 477;
+    __a_WinSetMsgInterest => crate::rare::WinSetMsgInterest, 3, 478;
+    __a_WinSetClassMsgInterest => crate::rare::WinSetClassMsgInterest, 4, 479;
+    __a_WinSetMsgMode => crate::rare::WinSetMsgMode, 3, 480;
+    __a_WinSetSynchroMode => crate::rare::WinSetSynchroMode, 2, 481;
+    __a_WinSaveWindowPos => crate::rare::WinSaveWindowPos, 3, 482;
+    __a_WinSetDesktopBkgnd => crate::rare::WinSetDesktopBkgnd, 2, 483;
+    __a_WinQueryDesktopBkgnd => crate::rare::WinQueryDesktopBkgnd, 2, 484;
+    __a_WinSetClassThunkProc => crate::rare::WinSetClassThunkProc, 2, 485;
+    __a_WinQueryClassThunkProc => crate::rare::WinQueryClassThunkProc, 1, 486;
+    __a_WinSetWindowThunkProc => crate::rare::WinSetWindowThunkProc, 2, 487;
+    __a_WinQueryWindowThunkProc => crate::rare::WinQueryWindowThunkProc, 1, 488;
+    __a_WinSetRect => crate::rect::WinSetRect, 6, 489;
+    __a_WinSetRectEmpty => crate::rect::WinSetRectEmpty, 2, 490;
+    __a_WinCopyRect => crate::rect::WinCopyRect, 3, 491;
+    __a_WinIsRectEmpty => crate::rect::WinIsRectEmpty, 2, 492;
+    __a_WinEqualRect => crate::rect::WinEqualRect, 3, 493;
+    __a_WinOffsetRect => crate::rect::WinOffsetRect, 4, 494;
+    __a_WinInflateRect => crate::rect::WinInflateRect, 4, 495;
+    __a_WinPtInRect => crate::rect::WinPtInRect, 3, 496;
+    __a_WinIntersectRect => crate::rect::WinIntersectRect, 4, 497;
+    __a_WinUnionRect => crate::rect::WinUnionRect, 4, 498;
+    __a_WinSubtractRect => crate::rect::WinSubtractRect, 4, 499;
+    __a_Rs2PmServer => crate::server::Rs2PmServer, 0, 500;
+    __a_Rs2SwitchToProcess => crate::server::Rs2SwitchToProcess, 1, 501;
+    __a_WinAddSwitchEntry => crate::switch::WinAddSwitchEntry, 1, 502;
+    __a_WinChangeSwitchEntry => crate::switch::WinChangeSwitchEntry, 2, 503;
+    __a_WinQuerySwitchEntry => crate::switch::WinQuerySwitchEntry, 2, 504;
+    __a_WinRemoveSwitchEntry => crate::switch::WinRemoveSwitchEntry, 1, 505;
+    __a_WinQuerySwitchHandle => crate::switch::WinQuerySwitchHandle, 2, 506;
+    __a_WinQuerySwitchList => crate::switch::WinQuerySwitchList, 3, 507;
+    __a_WinSwitchToProgram => crate::switch::WinSwitchToProgram, 1, 508;
+    __a_WinDrawBorder => crate::sysdraw::WinDrawBorder, 7, 509;
+    __a_WinGetSysBitmap => crate::sysdraw::WinGetSysBitmap, 2, 510;
+    __a_Rs2PmVioWindow => crate::viowin::Rs2PmVioWindow, 3, 511;
+    __a_WinRegisterClass => crate::win::WinRegisterClass, 5, 512;
+    __a_WinCreateWindow => crate::win::WinCreateWindow, 13, 513;
+    __a_WinCreateStdWindow => crate::win::WinCreateStdWindow, 9, 514;
+    __a_Rs2SetMinimizeViewer => crate::win::Rs2SetMinimizeViewer, 1, 515;
+    __a_Rs2SetDesktopWindow => crate::win::Rs2SetDesktopWindow, 1, 516;
+    __a_WinWindowFromPoint => crate::win::WinWindowFromPoint, 3, 517;
+    __a_WinQueryWindowProcess => crate::win::WinQueryWindowProcess, 3, 518;
+    __a_Rs2ShellPosition => crate::win::Rs2ShellPosition, 1, 519;
+    __a_WinDestroyWindow => crate::win::WinDestroyWindow, 1, 520;
+    __a_WinSetWindowPos => crate::win::WinSetWindowPos, 7, 521;
+    __a_WinShowWindow => crate::win::WinShowWindow, 2, 522;
+    __a_WinSetActiveWindow => crate::win::WinSetActiveWindow, 2, 523;
+    __a_WinQueryActiveWindow => crate::win::WinQueryActiveWindow, 1, 524;
+    __a_WinIsThreadActive => crate::win::WinIsThreadActive, 1, 525;
+    __a_WinSetFocus => crate::win::WinSetFocus, 2, 526;
+    __a_WinFocusChange => crate::win::WinFocusChange, 3, 527;
+    __a_WinQueryFocus => crate::win::WinQueryFocus, 1, 528;
+    __a_WinQueryWindowRect => crate::win::WinQueryWindowRect, 2, 529;
+    __a_WinQueryWindowPos => crate::win::WinQueryWindowPos, 2, 530;
+    __a_WinSetMultWindowPos => crate::win::WinSetMultWindowPos, 3, 531;
+    __a_WinIsWindow => crate::win::WinIsWindow, 2, 532;
+    __a_WinIsWindowVisible => crate::win::WinIsWindowVisible, 1, 533;
+    __a_WinEnableWindow => crate::win::WinEnableWindow, 2, 534;
+    __a_WinIsWindowEnabled => crate::win::WinIsWindowEnabled, 1, 535;
+    __a_WinIsChild => crate::win::WinIsChild, 2, 536;
+    __a_WinWindowFromID => crate::win::WinWindowFromID, 2, 537;
+    __a_WinQueryWindow => crate::win::WinQueryWindow, 2, 538;
+    __a_WinBeginEnumWindows => crate::win::WinBeginEnumWindows, 1, 539;
+    __a_WinGetNextWindow => crate::win::WinGetNextWindow, 1, 540;
+    __a_WinEndEnumWindows => crate::win::WinEndEnumWindows, 1, 541;
+    __a_WinQueryClassName => crate::win::WinQueryClassName, 3, 542;
+    __a_WinQueryDesktopWindow => crate::win::WinQueryDesktopWindow, 2, 543;
+    __a_WinSetParent => crate::win::WinSetParent, 3, 544;
+    __a_WinMapWindowPoints => crate::win::WinMapWindowPoints, 4, 545;
+    __a_WinSetWindowText => crate::win::WinSetWindowText, 2, 546;
+    __a_WinQueryWindowText => crate::win::WinQueryWindowText, 3, 547;
+    __a_WinQueryWindowTextLength => crate::win::WinQueryWindowTextLength, 1, 548;
+    __a_WinQueryWindowULong => crate::win::WinQueryWindowULong, 2, 549;
+    __a_WinSetWindowULong => crate::win::WinSetWindowULong, 3, 550;
+    __a_WinSetWindowBits => crate::win::WinSetWindowBits, 4, 551;
+    __a_WinQueryWindowPtr => crate::win::WinQueryWindowPtr, 2, 552;
+    __a_WinSetWindowPtr => crate::win::WinSetWindowPtr, 3, 553;
+    __a_WinQueryWindowUShort => crate::win::WinQueryWindowUShort, 2, 554;
+    __a_WinSetWindowUShort => crate::win::WinSetWindowUShort, 3, 555;
+    __a_WinBeginPaint => crate::win::WinBeginPaint, 3, 556;
+    __a_WinEndPaint => crate::win::WinEndPaint, 1, 557;
+    __a_WinSetSysModalWindow => crate::win::WinSetSysModalWindow, 2, 558;
+    __a_WinQuerySysModalWindow => crate::win::WinQuerySysModalWindow, 1, 559;
+    __a_WinGetPS => crate::win::WinGetPS, 1, 560;
+    __a_WinGetClipPS => crate::win::WinGetClipPS, 3, 561;
+    __a_WinReleasePS => crate::win::WinReleasePS, 1, 562;
+    __a_WinFillRect => crate::win::WinFillRect, 3, 563;
+    __a_WinInvalidateRect => crate::win::WinInvalidateRect, 3, 564;
+    __a_WinInvalidateRegion => crate::win::WinInvalidateRegion, 3, 565;
+    __a_WinValidateRect => crate::win::WinValidateRect, 3, 566;
+    __a_WinUpdateWindow => crate::win::WinUpdateWindow, 1, 567;
+    __a_WinDrawText => crate::win::WinDrawText, 7, 568;
+    __a_Rs2WinSetTopmost => crate::win::Rs2WinSetTopmost, 2, 569;
 }
 
 /// Export names and argument counts by trampoline index.
-pub static NAMES: [(&str, u8); 508] = [
+pub static NAMES: [(&str, u8); 570] = [
     ("WinLoadAccelTable", 3),
     ("WinCreateAccelTable", 2),
     ("WinDestroyAccelTable", 1),
@@ -684,6 +746,7 @@ pub static NAMES: [(&str, u8); 508] = [
     ("GpiBeginArea", 2),
     ("GpiEndArea", 1),
     ("GpiQueryBitmapDimension", 2),
+    ("GpiSetBitmapDimension", 2),
     ("GpiBeginPath", 2),
     ("GpiEndPath", 1),
     ("GpiCloseFigure", 1),
@@ -704,6 +767,41 @@ pub static NAMES: [(&str, u8); 508] = [
     ("GpiTranslate", 4),
     ("GpiScale", 5),
     ("GpiRotate", 5),
+    ("GpiSetEditMode", 2),
+    ("GpiQueryEditMode", 1),
+    ("GpiSetElementPointer", 2),
+    ("GpiQueryElementPointer", 1),
+    ("GpiOffsetElementPointer", 2),
+    ("GpiSetElementPointerAtLabel", 2),
+    ("GpiDeleteElement", 1),
+    ("GpiDeleteElementRange", 3),
+    ("GpiDeleteElementsBetweenLabels", 3),
+    ("GpiQueryElementType", 4),
+    ("GpiQueryElement", 4),
+    ("GpiBeginElement", 3),
+    ("GpiEndElement", 1),
+    ("GpiElement", 5),
+    ("GpiLabel", 2),
+    ("GpiComment", 3),
+    ("GpiErrorSegmentData", 3),
+    ("GpiCallSegmentMatrix", 5),
+    ("GpiSetSegmentPriority", 4),
+    ("GpiQuerySegmentPriority", 3),
+    ("GpiSetTag", 2),
+    ("GpiQueryTag", 2),
+    ("GpiSetDefTag", 2),
+    ("GpiQueryDefTag", 2),
+    ("GpiSetGraphicsField", 2),
+    ("GpiQueryGraphicsField", 2),
+    ("GpiSetViewingLimits", 2),
+    ("GpiQueryViewingLimits", 2),
+    ("GpiDrawDynamics", 1),
+    ("GpiRemoveDynamics", 3),
+    ("GpiCorrelateChain", 6),
+    ("GpiCorrelateFrom", 8),
+    ("GpiCorrelateSegment", 7),
+    ("GpiSuspendPlay", 1),
+    ("GpiResumePlay", 1),
     ("GpiCreateRegion", 3),
     ("GpiCreateEllipticRegion", 2),
     ("GpiCreateRoundRectRegion", 4),
@@ -851,6 +949,9 @@ pub static NAMES: [(&str, u8); 508] = [
     ("Rs2GpiLoadFontData", 3),
     ("GpiLoadFonts", 2),
     ("GpiUnloadFonts", 2),
+    ("GpiQueryFontAction", 2),
+    ("GpiQueryFontFileDescriptions", 4),
+    ("GpiQueryFullFontFileDescs", 5),
     ("GpiLoadPublicFonts", 2),
     ("GpiUnloadPublicFonts", 2),
     ("Rs2GreEntry", 2),
@@ -965,6 +1066,29 @@ pub static NAMES: [(&str, u8); 508] = [
     ("WinRemovePresParam", 2),
     ("WinGetFrameTreePPSize", 1),
     ("WinGetFrameTreePPs", 3),
+    ("WinWaitMuxWaitSem", 3),
+    ("WinInSendMsg", 1),
+    ("WinMultWindowFromIDs", 4),
+    ("WinSubstituteStrings", 4),
+    ("WinGetDlgMsg", 2),
+    ("WinMakePoints", 3),
+    ("WinMakeRect", 2),
+    ("WinQueryWindowModel", 1),
+    ("WinEnablePhysInput", 2),
+    ("WinIsPhysInputEnabled", 1),
+    ("WinLockVisRegions", 2),
+    ("WinShowTrackRect", 2),
+    ("WinSetMsgInterest", 3),
+    ("WinSetClassMsgInterest", 4),
+    ("WinSetMsgMode", 3),
+    ("WinSetSynchroMode", 2),
+    ("WinSaveWindowPos", 3),
+    ("WinSetDesktopBkgnd", 2),
+    ("WinQueryDesktopBkgnd", 2),
+    ("WinSetClassThunkProc", 2),
+    ("WinQueryClassThunkProc", 1),
+    ("WinSetWindowThunkProc", 2),
+    ("WinQueryWindowThunkProc", 1),
     ("WinSetRect", 6),
     ("WinSetRectEmpty", 2),
     ("WinCopyRect", 3),

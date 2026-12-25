@@ -169,6 +169,8 @@ pub struct Attrs {
     pub text_align: (i32, i32),
     /// Arc parameters P, Q, R, S.
     pub arc: [i32; 4],
+    /// GpiSetTag: what correlation reports for primitives (0: nothing).
+    pub tag: i32,
 }
 
 impl Default for Attrs {
@@ -201,6 +203,7 @@ impl Default for Attrs {
             char_break_extra: 0,
             text_align: (0, 0),
             arc: [1, 1, 0, 0],
+            tag: 0,
         }
     }
 }
@@ -297,6 +300,10 @@ pub struct Ps {
     /// Application clip region and clip path, in device coordinates.
     pub clip_region: Option<Region>,
     pub clip_path: Option<Region>,
+    /// GpiSetGraphicsField (page coordinates) and GpiSetViewingLimits (as
+    /// a device region: they apply under the transforms of that moment).
+    field: Option<Rect>,
+    limits: Option<Region>,
     build: Build,
     figs: Vec<Figure>,
     cur: Vec<Pf>,
@@ -353,6 +360,8 @@ struct Saved {
     yinv: i32,
     clip_region: Option<Region>,
     clip_path: Option<Region>,
+    field: Option<Rect>,
+    limits: Option<Region>,
     logfont: LogFont,
     pattern_bitmap: Option<Fill>,
     collect_bounds: bool,
@@ -387,6 +396,8 @@ impl Ps {
             xf: Matrix::IDENTITY,
             clip_region: None,
             clip_path: None,
+            field: None,
+            limits: None,
             build: Build::None,
             figs: Vec::new(),
             cur: Vec::new(),
@@ -429,6 +440,8 @@ impl Ps {
             yinv: self.yinv,
             clip_region: self.clip_region.clone(),
             clip_path: self.clip_path.clone(),
+            field: self.field,
+            limits: self.limits.clone(),
             logfont: self.logfont,
             pattern_bitmap: self.pattern_bitmap.clone(),
             collect_bounds: self.collect_bounds,
@@ -469,6 +482,8 @@ impl Ps {
         self.yinv = v.yinv;
         self.clip_region = v.clip_region;
         self.clip_path = v.clip_path;
+        self.field = v.field;
+        self.limits = v.limits;
         self.logfont = v.logfont;
         self.pattern_bitmap = v.pattern_bitmap;
         self.collect_bounds = v.collect_bounds;
@@ -694,17 +709,76 @@ impl Ps {
 
     /// Recompute the effective clip after a change.
     pub fn refresh_clip(&mut self) {
-        if self.clip_region.is_none() && self.clip_path.is_none() {
+        if self.clip_region.is_none() && self.clip_path.is_none() && self.field.is_none() && self.limits.is_none() {
             self.clip = self.vis.clone();
             return;
         }
         let mut g = Region::from_rects(&self.vis);
-        for c in [&self.clip_region, &self.clip_path].into_iter().flatten() {
+        let field = self.field.map(|r| Region::from_rect(self.page_rect(r)));
+        for c in [&self.clip_region, &self.clip_path, &field, &self.limits].into_iter().flatten() {
             let mut c = c.clone();
             c.offset(self.origin.x, self.origin.y);
             g = g.combine(&c, Op::And);
         }
         self.clip = g.rects();
+    }
+
+    /// A page rectangle (inclusive corners) in device pels.
+    fn page_rect(&self, r: Rect) -> Rect {
+        let m = self.page_to_device();
+        let (a, b) = (m.apply(r.left as f64, r.bottom as f64), m.apply(r.right as f64, r.top as f64));
+        Rect::new(round(a.0.min(b.0)), round(a.1.min(b.1)), round(a.0.max(b.0)) + 1, round(a.1.max(b.1)) + 1)
+    }
+
+    fn page_to_device(&self) -> Matrix {
+        match self.yinv {
+            0 => self.page,
+            y => self.page.then(&Matrix::scale(1.0, -1.0)).then(&Matrix::translate(0.0, y as f64)),
+        }
+    }
+
+    /// GpiSetGraphicsField: clip to a page rectangle (inclusive corners).
+    pub fn set_graphics_field(&mut self, r: Option<Rect>) {
+        self.field = r;
+        self.refresh_clip();
+    }
+
+    pub fn graphics_field(&self) -> Option<Rect> {
+        self.field
+    }
+
+    /// GpiSetViewingLimits: clip to a rectangle of model space (inclusive
+    /// corners), as the viewing and default viewing transforms put it on
+    /// the page now. An empty one clips everything.
+    pub fn set_viewing_limits(&mut self, r: Option<Rect>) {
+        self.limits = r.map(|r| {
+            if r.left > r.right || r.bottom > r.top {
+                return Region::default();
+            }
+            let m = self.viewing.then(&self.view).then(&self.page_to_device());
+            let c = [(r.left, r.bottom), (r.right, r.bottom), (r.right, r.top), (r.left, r.top)].map(|(x, y)| m.apply(x as f64, y as f64));
+            let lo = c.iter().fold((f64::MAX, f64::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+            let hi = c.iter().fold((f64::MIN, f64::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+            Region::from_rect(Rect::new(round(lo.0), round(lo.1), round(hi.0) + 1, round(hi.1) + 1))
+        });
+        self.refresh_clip();
+    }
+
+    /// A page rectangle's device rectangle, for the pick aperture.
+    pub fn aperture(&self, centre: (i32, i32), size: Option<(i32, i32)>, default_pels: i32) -> Rect {
+        let m = self.page_to_device();
+        let (x, y) = m.apply(centre.0 as f64, centre.1 as f64);
+        let (w, h) = match size {
+            Some((w, h)) => (abs(w as f64 * m.m11), abs(h as f64 * m.m22)),
+            None => (default_pels as f64, default_pels as f64),
+        };
+        let (l, b) = (round(x - w / 2.0), round(y - h / 2.0));
+        Rect::new(l, b, l + round(w).max(0) + 1, b + round(h).max(0) + 1)
+    }
+
+    /// Entries on the attribute stack (AM_PRESERVE).
+    pub fn attr_depth(&self) -> usize {
+        self.attr_stack.len()
     }
 
     pub fn set_clip_region(&mut self, r: Option<Region>) {
@@ -930,6 +1004,8 @@ impl Ps {
             self.set_page(u, sz);
             self.clip_region = None;
             self.clip_path = None;
+            self.field = None;
+            self.limits = None;
             self.build = Build::None;
             self.figs.clear();
             self.cur.clear();

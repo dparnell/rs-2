@@ -251,6 +251,52 @@ unsafe extern "C" {
     fn GpiLoadMetaFile(hab: u32, name: *const u8) -> u32;
     #[link_name = "PMGPI.522"]
     fn GpiSetDrawingMode(hps: u32, mode: i32) -> u32;
+    #[link_name = "PMGPI.353"]
+    fn GpiBeginElement(hps: u32, ty: i32, desc: *const u8) -> u32;
+    #[link_name = "PMGPI.386"]
+    fn GpiEndElement(hps: u32) -> u32;
+    #[link_name = "PMGPI.357"]
+    fn GpiCallSegmentMatrix(hps: u32, id: i32, n: i32, m: *const i32, opt: i32) -> i32;
+    #[link_name = "PMGPI.366"]
+    fn GpiCorrelateChain(hps: u32, ty: i32, at: *const PointL, max: i32, depth: i32, out: *mut i32) -> i32;
+    #[link_name = "PMGPI.582"]
+    fn GpiCorrelateSegment(hps: u32, id: i32, ty: i32, at: *const PointL, max: i32, depth: i32, out: *mut i32) -> i32;
+    #[link_name = "PMGPI.374"]
+    fn GpiDeleteElementsBetweenLabels(hps: u32, a: i32, b: i32) -> u32;
+    #[link_name = "PMGPI.381"]
+    fn GpiDrawDynamics(hps: u32) -> u32;
+    #[link_name = "PMGPI.496"]
+    fn GpiRemoveDynamics(hps: u32, a: i32, b: i32) -> u32;
+    #[link_name = "PMGPI.384"]
+    fn GpiElement(hps: u32, ty: i32, desc: *const u8, len: i32, data: *const u8) -> i32;
+    #[link_name = "PMGPI.397"]
+    fn GpiLabel(hps: u32, l: i32) -> u32;
+    #[link_name = "PMGPI.449"]
+    fn GpiQueryElement(hps: u32, off: i32, max: i32, out: *mut u8) -> i32;
+    #[link_name = "PMGPI.450"]
+    fn GpiQueryElementPointer(hps: u32) -> i32;
+    #[link_name = "PMGPI.451"]
+    fn GpiQueryElementType(hps: u32, ty: *mut i32, len: i32, desc: *mut u8) -> i32;
+    #[link_name = "PMGPI.523"]
+    fn GpiSetEditMode(hps: u32, mode: i32) -> u32;
+    #[link_name = "PMGPI.524"]
+    fn GpiSetElementPointer(hps: u32, n: i32) -> u32;
+    #[link_name = "PMGPI.525"]
+    fn GpiSetElementPointerAtLabel(hps: u32, l: i32) -> u32;
+    #[link_name = "PMGPI.526"]
+    fn GpiSetGraphicsField(hps: u32, r: *const i32) -> u32;
+    #[link_name = "PMGPI.552"]
+    fn GpiSetViewingLimits(hps: u32, r: *const i32) -> u32;
+    #[link_name = "PMGPI.548"]
+    fn GpiSetSegmentPriority(hps: u32, id: i32, other: i32, order: i32) -> u32;
+    #[link_name = "PMGPI.484"]
+    fn GpiQuerySegmentPriority(hps: u32, other: i32, order: i32) -> i32;
+    #[link_name = "PMGPI.551"]
+    fn GpiSetTag(hps: u32, t: i32) -> u32;
+    #[link_name = "PMGPI.527"]
+    fn GpiSetInitialSegmentAttrs(hps: u32, a: i32, v: i32) -> u32;
+    #[link_name = "PMGPI.589"]
+    fn GpiSetPickApertureSize(hps: u32, opt: i32, size: *const PointL) -> u32;
     #[link_name = "PMGPI.408"]
     fn GpiOpenSegment(hps: u32, id: i32) -> u32;
     #[link_name = "PMGPI.361"]
@@ -881,6 +927,132 @@ fn picture_ok(m: &Mem) -> bool {
     pel(m, 5, 5) == 0xff0000 && pel(m, 25, 20) == 0x0000ff && pel(m, 15, 15) == 0xffffff
 }
 
+/// A filled box in the pel rectangle `(a, a)`-`(b, b)`.
+unsafe fn square(hps: u32, color: i32, a: i32, b: i32) {
+    unsafe {
+        GpiSetColor(hps, color);
+        GpiMove(hps, &pt(a, a));
+        GpiBox(hps, DRO_FILL, &pt(b, b), 0, 0);
+    }
+}
+
+/// Elements of a retained segment: the pointer, insertion, replacement,
+/// deletion, labels; the clip of the graphics field and viewing limits;
+/// dynamic segments; the order of the chain.
+unsafe fn segment_editing(hab: u32) {
+    unsafe {
+        let m = white(hab);
+        let h = m.hps;
+        GpiSetDrawingMode(h, DM_RETAIN);
+        GpiOpenSegment(h, 1);
+        square(h, CLR_RED, 2, 9); // 1, 2, 3
+        GpiLabel(h, 5); // 4
+        GpiBeginElement(h, 0x8100_0001u32 as i32, b"second\0".as_ptr()); // 5
+        square(h, CLR_BLUE, 12, 19);
+        GpiEndElement(h);
+        GpiLabel(h, 6); // 6
+        check("GpiQueryElementPointer counts elements", GpiQueryElementPointer(h) == 6);
+        GpiCloseSegment(h);
+        // Opened again: before the first element.
+        GpiOpenSegment(h, 1);
+        check("a segment opened again starts at 0", GpiQueryElementPointer(h) == 0 && GpiSetElementPointerAtLabel(h, 6) != 0 && GpiQueryElementPointer(h) == 6);
+        GpiSetElementPointer(h, 5);
+        let (mut ty, mut desc, mut data) = (0, [0u8; 16], [0u8; 200]);
+        let n = GpiQueryElementType(h, &mut ty, 16, desc.as_mut_ptr());
+        check("GpiQueryElementType", ty == 0x8100_0001u32 as i32 && desc.starts_with(b"second\0") && n > 0);
+        check("GpiQueryElement", GpiQueryElement(h, 0, 200, data.as_mut_ptr()) == n);
+        // The first box in green instead: replace its colour element.
+        GpiSetElementPointer(h, 1);
+        GpiSetEditMode(h, 2);
+        GpiSetColor(h, CLR_GREEN);
+        GpiSetEditMode(h, 1);
+        // The second one deleted, and put back behind the last label.
+        check("GpiDeleteElementsBetweenLabels", GpiSetElementPointer(h, 0) != 0 && GpiDeleteElementsBetweenLabels(h, 5, 6) != 0 && GpiQueryElementPointer(h) == 4);
+        GpiSetElementPointer(h, 5);
+        let put = GpiElement(h, 0x8100_0002u32 as i32, b"again\0".as_ptr(), n, data.as_ptr());
+        check("GpiElement", put == 1 && GpiQueryElementPointer(h) == 6);
+        GpiCloseSegment(h);
+        GpiDrawChain(h);
+        check("the edited segment", pel(&m, 5, 5) == 0x00ff00 && pel(&m, 15, 15) == 0x0000ff);
+        // Clipping.
+        GpiSetDrawingMode(h, 1);
+        GpiSetViewingLimits(h, [22, 22, 25, 25].as_ptr());
+        square(h, CLR_RED, 20, 29);
+        check("GpiSetViewingLimits", pel(&m, 21, 24) == 0xffffff && pel(&m, 22, 22) == 0xff0000 && pel(&m, 25, 25) == 0xff0000 && pel(&m, 26, 24) == 0xffffff);
+        GpiSetViewingLimits(h, [i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2].as_ptr());
+        GpiSetGraphicsField(h, [0, 0, 27, 31].as_ptr());
+        square(h, CLR_BLUE, 20, 29);
+        check("GpiSetGraphicsField", pel(&m, 27, 24) == 0x0000ff && pel(&m, 28, 24) == 0xffffff);
+        free(m);
+        // A dynamic segment is drawn and removed in exclusive OR.
+        let m = white(hab);
+        let h = m.hps;
+        GpiSetDrawingMode(h, DM_RETAIN);
+        GpiSetInitialSegmentAttrs(h, 8, 1);
+        GpiOpenSegment(h, 4);
+        square(h, CLR_GREEN, 2, 9);
+        GpiCloseSegment(h);
+        GpiSetInitialSegmentAttrs(h, 8, 0);
+        GpiDrawChain(h);
+        let before = pel(&m, 5, 5);
+        GpiDrawDynamics(h);
+        let drawn = pel(&m, 5, 5);
+        GpiRemoveDynamics(h, 4, 4);
+        check("dynamic segments", before == 0xffffff && drawn == 0xff00ff && pel(&m, 5, 5) == 0xffffff);
+        // The chain's order.
+        for (id, c) in [(1, CLR_RED), (2, CLR_BLUE)] {
+            GpiOpenSegment(h, id);
+            square(h, c, 12, 19);
+            GpiCloseSegment(h);
+        }
+        GpiDrawChain(h);
+        let first = pel(&m, 15, 15);
+        let set = GpiSetSegmentPriority(h, 1, 2, 1) != 0 && GpiQuerySegmentPriority(h, 2, 1) == 1 && GpiQuerySegmentPriority(h, 0, 1) == 1;
+        GpiDrawChain(h);
+        check("GpiSetSegmentPriority", set && first == 0x0000ff && pel(&m, 15, 15) == 0xff0000);
+        free(m);
+    }
+}
+
+/// What is under the pick aperture: the example of the GPI reference's
+/// GpiCorrelateChain.
+unsafe fn correlation(hab: u32) {
+    unsafe {
+        let m = white(hab);
+        let h = m.hps;
+        GpiSetDrawingMode(h, DM_RETAIN);
+        GpiSetInitialSegmentAttrs(h, 1, 1);
+        GpiOpenSegment(h, 1);
+        GpiSetTag(h, 10);
+        GpiCallSegmentMatrix(h, 2, 0, null(), 0);
+        GpiCloseSegment(h);
+        GpiSetInitialSegmentAttrs(h, 6, 0);
+        GpiOpenSegment(h, 2);
+        GpiSetTag(h, 20);
+        GpiCallSegmentMatrix(h, 3, 9, [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 10, 1].as_ptr(), 1);
+        GpiSetTag(h, 21);
+        GpiMove(h, &pt(0, 30));
+        GpiLine(h, &pt(30, 0));
+        GpiCloseSegment(h);
+        GpiOpenSegment(h, 3);
+        GpiSetTag(h, 30);
+        square(h, CLR_RED, 10, 15);
+        GpiCloseSegment(h);
+        GpiSetPickApertureSize(h, 2, &pt(2, 2));
+        // The box is at (10,20)-(15,25), the line goes through (12,18).
+        let mut v = [-1i32; 16];
+        check("GpiCorrelateChain counts hits", GpiCorrelateChain(h, 0, &pt(11, 20), 1, 2, v.as_mut_ptr()) == 2 && v[..4] == [2, 21, 1, 10] && v[4] == -1);
+        let n = GpiCorrelateChain(h, 0, &pt(11, 20), 2, 4, v.as_mut_ptr());
+        check("GpiCorrelateChain gives the callers", n == 2 && v == [2, 21, 1, 10, 0, 0, 0, 0, 3, 30, 2, 20, 1, 10, 0, 0]);
+        check("beside the line's middle nothing is hit", GpiCorrelateChain(h, 0, &pt(5, 5), 2, 1, v.as_mut_ptr()) == 0);
+        check("inside a filled box", GpiCorrelateSegment(h, 3, 1, &pt(12, 12), 1, 1, v.as_mut_ptr()) == 1 && v[..2] == [3, 30]);
+        check("correlation draws nothing", pel(&m, 12, 22) == 0xffffff);
+        GpiDrawChain(h);
+        check("GpiCallSegmentMatrix", pel(&m, 12, 22) == 0xff0000 && pel(&m, 12, 12) == 0xffffff);
+        free(m);
+    }
+}
+
 /// A metafile DC with an associated PS.
 fn meta_dc(hab: u32) -> (u32, u32) {
     unsafe {
@@ -943,6 +1115,9 @@ fn meta_checks(hab: u32) {
         GpiDeleteMetaFile(loaded);
         check("GpiDeleteMetaFile", GpiDeleteMetaFile(hmf) != 0 && GpiDeleteMetaFile(hmf) == 0);
         check("GpiLoadMetaFile of a non-metafile fails", GpiLoadMetaFile(hab, b"C:\\CONFIG.SYS\0".as_ptr()) == 0);
+
+        segment_editing(hab);
+        correlation(hab);
 
         // Retained segments: not drawn in DM_RETAIN, drawn by GpiDrawChain.
         let m = white(hab);

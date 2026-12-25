@@ -38,6 +38,8 @@ SPEC = {
     ('PMWIN', 211): 'li',            # WinGetKeyState
     ('PMWIN', 235): 'lp',            # WinAddAtom
     ('PMWIN', 236): 'lp',            # WinFindAtom
+    ('PMWIN', 959): 'pl',            # WinSetClassThunkProc
+    ('PMWIN', 960): 'p',             # WinQueryClassThunkProc
 }
 
 # Entries with a handler in win16.rs: handler, argument types.

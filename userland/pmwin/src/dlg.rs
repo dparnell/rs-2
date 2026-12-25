@@ -244,24 +244,8 @@ pub extern "C" fn WinProcessDlg(h: u32) -> u32 {
 /// message filter hooks (MSGF_DIALOGBOX, MSGF_MESSAGEBOX) process is not
 /// dispatched.
 pub fn process(h: u32, msgf: u32) -> u32 {
-    // Any frame can be a dialog: the XWP helpers make theirs with
-    // WinCreateWindow and subclass it with their dialog procedure.
-    if data(h).is_none() && crate::frame::is_frame(h) {
-        ctl::set_data(h, Dlg { result: 0, dismissed: false, disabled_owner: 0 });
-    }
-    let Some(d) = data(h) else { return DID_ERROR };
-    // Dismissed before the loop (the Open Watcom installer measures a
-    // dialog's font this way): IBM's loop returns at once and the dialog
-    // stays hidden.
-    if d.dismissed {
-        return d.result;
-    }
-    let owner = win::top_level(ctl::owner(h));
-    if owner != 0 && owner != HWND_DESKTOP && owner != h && ctl::enabled(owner) {
-        win::WinEnableWindow(owner, 0);
-        if let Some(d) = data(h) {
-            d.disabled_owner = owner;
-        }
+    if !begin(h) {
+        return data(h).map_or(DID_ERROR, |d| d.result);
     }
     win::show(h, true);
     win::activate(h);
@@ -284,6 +268,30 @@ pub fn process(h: u32, msgf: u32) -> u32 {
     crate::state::modal_end();
     restore_owner(h);
     data(h).map_or(DID_ERROR, |d| d.result)
+}
+
+/// Makes `h` a dialog if it is not one yet, and disables its owner; false if it is no dialog or has been dismissed.
+pub fn begin(h: u32) -> bool {
+    // Any frame can be a dialog: the XWP helpers make theirs with
+    // WinCreateWindow and subclass it with their dialog procedure.
+    if data(h).is_none() && crate::frame::is_frame(h) {
+        ctl::set_data(h, Dlg { result: 0, dismissed: false, disabled_owner: 0 });
+    }
+    // Dismissed before the loop (the Open Watcom installer measures a
+    // dialog's font this way): IBM's loop returns at once and the dialog
+    // stays hidden.
+    let Some(d) = data(h) else { return false };
+    if d.dismissed {
+        return false;
+    }
+    let owner = win::top_level(ctl::owner(h));
+    if owner != 0 && owner != HWND_DESKTOP && owner != h && ctl::enabled(owner) {
+        win::WinEnableWindow(owner, 0);
+        if let Some(d) = data(h) {
+            d.disabled_owner = owner;
+        }
+    }
+    true
 }
 
 fn restore_owner(h: u32) {

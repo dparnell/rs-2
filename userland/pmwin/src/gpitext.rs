@@ -830,6 +830,7 @@ pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
         return 0;
     }
     let name: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).collect();
+    unsafe { CHANGED = true };
     let key = name.to_ascii_uppercase();
     if crate::fonts::reload_outline_file(&key) {
         return 1;
@@ -904,7 +905,89 @@ pub extern "C" fn GpiUnloadFonts(_hab: u32, file: *const u8) -> u32 {
             any = true;
         }
     }
+    unsafe { CHANGED = true };
     any as u32
+}
+
+/// The process's fonts changed since GpiQueryFontAction was asked.
+static mut CHANGED: bool = false;
+
+/// GpiQueryFontAction(hab, options): which of the asked kinds of fonts
+/// (QFA_PUBLIC 1, QFA_PRIVATE 2) changed since the last call.
+#[unsafe(no_mangle)]
+pub extern "C" fn GpiQueryFontAction(_hab: u32, opts: u32) -> u32 {
+    if opts & 2 != 0 && unsafe { core::ptr::replace(&raw mut CHANGED, false) } { 2 } else { 0 }
+}
+
+/// Family and face names of a font file's fonts, without loading them.
+fn names_in(file: *const u8) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    if file.is_null() {
+        return None;
+    }
+    let name: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).collect();
+    if let Some(d) = crate::gpiseg::read_file(&name) {
+        // (Only while `d` is there: the names are copied out.)
+        let whole: &'static [u8] = unsafe { core::slice::from_raw_parts(d.as_ptr(), d.len()) };
+        if let Some(t) = gpi::ttf::Ttf::parse(whole) {
+            return Some(alloc::vec![(t.family.clone(), t.full_name.clone())]);
+        }
+        let v: Vec<_> = gpi::fontfile::fon_fonts(&d).into_iter().filter_map(gpi::font::Font::from_fnt).map(|(_, i)| (i.family, i.face)).collect();
+        if !v.is_empty() {
+            return Some(v);
+        }
+    }
+    let v: Vec<_> = module_fonts(&name).into_iter().map(|(_, i)| (i.family, i.face)).collect();
+    (!v.is_empty()).then_some(v)
+}
+
+/// GpiQueryFontFileDescriptions(hab, pszFilename, plCount, affdescsNames):
+/// pairs of family and face names (32 bytes each); returns how many did
+/// not fit, -1 on an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn GpiQueryFontFileDescriptions(_hab: u32, file: *const u8, count: *mut i32, out: *mut u8) -> i32 {
+    let (Some(v), false) = (names_in(file), count.is_null()) else { return -1 };
+    let n = (unsafe { count.read_unaligned() }.max(0) as usize).min(if out.is_null() { 0 } else { v.len() });
+    for (i, (family, face)) in v.iter().take(n).enumerate() {
+        for (k, s) in [family, face].into_iter().enumerate() {
+            let mut b = [0u8; 32];
+            let l = s.len().min(31);
+            b[..l].copy_from_slice(&s[..l]);
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), out.add(i * 64 + k * 32), 32) };
+        }
+    }
+    unsafe { count.write_unaligned(n as i32) };
+    (v.len() - n) as i32
+}
+
+/// GpiQueryFullFontFileDescs(hab, pszFilename, plCount, pNames,
+/// plNamesBuffLength): the names whole, as FFDESCS2 structures (length,
+/// offset of the face name, the two names) end to end.
+#[unsafe(no_mangle)]
+pub extern "C" fn GpiQueryFullFontFileDescs(_hab: u32, file: *const u8, count: *mut i32, out: *mut u8, plen: *mut i32) -> i32 {
+    let (Some(v), false, false) = (names_in(file), count.is_null(), plen.is_null()) else { return -1 };
+    let room = if out.is_null() { 0 } else { unsafe { plen.read_unaligned() }.max(0) as usize };
+    let max = unsafe { count.read_unaligned() }.max(0) as usize;
+    let (mut at, mut need, mut n) = (0, 0, 0);
+    for (family, face) in &v {
+        let face_at = 8 + family.len() + 1;
+        let len = (face_at + face.len() + 1).next_multiple_of(4);
+        need += len;
+        if n < max && need <= room {
+            let mut b = alloc::vec![0u8; len];
+            b[..4].copy_from_slice(&(len as u32).to_le_bytes());
+            b[4..8].copy_from_slice(&(face_at as u32).to_le_bytes());
+            b[8..8 + family.len()].copy_from_slice(family);
+            b[face_at..face_at + face.len()].copy_from_slice(face);
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), out.add(at), len) };
+            at += len;
+            n += 1;
+        }
+    }
+    unsafe {
+        count.write_unaligned(n as i32);
+        plen.write_unaligned(need as i32);
+    }
+    (v.len() - n) as i32
 }
 
 #[unsafe(no_mangle)]

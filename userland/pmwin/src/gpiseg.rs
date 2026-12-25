@@ -30,12 +30,13 @@ use crate::gpiapi::{self, entry, read, write, PointL, RectL, GPI_ERROR, GPI_OK};
 use crate::state::st;
 
 pub const DM_DRAW: i32 = 1;
+pub const DM_RETAIN: i32 = 2;
 pub const DM_DRAWANDRETAIN: i32 = 3;
 
-const ATTR_DETECTABLE: i32 = 1;
-const ATTR_VISIBLE: i32 = 2;
-const ATTR_CHAINED: i32 = 6;
-const ATTR_DYNAMIC: i32 = 8;
+pub const ATTR_DETECTABLE: i32 = 1;
+pub const ATTR_VISIBLE: i32 = 2;
+pub const ATTR_CHAINED: i32 = 6;
+pub const ATTR_DYNAMIC: i32 = 8;
 const ATTR_FASTCHAIN: i32 = 9;
 const ATTR_PROP_DETECTABLE: i32 = 10;
 const ATTR_PROP_VISIBLE: i32 = 11;
@@ -43,6 +44,9 @@ const ATTR_ERROR: i32 = -1;
 
 const PMERR_ALREADY_IN_SEG: u32 = 0x2004;
 const PMERR_INV_DRAWING_MODE: u32 = 0x2065;
+const PMERR_DYNAMIC_SEG_ZERO_INV: u32 = 0x2029;
+const PMERR_INV_MODE_FOR_OPEN_DYN: u32 = 0x20a4;
+const PMERR_INV_MODE_FOR_REOPEN_SEG: u32 = 0x20a5;
 const PMERR_INV_HMF: u32 = 0x207e;
 const PMERR_INV_METAFILE: u32 = 0x209d;
 const PMERR_INV_METAFILE_LENGTH: u32 = 0x209e;
@@ -52,7 +56,7 @@ const PMERR_INV_SEG_ATTR: u32 = 0x20c5;
 const PMERR_INV_SEG_ATTR_VALUE: u32 = 0x20c6;
 const PMERR_INV_SEG_NAME: u32 = 0x20c8;
 const PMERR_NOT_IN_SEG: u32 = 0x20e3;
-const PMERR_SEG_NOT_FOUND: u32 = 0x2106;
+pub const PMERR_SEG_NOT_FOUND: u32 = 0x2100;
 
 fn err(e: u32) {
     crate::misc::set_error(e);
@@ -67,6 +71,8 @@ pub struct Seg {
     pub data: Vec<u8>,
     /// Segment transform (GpiSetSegmentTransformMatrix).
     pub xform: Option<Matrix>,
+    /// A dynamic segment that is on the screen (gpielem.rs).
+    pub drawn: bool,
 }
 
 pub struct SegState {
@@ -81,6 +87,8 @@ pub struct SegState {
     /// The metafile DC the PS is associated with (0: none).
     pub meta_dc: u32,
     pub view_limits: RectL,
+    /// Editing, correlation and dynamic segments (gpielem.rs).
+    pub ed: crate::gpielem::Edit,
 }
 
 impl Default for SegState {
@@ -93,6 +101,7 @@ impl Default for SegState {
             replaying: 0,
             meta_dc: 0,
             view_limits: RectL { left: i32::MIN / 2, bottom: i32::MIN / 2, right: i32::MAX / 2, top: i32::MAX / 2 },
+            ed: Default::default(),
         }
     }
 }
@@ -143,7 +152,7 @@ impl MetaRec {
     }
 }
 
-fn seg_state(hps: u32) -> Option<&'static mut SegState> {
+pub fn seg_state(hps: u32) -> Option<&'static mut SegState> {
     entry(st(), hps).map(|e| &mut e.gpi.seg)
 }
 
@@ -165,10 +174,7 @@ pub fn rec(hps: u32, o: impl FnOnce() -> Order) -> bool {
     let bytes = enc(&o());
     let draw = !retain || g.mode == DM_DRAWANDRETAIN;
     if retain {
-        let id = g.open.unwrap().0;
-        if let Some(s) = g.segs.iter_mut().rev().find(|s| s.id == id) {
-            s.data.extend_from_slice(&bytes);
-        }
+        crate::gpielem::store(g, &bytes);
     }
     let dc = g.meta_dc;
     if draw && dc != 0 {
@@ -233,7 +239,7 @@ pub fn quiet_draw<R>(hps: u32, f: impl FnOnce() -> R) -> R {
 }
 
 /// Run `f` without recording anything on `hps`.
-fn quiet<R>(hps: u32, f: impl FnOnce() -> R) -> R {
+pub fn quiet<R>(hps: u32, f: impl FnOnce() -> R) -> R {
     let saved = seg_state(hps).map(|g| {
         g.replaying += 1;
         core::mem::replace(&mut g.meta_dc, 0)
@@ -313,7 +319,9 @@ pub fn rec_bundle(hps: u32, prim: i32, mask: u32) {
         _ => return,
     };
     let p = prim as u8;
-    let mut v = vec![Order::BeginElement { ty: 0xfd00 | prim, desc: Vec::new() }];
+    // (In an element of the application's there is no other.)
+    let own = !e.gpi.seg.ed.in_elem;
+    let mut v = if own { vec![Order::BeginElement { ty: 0xfd00 | prim, desc: Vec::new() }] } else { Vec::new() };
     for (bit, attr, value) in [(1, 1, b.color), (2, 2, b.back), (4, 3, b.mix), (8, 4, b.back_mix)] {
         if mask & bit != 0 {
             v.push(Order::Set(Attr::Individual { attr, prim: p, value }));
@@ -391,7 +399,9 @@ pub fn rec_bundle(hps: u32, prim: i32, mask: u32) {
         }
         _ => {}
     }
-    v.push(Order::EndElement);
+    if own {
+        v.push(Order::EndElement);
+    }
     for o in v {
         rec(hps, || o);
     }
@@ -400,7 +410,7 @@ pub fn rec_bundle(hps: u32, prim: i32, mask: u32) {
 // ---- Playing orders ----
 
 #[derive(Default)]
-struct Play {
+pub struct Play {
     /// GpiImage being collected (format, width, height, rows).
     image: Option<(i32, i32, i32, Vec<u8>)>,
     /// A recorded bit-block transfer being collected (its header, the
@@ -412,6 +422,9 @@ struct Play {
     ctab: bool,
     view: bool,
     depth: u32,
+    /// Model transforms saved by "push and set" orders, with the depth of
+    /// the attribute stack before each.
+    models: Vec<(usize, Matrix)>,
 }
 
 fn pl(p: Point) -> PointL {
@@ -520,7 +533,9 @@ fn set_attr(hps: u32, a: &Attr, push: bool) {
         Attr::ModelTransform { flags, m } => {
             GpiSetModelTransformMatrix(hps, 9, lf(&m).as_ptr(), transform_opt(flags));
         }
-        Attr::PickId(_) => {}
+        Attr::PickId(t) => {
+            crate::gpielem::GpiSetTag(hps, t);
+        }
     }
     if let (Some(m), Some(e)) = (saved, entry(st(), hps)) {
         e.ps.attr_mode = m;
@@ -537,10 +552,33 @@ fn exec(hps: u32, o: &Order, p: &mut Play) {
     };
     let pts = |v: &[Point]| -> Vec<PointL> { v.iter().map(|&q| pl(q)).collect() };
     match o {
+        // Dynamic segments are drawn in exclusive OR whatever they say.
+        Order::Set(a) | Order::Push(a) if crate::gpielem::mix_fixed(hps, a) => {
+            if matches!(o, Order::Push(_)) {
+                push_attrs(hps);
+            }
+        }
         Order::Set(a) => set_attr(hps, a, false),
-        Order::Push(a) => set_attr(hps, a, true),
+        Order::Push(a) => {
+            if let (Attr::ModelTransform { .. }, Some(e)) = (a, entry(st(), hps)) {
+                p.models.push((e.ps.attr_depth(), e.ps.model));
+                set_attr(hps, a, false);
+                push_attrs(hps);
+            } else {
+                set_attr(hps, a, true);
+            }
+        }
         Order::Pop => {
+            let depth = entry(st(), hps).map_or(0, |e| e.ps.attr_depth());
             GpiPop(hps, 1);
+            if let Some((_, m)) = p.models.pop_if(|m| m.0 + 1 == depth) {
+                if let Some(e) = entry(st(), hps) {
+                    e.ps.set_model(m);
+                }
+            }
+        }
+        Order::ViewWindow { rect, .. } => {
+            crate::gpielem::GpiSetViewingLimits(hps, &RectL { left: rect[0], bottom: rect[1], right: rect[2], top: rect[3] });
         }
         Order::ViewTransform { flags, m } => {
             GpiSetViewingTransformMatrix(hps, 9, lf(m).as_ptr(), if *flags == 4 { 1 } else { 0 });
@@ -697,7 +735,7 @@ fn exec(hps: u32, o: &Order, p: &mut Play) {
             if let Some(i) = idx {
                 if p.depth < 16 {
                     p.depth += 1;
-                    draw_seg(hps, i, false);
+                    call_seg(hps, i);
                     p.depth -= 1;
                 }
             }
@@ -796,15 +834,18 @@ fn escape(hps: u32, ident: u8, d: &[u8], p: &mut Play) {
 }
 
 /// Play an order stream on `hps`.
-fn play(hps: u32, data: &[u8], long: bool, p: &mut Play) {
+pub fn play(hps: u32, data: &[u8], long: bool, p: &mut Play) {
     for o in goca::decode(data, long) {
+        crate::gpielem::before(hps, &o);
         exec(hps, &o, p);
+        crate::gpielem::after(hps, &o);
     }
 }
 
 /// A segment starts: default attributes, current position (0,0),
 /// identity model and viewing transforms.
 fn seg_start(hps: u32, xform: Option<Matrix>) {
+    crate::gpielem::default_limits(hps);
     if let Some(e) = entry(st(), hps) {
         e.ps.reset(false);
         e.ps.set_model(xform.unwrap_or(Matrix::IDENTITY));
@@ -814,12 +855,39 @@ fn seg_start(hps: u32, xform: Option<Matrix>) {
     }
 }
 
+/// Put the attributes on the stack (a "push and set" order).
+fn push_attrs(hps: u32) {
+    if let Some(e) = entry(st(), hps) {
+        let m = core::mem::replace(&mut e.ps.attr_mode, 0);
+        e.ps.will_change_attrs();
+        e.ps.attr_mode = m;
+    }
+}
+
+/// Draw segment `i` called from another (or from GpiCallSegmentMatrix):
+/// the caller's attributes, transforms and position come back after it.
+pub fn call_seg(hps: u32, i: usize) {
+    let Some(id) = seg_state(hps).and_then(|g| g.segs.get(i)).map(|s| s.id) else { return };
+    crate::gpielem::enter(hps, id);
+    let Some(e) = entry(st(), hps) else { return };
+    let (attrs, model, viewing, pos) = (e.ps.attrs.clone(), e.ps.model, e.ps.viewing, e.ps.pos);
+    draw_seg(hps, i, false);
+    crate::gpielem::leave(hps);
+    if let Some(e) = entry(st(), hps) {
+        e.ps.attrs = attrs;
+        e.ps.sync_simple();
+        e.ps.set_model(model);
+        e.ps.set_viewing(viewing);
+        e.ps.pos = pos;
+    }
+}
+
 /// Draw retained segment `i` (also onto a metafile, as a segment of its
 /// own).
-fn draw_seg(hps: u32, i: usize, start: bool) {
+pub fn draw_seg(hps: u32, i: usize, start: bool) {
     let Some(g) = seg_state(hps) else { return };
     let Some(s) = g.segs.get(i) else { return };
-    if s.attrs & (1 << ATTR_VISIBLE) == 0 {
+    if s.attrs & (1 << ATTR_VISIBLE) == 0 && !g.ed.picks_all() {
         return;
     }
     let (id, data, xform) = (s.id, s.data.clone(), s.xform);
@@ -863,7 +931,8 @@ pub extern "C" fn GpiQueryDrawingMode(hps: u32) -> i32 {
 }
 
 /// GpiOpenSegment(hps, idSegment): retained in DM_RETAIN and
-/// DM_DRAWANDRETAIN (an existing segment of that name is replaced).
+/// DM_DRAWANDRETAIN. In DM_RETAIN an existing segment is opened again,
+/// to be edited (gpielem.rs).
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiOpenSegment(hps: u32, id: i32) -> u32 {
     let Some(g) = seg_state(hps) else { return 0 };
@@ -876,12 +945,24 @@ pub extern "C" fn GpiOpenSegment(hps: u32, id: i32) -> u32 {
         return 0;
     }
     let retain = g.mode != DM_DRAW && g.replaying == 0;
-    if retain {
-        if id != 0 {
-            g.segs.retain(|s| s.id != id);
-        }
+    let dynamic = g.initial & 1 << ATTR_DYNAMIC != 0;
+    let exists = retain && id != 0 && g.segs.iter().any(|s| s.id == id);
+    if exists && g.mode == DM_DRAWANDRETAIN {
+        err(PMERR_INV_MODE_FOR_REOPEN_SEG);
+        return 0;
+    }
+    if dynamic && !exists && g.mode != DM_RETAIN {
+        err(PMERR_INV_MODE_FOR_OPEN_DYN);
+        return 0;
+    }
+    if dynamic && id == 0 {
+        err(PMERR_DYNAMIC_SEG_ZERO_INV);
+        return 0;
+    }
+    g.ed.open();
+    if retain && !exists {
         let attrs = g.initial;
-        g.segs.push(Seg { id, attrs, data: Vec::new(), xform: None });
+        g.segs.push(Seg { id, attrs, data: Vec::new(), xform: None, drawn: false });
     }
     g.open = Some((id, retain));
     let dc = g.meta_dc;
@@ -895,6 +976,9 @@ pub extern "C" fn GpiOpenSegment(hps: u32, id: i32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiCloseSegment(hps: u32) -> u32 {
+    if seg_state(hps).is_some_and(|g| g.ed.in_elem) {
+        crate::gpielem::GpiEndElement(hps);
+    }
     let Some(g) = seg_state(hps) else { return 0 };
     let Some((_, retain)) = g.open.take() else {
         err(PMERR_NOT_IN_SEG);
@@ -930,16 +1014,24 @@ pub extern "C" fn GpiDeleteSegments(hps: u32, first: i32, last: i32) -> u32 {
     1
 }
 
+/// Whether segment `i` is drawn with the chain (dynamic segments are not:
+/// GpiDrawDynamics).
+fn chained(hps: u32, i: usize) -> bool {
+    seg_state(hps).and_then(|g| g.segs.get(i)).is_some_and(|s| s.attrs & (1 << ATTR_CHAINED) != 0 && s.attrs & (1 << ATTR_DYNAMIC) == 0)
+}
+
 /// GpiDrawChain(hps): the chained segments, in order.
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiDrawChain(hps: u32) -> u32 {
     let Some(g) = seg_state(hps) else { return 0 };
     let n = g.segs.len();
+    crate::gpielem::erase_first(hps);
     for i in 0..n {
-        if seg_state(hps).and_then(|g| g.segs.get(i)).is_some_and(|s| s.attrs & (1 << ATTR_CHAINED) != 0) {
+        if chained(hps, i) {
             draw_seg(hps, i, true);
         }
     }
+    crate::gpielem::dynamics_after(hps);
     1
 }
 
@@ -949,7 +1041,9 @@ pub extern "C" fn GpiDrawSegment(hps: u32, id: i32) -> u32 {
         err(PMERR_SEG_NOT_FOUND);
         return 0;
     };
+    crate::gpielem::erase_first(hps);
     draw_seg(hps, i, true);
+    crate::gpielem::dynamics_after(hps);
     1
 }
 
@@ -963,11 +1057,14 @@ pub extern "C" fn GpiDrawFrom(hps: u32, first: i32, last: i32) -> u32 {
         return 0;
     };
     let b = g.segs.iter().position(|s| s.id == last).unwrap_or(g.segs.len() - 1);
-    for i in a..=b.max(a) {
-        if seg_state(hps).and_then(|g| g.segs.get(i)).is_some_and(|s| s.attrs & (1 << ATTR_CHAINED) != 0) {
+    let b = if b < a { g.segs.len() - 1 } else { b };
+    crate::gpielem::erase_first(hps);
+    for i in a..=b {
+        if chained(hps, i) {
             draw_seg(hps, i, true);
         }
     }
+    crate::gpielem::dynamics_after(hps);
     1
 }
 
@@ -1148,8 +1245,8 @@ pub extern "C" fn GpiQueryViewingTransformMatrix(hps: u32, n: i32, m: *mut i32) 
     1
 }
 
-/// GpiSetDefViewingLimits(hps, prclLimits): kept (drawing is not
-/// limited by them).
+/// GpiSetDefViewingLimits(hps, prclLimits): the viewing limits each
+/// segment starts with.
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiSetDefViewingLimits(hps: u32, r: *const RectL) -> u32 {
     let Some(v) = read(r) else { return 0 };

@@ -229,7 +229,7 @@ sockets, multicast. No other library is needed.
   `poll` waits for pipes and sockets together; files are always ready.
 - `socketpair` makes two TCP sockets connected through 127.0.0.1.
 - Names come from the system's resolver (HOSTS, then DNS), services from
-  `%ETC%\\SERVICES`. There is no reverse lookup but for `localhost`.
+  `%ETC%\SERVICES`. There is no reverse lookup but for `localhost`.
 - Errors are the usual `errno` values; there is no SIGPIPE.
 
 ## Not there yet

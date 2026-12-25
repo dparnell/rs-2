@@ -33,6 +33,12 @@ struct Bm {
     bm: Bitmap,
     /// Selected into a presentation space.
     selected: bool,
+    /// GpiSetBitmapDimension (0.1 mm).
+    dimension: (i32, i32),
+}
+
+pub fn bitmap_dimension(h: u32) -> Option<&'static mut (i32, i32)> {
+    bm(h).map(|b| &mut b.dimension)
 }
 
 #[derive(Default)]
@@ -224,7 +230,7 @@ pub fn bitmap_selected(h: u32, on: bool) {
 }
 
 pub fn new_bitmap(b: Bitmap) -> u32 {
-    add(&mut objects().bitmaps, Bm { bm: b, selected: false }, HBM_BASE)
+    add(&mut objects().bitmaps, Bm { bm: b, selected: false, dimension: (0, 0) }, HBM_BASE)
 }
 
 /// Take a bitmap of the calling process out of its objects (it goes to

@@ -72,6 +72,9 @@ pub enum Order {
     Pop,
     /// GSTV: the segment's viewing transform (flags 0 overwrite, 4 after).
     ViewTransform { flags: u8, m: [i32; 6] },
+    /// GSVW: the viewing window (GpiSetViewingLimits: left, bottom, right,
+    /// top); `push` saves the old one, `replace` does not intersect.
+    ViewWindow { push: bool, replace: bool, rect: [i32; 4] },
     /// Polyline; `at`: a starting position (else the current position).
     Line { at: Option<Point>, pts: Vec<Point> },
     /// Relative polyline (offsets from the previous point).
@@ -509,6 +512,16 @@ fn decode_long(code: u8, data: &[u8], long: bool) -> Option<Order> {
             let mask = r.u16be()?;
             Order::ViewTransform { flags, m: matrix(r, mask)? }
         }
+        0x27 | 0x67 => {
+            let (flags, mask) = (r.u8()?, r.u8()?);
+            let mut v = [i32::MIN / 2, i32::MAX / 2, i32::MIN / 2, i32::MAX / 2];
+            for (i, w) in v.iter_mut().enumerate() {
+                if mask & (0x20 >> i) != 0 {
+                    *w = r.c()?;
+                }
+            }
+            Order::ViewWindow { push: code == 0x67, replace: flags & 0x80 != 0, rect: [v[0], v[2], v[1], v[3]] }
+        }
         0x60 => Order::EndArea,
         0x70 => {
             let id = r.u32be()?;
@@ -852,6 +865,11 @@ pub fn encode(o: &Order, out: &mut Vec<u8>) {
             w.u16be(0xcc0c);
             m.iter().for_each(|&v| w.i32(v));
         }),
+        Order::ViewWindow { push, replace, rect } => long(out, if *push { 0x67 } else { 0x27 }, |w| {
+            w.u8(if *replace { 0x80 } else { 0 });
+            w.u8(0x3c);
+            [rect[0], rect[2], rect[1], rect[3]].iter().for_each(|&v| w.i32(v));
+        }),
         Order::Line { at, pts } => poly(out, 0x81, 0xc1, *at, pts),
         Order::RelLine { at, d } => long(out, if at.is_some() { 0xe1 } else { 0xa1 }, |w| {
             if let Some(p) = at {
@@ -1127,6 +1145,7 @@ mod tests {
         round_trip(Order::Escape { ident: ESC_SETCP, data: vec![0x52, 3, 0, 0] });
         round_trip(Order::BeginSegment { id: 0x5816_4791, flags: 0x7000, len: 0x1_2345 });
         round_trip(Order::ViewTransform { flags: 0, m: IDENTITY });
+        round_trip(Order::ViewWindow { push: false, replace: true, rect: [-5, 1, 200, 70_000] });
         round_trip(Order::Comment(b"note".to_vec()));
         round_trip(Order::EndPrologue);
         round_trip(Order::Pop);

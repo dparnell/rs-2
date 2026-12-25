@@ -60,6 +60,8 @@ pub struct Queue {
     pub cp: u32,
     /// The thread has read its queue (type-ahead's release: input.rs).
     pub read: bool,
+    /// Messages of other threads it is processing (WinInSendMsg).
+    pub answering: u32,
 }
 
 pub struct PsEntry {
@@ -482,6 +484,10 @@ impl State {
     pub fn my_queue_mut(&mut self) -> Option<&mut Queue> {
         let q = self.my_queue();
         self.queues.get_mut(&q)
+    }
+
+    pub fn my_queue_ref(&self) -> Option<&Queue> {
+        self.queues.get(&self.my_queue())
     }
 
     /// The calling process is the PM server.

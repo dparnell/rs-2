@@ -32,6 +32,7 @@ The logic lives in host-testable crates; the DLLs are thin:
 | `userland/pmviowin` → `C:\OS2\PMVIOWIN.EXE` | The windows of windowed VIO sessions (see [Windowed VIO sessions](#windowed-vio-sessions-os2-window)). |
 | `userland/pmsrv` → `C:\OS2\PMSRV.EXE` | The PM server process: only calls PMWIN's `Rs2PmServer` (private ordinal 9000; 9001, `Rs2ShellPosition`, gives PMSHAPI's `WinQueryTaskSizePos` the shell's next cascade position; 9002, `Rs2PmVioWindow`, registers a VIO window's client). |
 | `userland/pmgpi` → PMGPI.DLL | Exports (`Gpi*`, `Dev*`) as forwarders to PMWIN, which implements them at ordinal 4000 + the PMGPI ordinal, since presentation spaces belong to windows. |
+| `userland/pmpic` → PMPIC.DLL | `PicPrint` (a metafile as a print job); `PicIchg` and `PrfPif2Met` (PIF files) only fail. |
 | `userland/pmctls` → PMCTLS.DLL | The standard file and font dialogs (`WinFileDlg`, `WinFontDlg`): ordinary PM dialogs, built from templates made in memory, run through PMWIN like an application's. |
 | `userland/pmwp` → PMWP.DLL | The Workplace Shell calls programs use without it: `WinLoadFileIcon`, `WinSetFileIcon`, `WinFreeFileIcon`, forwarded to PMWIN (rs2-private ordinals 9004-9006); `WinStoreWindowPos`/`WinRestoreWindowPos`; `WinCreateObject` for program objects. |
 | `userland/pmspl` → PMSPL.DLL | The spooler: queues, printers, ports and jobs, the `Spl*` and `Prt*` calls ([PRINTING.md](PRINTING.md)). |
@@ -1241,7 +1242,9 @@ PMWIN's `gpiseg.rs` does the rest:
   `GpiPutData` (orders executed as GPI calls). The call segment order
   draws another segment. A retained segment drawn on a metafile PS
   becomes a segment of the metafile (OS/2's PMPIC.DLL builds metafiles
-  so). Correlation, pick, editing and dynamic segments are not done.
+  so). Segments can be edited (the element pointer, labels, replace and
+  insert mode), correlated (`GpiCorrelateChain`/`From`/`Segment`, with tags
+  and the pick aperture) and dynamic (drawn in XOR): `gpielem.rs`.
 - Metafiles: `DevCloseDC` of a metafile DC builds the metafile and
   returns its handle. A metafile handle stands for the bytes of a .MET
   file (`GpiQueryMetaFileLength`/`Bits`, `GpiSetMetaFileBits`, which
