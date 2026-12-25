@@ -48,3 +48,44 @@ triple=x86_64-unknown-rs2
     -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_ENABLE_WARNINGS=OFF \
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_PLUGIN_SUPPORT=OFF
 $ninja -C "$dir/rs2" flang
+
+out=$root/target/flang64
+rm -rf "$out"
+mkdir -p "$out/bin" "$out/include/flang" "$out/lib" "$dir/rt"
+flang="$dir/host/bin/flang --target=$triple"
+
+# The language's modules (flang/tools/f18/CMakeLists.txt, which leaves them
+# out when cross-compiling; the ones for PowerPC and CUDA are not taken).
+# Flang looks for them in ../include/flang only, seen from its own directory.
+mods=$src/flang/module
+inc=$dir/host/include/flang
+mkdir -p "$inc"
+for m in __fortran_builtins __fortran_type_info __fortran_ieee_exceptions iso_fortran_env_impl iso_c_binding \
+    ieee_exceptions ieee_arithmetic ieee_features iso_fortran_env; do
+    $flang -cpp -fsyntax-only -module-dir "$inc" "$mods/$m.f90"
+    cp "$inc/$m.mod" "$out/include/flang/"
+done
+
+# The runtime library (flang-rt/lib/runtime/CMakeLists.txt).
+printf '#define HAVE_STRERROR_R 1\n' > "$dir/rt/config.h"
+rt=$src/flang-rt/lib/runtime
+rm -f "$dir"/rt/*.o
+cat > "$dir/rtcc.sh" <<'E2'
+# rtcc.sh CC64 OUTDIR SRC RS2BUILD FILE: one file of the runtime library.
+b=$(basename "$5"); o=$2/${b%.*}.o
+case $b in *.c) std= ;; *) std="-std=c++17 -fno-rtti -fno-exceptions" ;; esac
+exec "$1" -c -o "$o" -O2 $std -DNDEBUG -w -I"$2" -I"$3/flang-rt/include" -I"$3/flang/include" -I"$3/llvm/include" \
+    -I"$4/include" -I"$4/tools/flang/include" -idirafter "$3/clang/lib/Headers" "$5"
+E2
+ls "$rt"/*.cpp "$rt"/*.c "$src"/flang/lib/Decimal/*.cpp |
+    xargs -P "${JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh "$dir/rtcc.sh" "$root/userland64/c/cc64.sh" "$dir/rt" "$src" "$dir/rs2"
+$flang -cpp -O2 -c -module-dir "$dir/rt" -o "$dir/rt/iso_fortran_env_impl.o" "$mods/iso_fortran_env_impl.f90"
+ar=${LLVM_AR:-$dir/host/bin/llvm-ar}
+[ -x "$ar" ] || { $ninja -C "$dir/host" llvm-ar; ar=$dir/host/bin/llvm-ar; }
+rm -f "$out/lib/libflang_rt.runtime.a"
+"$ar" crs "$out/lib/libflang_rt.runtime.a" "$dir"/rt/*.o
+cp "$src/flang/include/flang/ISO_Fortran_binding.h" "$out/include/flang/"
+strip=$(ls -d "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objcopy | head -1)
+"$strip" --strip-all "$dir/rs2/bin/flang.EXE" "$out/bin/FLANG.EXE"
+cp "$src/flang/LICENSE.TXT" "$out/"
+du -sh "$out"

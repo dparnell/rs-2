@@ -61,6 +61,10 @@ __RS2_MATH2(fmod) __RS2_MATH2(remainder) __RS2_MATH2(copysign) __RS2_MATH2(nexta
 __RS2_MATH2(fdim) __RS2_MATH2(fmax) __RS2_MATH2(fmin)
 #undef __RS2_MATH1
 #undef __RS2_MATH2
+#ifndef __STRICT_ANSI__
+double j0(double), j1(double), jn(int, double), y0(double), y1(double), yn(int, double);
+float j0f(float), j1f(float), jnf(int, float), y0f(float), y1f(float), ynf(int, float);
+#endif
 extern int signgam _RS2_DATA(signgam);
 double fma(double, double, double);
 float fmaf(float, float, float);

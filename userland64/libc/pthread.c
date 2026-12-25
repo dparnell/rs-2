@@ -622,6 +622,7 @@ long sysconf(int name) {
     ULONG v = 0;
     switch (name) {
     case _SC_PAGESIZE: return 4096;
+    case _SC_CLK_TCK: return CLOCKS_PER_SEC;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         DosQuerySysInfo(QSV_NUMPROCESSORS, QSV_NUMPROCESSORS, &v, sizeof v);

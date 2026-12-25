@@ -87,7 +87,7 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
 
 | Header | Contents |
 | --- | --- |
-| `assert.h`, `ctype.h`, `errno.h`, `float.h`, `inttypes.h`, `iso646.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `signal.h`, `stdalign.h`, `stdarg.h`, `stdbool.h`, `stddef.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `stdnoreturn.h`, `string.h`, `time.h`, `fenv.h`, `wchar.h`, `wctype.h`, `uchar.h` | C11 (no threads.h, complex.h yet) |
+| `assert.h`, `complex.h`, `ctype.h`, `errno.h`, `float.h`, `inttypes.h`, `iso646.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `signal.h`, `stdalign.h`, `stdarg.h`, `stdbool.h`, `stddef.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `stdnoreturn.h`, `string.h`, `time.h`, `fenv.h`, `wchar.h`, `wctype.h`, `uchar.h` | C11 (no threads.h) |
 | `strings.h`, `unistd.h`, `fcntl.h`, `sys/types.h`, `sys/stat.h`, `sys/time.h`, `sys/statvfs.h`, `sys/random.h`, `dirent.h`, `alloca.h`, `pthread.h`, `sched.h` | the POSIX subset that portable programs use most |
 | `sys/mman.h`, `sys/resource.h`, `sys/wait.h`, `sys/ioctl.h`, `sys/utsname.h`, `sys/statvfs.h`, `spawn.h`, `dlfcn.h`, `pwd.h`, `sysexits.h`, `endian.h` | more of POSIX, what LLVM uses (below) |
 | `sys/file.h` (`flock`), `syslog.h` (to standard error), `open_memstream`, `mkstemps`, `fcntl(F_DUPFD)`, `sysconf(_SC_PHYS_PAGES)` | what Mesa uses ([GPU.md](GPU.md)) |
@@ -196,6 +196,9 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
   rarely, very close to a halfway case. CLIBTEST round-trips 20,000
   random doubles through `%.17g` with no differences. Hexadecimal input
   is exact.
+- **complex** functions are computed in 80-bit precision too (Hull,
+  Fairgrieve and Tang's method for the inverse ones); `j0`, `y0`, ... are
+  FreeBSD's. `tests/lang64/cmath.sh` compares both with another C library.
 - **math** uses the x87 unit in 80-bit precision: fyl2x, f2xm1 and
   fscale for logarithms, exponentials and pow; fsin, fcos and fpatan for
   trigonometry, with fprem1 argument reduction for large arguments; fprem

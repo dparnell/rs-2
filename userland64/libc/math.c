@@ -30,7 +30,7 @@ static ld x87_2xm1(ld x) { ld r; __asm__("f2xm1" : "=t"(r) : "0"(x)); return r; 
 static ld x87_atan2(ld y, ld x) { ld r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 
 /* 2^t for any t. */
-static ld exp2_ld(ld t) {
+ld _rs2_exp2l(ld t) {
     if (t != t)
         return t;
     if (t > 20000)
@@ -99,7 +99,7 @@ static ld reduce(ld x, int *q) {
 static ld x87_sin(ld x) { ld r; __asm__("fsin" : "=t"(r) : "0"(x)); return r; }
 static ld x87_cos(ld x) { ld r; __asm__("fcos" : "=t"(r) : "0"(x)); return r; }
 
-static ld sin_ld(ld x) {
+ld _rs2_sinl(ld x) {
     int q;
     if (x != x)
         return x;
@@ -108,7 +108,7 @@ static ld sin_ld(ld x) {
     return q & 2 ? -r : r;
 }
 
-static ld cos_ld(ld x) {
+ld _rs2_cosl(ld x) {
     int q;
     if (x != x)
         return x;
@@ -120,14 +120,14 @@ static ld cos_ld(ld x) {
 /* ---- exponentials and logarithms ---- */
 
 double exp(double x) {
-    ld r = exp2_ld((ld)x * 1.4426950408889634073599246810019L);
+    ld r = _rs2_exp2l((ld)x * 1.4426950408889634073599246810019L);
     if (r > 1.7976931348623157e308L || (r == 0 && x == x && x != -__builtin_inf()))
         return range((double)r);
     return (double)r;
 }
 
 double exp2(double x) {
-    ld r = exp2_ld(x);
+    ld r = _rs2_exp2l(x);
     if (r > 1.7976931348623157e308L)
         return range((double)r);
     return (double)r;
@@ -139,7 +139,7 @@ double expm1(double x) {
     ld t = (ld)x * 1.4426950408889634073599246810019L;
     if (t > -1 && t < 1)
         return (double)x87_2xm1(t);
-    return (double)(exp2_ld(t) - 1);
+    return (double)(_rs2_exp2l(t) - 1);
 }
 
 double log(double x) {
@@ -236,7 +236,7 @@ double pow(double x, double y) {
         neg = is_odd_int(y);
         x = -x;
     }
-    ld r = exp2_ld(x87_ylog2(y, x));
+    ld r = _rs2_exp2l(x87_ylog2(y, x));
     double d = (double)r;
     if (__builtin_isinf(d) || (d == 0 && r != 0) || r == 0)
         errno = ERANGE;
@@ -255,7 +255,7 @@ double cbrt(double x) {
     if (x == 0 || !__builtin_isfinite(x))
         return x;
     ld a = fabs(x);
-    ld r = exp2_ld(x87_log2(a) / 3);
+    ld r = _rs2_exp2l(x87_log2(a) / 3);
     r = r - (r * r * r - a) / (3 * r * r);   /* one Newton step */
     return x < 0 ? -(double)r : (double)r;
 }
@@ -279,19 +279,19 @@ double hypot(double x, double y) {
 double sin(double x) {
     if (__builtin_isinf(x))
         return domain(), __builtin_nan("");
-    return (double)sin_ld(x);
+    return (double)_rs2_sinl(x);
 }
 
 double cos(double x) {
     if (__builtin_isinf(x))
         return domain(), __builtin_nan("");
-    return (double)cos_ld(x);
+    return (double)_rs2_cosl(x);
 }
 
 double tan(double x) {
     if (__builtin_isinf(x))
         return domain(), __builtin_nan("");
-    return (double)(sin_ld(x) / cos_ld(x));
+    return (double)(_rs2_sinl(x) / _rs2_cosl(x));
 }
 
 double atan(double x) {
@@ -325,7 +325,7 @@ double sinh(double x) {
         ld e = expm1(x);
         return (double)((e + e / (e + 1)) / 2);
     }
-    ld e = exp2_ld((ld)x * 1.4426950408889634073599246810019L);
+    ld e = _rs2_exp2l((ld)x * 1.4426950408889634073599246810019L);
     double r = (double)((e - 1 / e) / 2);
     if (__builtin_isinf(r) && __builtin_isfinite(x))
         errno = ERANGE;
@@ -333,7 +333,7 @@ double sinh(double x) {
 }
 
 double cosh(double x) {
-    ld e = exp2_ld(fabs(x) * 1.4426950408889634073599246810019L);
+    ld e = _rs2_exp2l(fabs(x) * 1.4426950408889634073599246810019L);
     double r = (double)((e + 1 / e) / 2);
     if (__builtin_isinf(r) && __builtin_isfinite(x))
         errno = ERANGE;
@@ -427,7 +427,7 @@ double erfc(double x) {
         if (fabsl(delta - 1) < 1e-20L)
             break;
     }
-    ld e = exp2_ld(-z * z * 1.4426950408889634073599246810019L);
+    ld e = _rs2_exp2l(-z * z * 1.4426950408889634073599246810019L);
     return (double)(e / f * 0.56418958354775628694807945156077L);
 }
 
@@ -458,7 +458,7 @@ double lgamma(double x) {
         return range(__builtin_inf());
     if (x < 0.5) {
         /* Reflection: Gamma(x) Gamma(1-x) = pi / sin(pi x). */
-        ld s = sin_ld(3.1415926535897932384626433832795L * x);
+        ld s = _rs2_sinl(3.1415926535897932384626433832795L * x);
         if (s < 0)
             signgam = -1;
         return (double)(1.1447298858494001741434273513531L - x87_ln(s < 0 ? -s : s) - lgamma_pos(1 - (ld)x));
@@ -480,7 +480,7 @@ double tgamma(double x) {
     if (x > 171.7)
         return range(__builtin_inf());
     double l = lgamma(x);
-    ld r = exp2_ld((ld)l * 1.4426950408889634073599246810019L);
+    ld r = _rs2_exp2l((ld)l * 1.4426950408889634073599246810019L);
     return signgam < 0 ? -(double)r : (double)r;
 }
 

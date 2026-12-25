@@ -157,6 +157,11 @@ typedef struct {
 } _rs2_in_t;
 HIDDEN int _rs2_vscan(_rs2_in_t *in, const char *fmt, __builtin_va_list ap);
 
+/* In 80-bit precision (math.c; complex.c uses them too). */
+HIDDEN long double _rs2_exp2l(long double);
+HIDDEN long double _rs2_sinl(long double);
+HIDDEN long double _rs2_cosl(long double);
+
 /* Time (time.c): seconds between local time and UTC (UTC = local + off). */
 HIDDEN long _rs2_tz_offset(time_t utc, int *isdst);
 HIDDEN long long _rs2_days_from_civil(long long y, unsigned m, unsigned d);

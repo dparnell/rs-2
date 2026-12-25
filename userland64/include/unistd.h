@@ -37,6 +37,7 @@ int symlink(const char *, const char *);
 ssize_t readlink(const char *__restrict, char *__restrict, size_t);
 int getentropy(void *, size_t);
 #define _SC_ARG_MAX 0
+#define _SC_CLK_TCK 2
 #define _SC_OPEN_MAX 4
 #define _SC_PAGESIZE 30
 #define _SC_GETPW_R_SIZE_MAX 70

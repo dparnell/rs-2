@@ -4,6 +4,7 @@
  * (DosGetDateTime's timezone), or UTC if that is not set either. */
 #include "libc.h"
 #include <time.h>
+#include <sys/times.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -286,6 +287,12 @@ clock_t clock(void) {
     if (!_rs2_start_ms)
         _rs2_start_ms = ms;
     return (clock_t)(ULONG)(ms - _rs2_start_ms);
+}
+
+clock_t times(struct tms *t) {
+    clock_t c = clock();
+    *t = (struct tms){.tms_utime = c};
+    return c;
 }
 
 double difftime(time_t a, time_t b) {

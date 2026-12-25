@@ -44,6 +44,12 @@ res=$(ls -d "$llvm"/rs2/lib/clang/*/include "$llvm"/host/lib/clang/*/include 2> 
 [ -z "$res" ] || [ -d "$out/lib/clang" ] || { d=$out/lib/clang/$(basename "$(dirname "$res")"); mkdir -p "$d"; cp -RL "$res" "$d/"; }
 cp "$lib/crt1.o" "$lib/crtdll.o" "$lib/dllstart.o" "$lib/libc64.a" "$lib/libc.a" "$lib/libcxx64s.a" "$lib/LIBCXX64.DLL" \
     "$ul/link64.ld" "$out/lib/"
+# Fortran, if userland64/flang/build.sh has run.
+if [ -f "$root/target/flang64/bin/FLANG.EXE" ]; then
+    cp "$root/target/flang64/bin/FLANG.EXE" "$out/bin/"
+    cp -R "$root/target/flang64/include/flang" "$out/include/"
+    cp "$root/target/flang64/lib/libflang_rt.runtime.a" "$out/lib/"
+fi
 printf '.section .rodata\n.globl RS2_APPTYPE\n.type RS2_APPTYPE,@object\nRS2_APPTYPE: .long 3\n' |
     ${CLANG:-clang} --target=x86_64-unknown-none-elf -x assembler -c - -o "$out/lib/pmapp.o"
 (cd "$out" && find . -type f | sed 's|^\./||' | sort) | while read -r f; do

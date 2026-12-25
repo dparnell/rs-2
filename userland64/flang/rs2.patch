@@ -10,3 +10,32 @@
      if (D.CCCIsCXX() && TC.ShouldLinkCXXStdlib(Args))
        CmdArgs.push_back(Lib(Static ? "libcxx64s.a" : "LIBCXX64.DLL"));
      if (!Args.hasArg(options::OPT_nolibc))
+diff --color -ru a/flang/lib/Semantics/check-declarations.cpp b/flang/lib/Semantics/check-declarations.cpp
+--- a/flang/lib/Semantics/check-declarations.cpp	2026-12-25 13:18:58
++++ b/flang/lib/Semantics/check-declarations.cpp	2026-12-25 13:18:58
+@@ -3380,7 +3380,9 @@
+     if (!bindName->empty()) {
+       bool ok{bindName->front() == '_' || parser::IsLetter(bindName->front())};
+       for (char ch : *bindName) {
+-        ok &= ch == '_' || parser::IsLetter(ch) || parser::IsDecimalDigit(ch);
++        // (rs2: a function of a DLL is MODULE.NAME or MODULE.ordinal)
++        ok &= ch == '_' || ch == '.' || parser::IsLetter(ch) ||
++            parser::IsDecimalDigit(ch);
+       }
+       if (!ok) {
+         messages_.Say(symbol.name(),
+diff --color -ru a/flang-rt/lib/runtime/environment.cpp b/flang-rt/lib/runtime/environment.cpp
+--- a/flang-rt/lib/runtime/environment.cpp	2026-12-25 13:18:58
++++ b/flang-rt/lib/runtime/environment.cpp	2026-12-25 13:18:58
+@@ -18,7 +18,11 @@
+ #ifdef _WIN32
+ extern char **_environ;
+ #else
++#ifdef __RS2__
++#include <unistd.h>
++#else
+ extern char **environ;
++#endif
+ #endif
+ 
+ namespace Fortran::runtime {
