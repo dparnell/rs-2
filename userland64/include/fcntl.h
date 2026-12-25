@@ -15,6 +15,8 @@ _RS2_BEGIN
 #define O_BINARY 0x8000
 #define O_CLOEXEC O_NOINHERIT
 #define O_NOCTTY 0
+#define O_DIRECTORY 0x20000   /* only a directory */
+#define O_NOFOLLOW 0
 #define O_NONBLOCK 0x10000   /* pipes and sockets, with F_SETFL */
 #define F_DUPFD 0
 #define F_DUPFD_CLOEXEC 1030
@@ -33,6 +35,10 @@ _RS2_BEGIN
 #define AT_SYMLINK_NOFOLLOW 0x100 /* (there are no symbolic links) */
 #endif
 #define AT_FDCWD (-100)
+#define AT_REMOVEDIR 0x200
+#define AT_SYMLINK_FOLLOW 0x400
+#define AT_EACCESS 0x200
+#define AT_EMPTY_PATH 0x1000
 /* Locks are OS/2's (DosSetFileLocks): they keep other processes from
  * reading and writing what is locked. l_whence is SEEK_SET. */
 struct flock {
@@ -41,8 +47,8 @@ struct flock {
     pid_t l_pid;
 };
 int open(const char *, int, ...);
-/* openat: a directory descriptor other than AT_FDCWD is not supported
- * for relative paths (ENOSYS). */
+/* A directory's descriptor (open without writing) is for the *at functions,
+ * fdopendir, fchdir and getdents. */
 int openat(int, const char *, int, ...);
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);

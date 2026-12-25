@@ -90,6 +90,7 @@ int vfscanf(FILE *__restrict, const char *__restrict, va_list) _RS2_SCANF(2, 0);
 int vsscanf(const char *__restrict, const char *__restrict, va_list) _RS2_SCANF(2, 0);
 
 int remove(const char *);
+int renameat(int, const char *, int, const char *);
 int rename(const char *, const char *);
 FILE *tmpfile(void);
 char *tmpnam(char *);

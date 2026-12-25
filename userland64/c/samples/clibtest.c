@@ -999,6 +999,27 @@ static void test_languages(const char *self) {
     check("unsetenv of no name", unsetenv("") == -1 && errno == EINVAL);
     check("dlerror", !dlopen("NOSUCHXX", RTLD_NOW) && strstr(dlerror(), "NOSUCHXX") && !dlerror());
 
+    /* Directories' descriptors. */
+    mkdir("clibtest.dir", 0755);
+    int dd = open("clibtest.dir", O_RDONLY | O_DIRECTORY);
+    check("open of a directory", dd >= 0 && !fstat(dd, &st) && S_ISDIR(st.st_mode));
+    int f1 = openat(dd, "one.txt", O_WRONLY | O_CREAT | O_BINARY, 0644);
+    check("openat, mkdirat", f1 >= 0 && write(f1, "12345", 5) == 5 && !close(f1) && !mkdirat(dd, "sub", 0755));
+    struct stat s2;
+    check("fstatat", !fstatat(dd, "one.txt", &st, 0) && st.st_size == 5 && !stat("clibtest.dir\\one.txt", &s2) && st.st_ino == s2.st_ino);
+    char ents[600];
+    int seen = 0;
+    for (long r; (r = getdents(dd, ents, 60)) > 0;)
+        for (char *e = ents; e < ents + r; e += *(unsigned short *)(e + 16)) {
+            seen += !strcasecmp(e + 19, "one.txt") && *(ino_t *)e == s2.st_ino ? 1 : !strcasecmp(e + 19, "sub") && e[18] == DT_DIR ? 10 : 0;
+        }
+    check("getdents", seen == 11);
+    check("renameat, unlinkat", !renameat(dd, "one.txt", dd, "sub/two.txt") && unlinkat(dd, "one.txt", 0) && !unlinkat(dd, "sub/two.txt", 0) &&
+                                    !unlinkat(dd, "sub", AT_REMOVEDIR) && !faccessat(dd, ".", 0, 0));
+    close(dd);
+    errno = 0;
+    check("openat of a file as a directory", !rmdir("clibtest.dir") && openat(dd, "x", O_RDONLY) < 0 && errno == EBADF);
+
     /* fcntl's locks: changed in place, unlocked in part. */
     int fd = open("clibtest.lck", O_RDWR | O_CREAT | O_TRUNC | O_BINARY, 0644);
     check("F_SETLK", !try_lock(fd, F_RDLCK, 0, 10) && !try_lock(fd, F_WRLCK, 20, 20) && !try_lock(fd, F_UNLCK, 30, 10));

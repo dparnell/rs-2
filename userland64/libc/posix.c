@@ -15,6 +15,8 @@
 #include <time.h>
 #include <stdarg.h>
 #include <pwd.h>
+#include <limits.h>
+#include <sys/uio.h>
 #include <sys/utsname.h>
 #include <dlfcn.h>
 
@@ -113,6 +115,12 @@ int truncate(const char *path, off_t size) {
     return r;
 }
 
+/* The *at functions: `path` as the path that is meant. */
+#define AT(fd, path) \
+    char at_path[PATH_MAX + 4]; \
+    if (!(path = _rs2_at(fd, path, at_path, sizeof at_path))) \
+        return -1
+
 static int none(int e) {
     errno = e;
     return -1;
@@ -177,6 +185,23 @@ static ssize_t at(int fd, off_t off, void *buf, size_t n, int wr) {
 ssize_t pread(int fd, void *buf, size_t n, off_t off) { return at(fd, off, buf, n, 0); }
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return at(fd, off, (void *)buf, n, 1); }
 
+static ssize_t vector_at(int fd, const struct iovec *v, int n, off_t off, int out) {
+    ssize_t sum = 0;
+    for (int i = 0; i < n; i++) {
+        if (!v[i].iov_len)
+            continue;
+        ssize_t r = at(fd, off + sum, v[i].iov_base, v[i].iov_len, out);
+        if (r < 0)
+            return sum ? sum : -1;
+        sum += r;
+        if ((size_t)r < v[i].iov_len)
+            break;
+    }
+    return sum;
+}
+ssize_t preadv(int fd, const struct iovec *v, int n, off_t off) { return vector_at(fd, v, n, off, 0); }
+ssize_t pwritev(int fd, const struct iovec *v, int n, off_t off) { return vector_at(fd, v, n, off, 1); }
+
 static int set_times(FILESTATUS3 *st, const struct timespec ts[2]) {
     for (int i = 0; i < 2; i++) {
         struct tm tm;
@@ -207,8 +232,8 @@ int futimens(int fd, const struct timespec ts[2]) {
     return rc ? _rs2_oserr(rc) : 0;
 }
 int utimensat(int dir, const char *path, const struct timespec ts[2], int flags) {
-    (void)dir;
     (void)flags;
+    AT(dir, path);
     FILESTATUS3 st;
     APIRET rc = DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st);
     if (!rc) {
@@ -333,10 +358,60 @@ int openat(int dirfd, const char *path, int flags, ...) {
     va_start(ap, flags);
     int mode = flags & O_CREAT ? va_arg(ap, int) : 0;
     va_end(ap);
-    int absolute = path && (path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':'));
-    if (dirfd != AT_FDCWD && !absolute)
-        return none(ENOSYS);
+    AT(dirfd, path);
     return open(path, flags, mode);
+}
+
+int fstatat(int dirfd, const char *__restrict path, struct stat *__restrict s, int flags) {
+    if ((flags & AT_EMPTY_PATH) && path && !*path)
+        return fstat(dirfd, s);
+    AT(dirfd, path);
+    return stat(path, s);
+}
+int faccessat(int dirfd, const char *path, int mode, int flags) {
+    (void)flags;
+    AT(dirfd, path);
+    return access(path, mode);
+}
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+    (void)flags;
+    AT(dirfd, path);
+    return chmod(path, mode);
+}
+int fchownat(int dirfd, const char *path, uid_t u, gid_t g, int flags) {
+    (void)flags;
+    AT(dirfd, path);
+    return chown(path, u, g);
+}
+int mkdirat(int dirfd, const char *path, mode_t mode) {
+    AT(dirfd, path);
+    return mkdir(path, mode);
+}
+int unlinkat(int dirfd, const char *path, int flags) {
+    AT(dirfd, path);
+    return flags & AT_REMOVEDIR ? rmdir(path) : unlink(path);
+}
+int renameat(int from, const char *a, int to, const char *b) {
+    char bufb[PATH_MAX + 4];
+    b = _rs2_at(to, b, bufb, sizeof bufb);
+    if (!b)
+        return -1;
+    AT(from, a);
+    return rename(a, b);
+}
+ssize_t readlinkat(int dirfd, const char *__restrict path, char *__restrict b, size_t n) {
+    AT(dirfd, path);
+    if (access(path, 0))
+        return -1;
+    return readlink(path, b, n);
+}
+int linkat(int from, const char *a, int to, const char *b, int flags) {
+    (void)from; (void)to; (void)flags;
+    return link(a, b);
+}
+int symlinkat(const char *a, int dirfd, const char *b) {
+    (void)dirfd;
+    return symlink(a, b);
 }
 
 int mkfifo(const char *path, mode_t mode) {

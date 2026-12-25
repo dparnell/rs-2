@@ -70,6 +70,8 @@ HIDDEN void _rs2_thread_exit(void);
 
 /* Sets errno from an OS/2 error; returns -1. */
 HIDDEN int _rs2_oserr(APIRET rc);
+/* io.c: the path an *at function means, in buf if need be; 0: errno. */
+HIDDEN const char *_rs2_at(int dirfd, const char *path, char *buf, size_t size);
 HIDDEN int _rs2_errno_of(APIRET rc);
 
 /* malloc may give memory above 4 GB, which most OS/2 calls do not take:

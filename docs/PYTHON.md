@@ -57,6 +57,6 @@ function; `pmhello.py` among the samples is a complete program. Plain
 
 It needs a Python 3.15 on the building machine (`$PYTHON`). `deps.sh`
 builds zlib, bzip2, xz, SQLite, libffi and OpenSSL; `rs2.patch` is the
-change to CPython. CPython's own tests are not on the disk; run on rs2, what fails in them
-was looked at: nearly all of it is Unix's own (the list above, file times
-before 1980, CPython's internal test modules).
+change to CPython. CPython's own tests are not on the disk; run on rs2,
+what fails in them was looked at: nearly all of it is Unix's own (the
+list above, file times before 1980, CPython's internal test modules).

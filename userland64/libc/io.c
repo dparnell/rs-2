@@ -29,15 +29,19 @@ static int path_drive(const char *path) {
     return path[0] && path[1] == ':' ? (path[0] | 0x20) - 'a' : _getdrive() - 1;
 }
 
+extern char *_fullpath(char *, const char *, size_t);
+
+static ino_t path_hash(ino_t h, const char *p) {
+    for (; *p; p++)
+        h = (h ^ (unsigned char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p)) * 0x100000001b3UL;
+    return h;
+}
+
 static ino_t path_ino(const char *path) {
-    extern char *_fullpath(char *, const char *, size_t);
     char full[300];
     if (!_fullpath(full, path, sizeof full))
         return 0;
-    ino_t h = 0xcbf29ce484222325UL;
-    for (const char *p = full; *p; p++)
-        h = (h ^ (unsigned char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p)) * 0x100000001b3UL;
-    return h;
+    return path_hash(0xcbf29ce484222325UL, full);
 }
 
 int _rs2_fdflag(int fd) {
@@ -87,9 +91,15 @@ long _rs2_rawwrite(int fd, const void *buf, size_t n) {
     return done;
 }
 
+static int is_dirfd(int fd);
+
 ssize_t read(int fd, void *buf, size_t n) {
     if (_rs2_is_sock(fd))
         return recv(fd, buf, n, 0);
+    if (is_dirfd(fd)) {
+        errno = EISDIR;
+        return -1;
+    }
     int fl = _rs2_fdflag(fd);
     if (!(fl & _RS2_FD_TEXT))
         return _rs2_rawread(fd, buf, n);
@@ -167,6 +177,163 @@ ssize_t write(int fd, const void *buf, size_t n) {
     return n;
 }
 
+/* Directories. */
+struct _rs2_dir {
+    HDIR h;
+    int first, done, held, fd;
+    ino_t ino;              /* the hash of the path up to the names */
+    char pattern[PATH_MAX + 4];
+    FILEFINDBUF3 buf;
+    struct dirent ent;
+};
+
+/* getdents's entries. */
+struct dirent64_ {
+    unsigned long d_ino;
+    long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+/* Descriptors of directories: OS/2 has none, so it is a handle of NUL and
+ * the directory's path, for openat, fstat, fdopendir, getdents and such. */
+static struct {
+    char *path;
+    DIR *dir;       /* where getdents is */
+} dirs[_RS2_FD_MAX];
+
+static int is_dirfd(int fd) { return fd >= 0 && fd < _RS2_FD_MAX && dirs[fd].path; }
+
+static int open_dir(const char *path, int flags) {
+    char full[PATH_MAX + 4];
+    HFILE h = 0;
+    ULONG act;
+    if (!_fullpath(full, path, sizeof full)) {
+        errno = ENOENT;
+        return -1;
+    }
+    size_t n = strlen(full);
+    while (n > 3 && (full[n - 1] == '\\' || full[n - 1] == '/'))
+        full[--n] = 0;
+    APIRET rc = DosOpenL(LOW("NUL"), &h, &act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS,
+                         OPEN_SHARE_DENYNONE | (flags & O_NOINHERIT ? OPEN_FLAGS_NOINHERIT : 0), 0);
+    if (rc)
+        return _rs2_oserr(rc);
+    char *p = h < _RS2_FD_MAX ? strdup(full) : 0;
+    if (!p) {
+        DosClose(h);
+        errno = EMFILE;
+        return -1;
+    }
+    setflags((int)h, 0);
+    dirs[h].path = p;
+    dirs[h].dir = 0;
+    return (int)h;
+}
+
+static void drop_dir(int fd) {
+    if (!is_dirfd(fd))
+        return;
+    if (dirs[fd].dir)
+        closedir(dirs[fd].dir);
+    free(dirs[fd].path);
+    dirs[fd].path = 0;
+    dirs[fd].dir = 0;
+}
+
+/* The path that an *at function means: `path` itself if it is absolute or
+ * dirfd is AT_FDCWD, else in the directory (built in buf). */
+const char *_rs2_at(int dirfd, const char *path, char *buf, size_t size) {
+    if (!path) {
+        errno = EFAULT;
+        return 0;
+    }
+    if (dirfd == AT_FDCWD || path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':'))
+        return path;
+    if (!is_dirfd(dirfd)) {
+        ULONG t;
+        errno = dirfd < 0 || DosQueryFHState((HFILE)dirfd, &t) ? EBADF : ENOTDIR;
+        return 0;
+    }
+    if (!*path) {
+        errno = ENOENT;
+        return 0;
+    }
+    if (path[0] == '.' && !path[1])
+        path = "";
+    const char *d = dirs[dirfd].path;
+    size_t n = strlen(d), m = strlen(path);
+    if (n + m + 2 > size) {
+        errno = ENAMETOOLONG;
+        return 0;
+    }
+    memcpy(buf, d, n);
+    if (m && buf[n - 1] != '\\')
+        buf[n++] = '\\';
+    memcpy(buf + n, path, m + 1);
+    return buf;
+}
+
+int fchdir(int fd) {
+    char b[PATH_MAX + 4];
+    const char *p = _rs2_at(fd, ".", b, sizeof b);
+    return p ? chdir(p) : -1;
+}
+
+DIR *fdopendir(int fd) {
+    char b[PATH_MAX + 4];
+    const char *p = _rs2_at(fd, ".", b, sizeof b);
+    DIR *d = p ? opendir(p) : 0;
+    if (d)
+        d->fd = fd;
+    return d;
+}
+
+int dirfd(DIR *d) {
+    if (d->fd < 0) {
+        char b[PATH_MAX + 4];
+        size_t n = strlen(d->pattern);
+        memcpy(b, d->pattern, n);
+        b[n - 1] = 0;       /* (the *) */
+        d->fd = open_dir(b, O_NOINHERIT);
+    }
+    return d->fd;
+}
+
+/* Entries of a directory, as many as fit; 0 at the end. lseek(fd, 0,
+ * SEEK_SET) starts anew. */
+ssize_t getdents(int fd, void *buf, size_t size) {
+    if (!is_dirfd(fd)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    if (!dirs[fd].dir && !(dirs[fd].dir = opendir(dirs[fd].path)))
+        return -1;
+    DIR *d = dirs[fd].dir;
+    size_t n = 0;
+    for (;;) {
+        struct dirent *e = d->held ? &d->ent : readdir(d);
+        d->held = 0;
+        if (!e)
+            return n;
+        size_t len = strlen(e->d_name), rec = (sizeof(struct dirent64_) + len + 1 + 7) & ~7UL;
+        if (n + rec > size) {
+            d->held = 1;
+            if (!n)
+                errno = EINVAL;
+            return n ? (ssize_t)n : -1;
+        }
+        struct dirent64_ *o = (void *)((char *)buf + n);
+        o->d_ino = e->d_ino;
+        o->d_off = 0;
+        o->d_reclen = (unsigned short)rec;
+        o->d_type = e->d_type;
+        memcpy(o->d_name, e->d_name, len + 1);
+        n += rec;
+    }
+}
+
 int open(const char *path, int flags, ...) {
     mode_t mode = 0666;
     if (flags & O_CREAT) {
@@ -174,6 +341,16 @@ int open(const char *path, int flags, ...) {
         va_start(ap, flags);
         mode = va_arg(ap, int);
         va_end(ap);
+    }
+    if (flags & O_DIRECTORY) {
+        struct stat st;
+        if (stat(path, &st))
+            return -1;
+        if (!S_ISDIR(st.st_mode)) {
+            errno = ENOTDIR;
+            return -1;
+        }
+        return open_dir(path, flags);
     }
     ULONG act, oflag, omode;
     if (flags & O_CREAT) {
@@ -201,6 +378,8 @@ int open(const char *path, int flags, ...) {
         if (rc == ERROR_ACCESS_DENIED) {
             FILESTATUS3 st;
             if (DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st) == 0 && (st.attrFile & FILE_DIRECTORY)) {
+                if (!(flags & (O_CREAT | O_ACCMODE | O_TRUNC)))
+                    return open_dir(path, flags);
                 errno = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) ? EEXIST : EISDIR;
                 return -1;
             }
@@ -242,6 +421,7 @@ int close(int fd) {
     if (_rs2_is_sock(fd))
         return _rs2_sock_close(fd);
     forget_locks(fd);
+    drop_dir(fd);
     APIRET rc = DosClose((HFILE)fd);
     setflags(fd, 0);
     return rc ? _rs2_oserr(rc) : 0;
@@ -251,6 +431,12 @@ off_t lseek(int fd, off_t off, int whence) {
     if (_rs2_is_sock(fd) && _rs2_sock_valid(fd)) {
         errno = ESPIPE;
         return -1;
+    }
+    if (is_dirfd(fd)) {
+        if (dirs[fd].dir)
+            closedir(dirs[fd].dir);
+        dirs[fd].dir = 0;
+        return 0;
     }
     LONGLONG pos = 0;
     APIRET rc = DosSetFilePtrL((HFILE)fd, off, (ULONG)whence, &pos);
@@ -480,6 +666,17 @@ int setmode(int fd, int mode) {
     return old;
 }
 
+/* What is known of a handle, for its copy. */
+static void copy_id(int fd, int to) {
+    if (fd < 0 || fd >= _RS2_FD_MAX || to < 0 || to >= _RS2_FD_MAX)
+        return;
+    fdino[to] = fdino[fd];
+    fddev[to] = fddev[fd];
+    drop_dir(to);
+    if (dirs[fd].path)
+        dirs[to].path = strdup(dirs[fd].path);
+}
+
 int dup(int fd) {
     if (_rs2_is_sock(fd))
         return _rs2_sock_dup(fd);
@@ -488,8 +685,7 @@ int dup(int fd) {
     if (rc)
         return _rs2_oserr(rc);
     setflags((int)h, _rs2_fdflag(fd) & (_RS2_FD_TEXT | _RS2_FD_APPEND));
-    if (h < _RS2_FD_MAX && fd >= 0 && fd < _RS2_FD_MAX)
-        fdino[h] = fdino[fd], fddev[h] = fddev[fd];
+    copy_id(fd, (int)h);
     return (int)h;
 }
 
@@ -510,6 +706,7 @@ int dup2(int fd, int to) {
     if (rc)
         return _rs2_oserr(rc);
     setflags(to, _rs2_fdflag(fd) & (_RS2_FD_TEXT | _RS2_FD_APPEND));
+    copy_id(fd, to);
     return to;
 }
 
@@ -822,6 +1019,8 @@ int fstat(int fd, struct stat *s) {
         s->st_ino = (ino_t)fd;
         return 0;
     }
+    if (is_dirfd(fd))
+        return stat(dirs[fd].path, s);
     ULONG type, attr;
     APIRET rc = DosQueryHType((HFILE)fd, &type, &attr);
     if (rc)
@@ -863,15 +1062,6 @@ mode_t umask(mode_t m) {
     return old;
 }
 
-/* Directories. */
-struct _rs2_dir {
-    HDIR h;
-    int first, done;
-    char pattern[PATH_MAX + 4];
-    FILEFINDBUF3 buf;
-    struct dirent ent;
-};
-
 #define FIND_ALL (FILE_READONLY | FILE_HIDDEN | FILE_SYSTEM | FILE_DIRECTORY | FILE_ARCHIVED)
 
 static int find_first(DIR *d) {
@@ -904,11 +1094,14 @@ DIR *opendir(const char *path) {
     DIR *d = _rs2_low_alloc(sizeof *d);   /* zeroed */
     if (!d)
         return 0;
+    d->fd = -1;
     memcpy(d->pattern, path, n);
     if (n && path[n - 1] != '\\' && path[n - 1] != '/' && path[n - 1] != ':')
         d->pattern[n++] = '\\';
     d->pattern[n++] = '*';
     d->pattern[n] = 0;
+    char full[PATH_MAX + 4];
+    d->ino = path_hash(path_ino(path), _fullpath(full, path, sizeof full) && full[strlen(full) - 1] != '\\' ? "\\" : "");
     APIRET rc = find_first(d);
     if (rc) {
         free(d);
@@ -936,7 +1129,13 @@ struct dirent *readdir(DIR *d) {
     e->d_attr = d->buf.attrFile;
     e->d_type = d->buf.attrFile & FILE_DIRECTORY ? DT_DIR : DT_REG;
     e->d_size = d->buf.cbFile;
-    e->d_ino++;
+    if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) {
+        char p[2 * PATH_MAX];
+        memcpy(stpcpy(p, d->pattern) - 1, e->d_name, d->buf.cchName + 1);
+        e->d_ino = path_ino(p);
+    } else {
+        e->d_ino = path_hash(d->ino, e->d_name);
+    }
     return e;
 }
 
@@ -944,6 +1143,7 @@ void rewinddir(DIR *d) {
     if (d->h)
         DosFindClose(d->h);
     find_first(d);
+    d->held = 0;
 }
 
 int closedir(DIR *d) {
@@ -951,6 +1151,8 @@ int closedir(DIR *d) {
         DosFindClose(d->h);
     else if (d->h)
         DosFindClose(d->h);
+    if (d->fd >= 0)
+        close(d->fd);
     free(d);
     return 0;
 }

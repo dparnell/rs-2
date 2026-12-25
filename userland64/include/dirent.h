@@ -22,5 +22,10 @@ DIR *opendir(const char *);
 struct dirent *readdir(DIR *);
 int closedir(DIR *);
 void rewinddir(DIR *);
+DIR *fdopendir(int);
+int dirfd(DIR *);
+/* Entries: ino_t d_ino, off_t d_off, unsigned short d_reclen, unsigned char
+ * d_type, char d_name[]. */
+ssize_t getdents(int, void *, size_t);
 _RS2_END
 #endif

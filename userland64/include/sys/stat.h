@@ -54,6 +54,9 @@ struct stat {
 #define S_IEXEC S_IXUSR
 int stat(const char *__restrict, struct stat *__restrict);
 int fstat(int, struct stat *);
+int fstatat(int, const char *__restrict, struct stat *__restrict, int);
+int mkdirat(int, const char *, mode_t);
+int fchmodat(int, const char *, mode_t, int);
 int lstat(const char *__restrict, struct stat *__restrict);
 int chmod(const char *, mode_t);
 int fchmod(int, mode_t);
