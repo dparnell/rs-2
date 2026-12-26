@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-826
+//! - what the driver asks of the kernel are RS2API calls 810-828
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -311,6 +311,10 @@ pub struct Driver {
     image: SpinLock<(u64, u64)>,
     calls: SpinLock<Calls>,
     work: WaitQueue,
+    /// What its pointer on the PS/2 mouse port answered last, and when
+    /// (`input_aux_interrupt`).
+    aux: AtomicU32,
+    aux_events: AtomicU64,
     functions: SpinLock<Vec<Function>>,
     mapped: SpinLock<Vec<Mapped>>,
     /// DMA memory: physical address, bytes, address in the process.
@@ -440,6 +444,8 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             image: SpinLock::new((0, 0)),
             calls: SpinLock::new(Calls::default()),
             work: WaitQueue::new(),
+            aux: AtomicU32::new(0),
+            aux_events: AtomicU64::new(0),
             functions: SpinLock::new(Vec::new()),
             mapped: SpinLock::new(Vec::new()),
             dma: SpinLock::new(Vec::new()),
@@ -985,7 +991,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-826: what DRVHOST calls.
+// RS2API 810-828: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -1007,6 +1013,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_NET_REGISTER => net::register,
         proto::ORD_NET_WAIT => net::wait,
         proto::ORD_NET_KICK => net::kick,
+        proto::ORD_INPUT_REGISTER => input_register,
+        proto::ORD_INPUT_EVENT => input_event,
         _ => return None,
     })
 }
@@ -1136,6 +1144,12 @@ fn serve(c: &mut Ctx) -> u32 {
             l.running.iter().position(|x| x.req.id == r.id).map(|i| l.running.swap_remove(i))
         };
         let Some(call) = call else { return err::INVALID_PARAMETER };
+        if call.req.op == proto::OP_INPUT_AUX {
+            d.aux.store(r.status, Ordering::Relaxed);
+            if r.status & rs2_ddk::AUX_TAKEN != 0 {
+                d.aux_events.store(crate::irq::uptime_ms(), Ordering::Relaxed);
+            }
+        }
         // More than was asked for, or data that is not there: an error, as
         // if the driver had said so.
         let good = if r.output > call.req.output {
@@ -1448,6 +1462,71 @@ impl Driver {
 
     pub fn char_cancel(&self, object: u64) {
         let _ = self.call(proto::OP_CHAR_CANCEL, object, [0; 4], &[], 0, Some(CANCEL_MS));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Input devices (ddk.rs asks these, from interrupts too: nobody waits).
+
+fn input_register(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let (object, kinds, out) = (c.arg64(0), c.arg(1), c.uptr(2));
+    if !d.gate.is_open() {
+        return err::ACCESS_DENIED;
+    }
+    let h = crate::ddk::input_register_process(kinds, kinds & proto::INPUT_AUX != 0, object, d);
+    if c.uwrite_u32(out, h) { 0 } else { err::INVALID_ADDRESS }
+}
+
+fn input_event(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let mut e = proto::InputEvent::default();
+    if !c.uread(c.uptr(1), bytes_of_mut(&mut e)) {
+        return err::INVALID_ADDRESS;
+    }
+    if crate::ddk::input_event(&d, c.arg(0), &e) { 0 } else { err::INVALID_PARAMETER }
+}
+
+/// How long after events of an absolute pointer the PS/2 mouse's packets
+/// are taken for its signals, in ms.
+const AUX_MS: u64 = 250;
+
+impl Driver {
+    /// Ask for something without waiting for it. If the same is queued
+    /// still, it is asked once, with the newer arguments.
+    fn post(&self, op: u32, object: u64, args: [u64; 4]) {
+        {
+            let mut c = self.calls.lock();
+            if c.closed {
+                return;
+            }
+            let req = Request { id: NEXT_CALL.fetch_add(1, Ordering::Relaxed), object, args, op, ..Request::default() };
+            let call = Arc::new(Call { req, input: Vec::new(), done: SpinLock::new(None), wait: WaitQueue::new() });
+            match c.queued.iter_mut().find(|q| q.req.op == op && q.req.object == object) {
+                Some(q) => *q = call,
+                None => c.queued.push_back(call),
+            }
+        }
+        self.work.wake_one();
+    }
+
+    pub fn input_leds(&self, object: u64, leds: u8) {
+        self.post(proto::OP_INPUT_LEDS, object, [leds as u64, 0, 0, 0]);
+    }
+
+    pub fn input_aux_ready(&self, object: u64) {
+        self.post(proto::OP_INPUT_AUX_READY, object, [0; 4]);
+    }
+
+    /// A PS/2 mouse interrupt: the driver looks at its device soon. Whether
+    /// this one was for events of its is not known yet, so those that
+    /// follow events closely are taken to be (what else comes then is a
+    /// packet that only signals, and moves by a pixel at most).
+    pub fn input_aux_interrupt(&self, object: u64) -> u32 {
+        self.post(proto::OP_INPUT_AUX, object, [0; 4]);
+        let last = self.aux.load(Ordering::Relaxed) & 7;
+        let at = self.aux_events.load(Ordering::Relaxed);
+        if at != 0 && crate::irq::uptime_ms() - at < AUX_MS { last | rs2_ddk::AUX_TAKEN } else { last }
     }
 }
 
