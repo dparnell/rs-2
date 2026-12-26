@@ -314,6 +314,8 @@ pub(super) fn kick(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     if c.arg(0) == proto::KICK_KERNEL {
         net::kick();
+    } else if c.arg(0) == proto::KICK_WLAN {
+        crate::net::wlan::kick();
     } else {
         let all: Vec<_> = d.nics.lock().iter().map(|n| n.0.clone()).collect();
         all.iter().for_each(|n| n.poke());

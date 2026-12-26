@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-828
+//! - what the driver asks of the kernel are RS2API calls 810-840
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -65,6 +65,9 @@ const ENTROPY_MS: u64 = 10_000;
 /// ended within [`ENDS_MS`]. After one more it stays stopped.
 const RESTART_MS: [u64; 3] = [0, 1000, 5000];
 const ENDS_MS: u64 = 60_000;
+
+/// What a sound device may have fetched ahead of what it plays.
+const SILENCE_MS: u64 = 60;
 
 /// DMA memory one driver may have.
 const DMA_MAX: u64 = 64 << 20;
@@ -289,11 +292,22 @@ struct Spec {
     /// When it ended lately (ms since boot).
     ends: SpinLock<Vec<u64>>,
     restarts: AtomicU32,
+    /// It had the sound device when it ended: programs wait for that.
+    sound: AtomicBool,
 }
 
 impl Spec {
     fn new(file: &str, args: &str, data: Arc<[u8]>) -> Arc<Spec> {
-        Arc::new(Spec { file: String::from(file), args: String::from(args), data, ends: SpinLock::new(Vec::new()), restarts: AtomicU32::new(0) })
+        Arc::new(Spec { file: String::from(file), args: String::from(args), data, ends: SpinLock::new(Vec::new()), restarts: AtomicU32::new(0), sound: AtomicBool::new(false) })
+    }
+}
+
+impl Spec {
+    /// It is not started again: programs need not wait for its device.
+    fn no_more_sound(&self) {
+        if self.sound.swap(false, Ordering::Relaxed) {
+            crate::audio::gave_up();
+        }
     }
 }
 
@@ -353,6 +367,12 @@ pub struct Driver {
     parport: SpinLock<Option<u64>>,
     /// Its USB drivers.
     usb: SpinLock<Vec<Arc<usb::Client>>>,
+    /// Its sound device.
+    sound: SpinLock<Option<Arc<sound::Sound>>>,
+    /// It has registered a display driver, and nobody was told yet.
+    display: AtomicBool,
+    /// What its WiFi chips are to send.
+    wlans: SpinLock<Vec<Arc<wlan::Sending>>>,
 }
 
 /// DMA memory of a driver that ended without stopping its devices, some of
@@ -486,6 +506,9 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             nics: SpinLock::new(Vec::new()),
             parport: SpinLock::new(None),
             usb: SpinLock::new(Vec::new()),
+            sound: SpinLock::new(None),
+            display: AtomicBool::new(false),
+            wlans: SpinLock::new(Vec::new()),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -531,6 +554,9 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
     // (A statement of its own: the lock is not held while the driver is asked.)
     let ids = d.ids.lock().clone();
     crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(ids), probe: Probe::Process(d.clone()) });
+    if d.display.swap(false, Ordering::SeqCst) {
+        crate::display::driver_added();
+    }
     let object = d.parport.lock().take();
     if let Some(object) = object
         && crate::ddk::parport::register_process(object, d.clone())
@@ -567,6 +593,7 @@ fn note_end(spec: &Arc<Spec>) -> Option<u64> {
         l.push(Between { spec: spec.clone(), stopped: false });
     }
     if delay.is_none() {
+        spec.no_more_sound();
         l.iter_mut().filter(|b| Arc::ptr_eq(&b.spec, spec)).for_each(|b| b.stopped = true);
     }
     delay
@@ -588,6 +615,8 @@ fn restart(spec: Arc<Spec>, delay: u64) {
                 Ok(_) => {
                     // From here on [`process_ended`] sees to it.
                     spec.restarts.fetch_add(1, Ordering::Relaxed);
+                    // (Its device is back by now, or does not come.)
+                    spec.no_more_sound();
                     return;
                 }
                 // KMOD UNLOAD was quicker, or KMOD LOAD.
@@ -686,8 +715,9 @@ pub fn unload(file: &str) -> Result<(), String> {
                 None => {
                     let mut l = BETWEEN.lock();
                     let Some(i) = l.iter().position(|b| b.spec.file.eq_ignore_ascii_case(file)) else { return fail("not loaded") };
-                    l.remove(i);
+                    let b = l.remove(i);
                     drop(l);
+                    b.spec.no_more_sound();
                     crate::println!("drvproc: {file} unloaded");
                     return Ok(());
                 }
@@ -704,8 +734,10 @@ pub fn unload(file: &str) -> Result<(), String> {
         }
         *s = State::Unloading;
     }
+    crate::audio::detach_owner(d.gate.id);
     crate::ddk::detach_owner(d.gate.id);
     d.gate.close();
+    d.close_wlans();
     if !d.gate.drain() {
         crate::println!("drvproc: {file}: calls into it do not finish");
     }
@@ -728,8 +760,19 @@ pub fn process_ended(p: &Arc<Process>) {
         drop(STARTING.lock());
     }
     let Some(d) = by_pid(p.pid) else { return };
-    // Nothing more is asked of it, and nobody waits for it.
+    // Nothing more is asked of it, and nobody waits for it. The mixer lets
+    // go of the rings in its memory.
     d.gate.close();
+    if *d.state.lock() == State::Running {
+        let lost = crate::audio::device_lost(d.gate.id);
+        d.spec.sound.store(lost, Ordering::Relaxed);
+        if lost {
+            // Until the device has fetched the silence: without its memory
+            // it may repeat what it has.
+            sched::sleep_ms(SILENCE_MS);
+        }
+    }
+    crate::audio::detach_owner(d.gate.id);
     let left: Vec<Arc<Call>> = {
         let mut c = d.calls.lock();
         c.closed = true;
@@ -780,6 +823,7 @@ pub fn process_ended(p: &Arc<Process>) {
         }
     }
     d.drop_nics(p);
+    d.close_wlans();
     crate::ddk::detach_owner(d.gate.id);
     crate::drivers::registry::release_owner(d.gate.id);
     let was = core::mem::replace(&mut *d.state.lock(), State::Ended);
@@ -892,6 +936,10 @@ impl Fixed {
             // VMware's backdoor answers ring 3 without the kernel's leave
             // anyway.
             f.ports.push((0x5658, 4));
+        } else if file.eq_ignore_ascii_case("BGA.KMD") {
+            // The adapter's index register and, at an odd address, its data
+            // register. No base address says so.
+            f.ports.push((0x1ce, 3));
         } else if file.eq_ignore_ascii_case("PARPORT.KMD") {
             // The standard addresses, and what ACPI says. An ECP chip has
             // more registers 400h above.
@@ -1116,7 +1164,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-828: what DRVHOST calls.
+// RS2API 810-840: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -1148,6 +1196,10 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_USB_SEND => usb::send,
         proto::ORD_USB_RECV => usb::recv,
         proto::ORD_NET_DROP => net::drop_nic,
+        proto::ORD_SOUND_REGISTER => sound::register,
+        proto::ORD_SOUND_WAIT => sound::wait,
+        proto::ORD_WLAN_REGISTER => wlan::register,
+        proto::ORD_WLAN_WAIT => wlan::wait,
         _ => return None,
     })
 }
@@ -1170,9 +1222,12 @@ macro_rules! driver {
 }
 
 // (After the macro, which it uses.)
+mod display;
 mod net;
 mod parport;
+mod sound;
 pub mod usb;
+mod wlan;
 
 fn attach(c: &mut Ctx) -> u32 {
     // The process may be here before it is in the list.
@@ -1347,7 +1402,11 @@ fn text(c: &Ctx) -> Option<String> {
 fn log(c: &mut Ctx) -> u32 {
     let _ = driver!(c);
     let Some(t) = text(c) else { return err::INVALID_ADDRESS };
-    crate::print!("{t}");
+    if c.arg(2) == proto::LOG_WLAN {
+        crate::net::wlan::log(t);
+    } else {
+        crate::print!("{t}");
+    }
     0
 }
 
@@ -1402,6 +1461,10 @@ fn dma_free(c: &mut Ctx) -> u32 {
         let (phys, size, _) = {
             let mut l = d.dma.lock();
             let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
+            if d.sound.lock().as_ref().is_some_and(|s| s.uses(at)) {
+                crate::println!("drvproc: {}: the mixer uses the DMA memory at {at:#x}; not freed", d.file);
+                return err::ACCESS_DENIED;
+            }
             l.swap_remove(i)
         };
         if let Some(m) = m.as_mut() {
@@ -1469,6 +1532,12 @@ fn pci_write(c: &mut Ctx) -> u32 {
     let Some(f) = d.owns(b) else { return refused("not its function") };
     if (0x10..0x28).contains(&off) || off == 0x30 {
         if f.read(off) == v {
+            return 0;
+        }
+        // It was there before the driver (one that wakes its device, or
+        // resets it, puts it back).
+        if d.functions.lock().iter().any(|x| same(&x.dev, b) && x.saved.header[off as usize / 4] == v) {
+            f.write(off, v);
             return 0;
         }
         return refused("a base address");
@@ -1581,15 +1650,24 @@ fn register(c: &mut Ctx) -> u32 {
             0
         }
         proto::CLASS_USB => usb::register(d, object),
+        // ([`start`] tells of it: that asks the driver.)
+        proto::CLASS_DISPLAY => {
+            if !d.gate.is_open() || !crate::ddk::display::register_process(object, d.clone()) {
+                return err::ACCESS_DENIED;
+            }
+            d.display.store(true, Ordering::SeqCst);
+            0
+        }
         _ => err::NOT_SUPPORTED,
     }
 }
 
 fn query(c: &mut Ctx) -> u32 {
     let _ = driver!(c);
-    let mut b = [0u8; 16];
+    let mut b = [0u8; 24];
     b[..8].copy_from_slice(&crate::irq::uptime_ms().to_le_bytes());
-    b[8..].copy_from_slice(&phys::free_count().to_le_bytes());
+    b[8..16].copy_from_slice(&phys::free_count().to_le_bytes());
+    b[16] = crate::audio::taken() as u8;
     if c.uwrite(c.uptr(0), &b) { 0 } else { err::INVALID_ADDRESS }
 }
 

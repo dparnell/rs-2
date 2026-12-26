@@ -11,7 +11,7 @@
 
 use crate::PciMatch;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// (version, exports, count, info, sizeof info): the first call. `exports`
 /// are the addresses of DRVHOST's `ddk_*` functions in the order of
@@ -25,7 +25,8 @@ pub const ORD_READY: u16 = 811;
 /// [`Request`], whose data goes to `buf`. [`MORE_DATA`]: it has more than
 /// `cap` bytes (`request.input` says how many) and still waits.
 pub const ORD_SERVE: u16 = 812;
-/// (text, len)
+/// (text, len, whose): [`LOG_WLAN`]: a line without its end, for WIFI STATUS
+/// too.
 pub const ORD_LOG: u16 = 813;
 /// (text, len): log it and end the process.
 pub const ORD_PANIC: u16 = 814;
@@ -49,7 +50,8 @@ pub const ORD_IRQ_SETUP: u16 = 820;
 pub const ORD_IRQ_WAIT: u16 = 821;
 /// (class, object, name, name length): an object of the module's.
 pub const ORD_REGISTER: u16 = 822;
-/// (out `[u64; 2]`): milliseconds since boot, free pages.
+/// (out `[u64; 3]`): milliseconds since boot, free pages, whether there is a
+/// sound device.
 pub const ORD_QUERY: u16 = 823;
 
 /// (object, [`NetInfo`]): a network adapter. The kernel fills in `id` and
@@ -61,7 +63,8 @@ pub const ORD_NET_REGISTER: u16 = 824;
 /// more.
 pub const ORD_NET_WAIT: u16 = 825;
 /// (whom): wake the kernel's network thread ([`KICK_KERNEL`]) or those that
-/// wait in [`ORD_NET_WAIT`] ([`KICK_DRIVER`]).
+/// wait in [`ORD_NET_WAIT`] ([`KICK_DRIVER`]), or its WiFi thread
+/// ([`KICK_WLAN`]).
 pub const ORD_NET_KICK: u16 = 826;
 
 /// (object, kinds, out u32): an input device (`INPUT_*`, and [`INPUT_AUX`]
@@ -94,7 +97,119 @@ pub const ORD_USB_RECV: u16 = 835;
 /// (id): a network adapter that was removed. Its rings go.
 pub const ORD_NET_DROP: u16 = 836;
 
-pub const ORD_LAST: u16 = ORD_NET_DROP;
+/// ([`SoundInfo`]): the sound output, and input. An error: there is
+/// another device's.
+pub const ORD_SOUND_REGISTER: u16 = 837;
+/// ([`SoundReport`], [`SoundWanted`], ms): how far the device is, then what
+/// it is to do. Returns at once if that differs from what the report says it
+/// does, and after `ms` milliseconds at the latest. An error: it is not
+/// registered any more.
+pub const ORD_SOUND_WAIT: u16 = 838;
+/// (object, [`WlanInfo`]): a WiFi chip.
+pub const ORD_WLAN_REGISTER: u16 = 839;
+/// (object, buf, cap, out u32): the frames fetched before are with the
+/// chip; wait for more to send. Each has its length (a u32) before it. An
+/// error: it is not registered any more.
+pub const ORD_WLAN_WAIT: u16 = 840;
+
+pub const ORD_LAST: u16 = ORD_WLAN_WAIT;
+
+/// The rings are of [`crate::AUDIO_RING_FRAMES`] in the driver's DMA memory,
+/// where the kernel's mixer writes and reads them itself.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SoundInfo {
+    /// Where the rings are in the process. No input: 0.
+    pub out_ring: u64,
+    pub in_ring: u64,
+    pub out_rate: u32,
+    pub in_rate: u32,
+    /// `AUDIO_SOURCE_*`: those it has, and the one it records from.
+    pub sources: u32,
+    pub source: u32,
+}
+
+/// What the output, or the input, is to do and does: a number that is odd
+/// while it runs. Another odd one: start again from frame 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundWanted {
+    pub out: u32,
+    pub inp: u32,
+    /// Another one: record from `source`.
+    pub source_turn: u32,
+    pub source: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SoundReport {
+    pub does: SoundWanted,
+    /// The frames the hardware plays and records next.
+    pub out_position: u32,
+    pub in_position: u32,
+}
+
+/// How often a running device's position is reported, in ms.
+pub const SOUND_MS: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WlanInfo {
+    pub name: [u8; 64],
+    pub name_len: u32,
+    /// `WLAN_CAP_*`.
+    pub caps: u32,
+}
+
+/// A network ([`crate::WlanBss`]); its elements follow.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BssHead {
+    pub bssid: [u8; 6],
+    pub channel: u8,
+    pub rssi: i8,
+    pub capability: u16,
+    pub beacon_interval: u16,
+    pub ies_len: u32,
+}
+
+/// A key ([`crate::WlanKey`]); its bytes follow.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyHead {
+    pub peer: [u8; 6],
+    pub pairwise: u8,
+    pub first: u8,
+    pub index: u8,
+    pub _reserved: [u8; 7],
+    pub rsc: u64,
+}
+
+/// An event of a WiFi chip's (`WLAN_EVENT_*`); its data follows.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EventHead {
+    pub kind: u32,
+    pub detail: u32,
+    pub len: u32,
+}
+
+/// Take a structure off the front of `b`.
+pub fn take<T: Plain>(b: &mut &[u8]) -> Option<T> {
+    let (head, rest) = b.split_at_checked(size_of::<T>())?;
+    let mut v = zeroed();
+    bytes_of_mut(&mut v).copy_from_slice(head);
+    *b = rest;
+    Some(v)
+}
+
+/// Take `n` bytes off the front of `b`.
+pub fn take_bytes<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (head, rest) = b.split_at_checked(n)?;
+    *b = rest;
+    Some(head)
+}
 
 /// What [`ORD_USB_WAIT`] tells.
 #[repr(C)]
@@ -134,6 +249,8 @@ pub const NET_FRAMES: u32 = 0;
 pub const NET_KICKED: u32 = 1;
 pub const KICK_KERNEL: u32 = 0;
 pub const KICK_DRIVER: u32 = 1;
+pub const KICK_WLAN: u32 = 2;
+pub const LOG_WLAN: u32 = 1;
 
 /// ERROR_MORE_DATA.
 pub const MORE_DATA: u32 = 234;
@@ -151,6 +268,8 @@ pub const CLASS_ENTROPY: u32 = 2;
 pub const CLASS_PARPORT: u32 = 3;
 /// [`ORD_REGISTER`]: a USB driver.
 pub const CLASS_USB: u32 = 4;
+/// [`ORD_REGISTER`]: a display adapter.
+pub const CLASS_DISPLAY: u32 = 5;
 
 pub const ARGS_MAX: usize = 1024;
 pub const CMDLINE_MAX: usize = 2048;
@@ -258,6 +377,37 @@ pub const OP_PARPORT_COUNTERS: u32 = 70;
 pub const OP_USB_PROBE: u32 = 80;
 /// The same data; argument 0 is the device. Status: whether it was taken.
 pub const OP_USB_ATTACH: u32 = 81;
+// The display (`DisplayOps`).
+/// Data: the modes, width and height (a u32 each).
+pub const OP_DISPLAY_MODES: u32 = 96;
+/// Arguments: width, height. Status: whether it did. Data:
+/// [`crate::Framebuffer`].
+pub const OP_DISPLAY_SET_MODE: u32 = 97;
+/// Status: whether there is one. Reply: address and size.
+pub const OP_DISPLAY_PM_AREA: u32 = 98;
+/// Status: whether it has one. Reply: width and height.
+pub const OP_DISPLAY_PREFERRED: u32 = 99;
+// WiFi (`WlanOps`). Where the module gives a [`crate::WlanResult`], the
+// data begins with it.
+/// Reply: the station address. Data: a line about the chip.
+pub const OP_WLAN_START: u32 = 112;
+/// Data: the SSID; back: a [`BssHead`] and its elements for each network.
+pub const OP_WLAN_SCAN: u32 = 113;
+/// Data back: the lines.
+pub const OP_WLAN_DIAGNOSTICS: u32 = 114;
+/// Data: [`BssHead`], its elements, and the RSN element if argument 0 is not
+/// 0. Reply: the association ID.
+pub const OP_WLAN_CONNECT: u32 = 115;
+pub const OP_WLAN_DISCONNECT: u32 = 116;
+/// Argument: on or off.
+pub const OP_WLAN_POWER_SAVE: u32 = 117;
+/// Data: [`KeyHead`] and the key.
+pub const OP_WLAN_SET_KEY: u32 = 118;
+/// Argument: ms.
+pub const OP_WLAN_FLUSH: u32 = 119;
+/// Data back: an [`EventHead`] and its data for each event. Status: whether
+/// there are more.
+pub const OP_WLAN_POLL: u32 = 120;
 
 /// A network adapter, as [`ORD_NET_REGISTER`] tells of it.
 #[repr(C)]
@@ -337,6 +487,15 @@ unsafe impl Plain for crate::AcpiDevice {}
 unsafe impl Plain for crate::ParportInfo {}
 unsafe impl Plain for crate::UsbDeviceInfo {}
 unsafe impl Plain for crate::UsbClaim {}
+unsafe impl Plain for crate::Framebuffer {}
+unsafe impl Plain for crate::WlanResult {}
+unsafe impl Plain for SoundInfo {}
+unsafe impl Plain for SoundWanted {}
+unsafe impl Plain for SoundReport {}
+unsafe impl Plain for WlanInfo {}
+unsafe impl Plain for BssHead {}
+unsafe impl Plain for KeyHead {}
+unsafe impl Plain for EventHead {}
 
 pub fn bytes_of<T: Plain>(v: &T) -> &[u8] {
     unsafe { core::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
@@ -351,5 +510,7 @@ pub fn zeroed<T: Plain>() -> T {
 }
 
 const _: () = assert!(size_of::<NetInfo>() == 96);
+const _: () = assert!(size_of::<SoundInfo>() == 32 && size_of::<SoundReport>() == 24 && size_of::<WlanInfo>() == 72);
+const _: () = assert!(size_of::<BssHead>() == 16 && size_of::<KeyHead>() == 24 && size_of::<EventHead>() == 12);
 const _: () = assert!(size_of::<Request>() == 64 && size_of::<Reply>() == 32);
 const _: () = assert!(size_of::<Facts>() == 80 + 8 * PCI_MAX && size_of::<Info>() == 40 + ARGS_MAX + CMDLINE_MAX);

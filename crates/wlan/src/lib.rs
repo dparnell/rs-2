@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod ap;
 pub mod config;
 pub use rs2crypto as crypto;
 pub mod ie;

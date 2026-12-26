@@ -58,7 +58,7 @@ extern "C" fn ddk_version() -> u32 {
 
 unsafe extern "C" fn ddk_log(p: *const u8, len: usize) {
     for piece in unsafe { bytes(p, len) }.chunks(4096) {
-        unsafe { sys::log(piece.as_ptr(), piece.len()) };
+        unsafe { sys::log(piece.as_ptr(), piece.len(), 0) };
     }
 }
 
@@ -364,19 +364,47 @@ extern "C" fn ddk_net_kick() {
     }
 }
 
-/// (There is one, for all a driver process can do: a sound driver
-/// declines.)
 extern "C" fn ddk_audio_present() -> bool {
-    true
+    rt::query()[2] != 0
 }
-unsafe extern "C" fn ddk_audio_register(_: *const AudioOutOps, _: *mut c_void, _: *const AudioInOps, _: *mut c_void) -> bool {
-    missing("sound")
+unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool {
+    unsafe {
+        if out.is_null() || (*out).size < size_of::<AudioOutOps>() || (!inp.is_null() && (*inp).size < size_of::<AudioInOps>()) {
+            return false;
+        }
+        crate::sound::register(&*out, out_ctx, inp.as_ref().map(|i| (*i, in_ctx)))
+    }
 }
 unsafe extern "C" fn ddk_block_register(_: *const BlockOps, _: *mut c_void, _: bool) -> bool {
     missing("disks")
 }
-unsafe extern "C" fn ddk_display_register(_: *const DisplayOps, _: *mut c_void) -> bool {
-    missing("display adapters")
+/// The module's display driver.
+pub struct DisplayObject {
+    pub ops: DisplayOps,
+    pub ctx: usize,
+}
+
+unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < DISPLAY_OPS_SIZE_1_3 {
+        return false;
+    }
+    // A DDK 1.3 table ends before `preferred` (None).
+    let ops = unsafe {
+        let mut o = core::mem::MaybeUninit::<DisplayOps>::zeroed();
+        core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, (*ops).size.min(size_of::<DisplayOps>()));
+        o.assume_init()
+    };
+    if ops.update.is_some() {
+        // The timer hands it what changed on the screen.
+        return missing("display adapters that are told what changed");
+    }
+    // (A hardware pointer is not used: PM draws its own.)
+    let o = Box::into_raw(Box::new(DisplayObject { ops, ctx: ctx as usize }));
+    let ok = unsafe { sys::register(proto::CLASS_DISPLAY, o as u64, core::ptr::null(), 0) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(o) });
+    }
+    ok
 }
 /// An input device of the module's.
 pub struct InputObject {
@@ -429,13 +457,14 @@ unsafe extern "C" fn ddk_framebuffer(_: *mut Framebuffer) -> bool {
 extern "C" fn ddk_display_set_mode(_: u32, _: u32) -> bool {
     false
 }
-unsafe extern "C" fn ddk_wlan_register(_: *const WlanOps, _: *mut c_void) -> bool {
-    missing("WiFi chips")
+unsafe extern "C" fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) -> bool {
+    !ops.is_null() && unsafe { (*ops).size } >= size_of::<WlanOps>() && crate::wlan::register(unsafe { &*ops }, ctx)
 }
-extern "C" fn ddk_wlan_kick() {}
+extern "C" fn ddk_wlan_kick() {
+    unsafe { sys::net_kick(proto::KICK_WLAN) };
+}
 unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
-    unsafe { ddk_log(p, len) };
-    rt::log("\n");
+    unsafe { sys::log(p, len, proto::LOG_WLAN) };
 }
 unsafe extern "C" fn ddk_display_framebuffer(_: *const Framebuffer) -> bool {
     false
