@@ -313,7 +313,9 @@ Done (DDK 1.2, December 2026). A module that names an `exit` function in
 `cleanup`. Modules built for DDK 1.0 and 1.1 load as before but cannot be
 unloaded. `KMOD` (`OS2\KMOD.EXE`, RS2API 800-802) lists the loaded
 modules, loads one (`KMOD LOAD C:\RS2\BOOT\MODULES\PCNET.KMD [args]`)
-and unloads one (`KMOD UNLOAD PCNET.KMD`).
+and unloads one (`KMOD UNLOAD PCNET.KMD`). `KMOD LOAD /P` loads one into a
+process of its own in ring 3, so far only character devices
+([DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)).
 
 Every call the kernel makes into a module goes through the module's
 `kmod::Gate`: its NIC, sound and disk tables, and its interrupt handlers.

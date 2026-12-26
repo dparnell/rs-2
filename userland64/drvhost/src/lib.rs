@@ -82,9 +82,7 @@ fn main(_: &os2::Startup) -> u32 {
         println!("DRVHOST runs a driver for the kernel (KMOD LOAD /P); it cannot be started by itself.");
         return rc;
     }
-    // One priority for every thread, above ordinary programs: a thread
-    // that spins for a lock only lets its equals run (rt.rs).
-    unsafe { DosSetPriority(PRTYS_PROCESS, PRTYC_FOREGROUNDSERVER, 0, 0) };
+    rt::set_priority();
     rt::init(&info);
     MODULE.set(unsafe { descriptor(info.module as *const ModuleInfo) });
     let m = MODULE.get().unwrap();

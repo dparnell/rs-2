@@ -122,10 +122,31 @@ pub fn may_sleep() -> bool {
 
 // ---- Threads ----
 
-/// Start a thread of this program's.
+/// The one priority of every thread here, above ordinary programs.
+pub fn set_priority() {
+    unsafe { DosSetPriority(PRTYS_THREAD, PRTYC_FOREGROUNDSERVER, 0, 0) };
+}
+
+struct Start(unsafe extern "C" fn(usize), usize);
+
+/// (A new thread has the regular priority, whoever started it.)
+unsafe extern "C" fn started(p: usize) {
+    set_priority();
+    let s = unsafe { Box::from_raw(p as *mut Start) };
+    let (f, arg) = (s.0, s.1);
+    drop(s);
+    unsafe { f(arg) };
+}
+
+/// Start a thread. All are started here.
 pub fn start_thread(f: unsafe extern "C" fn(usize), arg: usize) -> bool {
+    let s = Box::into_raw(Box::new(Start(f, arg)));
     let mut t = 0;
-    unsafe { DosCreateThread(&mut t, Some(f), arg, 0, STACK) == 0 }
+    let ok = unsafe { DosCreateThread(&mut t, Some(started), s as usize, 0, STACK) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(s) });
+    }
+    ok
 }
 
 struct Job(ThreadEntry, usize);

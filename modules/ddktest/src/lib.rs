@@ -296,6 +296,28 @@ fn init(args: &str) -> bool {
             log!("ddktest: FAILED: thread::spawn");
         }
     }
+    // Threads that fight for a lock: with fewer processors than threads
+    // some are switched away while they hold it (in ring 3).
+    const FIGHTERS: u32 = 4;
+    const ROUNDS: u32 = 20_000;
+    static FIGHT: SpinLock<(u32, u32)> = SpinLock::new((0, 0));
+    *FIGHT.lock() = (0, 0);
+    let started = time::uptime_ms();
+    for _ in 0..FIGHTERS {
+        thread::spawn("ddktest lock", move || {
+            for _ in 0..ROUNDS {
+                FIGHT.lock().0 += 1;
+            }
+            let mut g = FIGHT.lock();
+            g.1 += 1;
+            let (sum, done) = *g;
+            drop(g);
+            if done == FIGHTERS {
+                let ok = if sum == FIGHTERS * ROUNDS { "ok" } else { "FAILED" };
+                log!("ddktest: lock: {FIGHTERS} threads, {sum} additions in {} ms, {ok}; {} pages free", time::uptime_ms() - started, rs2_ddk::kernel::free_pages());
+            }
+        });
+    }
     c.failed == 0
 }
 

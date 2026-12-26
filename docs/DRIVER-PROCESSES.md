@@ -1,7 +1,8 @@
-# Drivers in processes of their own (design)
+# Drivers in processes of their own
 
-Status: stage 1 is being built on the branch `driver-processes`.
-December 2026.
+Status: stage 1 is done on the branch `driver-processes` (December 2026):
+`KMOD LOAD /P` runs DDKTEST.KMD in ring 3 ([Stage 1](#stage-1-as-built)).
+No real driver runs in a process yet. The rest is a design.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
 privileges: a bug in one is a kernel crash. This document describes how a
@@ -99,12 +100,12 @@ What the code looks like today, and what follows from it.
           +-----------------------------------------------+
           | E1000.KMD (unchanged)                         |
           |    | ddk_* imports         ^ NicOps, handlers |
-          | the DDK runtime (rs2-ddk-user)                |
+          | the DDK runtime (userland64/drvhost)           |
           +----|-----------------------|------------------+
-               | RS2API 810-829        | requests, interrupts,
-               | (int 0x99)            | shared rings
+               | RS2API 810-829        | requests, interrupts
+               | (int 0x99)            | (later: shared rings)
  ring 0   +----v-----------------------|------------------+
-          | drvproc.rs: grants, channels, death, restart  |
+          | drvproc.rs: grants, requests, death, restart  |
           | proxies: ProxyNic, ProxyEntropy, ...          |
           +-----------------------------------------------+
             net, chardev, audio, input (unchanged)
@@ -156,7 +157,7 @@ the function for the probe, and loses it again if it declines.
 
 | Exports | In a driver process |
 |---|---|
-| `ddk_alloc`, `_free`, `_realloc`, `_alloc_zeroed` | The runtime's own heap, in pages that are never swapped |
+| `ddk_alloc`, `_free`, `_realloc`, `_alloc_zeroed` | The runtime's own heap (nothing in the process is ever swapped) |
 | `ddk_dma_alloc`, `_free` | Kernel call: contiguous pages, mapped into the process. The runtime keeps a list of (physical, address, size) |
 | `ddk_phys_to_virt`, `ddk_virt_to_phys` | Looked up in that list. Anything else is null or 0, and logged |
 | `ddk_mmio_map` | Kernel call, checked against the function's BARs |
@@ -164,8 +165,9 @@ the function for the probe, and loses it again if it declines.
 | `ddk_irq_setup`, `ddk_isa_irq_setup` | Kernel call, and a thread that runs the handler |
 | `ddk_spin_enter`, `_exit`, `_relax` | A count per thread. See [Locks](#locks-and-priorities) |
 | `ddk_event_*`, `ddk_sleep_ms`, `ddk_yield`, `ddk_thread_spawn` | Semaphores and threads of the process |
-| `ddk_uptime_ms`, `ddk_tsc_per_ms`, `ddk_version`, `ddk_cmdline` | A read-only page the kernel keeps |
-| `ddk_log`, `ddk_file_read`, `ddk_acpi_device` | Kernel calls |
+| `ddk_tsc_per_ms`, `ddk_version`, `ddk_cmdline` | Handed over when the process starts |
+| `ddk_uptime_ms`, `ddk_free_pages`, `ddk_log`, `ddk_acpi_device` | Kernel calls (the last one from stage 4) |
+| `ddk_file_read` | DosOpen and DosRead |
 | `ddk_panic` | Logs, then ends the process |
 | `ddk_*_register` | The runtime keeps the table and tells the kernel the class and its facts |
 | `ddk_net_kick`, `ddk_input_*`, `ddk_gpu3d_signal`... | A kernel call, or an entry in a shared ring |
@@ -181,12 +183,13 @@ ERROR_ACCESS_DENIED for every process the kernel did not start as a driver.
 
 The kernel keeps, for each driver process, what it may touch.
 
-- **PCI configuration space:** only its own functions. Reads are free.
-  Writes to the BARs are refused unless they put back the value that was
+- **PCI configuration space:** reads of any function, writes only to its
+  own. Writes to the BARs are refused unless they put back the value that was
   there (MWIFIEX does so after a chip reset), and writes to the MSI and
   MSI-X capabilities are refused: the kernel owns interrupt routing.
 - **Device memory:** only inside its functions' memory BARs, uncached. A
-  page that holds nothing but the MSI-X table is not mapped.
+  page that holds nothing but the MSI-X table is not mapped (stage 2: it is
+  now).
 - **Ports:** its functions' I/O BARs, what `ddk_acpi_device` returned to it,
   and ports the module declares. The last need a new optional field at the
   end of `ModuleInfo` (it has a size field), for example 0x1CE-0x1CF for
@@ -198,28 +201,35 @@ The I/O bitmap is 8 KB per CPU behind the TSS. The switch to a driver
 process with ports copies its bitmap in if this CPU last held another one.
 All other processes keep an `iomap` offset past the end, as now.
 
-Two kinds of region are added to the 64-bit arena: *foreign* memory (device
-registers, DMA pages, shared rings), whose frames do not belong to the
-address space and are never swapped or freed with it, and *pinned* private
-memory. Everything in a driver process is one or the other. A page fault in
-a driver that waited for the disk could otherwise wait for itself.
+Two kinds of region are added to the 64-bit arena (`vm64::Kind64`), which
+the process can neither free nor change: *fixed* memory (the module's image,
+DMA pages), whose frames go when the process does, after its device has
+stopped, and *foreign* memory (device registers), whose frames belong to
+nobody. And the whole address space is *pinned*: the swapper takes nothing
+from it. A page fault in a driver that waited for the disk could otherwise
+wait for itself.
 
 ## Talking to a driver
 
 ### Requests
 
-Each driver process has a channel: a shared page range with request slots
-and a data area. The kernel fills a slot (class, operation, arguments, data
-copied in), wakes one of the runtime's request threads and waits. The
-thread calls the table entry, and answers with a kernel call.
+The runtime's request threads wait in one kernel call (`ORD_SERVE`). The
+kernel copies a request (operation, arguments, data) into the buffer such a
+thread gave, wakes it and waits. The thread calls the table entry and makes
+the same call again, with the answer. There is always a thread left waiting:
+the one that takes the last place starts another. No memory is shared, so
+nothing can change after it was checked. (The first design had a shared
+channel. It would save no copy, and frames get their own rings.)
 
 - A kernel thread that waits holds no spin lock. It may hold a sleeping
   lock of the layer above (the network stack's, a keychain's).
-- Every wait has a time limit that belongs to the operation, longer than
-  the driver's own. When it passes, the driver counts as hung and is ended.
+- `init` and a probe have 30 seconds, `exit` 15, a cancel 5. When that
+  passes, the driver counts as hung and is ended. A character device's
+  IOCtl, read and write have no limit, since waiting may be their purpose,
+  but the calling thread can be interrupted or ended.
 - The process's death ends every wait at once with an error.
-- **Nothing in shared memory is trusted.** The kernel copies a value once,
-  then checks the copy: lengths, offsets and indices can change under it.
+- **Nothing from the process is trusted.** The kernel copies a value once,
+  then checks the copy. In shared rings that matters most: lengths, offsets and indices can change under it.
 
 ### Calls that cannot wait
 
@@ -288,8 +298,8 @@ the process.
 
 ## When a driver ends
 
-A crash, a panic, a missed time limit, KMOD UNLOAD and DosKillProcess all
-take the same path:
+A crash, a panic, a missed time limit and KMOD UNLOAD all take the same
+path:
 
 1. The gate closes. Requests under way fail and new ones are refused.
 2. The device stops: bus mastering off, interrupts off, then a wait until
@@ -322,20 +332,28 @@ address as `E1000.KMD+0x2d9d` and what was done.
 
 ## Seeing it
 
-- `KMOD` shows where a module runs (`kernel` or `process 23`), and how often
-  it was restarted. RMVIEW and the Hardware Manager go on naming the driver
+- `KMOD` shows a module that runs in a process as `process 23`, and later
+  how often it was restarted. RMVIEW and the Hardware Manager go on naming the driver
   by its file.
 - Task Manager shows DRVHOST.EXE with the module's name, processor time and
   memory.
-- DDKTEST gets `/CRASH`, `/HANG` and `/WILD` (a write to a kernel address).
+- DDKTEST has `/CRASH`, `/HANG` and `/WILD` (a write to a kernel address).
 
 ## Cost
 
 A request is two thread switches with two changes of address space and two
 or more gate calls. A frame in a ring is one more copy, plus a share of a
-wake-up. No figure is given here because none has been measured.
-`STRESS bench` has the parts already (`null call`, `sem ping-pong round
-trip`), and stage 1 adds a request to DDKTEST's driver.
+wake-up. `APITEST DDKCHAR BENCH` times requests to DDKTEST's device, best of
+ten rounds of 500, here on QEMU with two processors:
+
+| | In the kernel | In a process |
+|---|---|---|
+| `DosQueryCurrentDisk`, for comparison | 3.5-4.8 us | 3.9-4.5 us |
+| IOCtl with 13 bytes | 9.1-9.4 us | 69-71 us |
+| Write and read of 4 KB (two requests) | 14-15 us | 139-143 us |
+
+So a request costs about 60 us more there, and the size of the data hardly
+matters. One request per frame would be far too slow: hence the rings.
 
 QEMU on the development Mac interprets the processor, so its times only
 compare one build with another. The verdict comes from VMware and from the
@@ -357,8 +375,8 @@ process switch, and are a change of their own.
 
 Each ends with something that works and is committed.
 
-1. **Groundwork.** `rs2-ddk-user` and DRVHOST.EXE, `drvproc.rs` with grants
-   and the channel, foreign and pinned regions, the ELF code shared,
+1. **Groundwork** (done). DRVHOST.EXE with the runtime, `drvproc.rs` with
+   grants and requests, foreign and pinned memory, the ELF code shared,
    `KMOD LOAD /P`. *Done when* DDKTEST passes its checks in a process (less
    those for physical addresses of its statics and heap), `/WILD` and
    `/CRASH` end only the process, and a request's time is measured.
@@ -392,6 +410,39 @@ The GPU drivers (IGFX, SVGA, VIOGPU) stay in the kernel. They are given
 lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
+
+### Stage 1 as built
+
+| Where | What |
+|---|---|
+| `crates/rs2-ddk/src/process.rs` | The protocol: ordinals 810-823, requests, structures |
+| `kernel/src/drvproc.rs` | The kernel's side |
+| `kernel/src/kmod.rs` (`build`) | The image, for both ways |
+| `kernel/src/vm64.rs` (`Kind64`), `vm.rs` (`pinned`) | Memory |
+| `userland64/drvhost` | DRVHOST.EXE: `ddk.rs` the exports, `rt.rs` locks, threads, events, unloading |
+
+RS2API 803 is KMOD's `/P`. Character devices are the only class so far.
+Registering any other is refused and logged.
+
+Tested under QEMU (`-- -device edu`, two processors), in the release kernel
+and, but for INTx, `/HANG` and the repeated loads, in the checked one:
+
+- DDKTEST's 19 checks pass in ring 3 with `/CHAR`. Two of them expect
+  `virt_to_phys` of a static and of the heap to fail there.
+- Its interrupt arrives by MSI and by INTx (`nomsi`).
+- `/CRASH` and `/WILD` end the process, the log names
+  `DDKTEST.KMD+0x3924`, and the module can be loaded again. `/PANIC` and
+  `/HANG` in `init` make KMOD say so.
+- A program waiting in the device's IOCtl gets 95 when the module is
+  unloaded and 6 when its process crashes.
+- Twenty loads, uses and unloads in a row leave the free memory level. Each
+  still uses up an interrupt vector with MSI, as unloading a module from
+  the kernel does.
+- Four threads that fight for a spin lock on two processors finish.
+
+Left for stage 2: restarting, `rs2drvproc=`, function level reset, vectors
+given back, the MSI-X table's page. Left for stage 4: ports (`in` and `out`
+trap), ISA interrupts, ACPI devices.
 
 ## What stays in ring 0
 
@@ -428,8 +479,9 @@ next to it.
 
 ## Open questions
 
-- Is a driver process visible to DosKillProcess from any program? OS/2 has
-  no privileges to go by. Proposed: refused, and `KMOD UNLOAD` is the way.
+- DosKillProcess on a driver process is refused (ERROR_ACCESS_DENIED), since
+  OS/2 has no privileges to go by. Task Manager can still end one. Should
+  it?
 - Should a stopped driver fall back into the kernel after its fourth end?
   Proposed: no. A driver that crashes in a process would crash the system
   there.
