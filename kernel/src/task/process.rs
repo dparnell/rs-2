@@ -152,6 +152,10 @@ pub struct Process {
     /// A detached process (EXEC_BACKGROUND, `DETACH`), or one it started:
     /// it has no session of its own in front.
     pub background: core::sync::atomic::AtomicBool,
+    /// The I/O ports it may use (a driver process), else null; and all the
+    /// maps it has had: another CPU may still be reading the one before.
+    pub io_map: core::sync::atomic::AtomicPtr<crate::arch::gdt::IoMap>,
+    io_maps: SpinLock<Vec<alloc::boxed::Box<crate::arch::gdt::IoMap>>>,
     /// STARTDATA PgmControl (SSF_CONTROL_MAXIMIZE / MINIMIZE) of the
     /// session it leads, until PM takes it for its first main window
     /// (Rs2TakeStartControl).
@@ -241,6 +245,23 @@ static NEXT_PID: AtomicU32 = AtomicU32::new(1);
 
 /// Process objects not yet freed (leak checks: a reaped process must go).
 pub static LIVE: AtomicU32 = AtomicU32::new(0);
+
+impl Process {
+    /// Let its code in ring 3 use these I/O ports (first, how many) and no
+    /// others. A thread of its that runs just now has them once it has been
+    /// switched to or [`Process::load_ports`] ran.
+    pub fn allow_ports(&self, ranges: &[(u16, u16)]) {
+        let mut m = crate::arch::gdt::IoMap::new(ranges);
+        let at: *mut _ = &mut *m;
+        self.io_maps.lock().push(m);
+        self.io_map.store(if ranges.is_empty() { core::ptr::null_mut() } else { at }, Ordering::Release);
+    }
+
+    /// Have this CPU, which runs one of its threads, allow its ports.
+    pub fn load_ports(&self) {
+        crate::arch::without_interrupts(|| crate::arch::gdt::set_ports(self.io_map.load(Ordering::Acquire)));
+    }
+}
 
 impl Drop for Process {
     fn drop(&mut self) {
@@ -524,6 +545,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         detached: core::sync::atomic::AtomicBool::new(p.detached),
         abandoned: core::sync::atomic::AtomicBool::new(false),
         background: core::sync::atomic::AtomicBool::new(false),
+        io_map: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+        io_maps: SpinLock::new(Vec::new()),
         start_control: AtomicU32::new(0),
         loaded: SpinLock::new(Vec::new()),
         searches: SpinLock::new(alloc::collections::BTreeMap::new()),

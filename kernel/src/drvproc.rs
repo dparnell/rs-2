@@ -81,10 +81,12 @@ enum State {
     Ended,
 }
 
-/// A PCI function given to a driver, and its memory BARs (address, size).
+/// A PCI function given to a driver, its memory BARs (address, size) and
+/// its I/O ports (first, how many).
 struct Function {
     dev: pci::Device,
     bars: Vec<(u64, u64)>,
+    ports: Vec<(u16, u16)>,
     /// Pages of them that are not mapped into the process: the MSI-X
     /// table's (start, end). Whoever writes it sends any interrupt. PCI has
     /// nothing else of the device share those pages.
@@ -105,7 +107,8 @@ impl Function {
             let start = base + (t & !7) as u64;
             (start & !(PAGE - 1), (start + size * 16).next_multiple_of(PAGE))
         });
-        Function { dev: *f, bars: memory_bars(f), hidden, saved: Saved::of(f) }
+        let (bars, ports) = resources(f);
+        Function { dev: *f, bars, ports, hidden, saved: Saved::of(f) }
     }
 }
 
@@ -808,12 +811,27 @@ const CAP_MSI: u8 = 0x05;
 const CAP_EXPRESS: u8 = 0x10;
 const CAP_MSIX: u8 = 0x11;
 
-/// The memory BARs of a function no driver runs: (address, size). Decoding
-/// is off while they are sized.
-fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
+/// The I/O ports of modules that drive something without a PCI function.
+/// Only what is in this list can be had that way.
+fn fixed_ports(file: &str) -> &'static [(u16, u16)] {
+    // VMware's backdoor answers ring 3 without the kernel's leave anyway.
+    if file.eq_ignore_ascii_case("VMWARE.KMD") { &[(0x5658, 4)] } else { &[] }
+}
+
+/// Ports no driver process gets, whatever a base address says: the
+/// chipset's own and PCI configuration.
+fn system_ports(first: u16, n: u16) -> bool {
+    let end = first as u32 + n as u32;
+    first < 0x100 || end > 0x1_0000 || (first < 0xd00 && end > 0xcf8)
+}
+
+/// The memory BARs (address, size) and I/O BARs (port, how many) of a
+/// function no driver runs. Decoding is off while they are sized.
+fn resources(f: &pci::Device) -> (Vec<(u64, u64)>, Vec<(u16, u16)>) {
     let cmd = f.read(4) & 0xffff;
     f.write(4, cmd & !3);
     let mut v = Vec::new();
+    let mut ports = Vec::new();
     // Only an ordinary function has six.
     let count = if (f.read(0x0c) >> 16) & 0x7f == 0 { 6u8 } else { 2 };
     let mut n = 0;
@@ -822,6 +840,13 @@ fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
         let lo = f.read(off);
         n += 1;
         if lo & 1 != 0 {
+            f.write(off, u32::MAX);
+            let size = (!(f.read(off) & 0xfffc) & 0xffff).wrapping_add(1);
+            f.write(off, lo);
+            let first = (lo & 0xfffc) as u16;
+            if first != 0 && size <= 0x1000 && !system_ports(first, size as u16) {
+                ports.push((first, size as u16));
+            }
             continue;
         }
         let wide = (lo >> 1) & 3 == 2 && n < count;
@@ -843,7 +868,7 @@ fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
         }
     }
     f.write(4, cmd);
-    v
+    (v, ports)
 }
 
 fn same(a: &pci::Device, bdf: u32) -> bool {
@@ -909,11 +934,13 @@ impl Driver {
     /// takes it.
     pub fn probe(&self, f: &pci::Device, pd: &PciDevice) -> bool {
         self.functions.lock().push(Function::new(f));
+        self.grant_ports();
         let raw = unsafe { core::slice::from_raw_parts(pd as *const PciDevice as *const u8, size_of::<PciDevice>()) };
         let taken = self.call(proto::OP_PROBE, 0, [0; 4], raw, 0, Some(PROBE_MS)).is_some_and(|a| a.status == rs2_ddk::PROBE_TAKEN as u32);
         if !taken {
             let bdf = proto::bdf(f.bus, f.dev, f.func);
             self.functions.lock().retain(|x| !same(&x.dev, bdf));
+            self.grant_ports();
             let irqs: Vec<Arc<Irq>> = {
                 let mut l = self.irqs.lock();
                 let g = l.iter().filter(|i| i.bdf == bdf).cloned().collect();
@@ -936,6 +963,17 @@ impl Driver {
             taken_over(proto::bdf(f.bus, f.dev, f.func));
         }
         taken
+    }
+
+    /// Its process may use its functions' I/O ports, and only those.
+    fn grant_ports(&self) {
+        let mut all: Vec<(u16, u16)> = fixed_ports(&self.file).to_vec();
+        self.functions.lock().iter().for_each(|f| all.extend_from_slice(&f.ports));
+        if let Some(p) = self.process()
+            && (!all.is_empty() || !p.io_map.load(Ordering::Relaxed).is_null())
+        {
+            p.allow_ports(&all);
+        }
     }
 
     fn owns(&self, bdf: u32) -> Option<pci::Device> {
@@ -1028,6 +1066,8 @@ fn attach(c: &mut Ctx) -> u32 {
         }
     }
     *d.image.lock() = (b.base, b.size);
+    d.grant_ports();
+    c.process.load_ports();
     d.signed.store(b.signed, Ordering::Relaxed);
     let mut info: Info = proto::zeroed();
     info.module = b.base + b.desc;
@@ -1140,6 +1180,7 @@ fn serve(c: &mut Ctx) -> u32 {
         return proto::MORE_DATA;
     }
     let Some(call) = next else { return ERROR_INTERRUPT };
+    c.process.load_ports();
     if !c.uwrite(req, bytes_of(&call.req)) || (!call.input.is_empty() && !c.uwrite(buf, &call.input)) {
         d.calls.lock().running.retain(|x| !Arc::ptr_eq(x, &call));
         call.finish(Some(Answer { status: ERROR_GEN_FAILURE, vals: [0; 2], data: Vec::new() }));

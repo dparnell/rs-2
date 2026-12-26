@@ -654,6 +654,7 @@ fn prepare_switch(prev: &Arc<Thread>, next: &Arc<Thread>) {
                 None => {}
             }
             gdt::set_tib_base(next.tib(), 0xfff);
+            gdt::set_ports(p.io_map.load(Ordering::Acquire));
             // The local information segment's tidCurrent is the running
             // thread's (Microsoft C's multithread _chkstk finds the
             // thread's stack limit by it).
