@@ -179,6 +179,14 @@ microseconds per operation; `STRESS bench FILTER loop` repeats the ones
 whose names contain FILTER, to profile them; `STRESS bench D:` runs the
 file ones on drive D: (`D:FILTER` some of them), to compare file systems,
 and `STRESS D:` runs the tests themselves with D: as the current drive.
+`STRESS fuzz [SECONDS [SEED]]` runs children that call random gate slots
+with bad arguments and kills those that wait: the kernel must survive, every
+child must die, and nothing of theirs may stay. A child's calls follow from
+its seed (`STRESS -child fuzz SEED`). Run it on a `checked` kernel, where
+arithmetic that wraps and lock-order mistakes panic, and with `--smp 4`.
+Idle CPUs keep the address space of the process they ran last loaded
+(`smp::PerCpu::enter_lazy`): a wait then costs no TLB flush, and changes to
+that process's memory only mark the CPU, which flushes before it goes on.
 The `profile=NAME` sampler
 runs from the timer interrupt, which API calls (interrupts off) hold
 back: it sees user code only, and the kernel's time lands just after the

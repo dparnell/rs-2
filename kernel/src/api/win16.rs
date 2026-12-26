@@ -101,9 +101,9 @@ pub fn read_task(c: &mut Ctx) -> u32 {
         if off > limit {
             return 0;
         }
-        let n = cb.min(limit - off + 1);
+        let n = cb.min((limit - off).saturating_add(1));
         let Some(lin) = sp.linear(sel, off) else { return 0 };
-        let mut v = alloc::vec![0u8; n as usize];
+        let Some(mut v) = super::zeroed(n as usize) else { return 0 };
         // Page by page: one that is not there stays zero.
         let mut i = 0u32;
         while i < n {

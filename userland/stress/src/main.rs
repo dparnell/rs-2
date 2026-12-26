@@ -12,7 +12,9 @@ extern crate alloc;
 mod api;
 mod bench;
 mod corner;
+mod damaged;
 mod files;
+mod fuzz;
 mod ipc;
 mod kill;
 mod locks;
@@ -237,10 +239,11 @@ const SECTIONS: &[(&str, fn())] = &[
     ("sched", sched::run),
     ("smp", smp::run),
     ("corner", corner::run),
+    ("damaged", damaged::run),
 ];
 
 /// Sections that run only when named.
-const EXTRA: &[(&str, fn())] = &[("bench", bench::run)];
+const EXTRA: &[(&str, fn())] = &[("bench", bench::run), ("fuzz", fuzz::run)];
 
 fn words(s: &[u8]) -> Vec<String> {
     core::str::from_utf8(s).unwrap_or("").split_ascii_whitespace().map(String::from).collect()
@@ -268,6 +271,10 @@ fn main(s: &Startup) -> u32 {
     }
     if args.first().map(String::as_str) == Some("ctrlc") {
         return signals::ctrlc();
+    }
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("fuzz")) {
+        let n = |i: usize| args.get(i).and_then(|a| a.parse().ok());
+        fuzz::set(n(1), n(2));
     }
     println!("rs2 stress test");
     thread(watchdog, 0);

@@ -82,12 +82,14 @@ pub static WAIT: WaitQueue = WaitQueue::new();
 /// changes (or anything global does).
 pub struct Waiter {
     fired: AtomicBool,
+    /// Waits in a row that found it fired already.
+    awake: core::sync::atomic::AtomicU32,
     queue: WaitQueue,
 }
 
 impl Waiter {
     pub fn new() -> Arc<Waiter> {
-        Arc::new(Waiter { fired: AtomicBool::new(false), queue: WaitQueue::new() })
+        Arc::new(Waiter { fired: AtomicBool::new(false), awake: core::sync::atomic::AtomicU32::new(0), queue: WaitQueue::new() })
     }
 
     /// Forget earlier events: call before checking the condition.
@@ -102,7 +104,22 @@ impl Waiter {
 
     /// Sleep until an event since [`Waiter::arm`] or the deadline (ticks);
     /// false on timeout, kill or signal.
+    ///
+    /// The caller's look at its condition may itself cause events (it sends
+    /// or acknowledges something), and then no wait here ever sleeps: with
+    /// interrupts off, as in an API call, nothing else would run on this
+    /// CPU. So a thread told to end gets false however many events there
+    /// are, and one that did not sleep for some turns does.
     pub fn wait(&self, deadline: Option<u64>) -> bool {
+        let t = crate::task::sched::current();
+        if t.exit_requested() || t.interrupted() {
+            return false;
+        }
+        if self.fired.load(Ordering::Acquire) && self.awake.fetch_add(1, Ordering::Relaxed) >= 8 {
+            self.awake.store(0, Ordering::Relaxed);
+            crate::task::sched::sleep_ms(1);
+            return true;
+        }
         self.queue.wait_until(deadline, || self.fired.load(Ordering::Acquire))
     }
 }

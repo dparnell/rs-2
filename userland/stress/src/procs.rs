@@ -48,6 +48,7 @@ pub fn child(args: &[String]) -> u32 {
         "namedshm" => crate::mem::child_namedshm(),
         "files" => crate::files::child_files(),
         "oom" => crate::mem::child_oom(),
+        "fuzz" => crate::fuzz::child(num(rest, 0)),
         "flood" => crate::more::child_flood(rest),
         "npserver" => crate::more::child_npserver(),
         "lockhold" => crate::locks::child_hold(),

@@ -507,8 +507,13 @@ pub fn discover(c: &Config) -> Vec<smb::discover::Found> {
             }
             let next = if sent < 2 { 250 } else { ANSWERS_MS };
             let mut set = [m.0, w.0];
-            if socket::select(OWNER, &mut set, 2, 0, next.saturating_sub(at).max(1) as i32).unwrap_or(0) == 0 {
-                continue;
+            match socket::select(OWNER, &mut set, 2, 0, next.saturating_sub(at).max(1) as i32) {
+                Ok(0) => continue,
+                Ok(_) => {}
+                // The thread is told to end, say: no wait here waits any
+                // more, and the time may stand still meanwhile (this CPU
+                // may be the one that counts it). Not kept as the answer.
+                Err(_) => return found,
             }
             if set[0] != u32::MAX {
                 if let Ok((p, from)) = socket::recv(OWNER, m.0, 9000, 0) {
