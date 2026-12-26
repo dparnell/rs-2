@@ -322,7 +322,7 @@ pub fn testcfg(c: &Ctx, r: &Req) -> u32 {
         }
         0x61 | 0x62 => bad,
         0x63 => {
-            let Some(kind) = c.read_u8(r.params + 4) else { return bad };
+            let Some(kind) = c.read_u8(r.params.wrapping_add(4)) else { return bad };
             if !zero_param() {
                 return bad;
             }

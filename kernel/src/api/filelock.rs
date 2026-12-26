@@ -512,7 +512,7 @@ fn range32(c: &Ctx, p: u32) -> Result<Range, u32> {
     if p == 0 {
         return Ok(None);
     }
-    match (c.read_u32(p), c.read_u32(p + 4)) {
+    match (c.read_u32(p), c.read_u32(p.wrapping_add(4))) {
         (Some(off), Some(len)) => Ok(Some((off as u64, len as u64))),
         _ => Err(err::INVALID_PARAMETER),
     }
@@ -523,8 +523,8 @@ fn range64(c: &Ctx, p: u32) -> Result<Range, u32> {
     if p == 0 {
         return Ok(None);
     }
-    let q = |a: u32| -> Option<i64> { Some((c.read_u32(a)? as u64 | (c.read_u32(a + 4)? as u64) << 32) as i64) };
-    match (q(p), q(p + 8)) {
+    let q = |a: u32| -> Option<i64> { Some((c.read_u32(a)? as u64 | (c.read_u32(a.wrapping_add(4))? as u64) << 32) as i64) };
+    match (q(p), q(p.wrapping_add(8))) {
         (Some(off), Some(len)) if off >= 0 && len >= 0 => Ok(Some((off as u64, len as u64))),
         _ => Err(err::INVALID_PARAMETER),
     }

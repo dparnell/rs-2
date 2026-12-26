@@ -7,10 +7,10 @@ use crate::nls;
 /// Read a COUNTRYCODE (country, code page); 0 means the current value.
 fn country_code(c: &Ctx, p: u32) -> Result<(u16, u16), u32> {
     let (country, cp) = if c.is16 {
-        let (Some(a), Some(b)) = (c.read_u16(p), c.read_u16(p + 2)) else { return Err(err::INVALID_ADDRESS) };
+        let (Some(a), Some(b)) = (c.read_u16(p), c.read_u16(p.wrapping_add(2))) else { return Err(err::INVALID_ADDRESS) };
         (a as u32, b as u32)
     } else {
-        let (Some(a), Some(b)) = (c.read_u32(p), c.read_u32(p + 4)) else { return Err(err::INVALID_ADDRESS) };
+        let (Some(a), Some(b)) = (c.read_u32(p), c.read_u32(p.wrapping_add(4))) else { return Err(err::INVALID_ADDRESS) };
         (a, b)
     };
     nls::resolve(c.process.pid, country, cp)
@@ -114,7 +114,7 @@ pub fn dos_query_cp(c: &mut Ctx) -> u32 {
     let cps = cp_list(c);
     let n = (cb as usize / 4).min(cps.len());
     for (i, cp) in cps.iter().take(n).enumerate() {
-        c.write_u32(buf + 4 * i as u32, *cp as u32);
+        c.write_u32(buf.wrapping_add(4 * i as u32), *cp as u32);
     }
     c.write_u32(pcb, (n * 4) as u32);
     if n < cps.len() { err::BUFFER_OVERFLOW } else { 0 }
@@ -126,7 +126,7 @@ pub fn dos16_get_cp(c: &mut Ctx) -> u32 {
     let cps = cp_list(c);
     let n = (cb as usize / 2).min(cps.len());
     for (i, cp) in cps.iter().take(n).enumerate() {
-        c.write_u16(p + 2 * i as u32, *cp);
+        c.write_u16(p.wrapping_add(2 * i as u32), *cp);
     }
     c.write_u16(pcb, (n * 2) as u16);
     if n < cps.len() { err::BUFFER_OVERFLOW } else { 0 }

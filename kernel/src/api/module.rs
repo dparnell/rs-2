@@ -476,8 +476,7 @@ pub(super) fn load(c: &mut Ctx, fail: u32, cbfail: u32, pname: u32, phmod: u32) 
         Err(e) => {
             let name = loader::take_fail().unwrap_or(name);
             if fail != 0 && cbfail > 0 {
-                let n = (cbfail as usize - 1).min(name.len());
-                c.write_str(fail, &name[..n]);
+                c.write_str_in(fail, &name, cbfail);
             }
             return e;
         }
@@ -794,18 +793,19 @@ fn closed(mut v: alloc::string::String) -> alloc::string::String {
 /// (either may appear in either setting).
 fn expand(v: &str, begin: &str, end: &str) -> alloc::string::String {
     let mut out = alloc::string::String::new();
-    let up = v.to_ascii_uppercase();
-    let mut i = 0;
-    while i < v.len() {
-        if up[i..].starts_with("%BEGINLIBPATH%") {
+    let mut rest = v;
+    // (`get`: no slice in the middle of a character beyond ASCII.)
+    let starts = |s: &str, w: &str| s.get(..w.len()).is_some_and(|h| h.eq_ignore_ascii_case(w));
+    while let Some(ch) = rest.chars().next() {
+        if starts(rest, "%BEGINLIBPATH%") {
             out.push_str(begin);
-            i += 14;
-        } else if up[i..].starts_with("%ENDLIBPATH%") {
+            rest = &rest[14..];
+        } else if starts(rest, "%ENDLIBPATH%") {
             out.push_str(end);
-            i += 12;
+            rest = &rest[12..];
         } else {
-            out.push(v.as_bytes()[i] as char);
-            i += 1;
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out

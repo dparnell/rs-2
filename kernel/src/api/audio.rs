@@ -112,7 +112,7 @@ pub fn write(c: &mut Ctx) -> u32 {
             return err::INTERRUPT;
         }
         let n = ((cb - done) as usize).min(PIECE);
-        if !c.uread(data + done as u64, &mut buf[..n]) {
+        if !c.uread(data.wrapping_add(done as u64), &mut buf[..n]) {
             return err::INVALID_PARAMETER;
         }
         let mut m = MIXER.lock();

@@ -38,14 +38,15 @@ struct Heap {
 /// Make sure the pages of `[a, a + n)` are committed (sparse heaps).
 fn commit(c: &Ctx, a: u32, n: u32) {
     let mut p = a & !(PAGE - 1);
-    while p < a + n {
-        let r = c.space().query(p, PAGE);
-        if let Some((_, f)) = r {
-            if f & pag::COMMIT == 0 {
-                let _ = c.space().set_mem(p, PAGE, pag::COMMIT | pag::READ | pag::WRITE);
-            }
+    let end = a as u64 + n as u64;
+    while (p as u64) < end {
+        // Outside the program's memory: a damaged size.
+        let Some((_, f)) = c.space().query(p, PAGE) else { break };
+        if f & pag::COMMIT == 0 {
+            let _ = c.space().set_mem(p, PAGE, pag::COMMIT | pag::READ | pag::WRITE);
         }
-        p += PAGE;
+        let Some(next) = p.checked_add(PAGE) else { break };
+        p = next;
     }
 }
 
@@ -57,30 +58,48 @@ fn wr(c: &Ctx, h: &Heap, a: u32, v: u32) -> bool {
 }
 
 fn open(c: &Ctx, base: u32) -> Result<Heap, u32> {
-    match (c.read_u32(base), c.read_u32(base + 4), c.read_u32(base + 8)) {
-        (Some(MAGIC), Some(size), Some(flags)) => Ok(Heap { base, size, flags }),
+    match (c.read_u32(base), c.read_u32(base.wrapping_add(4)), c.read_u32(base.wrapping_add(8))) {
+        (Some(MAGIC), Some(size), Some(flags)) if base.checked_add(size).is_some() => Ok(Heap { base, size, flags }),
         (None, ..) => Err(err::INVALID_ADDRESS),
         _ => Err(err::DOSSUB_BADSELECTOR),
     }
 }
 
+/// The next free block after `cur` (0: the first) as (offset, size); None
+/// at the end. The list is in the program's memory and in ascending order:
+/// one that is not (a loop would never end) is damaged.
+fn next_free(c: &Ctx, h: &Heap, cur: u32) -> Result<Option<(u32, u32)>, u32> {
+    let link = if cur == 0 { 12 } else { cur };
+    let n = c.read_u32(h.base.wrapping_add(link)).unwrap_or(0);
+    if n == 0 {
+        return Ok(None);
+    }
+    let size = c.read_u32(h.base.wrapping_add(n).wrapping_add(4)).unwrap_or(0);
+    if n < HEADER || n <= cur || n % GRAIN != 0 || n as u64 + size as u64 > h.size as u64 {
+        return Err(err::DOSSUB_CORRUPTED);
+    }
+    Ok(Some((n, size)))
+}
+
 /// Insert a free block (offset `off`, `len` bytes) into the list,
 /// merging it with its neighbours.
 fn insert_free(c: &Ctx, h: &Heap, off: u32, len: u32) -> Result<(), u32> {
-    let mut prev = 0u32; // 0 = the header's head field
-    let mut cur = c.read_u32(h.base + 12).unwrap_or(0);
-    while cur != 0 && cur < off {
-        prev = cur;
-        cur = c.read_u32(h.base + cur).unwrap_or(0);
+    let (mut prev, mut prev_len) = (0u32, 0u32); // 0 = the header's head field
+    let (mut cur, mut cur_len) = (0u32, 0u32);
+    while let Some((n, size)) = next_free(c, h, prev)? {
+        if n >= off {
+            (cur, cur_len) = (n, size);
+            break;
+        }
+        (prev, prev_len) = (n, size);
     }
-    let prev_len = if prev != 0 { c.read_u32(h.base + prev + 4).unwrap_or(0) } else { 0 };
     if (prev != 0 && prev + prev_len > off) || (cur != 0 && off + len > cur) {
         return Err(err::DOSSUB_OVERLAP);
     }
     let (mut start, mut size, mut next) = (off, len, cur);
     if cur != 0 && off + len == cur {
-        size += c.read_u32(h.base + cur + 4).unwrap_or(0);
-        next = c.read_u32(h.base + cur).unwrap_or(0);
+        size += cur_len;
+        next = c.read_u32(h.base.wrapping_add(cur)).unwrap_or(0);
     }
     if prev != 0 && prev + prev_len == off {
         start = prev;
@@ -106,7 +125,7 @@ fn set_mem(c: &Ctx, base: u32, flags: u32, cb: u32) -> u32 {
     if flags & !(DOSSUB_INIT | DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE) != 0 {
         return err::DOSSUB_BADFLAG;
     }
-    if base == 0 || base % GRAIN != 0 {
+    if base == 0 || base % GRAIN != 0 || base.checked_add(cb).is_none() {
         return err::INVALID_ADDRESS;
     }
     if flags & DOSSUB_INIT != 0 {
@@ -163,11 +182,11 @@ fn alloc(c: &Ctx, base: u32, cb: u32) -> Result<u32, u32> {
     }
     let want = cb.next_multiple_of(GRAIN);
     let mut link = base + 12;
-    let mut cur = c.read_u32(link).unwrap_or(0);
-    while cur != 0 {
-        let next = c.read_u32(base + cur).unwrap_or(0);
-        let size = c.read_u32(base + cur + 4).unwrap_or(0);
+    let mut cur = 0;
+    while let Some((n, size)) = next_free(c, &h, cur)? {
+        cur = n;
         if size >= want {
+            let next = c.read_u32(base + cur).unwrap_or(0);
             if size - want >= GRAIN {
                 let rest = cur + want;
                 wr(c, &h, base + rest, next);
@@ -182,7 +201,6 @@ fn alloc(c: &Ctx, base: u32, cb: u32) -> Result<u32, u32> {
             return Ok(base + cur);
         }
         link = base + cur;
-        cur = next;
     }
     Err(err::DOSSUB_NOMEM)
 }
@@ -199,8 +217,11 @@ fn free(c: &Ctx, base: u32, pb: u32, cb: u32) -> u32 {
         Ok(h) => h,
         Err(e) => return e,
     };
+    if cb == 0 || cb > h.size || pb < base || pb - base < HEADER {
+        return err::DOSSUB_BADSIZE;
+    }
     let len = cb.next_multiple_of(GRAIN);
-    if cb == 0 || pb < base + HEADER || (pb - base) % GRAIN != 0 || pb - base + len > h.size {
+    if (pb - base) % GRAIN != 0 || (pb - base) as u64 + len as u64 > h.size as u64 {
         return err::DOSSUB_BADSIZE;
     }
     match insert_free(c, &h, pb - base, len) {
@@ -253,8 +274,8 @@ pub fn dos16_sub_set(c: &mut Ctx) -> u32 {
     if base == 0 || base == 0xffff_ffff {
         return err::DOSSUB_BADSELECTOR;
     }
-    let rd = |o: u16| c.read_u16(base + o as u32).unwrap_or(0);
-    let wr = |o: u16, v: u16| c.write_u16(base + o as u32, v);
+    let rd = |o: u16| c.read_u16(base.wrapping_add(o as u32)).unwrap_or(0);
+    let wr = |o: u16, v: u16| c.write_u16(base.wrapping_add(o as u32), v);
     if flags == 1 {
         for (o, v) in [(0, 8), (2, size), (4, 0), (6, 0), (8, 0), (10, size)] {
             if !wr(o, v) {
@@ -271,15 +292,18 @@ pub fn dos16_sub_set(c: &mut Ctx) -> u32 {
     // new room is a free block of its own.
     let mut last = 0;
     while rd(last) != 0 {
+        if rd(last) <= last {
+            return err::DOSSUB_CORRUPTED;
+        }
         last = rd(last);
     }
     wr(2, size);
-    let (more, end) = (size - old, old + 8);
-    if last != 0 && last + rd(last + 2) == end {
-        wr(last + 2, rd(last + 2) + more);
+    let (more, end) = (size - old, old.wrapping_add(8));
+    if last != 0 && last.wrapping_add(rd(last.wrapping_add(2))) == end {
+        wr(last.wrapping_add(2), rd(last.wrapping_add(2)).wrapping_add(more));
     } else {
         wr(end, 0);
-        wr(end + 2, more);
+        wr(end.wrapping_add(2), more);
         wr(last, end);
     }
     0
@@ -290,8 +314,8 @@ pub fn dos16_sub_alloc(c: &mut Ctx) -> u32 {
     let _g = SUB.lock();
     let (sel, poff, cb) = (c.arg(0), c.ptr(1), c.arg(2));
     let base = seg_base(c, sel);
-    let rd = |o: u16| c.read_u16(base + o as u32).unwrap_or(0);
-    let wr = |o: u16, v: u16| c.write_u16(base + o as u32, v);
+    let rd = |o: u16| c.read_u16(base.wrapping_add(o as u32)).unwrap_or(0);
+    let wr = |o: u16, v: u16| c.write_u16(base.wrapping_add(o as u32), v);
     c.write_u16(poff, 0);
     let size = round4(cb) as u16;
     if size == 0 {
@@ -299,15 +323,15 @@ pub fn dos16_sub_alloc(c: &mut Ctx) -> u32 {
     }
     let (mut prev, mut cur, mut largest) = (0u16, rd(0), 0u16);
     while cur != 0 {
-        let have = rd(cur + 2);
+        let have = rd(cur.wrapping_add(2));
         if size <= have {
             if size == have {
                 wr(prev, rd(cur));
             } else {
-                let rest = cur + size;
+                let rest = cur.wrapping_add(size);
                 wr(prev, rest);
                 wr(rest, rd(cur));
-                wr(rest + 2, have - size);
+                wr(rest.wrapping_add(2), have - size);
             }
             c.write_u16(poff, cur);
             return 0;
@@ -315,6 +339,9 @@ pub fn dos16_sub_alloc(c: &mut Ctx) -> u32 {
         largest = largest.max(have);
         prev = cur;
         cur = rd(cur);
+        if cur != 0 && cur <= prev {
+            return err::DOSSUB_CORRUPTED;
+        }
     }
     // Not enough: the largest free block's size goes back.
     c.write_u16(poff, largest);
@@ -327,8 +354,8 @@ pub fn dos16_sub_free(c: &mut Ctx) -> u32 {
     let _g = SUB.lock();
     let (sel, off, cb) = (c.arg(0), c.arg(1) as u16, c.arg(2));
     let base = seg_base(c, sel);
-    let rd = |o: u16| c.read_u16(base + o as u32).unwrap_or(0);
-    let wr = |o: u16, v: u16| c.write_u16(base + o as u32, v);
+    let rd = |o: u16| c.read_u16(base.wrapping_add(o as u32)).unwrap_or(0);
+    let wr = |o: u16, v: u16| c.write_u16(base.wrapping_add(o as u32), v);
     let size = round4(cb) as u16;
     if size == 0 {
         return err::DOSSUB_BADSIZE;
@@ -338,11 +365,14 @@ pub fn dos16_sub_free(c: &mut Ctx) -> u32 {
     while next != 0 && next < off {
         prev = next;
         next = rd(next);
+        if next != 0 && next <= prev {
+            return err::DOSSUB_CORRUPTED;
+        }
     }
     if off == 0 || next == off {
         return err::DOSSUB_OVERLAP;
     }
-    let prev_end = if prev == 0 { 0 } else { prev + rd(prev + 2) };
+    let prev_end = if prev == 0 { 0 } else { prev.wrapping_add(rd(prev.wrapping_add(2))) };
     let end = off.wrapping_add(size);
     let fits = if next == 0 { end.wrapping_sub(1) <= rd(2).wrapping_add(7) } else { end <= next };
     if off < prev_end || !fits {
@@ -350,16 +380,16 @@ pub fn dos16_sub_free(c: &mut Ctx) -> u32 {
     }
     let mut block = prev;
     if prev != 0 && prev_end == off {
-        wr(prev + 2, rd(prev + 2) + size);
+        wr(prev.wrapping_add(2), rd(prev.wrapping_add(2)).wrapping_add(size));
     } else {
         wr(prev, off);
         wr(off, next);
-        wr(off + 2, size);
+        wr(off.wrapping_add(2), size);
         block = off;
     }
-    if next != 0 && block + rd(block + 2) == next {
+    if next != 0 && block.wrapping_add(rd(block.wrapping_add(2))) == next {
         wr(block, rd(next));
-        wr(block + 2, rd(block + 2) + rd(next + 2));
+        wr(block.wrapping_add(2), rd(block.wrapping_add(2)).wrapping_add(rd(next.wrapping_add(2))));
     }
     0
 }

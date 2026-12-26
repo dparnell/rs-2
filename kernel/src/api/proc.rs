@@ -35,7 +35,7 @@ pub(super) fn read_block(c: &Ctx, addr: u32, max: usize) -> Option<Vec<String>> 
             break;
         }
         // One char per byte (read_str).
-        a += s.chars().count() as u32 + 1;
+        a = a.wrapping_add(s.chars().count() as u32 + 1);
         v.push(s);
         if v.len() > max {
             break;
@@ -82,7 +82,7 @@ fn exec(c: &mut Ctx) -> u32 {
         (name.clone(), String::new())
     } else {
         let a0 = c.read_str(pargs, 4096).unwrap_or_default();
-        let rest = read_block(c, pargs + a0.chars().count() as u32 + 1, 4096).unwrap_or_default().join("\0");
+        let rest = read_block(c, pargs.wrapping_add(a0.chars().count() as u32 + 1), 4096).unwrap_or_default().join("\0");
         (a0, rest)
     };
     if super::tracing() {
@@ -151,8 +151,7 @@ fn exec(c: &mut Ctx) -> u32 {
             // import, else the program itself.
             let culprit = crate::loader::take_fail().unwrap_or(name);
             if fail != 0 && cbfail > 0 {
-                let n = (cbfail as usize - 1).min(culprit.len());
-                c.write_str(fail, &culprit[..n]);
+                c.write_str_in(fail, &culprit, cbfail);
             }
             return e;
         }
@@ -188,10 +187,10 @@ fn write_result(c: &Ctx, at: u32, a: u32, b: u32) {
     }
     if c.is16 {
         c.write_u16(at, a as u16);
-        c.write_u16(at + 2, b as u16);
+        c.write_u16(at.wrapping_add(2), b as u16);
     } else {
         c.write_u32(at, a);
-        c.write_u32(at + 4, b);
+        c.write_u32(at.wrapping_add(4), b);
     }
 }
 
@@ -312,9 +311,9 @@ pub fn dos_create_thread(c: &mut Ctx) -> u32 {
 /// stack `user` (base, size).
 pub(super) fn create_thread32(c: &Ctx, ptid: u32, pfn: u32, param: u32, flag: u32, cb: u32, user: Option<(u32, u32)>) -> u32 {
     let (base, top, owned) = match user {
-        Some((b, n)) => (b, b + n, 0),
+        Some((b, n)) => (b, b.wrapping_add(n), 0),
         None => {
-            let size = cb.max(8192).next_multiple_of(vm::PAGE);
+            let Some(size) = cb.max(8192).checked_next_multiple_of(vm::PAGE) else { return err::NOT_ENOUGH_MEMORY };
             let r = c.space().alloc(size, pag::READ | pag::WRITE, SegKind::Data, None);
             let base = match r {
                 Ok(b) => b,
@@ -336,7 +335,7 @@ pub(super) fn create_thread32(c: &Ctx, ptid: u32, pfn: u32, param: u32, flag: u3
     };
     // Return address and parameter, with the parameter 16-byte aligned as
     // compilers expect at a function entry (SSE spills).
-    let sp = ((top - 4) & !15) - 4;
+    let sp = (top.wrapping_sub(4) & !15).wrapping_sub(4);
     let exit_stub = loader::gate::slot_address(0, THREAD_EXIT_ORDINAL);
     {
         let mut b = Vec::new();
@@ -687,6 +686,11 @@ pub fn hold_if_needed(t: &Arc<crate::task::thread::Thread>, p: &Arc<Process>) {
         // DosExitMustComplete and is held there: a thread that suspended
         // it, or holds the critical section, may need that lock.
         if t.exit_requested() || p.exitlist_tid.load(Ordering::Relaxed) == t.tid || t.must_complete.load(Ordering::Relaxed) > 0 {
+            return false;
+        }
+        // A process told to end (DosKillProcess) does, whoever suspended
+        // its thread: nobody might ever resume it.
+        if super::signal::killed(t, p) {
             return false;
         }
         let cs = p.critsec.lock().0;

@@ -21,15 +21,19 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     let first = pb & !(vm::PAGE - 1);
-    let end = (pb + cb).next_multiple_of(vm::PAGE);
+    let Some(end) = pb.checked_add(cb).and_then(|e| e.checked_next_multiple_of(vm::PAGE)) else { return err::INVALID_ADDRESS };
     let r = {
         let mut sp = c.space();
         // Every page must be committed; bring them in so they have frames.
         let mut frames = Vec::new();
+        if !sp.own_pages(first, end) {
+            return err::NOT_ENOUGH_MEMORY;
+        }
         sp.fix(first, end - first);
         let mut a = first;
-        let mut ok = true;
-        while a < end {
+        // All in one object, which then takes the alias with it.
+        let mut ok = sp.region(pb).is_some_and(|r| end <= r.end());
+        while ok && a < end {
             let committed = sp.query(a, vm::PAGE).is_some_and(|(_, f)| f & pag::COMMIT != 0);
             if !committed || !sp.check(a, 1, false) {
                 ok = false;
@@ -42,7 +46,7 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
                     break;
                 }
             }
-            a += vm::PAGE;
+            a = a.wrapping_add(vm::PAGE);
         }
         if !ok {
             Err(err::INVALID_ADDRESS)
@@ -70,6 +74,7 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
                         _ => SegKind::Data,
                     };
                     sp.map_shared(obj, prot, kind);
+                    sp.note_alias(base, first, end);
                     Ok(base + (pb - first))
                 }
                 None => Err(err::NOT_ENOUGH_MEMORY),
@@ -93,7 +98,7 @@ pub fn dos_query_mem_state(c: &mut Ctx) -> u32 {
     let Some(want) = c.read_u32(pcb) else { return err::INVALID_ADDRESS };
     let start = pb & !(vm::PAGE - 1);
     let want = want.max(1);
-    let end = pb.saturating_add(want).next_multiple_of(vm::PAGE);
+    let end = pb.saturating_add(want).checked_next_multiple_of(vm::PAGE).unwrap_or(!(vm::PAGE - 1));
     let state = |sp: &crate::vm::AddressSpace, a: u32| -> u32 {
         match sp.query(a, vm::PAGE) {
             Some((_, f)) if f & pag::COMMIT != 0 => {
@@ -110,9 +115,9 @@ pub fn dos_query_mem_state(c: &mut Ctx) -> u32 {
             return err::INVALID_ADDRESS;
         }
         let first = state(&sp, start);
-        let mut a = start + vm::PAGE;
-        while a < end && sp.region(a).is_some() && state(&sp, a) == first {
-            a += vm::PAGE;
+        let mut a = start.wrapping_add(vm::PAGE);
+        while a < end && a != 0 && sp.region(a).is_some() && state(&sp, a) == first {
+            a = a.wrapping_add(vm::PAGE);
         }
         (first, a - start)
     };

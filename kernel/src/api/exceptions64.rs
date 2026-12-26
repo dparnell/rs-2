@@ -415,9 +415,9 @@ pub fn dos_unwind_exception(c: &mut Ctx) -> u32 {
         own
     };
     let mut fl = [0u8; 4];
-    sp.read_bytes64(report + 4, &mut fl);
+    sp.read_bytes64(report.wrapping_add(4), &mut fl);
     let unwinding = if target == END { xcpt::EH_UNWINDING | xcpt::EH_EXIT_UNWIND } else { xcpt::EH_UNWINDING };
-    sp.write_bytes64(report + 4, &(u32::from_le_bytes(fl) | unwinding).to_le_bytes());
+    sp.write_bytes64(report.wrapping_add(4), &(u32::from_le_bytes(fl) | unwinding).to_le_bytes());
     let context = own.wrapping_sub(CONTEXT_SIZE as u64) & !15;
     save_context(&mut sp, context, c.f);
     let d = Dispatch { report, context, reg: head, unwind: Some(u), code: xcpt::UNWIND, stack: context.wrapping_sub(16), is64: true };

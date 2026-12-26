@@ -85,7 +85,7 @@ fn write_mc(c: &Ctx, n: u32) {
     // The TIB's tib_ptib2 (a Win32 thread's TIB is its TEB, whose TIB2
     // is elsewhere).
     let Some(tib2) = c.read_u32(c.thread.tib() + 0x0c) else { return };
-    c.write_u16(tib2 + 12, n as u16);
+    c.write_u16(tib2.wrapping_add(12), n as u16);
 }
 
 /// DosEnterMustComplete(pulNesting): signals are held until the matching
@@ -251,7 +251,7 @@ pub fn dos_create_thread2(c: &mut Ctx) -> u32 {
     if cb < 28 {
         return err::INVALID_PARAMETER;
     }
-    let f: alloc::vec::Vec<u32> = (0..7).map(|i| c.read_u32(tc + i * 4).unwrap_or(0)).collect();
+    let f: alloc::vec::Vec<u32> = (0..7).map(|i| c.read_u32(tc.wrapping_add(i * 4)).unwrap_or(0)).collect();
     let (ptid, pfn, param, flag, stack, cbstack) = (f[1], f[2], f[3], f[4], f[5], f[6]);
     if pfn == 0 {
         return err::INVALID_PARAMETER;
@@ -338,8 +338,8 @@ pub fn dos16_query_mod_from_cs(c: &mut Ctx) -> u32 {
     let base = crate::vm::desc_base(c.space().descriptor(sel));
     let Some((h, obj, _, name)) = module_at(&c.process, base) else { return err::INVALID_HANDLE };
     c.write_u16(out, h);
-    c.write_u16(out + 2, obj as u16 + 1);
-    c.write_str(out + 4, &name);
+    c.write_u16(out.wrapping_add(2), obj as u16 + 1);
+    c.write_str(out.wrapping_add(4), &name);
     0
 }
 
@@ -438,11 +438,11 @@ pub fn dos16_fsram_sem_request(c: &mut Ctx) -> u32 {
     let me = (c.process.pid as u16, c.thread.tid as u16);
     let try_take = || -> Option<u32> {
         let _g = FSRSEM.lock();
-        let (pid, tid, n) = (c.read_u16(p + 2)?, c.read_u16(p + 4)?, c.read_u16(p + 6)?);
+        let (pid, tid, n) = (c.read_u16(p.wrapping_add(2))?, c.read_u16(p.wrapping_add(4))?, c.read_u16(p.wrapping_add(6))?);
         if n == 0 || (pid, tid) == me {
-            c.write_u16(p + 2, me.0);
-            c.write_u16(p + 4, me.1);
-            c.write_u16(p + 6, n.wrapping_add(1));
+            c.write_u16(p.wrapping_add(2), me.0);
+            c.write_u16(p.wrapping_add(4), me.1);
+            c.write_u16(p.wrapping_add(6), n.wrapping_add(1));
             return Some(0);
         }
         // The owner may have ended without releasing it.
@@ -451,9 +451,9 @@ pub fn dos16_fsram_sem_request(c: &mut Ctx) -> u32 {
         if alive {
             return None;
         }
-        c.write_u16(p + 2, me.0);
-        c.write_u16(p + 4, me.1);
-        c.write_u16(p + 6, 1);
+        c.write_u16(p.wrapping_add(2), me.0);
+        c.write_u16(p.wrapping_add(4), me.1);
+        c.write_u16(p.wrapping_add(6), 1);
         Some(err::SEM_OWNER_DIED)
     };
     if c.read_u16(p).is_none() {
@@ -485,16 +485,16 @@ pub fn dos16_fsram_sem_clear(c: &mut Ctx) -> u32 {
     let me = (c.process.pid as u16, c.thread.tid as u16);
     c.pin(p, 14);
     let g = FSRSEM.lock();
-    let (Some(pid), Some(tid), Some(n)) = (c.read_u16(p + 2), c.read_u16(p + 4), c.read_u16(p + 6)) else {
+    let (Some(pid), Some(tid), Some(n)) = (c.read_u16(p.wrapping_add(2)), c.read_u16(p.wrapping_add(4)), c.read_u16(p.wrapping_add(6))) else {
         return err::INVALID_ADDRESS;
     };
     if n == 0 || (pid, tid) != me {
         return ERROR_EXCL_SEM_ALREADY_OWNED;
     }
-    c.write_u16(p + 6, n - 1);
+    c.write_u16(p.wrapping_add(6), n - 1);
     if n == 1 {
-        c.write_u16(p + 2, 0);
-        c.write_u16(p + 4, 0);
+        c.write_u16(p.wrapping_add(2), 0);
+        c.write_u16(p.wrapping_add(4), 0);
         drop(g);
         FSRSEM_FREE.wake_all();
     }

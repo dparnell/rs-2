@@ -153,7 +153,7 @@ pub fn query_sessions(c: &mut Ctx) -> u32 {
             t[j] = cp.from_char(ch).unwrap_or(b'?');
         }
         e.extend_from_slice(&t);
-        if !c.write(at + i as u32 * SESSION_SIZE, &e) {
+        if !c.write(at.wrapping_add(i as u32 * SESSION_SIZE), &e) {
             return err::INVALID_ADDRESS;
         }
     }

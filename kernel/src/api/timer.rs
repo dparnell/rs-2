@@ -79,7 +79,7 @@ pub fn tick() {
                 if let Some(p) = crate::task::process::by_pid(pid) {
                     {
                         let sp = p.space.lock();
-                        let present = sp.region(lin).is_some();
+                        let present = lin % 4096 <= 4092 && sp.region(lin).is_some_and(|r| r.flags & crate::vm::pag::WRITE != 0);
                         if let (true, Some(phys)) = (present, crate::mm::paging::translate(sp.root, lin as u64)) {
                             unsafe { (crate::mm::phys::phys_to_virt(phys) as *mut u32).write_volatile(0) };
                         }

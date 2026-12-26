@@ -250,8 +250,20 @@ pub fn alloc_contig(n: u64, limit: u64) -> Option<u64> {
 }
 
 pub fn free(p: u64) {
-    if let Some(f) = FRAMES.lock().as_mut() {
-        f.clear(p / PAGE);
+    let twice = {
+        let mut g = FRAMES.lock();
+        let Some(f) = g.as_mut() else { return };
+        // Freed twice, a frame soon has two owners, which shows much later
+        // and somewhere else. Ignored in release builds: it is free.
+        let twice = p / PAGE >= f.frames || !f.is_set(p / PAGE);
+        if !twice {
+            f.clear(p / PAGE);
+        }
+        twice
+    };
+    if twice {
+        debug_assert!(false, "frame {p:#x} freed twice");
+        crate::println!("[memory: frame {p:#x} freed twice]");
     }
 }
 

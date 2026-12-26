@@ -261,7 +261,7 @@ pub fn vio_get_mode(c: &mut Ctx) -> u32 {
     }
     let b = mode_bytes();
     let n = (cb as usize).min(b.len());
-    c.write(p + 2, &b[2..n]);
+    c.write(p.wrapping_add(2), &b[2..n]);
     0
 }
 
@@ -564,7 +564,7 @@ pub fn vio_get_config(c: &mut Ctx) -> u32 {
     b.extend_from_slice(&0u16.to_le_bytes()); // EMAdaptersOFF
     b.extend_from_slice(&0u16.to_le_bytes()); // EMDisplaysOFF
     let n = (cb as usize).saturating_sub(2).min(b.len());
-    c.write(p + 2, &b[..n]);
+    c.write(p.wrapping_add(2), &b[..n]);
     0
 }
 
@@ -634,7 +634,7 @@ fn state(c: &mut Ctx, set: bool) -> u32 {
     if cb < need {
         return err::VIO_INVALID_LENGTH;
     }
-    let Some(body) = c.read_vec(p + 4, cb - 4) else { return err::INVALID_ADDRESS };
+    let Some(body) = c.read_vec(p.wrapping_add(4), cb - 4) else { return err::INVALID_ADDRESS };
     let w = |i: usize| u16::from_le_bytes([body[i * 2], body[i * 2 + 1]]);
     match ty {
         0 => {
@@ -654,7 +654,7 @@ fn state(c: &mut Ctx, set: bool) -> u32 {
             } else {
                 let regs = screen::with(|s| s.palregs).unwrap_or_default();
                 for i in 0..n {
-                    c.write_u16(p + 6 + i as u32 * 2, regs[first + i] as u16);
+                    c.write_u16(p.wrapping_add(6 + i as u32 * 2), regs[first + i] as u16);
                 }
             }
         }
@@ -662,14 +662,14 @@ fn state(c: &mut Ctx, set: bool) -> u32 {
             if set {
                 screen::with(|s| s.set_overscan(w(0) as u8));
             } else {
-                c.write_u16(p + 4, screen::with(|s| s.overscan).unwrap_or(0) as u16);
+                c.write_u16(p.wrapping_add(4), screen::with(|s| s.overscan).unwrap_or(0) as u16);
             }
         }
         2 => {
             if set {
                 screen::with(|s| s.set_blink(w(0) == 0));
             } else {
-                c.write_u16(p + 4, screen::with(|s| !s.blink).unwrap_or(false) as u16);
+                c.write_u16(p.wrapping_add(4), screen::with(|s| !s.blink).unwrap_or(false) as u16);
             }
         }
         3 => {
@@ -708,7 +708,7 @@ fn state(c: &mut Ctx, set: bool) -> u32 {
                 let _ = h;
                 screen::with(|s| s.underline = w(0));
             } else {
-                c.write_u16(p + 4, screen::with(|s| s.underline).unwrap_or(31));
+                c.write_u16(p.wrapping_add(4), screen::with(|s| s.underline).unwrap_or(31));
             }
         }
         _ => {
@@ -718,7 +718,7 @@ fn state(c: &mut Ctx, set: bool) -> u32 {
                 }
                 TARGET.store(w(0), core::sync::atomic::Ordering::Relaxed);
             } else {
-                c.write_u16(p + 4, TARGET.load(core::sync::atomic::Ordering::Relaxed));
+                c.write_u16(p.wrapping_add(4), TARGET.load(core::sync::atomic::Ordering::Relaxed));
             }
         }
     }
@@ -780,10 +780,10 @@ pub fn vio_get_font(c: &mut Ctx) -> u32 {
     if !c.write(flat, &font) {
         return err::INVALID_ADDRESS;
     }
-    c.write_u16(p + 4, 8);
-    c.write_u16(p + 6, h as u16);
-    c.write_u32(p + 8, at);
-    c.write_u16(p + 12, font.len() as u16);
+    c.write_u16(p.wrapping_add(4), 8);
+    c.write_u16(p.wrapping_add(6), h as u16);
+    c.write_u32(p.wrapping_add(8), at);
+    c.write_u16(p.wrapping_add(12), font.len() as u16);
     0
 }
 
@@ -865,7 +865,7 @@ pub fn vio_show_buf(c: &mut Ctx) -> u32 {
         return err::VIO_INVALID_PARMS;
     }
     let len = len.min(total - (off & !1));
-    let Some(data) = c.read_vec(base + (off & !1), len.max(2) & !1) else { return err::INVALID_ADDRESS };
+    let Some(data) = c.read_vec(base.wrapping_add((off & !1)), len.max(2) & !1) else { return err::INVALID_ADDRESS };
     screen::with(|s| {
         let cols = s.cols;
         for (i, ch) in data.chunks(2).enumerate() {
@@ -888,7 +888,7 @@ pub fn vio_show_buf(c: &mut Ctx) -> u32 {
 /// text buffer, shown on the screen.
 pub fn vio_get_phys_buf(c: &mut Ctx) -> u32 {
     let p = c.ptr(0);
-    let (Some(addr), Some(cb)) = (c.read_u32(p), c.read_u32(p + 4)) else { return err::INVALID_ADDRESS };
+    let (Some(addr), Some(cb)) = (c.read_u32(p), c.read_u32(p.wrapping_add(4))) else { return err::INVALID_ADDRESS };
     if !(0xa0000..0xc0000).contains(&addr) || cb == 0 || addr as u64 + cb as u64 > 0xc0000 {
         return err::VIO_INVALID_PARMS;
     }
@@ -908,7 +908,7 @@ pub fn vio_get_phys_buf(c: &mut Ctx) -> u32 {
     let off = addr.saturating_sub(0xb8000) % screen::PhysBuf::SIZE;
     let n = (off + cb).div_ceil(0x10000).max(1);
     for i in 0..n {
-        c.write_u16(p + 8 + i * 2, vm::tile_selector(obj.base + i * 0x10000));
+        c.write_u16(p.wrapping_add(8 + i * 2), vm::tile_selector(obj.base + i * 0x10000));
     }
     0
 }

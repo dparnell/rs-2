@@ -41,7 +41,7 @@ pub fn rs2_map_display(c: &mut Ctx) -> u32 {
 fn write_info(c: &mut Ctx, d: &display::Info) {
     let at = c.arg(0);
     for (i, v) in [d.obj.base + d.offset, d.width, d.height, d.stride, d.red_low as u32 | (display::colors256() as u32) << 1].into_iter().enumerate() {
-        c.write_u32(at + i as u32 * 4, v);
+        c.write_u32(at.wrapping_add(i as u32 * 4), v);
     }
 }
 
@@ -51,7 +51,7 @@ fn write_info(c: &mut Ctx, d: &display::Info) {
 pub fn rs2_query_display(c: &mut Ctx) -> u32 {
     let Some(d) = display::query() else { return err::NOT_SUPPORTED };
     write_info(c, &d);
-    c.write_u32(c.arg(0) + 20, display::mode_generation());
+    c.write_u32(c.arg(0).wrapping_add(20), display::mode_generation());
     0
 }
 
@@ -62,8 +62,8 @@ pub fn rs2_query_display_modes(c: &mut Ctx) -> u32 {
     let (p, max, pc) = (c.arg(0), c.arg(1), c.arg(2));
     let modes = display::modes();
     for (i, &(w, h)) in modes.iter().take(max as usize).enumerate() {
-        c.write_u32(p + i as u32 * 8, w);
-        c.write_u32(p + i as u32 * 8 + 4, h);
+        c.write_u32(p.wrapping_add(i as u32 * 8), w);
+        c.write_u32(p.wrapping_add(i as u32 * 8 + 4), h);
     }
     c.write_u32(pc, modes.len() as u32);
     0
@@ -88,10 +88,10 @@ pub fn rs2_read_input(c: &mut Ctx) -> u32 {
     };
     let at = c.arg(0);
     c.write_u16(at, e.kind);
-    c.write_u16(at + 2, e.flags);
-    c.write_u32(at + 4, e.a);
-    c.write_u32(at + 8, e.b);
-    c.write_u32(at + 12, e.time);
+    c.write_u16(at.wrapping_add(2), e.flags);
+    c.write_u32(at.wrapping_add(4), e.a);
+    c.write_u32(at.wrapping_add(8), e.b);
+    c.write_u32(at.wrapping_add(12), e.time);
     0
 }
 
@@ -99,7 +99,7 @@ pub fn rs2_read_input(c: &mut Ctx) -> u32 {
 pub fn rs2_query_pointer(c: &mut Ctx) -> u32 {
     let (x, y) = display::pointer();
     c.write_u32(c.arg(0), x as u32);
-    c.write_u32(c.arg(0) + 4, y as u32);
+    c.write_u32(c.arg(0).wrapping_add(4), y as u32);
     0
 }
 
@@ -115,7 +115,7 @@ pub fn rs2_set_pointer_shape(c: &mut Ctx) -> u32 {
     }
     let mut px = alloc::vec::Vec::with_capacity((w * h) as usize);
     for i in 0..w * h {
-        let Some(v) = c.read_u32(p + i * 4) else { return err::INVALID_ADDRESS };
+        let Some(v) = c.read_u32(p.wrapping_add(i * 4)) else { return err::INVALID_ADDRESS };
         px.push(v);
     }
     if display::define_cursor(w, h, hx, hy, &px) { 0 } else { err::NOT_SUPPORTED }
@@ -142,7 +142,7 @@ pub fn rs2_update_display(c: &mut Ctx) -> u32 {
     for i in 0..n {
         let mut v = [0u32; 4];
         for (k, x) in v.iter_mut().enumerate() {
-            let Some(r) = c.read_u32(p + (i * 4 + k as u32) * 4) else { return err::INVALID_ADDRESS };
+            let Some(r) = c.read_u32(p.wrapping_add((i * 4 + k as u32) * 4)) else { return err::INVALID_ADDRESS };
             *x = r;
         }
         rects.push((v[0], v[1], v[2], v[3]));

@@ -373,7 +373,7 @@ pub fn dos_set_file_ptr_l(c: &mut Ctx) -> u32 {
         Ok(p) => {
             let a = c.arg(k + 1);
             c.write_u32(a, p as u32);
-            c.write_u32(a + 4, (p >> 32) as u32);
+            c.write_u32(a.wrapping_add(4), (p >> 32) as u32);
             0
         }
         Err(e) => e,
@@ -595,7 +595,7 @@ fn dasd_rw(c: &Ctx, d: &fs::Dasd, buf: u32, len: u32, write: bool) -> (u32, u32)
     }
     let first = *pos / ss;
     let last = (*pos + len as u64).div_ceil(ss);
-    let mut data = alloc::vec![0u8; ((last - first) * ss) as usize];
+    let Some(mut data) = super::zeroed(((last - first) * ss) as usize) else { return (err::NOT_ENOUGH_MEMORY, 0) };
     if let Err(e) = d.dev.read(first, &mut data) {
         return (e, 0);
     }
@@ -702,7 +702,7 @@ pub fn dos16_set_file_ptr_l(c: &mut Ctx) -> u32 {
         Ok(p) => {
             let a = c.ptr(4);
             c.write_u32(a, p as u32);
-            c.write_u32(a + 4, (p >> 32) as u32);
+            c.write_u32(a.wrapping_add(4), (p >> 32) as u32);
             0
         }
         Err(e) => e,
@@ -860,7 +860,7 @@ pub fn dos_query_current_dir(c: &mut Ctx) -> u32 {
     let (d, buf, pcb) = if c.is16 { (c.arg(0), c.ptr(1), c.ptr(2)) } else { (c.arg(0), c.arg(1), c.arg(2)) };
     let dir = {
         let cwd = c.process.cwd.lock();
-        let drv = if d == 0 { cwd.0 } else { d as u8 - 1 };
+        let drv = if d == 0 { cwd.0 } else { u8::try_from(d - 1).unwrap_or(u8::MAX) };
         if drv >= 26 || fs::drive(drv).is_none() {
             return err::INVALID_DRIVE;
         }
@@ -1314,7 +1314,7 @@ pub fn dos_set_fs_info(c: &mut Ctx) -> u32 {
         Err(e) => return e,
     };
     let Some(n) = c.read_u8(buf) else { return err::INVALID_ADDRESS };
-    let Some(l) = c.read_vec(buf + 1, n as u32) else { return err::INVALID_ADDRESS };
+    let Some(l) = c.read_vec(buf.wrapping_add(1), n as u32) else { return err::INVALID_ADDRESS };
     let s: String = l.iter().map(|&b| b as char).collect();
     f.set_label(&s).err().unwrap_or(0)
 }
@@ -1821,7 +1821,7 @@ pub fn dos_edit_name(c: &mut Ctx) -> u32 {
 /// pointers converted when `ptr16`).
 fn eaop_lists(c: &Ctx, eaop: u32, ptr16: bool) -> Result<(u32, u32), u32> {
     let g = c.read_u32(eaop).ok_or(err::INVALID_ADDRESS)?;
-    let f = c.read_u32(eaop + 4).ok_or(err::INVALID_ADDRESS)?;
+    let f = c.read_u32(eaop.wrapping_add(4)).ok_or(err::INVALID_ADDRESS)?;
     if ptr16 { Ok((c.far16_to_flat(g), c.far16_to_flat(f))) } else { Ok((g, f)) }
 }
 
@@ -1846,7 +1846,7 @@ fn eaop_changes(c: &Ctx, eaop: u32, ptr16: bool, list16: bool) -> Result<Vec<Ea>
     }
     let raw = read_list(c, pfea)?;
     ea::parse(&raw, list16).map_err(|e| {
-        c.write_u32(eaop + 8, e.offset);
+        c.write_u32(eaop.wrapping_add(8), e.offset);
         e.code
     })
 }
@@ -1859,7 +1859,7 @@ fn eaop_names(c: &Ctx, eaop: u32) -> Result<Option<Vec<Vec<u8>>>, u32> {
     }
     let raw = read_list(c, pgea)?;
     ea::parse_gea(&raw, c.is16).map(Some).map_err(|e| {
-        c.write_u32(eaop + 8, e.offset);
+        c.write_u32(eaop.wrapping_add(8), e.offset);
         e.code
     })
 }
@@ -2094,7 +2094,7 @@ pub fn dos_copy(c: &mut Ctx) -> u32 {
 /// the copy ends with ERROR_INTERRUPT and leaves no part of that file.
 pub fn rs2_copy_file(c: &mut Ctx) -> u32 {
     let state = c.arg(3);
-    if c.read_u32(state).is_none() || c.read_u32(state + 4).is_none() {
+    if c.read_u32(state).is_none() || c.read_u32(state.wrapping_add(4)).is_none() {
         return err::INVALID_ADDRESS;
     }
     let mut rested = 0u64;
@@ -2106,7 +2106,7 @@ pub fn rs2_copy_file(c: &mut Ctx) -> u32 {
             rested = done;
             crate::task::sched::sleep_ms(1);
         }
-        c.read_u32(state + 4) == Some(0)
+        c.read_u32(state.wrapping_add(4)) == Some(0)
     })
 }
 

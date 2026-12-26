@@ -286,6 +286,14 @@ pub fn timer_tick(_f: &mut TrapFrame) {
 /// must terminate instead (the caller then calls `sched::exit_current`
 /// without holding references).
 pub fn before_user_return(f: &mut TrapFrame) -> bool {
+    // The selectors are checked however the first part ends: a program
+    // must not get to ring 0, or stop the kernel, with a CS it returns to
+    // while it is being ended.
+    return_work(f) || check_selectors(f)
+}
+
+/// What a thread does on its way out of the kernel; true if it must end.
+fn return_work(f: &mut TrapFrame) -> bool {
     // trap_return takes a non-zero error slot as the espfix frame.
     f.error = 0;
     sched::maybe_preempt();
@@ -314,9 +322,29 @@ pub fn before_user_return(f: &mut TrapFrame) -> bool {
         crate::api::proc::deliver_kill(&t, &p, f);
         crate::api::api64::deliver_interrupt(&t, &p, f);
     }
-    if t.exit_requested() {
-        return true;
+    t.exit_requested()
+}
+
+/// Are the selectors in the frame ones the program may have? Data
+/// selectors that are not become 0; with a bad CS or SS the process ends
+/// (true).
+pub fn check_selectors(f: &mut TrapFrame) -> bool {
+    use crate::arch::gdt::{TIB_SEL, USER_CS, USER_CS64, USER_DS};
+    // Nearly always the flat selectors, which are in every GDT.
+    let flat = |s: u64| s == USER_DS as u64 || s == 0;
+    let v86 = f.rflags & (1 << 17) != 0;
+    if (f.cs == USER_CS as u64 || f.cs == USER_CS64 as u64)
+        && f.ss == USER_DS as u64
+        && flat(f.ds)
+        && flat(f.es)
+        && flat(f.gs)
+        && (f.fs == TIB_SEL as u64 || flat(f.fs))
+        && !v86
+    {
+        f.error = 0;
+        return false;
     }
+    let Some(p) = sched::current().process() else { return true };
     let space = p.space.lock();
     let ok_data = |sel: u64| -> bool {
         let sel = sel as u16;
@@ -346,11 +374,13 @@ pub fn before_user_return(f: &mut TrapFrame) -> bool {
     // Long-mode code only as the 64-bit code selector (docs/API64.md).
     let long = dcs & (1 << 53) != 0;
     let cs_ok = cs & 3 == 3
+        && dcs & (1 << 44) != 0
         && dcs & (1 << 47) != 0
         && dcs & (1 << 43) != 0
         && (dcs >> 45) & 3 == 3
         && (!long || cs == crate::arch::gdt::USER_CS64);
     let ss_ok = ss & 3 == 3
+        && dss & (1 << 44) != 0
         && dss & (1 << 47) != 0
         && dss & (1 << 43) == 0
         && dss & (1 << 41) != 0

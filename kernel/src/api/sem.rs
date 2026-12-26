@@ -575,7 +575,7 @@ fn wake_muxwaits() {
 fn read_recs(c: &Ctx, p: u32, n: u32) -> Option<Vec<(u32, u32)>> {
     let mut v = Vec::new();
     for i in 0..n {
-        v.push((c.read_u32(p + i * 8)?, c.read_u32(p + i * 8 + 4)?));
+        v.push((c.read_u32(p.wrapping_add(i * 8))?, c.read_u32(p.wrapping_add(i * 8 + 4))?));
     }
     Some(v)
 }
@@ -748,8 +748,8 @@ pub fn dos_query_mux_wait_sem(c: &mut Ctx) -> u32 {
         return err::BUFFER_OVERFLOW;
     }
     for (i, (h, u)) in recs.iter().enumerate() {
-        c.write_u32(prec + i as u32 * 8, *h);
-        c.write_u32(prec + i as u32 * 8 + 4, *u);
+        c.write_u32(prec.wrapping_add(i as u32 * 8), *h);
+        c.write_u32(prec.wrapping_add(i as u32 * 8 + 4), *u);
     }
     let shared = if m.shared { DC_SEM_SHARED } else { 0 };
     c.write_u32(pattr, shared | if all { DCMW_WAIT_ALL } else { DCMW_WAIT_ANY });
@@ -1067,7 +1067,7 @@ pub fn dos16_mux_sem_wait(c: &mut Ctx) -> u32 {
     let Some(n) = c.read_u16(plist) else { return err::INVALID_ADDRESS };
     let mut sems = Vec::new();
     for i in 0..n as u32 {
-        let Some(h) = c.read_u32(plist + 2 + i * 6 + 2) else { return err::INVALID_ADDRESS };
+        let Some(h) = c.read_u32(plist.wrapping_add(2 + i * 6 + 2)) else { return err::INVALID_ADDRESS };
         let Some(s) = sem16(c, h) else { return err::INVALID_HANDLE };
         sems.push(s);
     }

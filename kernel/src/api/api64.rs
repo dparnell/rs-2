@@ -337,8 +337,7 @@ fn dos_load_module64(c: &mut Ctx) -> u32 {
     };
     if let Err(e) = crate::loader::attach_again(&m, &used, &mut c.space()) {
         if fail != 0 && cbfail > 0 {
-            let n = (cbfail as usize - 1).min(m.name.len());
-            c.write_str(fail, &m.name[..n]);
+            c.write_str_in(fail, &m.name, cbfail);
         }
         return e;
     }
@@ -387,16 +386,14 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
         Ok(_) => return crate::loader::err::BAD_EXE_FORMAT,
         Err(e) => {
             if fail != 0 && cbfail > 0 {
-                let n = (cbfail as usize - 1).min(name.len());
-                c.write_str(fail, &name[..n]);
+                c.write_str_in(fail, &name, cbfail);
             }
             return e;
         }
     };
     if let Err(e) = crate::loader::attach_again(&m, &used, &mut c.space()) {
         if fail != 0 && cbfail > 0 {
-            let n = (cbfail as usize - 1).min(m.name.len());
-            c.write_str(fail, &m.name[..n]);
+            c.write_str_in(fail, &m.name, cbfail);
         }
         return e;
     }
@@ -430,7 +427,7 @@ pub fn after(c: &Ctx, module: u8, ordinal: u16) {
     if let Some(&(_, n)) = PTR_OUT.iter().find(|p| p.0 == ordinal) {
         let at = c.ptr(n);
         if at != 0 {
-            c.write_u32(at + 4, 0);
+            c.write_u32(at.wrapping_add(4), 0);
         }
     }
 }
@@ -443,7 +440,7 @@ fn dos_create_thread64(c: &mut Ctx) -> u32 {
         return err::INVALID_ADDRESS;
     }
     // At least 64 KB: 64-bit code has bigger frames.
-    let size = cb.max(0x1_0000).next_multiple_of(vm::PAGE);
+    let Some(size) = cb.max(0x1_0000).checked_next_multiple_of(vm::PAGE) else { return err::NOT_ENOUGH_MEMORY };
     // Big stacks (programs with Rust's or C's thread functions have them)
     // go between VIRTUALADDRESSLIMIT and 4 GB: below, a hundred of them do not fit.
     let base = {
@@ -567,11 +564,12 @@ pub fn vm_map(c: &mut Ctx) -> u32 {
     if !c.process.is64() || c.arg(3) & !7 != 0 {
         return err::INVALID_PARAMETER;
     }
-    let r = c.space().map64(c.arg64(1), c.arg64(2), c.arg(3), c.arg(4) != 0);
+    let (hint, cb, prot, fixed) = (c.arg64(1), c.arg64(2), c.arg(3), c.arg(4) != 0);
+    let r = c.space().map64(hint, cb, prot, fixed);
     match r {
         Ok(at) => {
             if !c.uwrite(c.uptr(0), &at.to_le_bytes()) {
-                let _ = c.space().unmap64(at, c.arg64(2));
+                let _ = c.space().unmap64(at, cb);
                 return err::INVALID_ADDRESS;
             }
             0
@@ -581,8 +579,11 @@ pub fn vm_map(c: &mut Ctx) -> u32 {
 }
 
 /// Rs2VmUnmap(pv, cb), RS2API 723: munmap.
+/// (Arguments first here and below: a 32-bit caller's are on its stack,
+/// which is read under the lock `space` takes.)
 pub fn vm_unmap(c: &mut Ctx) -> u32 {
-    let r = c.space().unmap64(c.arg64(0), c.arg64(1));
+    let (at, cb) = (c.arg64(0), c.arg64(1));
+    let r = c.space().unmap64(at, cb);
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
@@ -591,13 +592,15 @@ pub fn vm_protect(c: &mut Ctx) -> u32 {
     if c.arg(2) & !7 != 0 {
         return err::INVALID_PARAMETER;
     }
-    let r = c.space().protect64(c.arg64(0), c.arg64(1), c.arg(2));
+    let (at, cb, prot) = (c.arg64(0), c.arg64(1), c.arg(2));
+    let r = c.space().protect64(at, cb, prot);
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
 /// Rs2VmDiscard(pv, cb), RS2API 725: madvise(MADV_DONTNEED).
 pub fn vm_discard(c: &mut Ctx) -> u32 {
-    let r = c.space().discard64(c.arg64(0), c.arg64(1));
+    let (at, cb) = (c.arg64(0), c.arg64(1));
+    let r = c.space().discard64(at, cb);
     r.map_or_else(|e| e.code(), |()| 0)
 }
 

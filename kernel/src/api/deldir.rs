@@ -108,7 +108,7 @@ pub fn keep(c: &Ctx, f: &dyn FileSystem, p: &FullPath) -> Option<Result<(), u32>
 /// reads the environment of the program that deletes.
 fn env_var(c: &Ctx, name: &str) -> Option<String> {
     let pib = c.process.info + crate::task::process::info::PIB;
-    let mut a = c.read_u32(pib + 16).filter(|&a| a != 0).unwrap_or(c.process.env);
+    let mut a = c.read_u32(pib.wrapping_add(16)).filter(|&a| a != 0).unwrap_or(c.process.env);
     for _ in 0..4096 {
         let s = c.read_str(a, 4096)?;
         if s.is_empty() {
@@ -119,7 +119,7 @@ fn env_var(c: &Ctx, name: &str) -> Option<String> {
                 return Some(String::from(v));
             }
         }
-        a += s.chars().count() as u32 + 1;
+        a = a.wrapping_add(s.chars().count() as u32 + 1);
     }
     None
 }

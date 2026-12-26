@@ -395,7 +395,7 @@ fn context_init(c: &mut Ctx, h: u32, arg: u64) -> R {
             CONTEXT_PARAM_DEBUG_NAME => {
                 let mut v = Vec::new();
                 let mut one = [0u8];
-                while v.len() < 64 && c.uread(value + v.len() as u64, &mut one) && one[0] != 0 {
+                while v.len() < 64 && c.uread(value.wrapping_add(v.len() as u64), &mut one) && one[0] != 0 {
                     v.push(one[0]);
                 }
                 name = Some(v);
@@ -486,7 +486,7 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.bos.insert(hb, Bo { res, size: size as u32, mem: Some(mem), mapped: false, host: None, fence: fence0, screen: false });
         hb
     };
-    let ok = c.uwrite_u32(arg + 40, handle) && c.uwrite_u32(arg + 44, res);
+    let ok = c.uwrite_u32(arg.wrapping_add(40), handle) && c.uwrite_u32(arg.wrapping_add(44), res);
     if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
@@ -507,7 +507,7 @@ fn resource_info(c: &mut Ctx, h: u32, arg: u64) -> R {
         let bo = &cl.bos[&b];
         (bo.res, bo.size)
     })?;
-    let ok = c.uwrite_u32(arg + 4, res) && c.uwrite_u32(arg + 8, size) && c.uwrite_u32(arg + 12, 0);
+    let ok = c.uwrite_u32(arg.wrapping_add(4), res) && c.uwrite_u32(arg.wrapping_add(8), size) && c.uwrite_u32(arg.wrapping_add(12), 0);
     if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
@@ -729,7 +729,7 @@ fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.bos.insert(hb, Bo { res, size: size as u32, mem: Some(mem), mapped: false, host: None, fence: fence0, screen: true });
         hb
     };
-    let ok = c.uwrite_u32(arg, handle) && c.uwrite_u32(arg + 4, size as u32);
+    let ok = c.uwrite_u32(arg, handle) && c.uwrite_u32(arg.wrapping_add(4), size as u32);
     if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
@@ -848,7 +848,7 @@ fn resource_create_blob(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.bos.insert(hb, Bo { res, size: size.min(u32::MAX as u64) as u32, mem, mapped: false, host, fence: fence0, screen: false });
         hb
     };
-    let ok = c.uwrite_u32(arg + 8, handle) && c.uwrite_u32(arg + 12, res);
+    let ok = c.uwrite_u32(arg.wrapping_add(8), handle) && c.uwrite_u32(arg.wrapping_add(12), res);
     if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
@@ -972,7 +972,7 @@ fn syncobj_wait(c: &mut Ctx, h: u32, arg: u64) -> R {
         let cl = s.clients.get_mut(&h).ok_or(err::INVALID_HANDLE)?;
         list.iter().position(|&(sh, p)| cl.syncobjs.get_mut(&sh).is_some_and(|so| so.value() >= p)).unwrap_or(0) as u32
     };
-    if c.uwrite_u32(arg + 28, first) { Ok(()) } else { Err(err::INVALID_PARAMETER) }
+    if c.uwrite_u32(arg.wrapping_add(28), first) { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
 fn syncobj_query(c: &mut Ctx, h: u32, arg: u64) -> R {

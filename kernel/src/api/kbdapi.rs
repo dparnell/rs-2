@@ -126,7 +126,7 @@ pub fn kbd_string_in(c: &mut Ctx) -> u32 {
             return err::INTERRUPT;
         }
         c.write(p, &out);
-        c.write_u16(pin + 2, out.len() as u16);
+        c.write_u16(pin.wrapping_add(2), out.len() as u16);
         return 0;
     }
     let echo = info.mask & mask::ECHO_OFF == 0;
@@ -141,7 +141,7 @@ pub fn kbd_string_in(c: &mut Ctx) -> u32 {
         line.push(turnaround);
     }
     c.write(p, &line);
-    c.write_u16(pin + 2, n as u16);
+    c.write_u16(pin.wrapping_add(2), n as u16);
     0
 }
 
@@ -293,8 +293,8 @@ pub fn kbd_xlate(c: &mut Ctx) -> u32 {
         None => (0, 0x01),
     };
     c.write_u8(p, ch);
-    c.write_u8(p + 2, status);
-    c.write_u16(p + 12, 1);
+    c.write_u8(p.wrapping_add(2), status);
+    c.write_u16(p.wrapping_add(12), 1);
     0
 }
 
@@ -314,7 +314,7 @@ pub fn kbd_get_hwid(c: &mut Ctx) -> u32 {
     let vals = [0xab41u16, 0, 0];
     for (i, v) in vals.iter().enumerate() {
         if 2 + i * 2 + 2 <= cb as usize {
-            c.write_u16(p + 2 + i as u32 * 2, *v);
+            c.write_u16(p.wrapping_add(2 + i as u32 * 2), *v);
         }
     }
     0

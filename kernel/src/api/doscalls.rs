@@ -654,8 +654,8 @@ fn dos16_get_pid(c: &mut Ctx) -> u32 {
     // PIDINFO: pid, tid, pidParent.
     let a = c.ptr(0);
     c.write_u16(a, c.process.pid as u16);
-    c.write_u16(a + 2, c.thread.tid as u16);
-    c.write_u16(a + 4, c.process.ppid as u16);
+    c.write_u16(a.wrapping_add(2), c.thread.tid as u16);
+    c.write_u16(a.wrapping_add(4), c.process.ppid as u16);
     0
 }
 
@@ -709,7 +709,7 @@ fn scan_env(c: &Ctx, name: &str) -> Option<u32> {
                 return Some(a + k.len() as u32 + 1);
             }
         }
-        a += s.len() as u32 + 1;
+        a = a.wrapping_add(s.len() as u32 + 1);
     }
 }
 
@@ -1212,7 +1212,7 @@ fn dos_query_sys_info(c: &mut Ctx) -> u32 {
         return err::BUFFER_OVERFLOW;
     }
     for (n, i) in (first..=last).enumerate() {
-        c.write_u32(buf + 4 * n as u32, sys_info_value(c, i));
+        c.write_u32(buf.wrapping_add(4 * n as u32), sys_info_value(c, i));
     }
     0
 }

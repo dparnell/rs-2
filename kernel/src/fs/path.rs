@@ -153,13 +153,48 @@ pub fn matches(pattern: &str, name: &str) -> bool {
     false
 }
 
+/// `*` stands for any characters, `?` for one or none. Follows all the
+/// places in the pattern a name can be at once, so its time is at most
+/// pattern times name: trying them one after the other took for ever with
+/// a pattern of many stars (and the kernel does not stop for it).
 fn glob(p: &[u8], n: &[u8]) -> bool {
-    match (p.first(), n.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => glob(&p[1..], n) || (!n.is_empty() && glob(p, &n[1..])),
-        (Some(b'?'), Some(_)) => glob(&p[1..], &n[1..]) || glob(&p[1..], n),
-        (Some(b'?'), None) => glob(&p[1..], n),
-        (Some(a), Some(b)) => a == b && glob(&p[1..], &n[1..]),
-        _ => false,
+    const WORDS: usize = 5;
+    // Longer than any path.
+    if p.len() >= WORDS * 64 {
+        return false;
     }
+    // Bit i: what came so far matches the first i characters of `p`.
+    let mut at = [0u64; WORDS];
+    let set = |s: &mut [u64; WORDS], mut i: usize| {
+        // (A wildcard may also stand for nothing.)
+        loop {
+            s[i / 64] |= 1 << (i % 64);
+            match p.get(i) {
+                Some(b'*' | b'?') => i += 1,
+                _ => break,
+            }
+        }
+    };
+    set(&mut at, 0);
+    for &c in n {
+        let mut next = [0u64; WORDS];
+        for (w, &word) in at.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let i = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                match p.get(i) {
+                    Some(b'*') => set(&mut next, i),
+                    Some(b'?') => set(&mut next, i + 1),
+                    Some(&x) if x == c => set(&mut next, i + 1),
+                    _ => {}
+                }
+            }
+        }
+        if next == [0; WORDS] {
+            return false;
+        }
+        at = next;
+    }
+    at[p.len() / 64] >> (p.len() % 64) & 1 != 0
 }

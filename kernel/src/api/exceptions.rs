@@ -183,7 +183,7 @@ pub(crate) fn save_context(sp: &mut vm::AddressSpace, at: u32, f: &TrapFrame) {
 
 /// Load a (possibly handler-modified) context record into a trap frame.
 fn load_context(sp: &mut vm::AddressSpace, at: u32, f: &mut TrapFrame) {
-    let g = |sp: &mut vm::AddressSpace, o: u32| rd(sp, at + o).unwrap_or(0) as u64;
+    let g = |sp: &mut vm::AddressSpace, o: u32| rd(sp, at.wrapping_add(o)).unwrap_or(0) as u64;
     f.gs = g(sp, ctx::GS) & 0xffff;
     f.fs = g(sp, ctx::FS) & 0xffff;
     f.es = g(sp, ctx::ES) & 0xffff;

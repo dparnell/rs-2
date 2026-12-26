@@ -75,9 +75,9 @@ pub fn mou_read_event_que(c: &mut Ctx) -> u32 {
         let e = mouse::read(sid(c), wait).unwrap_or_default();
         let at = c.ptr(0);
         c.write_u16(at, e.fs);
-        c.write_u32(at + 2, e.time);
-        c.write_u16(at + 6, e.row as u16);
-        c.write_u16(at + 8, e.col as u16);
+        c.write_u32(at.wrapping_add(2), e.time);
+        c.write_u16(at.wrapping_add(6), e.row as u16);
+        c.write_u16(at.wrapping_add(8), e.col as u16);
         0
     }))
 }
@@ -87,7 +87,7 @@ pub fn mou_get_num_que_el(c: &mut Ctx) -> u32 {
     status(handle(c, 1).map(|_| {
         let n = mouse::with(sid(c), |m| m.queue.len());
         c.write_u16(c.ptr(0), n as u16);
-        c.write_u16(c.ptr(0) + 2, 64);
+        c.write_u16(c.ptr(0).wrapping_add(2), 64);
         0
     }))
 }
@@ -151,7 +151,7 @@ pub fn mou_get_ptr_pos(c: &mut Ctx) -> u32 {
     status(handle(c, 1).map(|_| {
         let (r, col) = mouse::with(sid(c), |m| (m.row, m.col));
         c.write_u16(c.ptr(0), r as u16);
-        c.write_u16(c.ptr(0) + 2, col as u16);
+        c.write_u16(c.ptr(0).wrapping_add(2), col as u16);
         0
     }))
 }
@@ -159,7 +159,7 @@ pub fn mou_get_ptr_pos(c: &mut Ctx) -> u32 {
 pub fn mou_set_ptr_pos(c: &mut Ctx) -> u32 {
     status(handle(c, 1).and_then(|_| {
         let r = c.read_u16(c.ptr(0)).unwrap_or(0) as i32;
-        let col = c.read_u16(c.ptr(0) + 2).unwrap_or(0) as i32;
+        let col = c.read_u16(c.ptr(0).wrapping_add(2)).unwrap_or(0) as i32;
         let (rows, cols) = crate::screen::with_session(sid(c), |s| (s.rows as i32, s.cols as i32)).unwrap_or((25, 80));
         if r >= rows || col >= cols {
             return Err(err::INVALID_PARAMETER);
@@ -190,7 +190,7 @@ pub fn mou_get_scale_fact(c: &mut Ctx) -> u32 {
     status(handle(c, 1).map(|_| {
         let (r, col) = mouse::with(sid(c), |m| m.scale);
         c.write_u16(c.ptr(0), r);
-        c.write_u16(c.ptr(0) + 2, col);
+        c.write_u16(c.ptr(0).wrapping_add(2), col);
         0
     }))
 }
@@ -198,7 +198,7 @@ pub fn mou_get_scale_fact(c: &mut Ctx) -> u32 {
 pub fn mou_set_scale_fact(c: &mut Ctx) -> u32 {
     status(handle(c, 1).and_then(|_| {
         let r = c.read_u16(c.ptr(0)).unwrap_or(0);
-        let col = c.read_u16(c.ptr(0) + 2).unwrap_or(0);
+        let col = c.read_u16(c.ptr(0).wrapping_add(2)).unwrap_or(0);
         if r == 0 || col == 0 {
             return Err(err::INVALID_PARAMETER);
         }
@@ -215,13 +215,13 @@ pub fn mou_get_ptr_shape(c: &mut Ctx) -> u32 {
         let cb = c.read_u16(ps).unwrap_or(0);
         // PTRSHAPE: cb, col, row, colHot, rowHot.
         for (i, v) in [4u16, 1, 1, 0, 0].into_iter().enumerate() {
-            c.write_u16(ps + i as u32 * 2, v);
+            c.write_u16(ps.wrapping_add(i as u32 * 2), v);
         }
         if cb < 4 {
             return err::BUFFER_OVERFLOW;
         }
         c.write_u16(c.ptr(0), 0xffff);
-        c.write_u16(c.ptr(0) + 2, 0x7700);
+        c.write_u16(c.ptr(0).wrapping_add(2), 0x7700);
         0
     }))
 }
@@ -234,7 +234,7 @@ pub fn mou_set_ptr_shape(c: &mut Ctx) -> u32 {
 pub fn mou_get_threshold(c: &mut Ctx) -> u32 {
     status(handle(c, 1).map(|_| {
         for (i, v) in [10u16, 4, 2, 12, 4].into_iter().enumerate() {
-            c.write_u16(c.ptr(0) + i as u32 * 2, v);
+            c.write_u16(c.ptr(0).wrapping_add(i as u32 * 2), v);
         }
         0
     }))

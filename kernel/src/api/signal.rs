@@ -85,6 +85,14 @@ pub fn keyboard(sid: u32, sig: u32) {
     }
 }
 
+/// Whether [`deliver`] has a SIG_KILLPROCESS for this thread.
+pub fn killed(t: &Arc<Thread>, p: &Arc<Process>) -> bool {
+    let kill = *p.pending_signal.lock() == Some(SIG_KILLPROCESS);
+    kill && target_thread(p).is_some_and(|x| x.id == t.id)
+        && (p.is_16bit() || p.sig_held.load(Ordering::Relaxed) & (1 << SIG_KILLPROCESS) == 0)
+        && !super::api64::in_interrupt(t)
+}
+
 /// Deliver a pending signal on the way back to user mode. Returns true if
 /// the frame was redirected (or the process told to exit).
 pub fn deliver(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) -> bool {

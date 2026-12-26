@@ -95,11 +95,11 @@ fn geom(c: &Ctx, h: u32) -> Option<(usize, usize, usize, u32)> {
 }
 
 fn read_cell(c: &Ctx, base: u32, cols: usize, cb: usize, r: usize, col: usize) -> u16 {
-    c.read_u16(base + ((r * cols + col) * cb) as u32).unwrap_or(0x0720)
+    c.read_u16(base.wrapping_add(((r * cols + col) * cb) as u32)).unwrap_or(0x0720)
 }
 
 fn write_cell(c: &Ctx, base: u32, cols: usize, cb: usize, r: usize, col: usize, v: u16) {
-    c.write_u16(base + ((r * cols + col) * cb) as u32, v);
+    c.write_u16(base.wrapping_add(((r * cols + col) * cb) as u32), v);
 }
 
 // ---- The AVIO calls ----
@@ -234,7 +234,7 @@ pub fn set_cell_size(c: &mut Ctx) -> u32 {
 /// are drawn in the VIO font).
 pub fn create_log_font(c: &mut Ctx) -> u32 {
     let (pf, lcid, h) = (c.ptr(0), c.arg(1), c.arg(3));
-    let face = c.read_vec(pf + 16, 32).unwrap_or_default();
+    let face = c.read_vec(pf.wrapping_add(16), 32).unwrap_or_default();
     with(c, h, |p| {
         p.fonts.retain(|f| f.0 != lcid);
         p.fonts.push((lcid, face));
@@ -258,12 +258,12 @@ pub fn query_set_ids(c: &mut Ctx) -> u32 {
     let (pl, pn, pt, n, h) = (c.ptr(0), c.ptr(1), c.ptr(2), c.arg(3) as usize, c.arg(4));
     let Some(fonts) = with(c, h, |p| p.fonts.clone()) else { return ERROR_VIO_INVALID_HANDLE };
     for (i, (lcid, face)) in fonts.iter().take(n).enumerate() {
-        c.write_u32(pl + 4 * i as u32, *lcid);
+        c.write_u32(pl.wrapping_add(4 * i as u32), *lcid);
         let mut name = face.iter().take(8).copied().collect::<Vec<u8>>();
         name.resize(8, 0);
-        c.write(pn + 8 * i as u32, &name);
+        c.write(pn.wrapping_add(8 * i as u32), &name);
         // LCIDT_FONT.
-        c.write_u32(pt + 4 * i as u32, 6);
+        c.write_u32(pt.wrapping_add(4 * i as u32), 6);
     }
     0
 }
@@ -347,7 +347,7 @@ pub fn get_mode(c: &mut Ctx, h: u32) -> u32 {
     }
     b.extend_from_slice(&0u32.to_le_bytes());
     b.truncate((len as usize).clamp(2, b.len()));
-    if c.write(p + 2, &b[2..]) { 0 } else { err::INVALID_ADDRESS }
+    if c.write(p.wrapping_add(2), &b[2..]) { 0 } else { err::INVALID_ADDRESS }
 }
 
 /// Apply `f` to `n` cells from (row, col), wrapping at line ends.

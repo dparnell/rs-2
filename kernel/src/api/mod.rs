@@ -173,6 +173,7 @@ pub mod err {
     pub const DOSSUB_BADSIZE: u32 = 313;
     pub const DOSSUB_BADFLAG: u32 = 314;
     pub const DOSSUB_BADSELECTOR: u32 = 315;
+    pub const DOSSUB_CORRUPTED: u32 = 532;
     pub const MR_MSG_TOO_LONG: u32 = 316;
     pub const MR_MID_NOT_FOUND: u32 = 317;
     pub const MR_UN_ACC_MSGF: u32 = 318;
@@ -349,7 +350,7 @@ impl Ctx<'_> {
             let at = self.args_at + off;
             if sigs::size(size) == 2 { self.read_u16(at).unwrap_or(0) as u32 } else { self.read_u32(at).unwrap_or(0) }
         } else {
-            self.read_u32(self.args_at + 4 * i as u32).unwrap_or(0)
+            self.read_u32(self.args_at.wrapping_add(4 * i as u32)).unwrap_or(0)
         }
     }
 
@@ -400,9 +401,7 @@ impl Ctx<'_> {
     }
 
     pub fn uread_vec(&self, addr: u64, len: u32) -> Option<Vec<u8>> {
-        let mut v = Vec::new();
-        v.try_reserve_exact(len as usize).ok()?;
-        v.resize(len as usize, 0);
+        let mut v = zeroed(len as usize)?;
         self.uread(addr, &mut v).then_some(v)
     }
 
@@ -441,8 +440,15 @@ impl Ctx<'_> {
         self.write(addr, &v.to_le_bytes())
     }
 
+    /// `len` bytes at `addr`. The length is the program's: one there is no
+    /// memory for must not end the kernel.
     pub fn read_vec(&self, addr: u32, len: u32) -> Option<Vec<u8>> {
-        let mut v = alloc::vec![0u8; len as usize];
+        // (Not even the first and last byte there: nothing to allocate.)
+        let last = addr.checked_add(len.saturating_sub(1))?;
+        if len > 4096 && (self.read_u8(addr).is_none() || self.read_u8(last).is_none()) {
+            return None;
+        }
+        let mut v = zeroed(len as usize)?;
         self.read(addr, &mut v).then_some(v)
     }
 
@@ -472,6 +478,17 @@ impl Ctx<'_> {
         Some(s.iter().map(|&b| b as char).collect())
     }
 
+    /// [`Ctx::write_str`] into a buffer of `cb` bytes: what fits.
+    pub fn write_str_in(&self, addr: u32, s: &str, cb: u32) -> bool {
+        if cb == 0 {
+            return false;
+        }
+        let mut v = os2_bytes(s);
+        v.truncate(cb as usize - 1);
+        v.push(0);
+        self.write(addr, &v)
+    }
+
     /// Write a NUL-terminated string. Like `read_str`, one byte per
     /// character (OS/2 text in the code page: U+0080..U+00FF are its
     /// bytes 0x80..0xFF), not UTF-8.
@@ -480,6 +497,15 @@ impl Ctx<'_> {
         v.push(0);
         self.write(addr, &v)
     }
+}
+
+/// `n` zero bytes, None when there is not enough memory (for sizes a
+/// program chose: `vec!` would end the kernel).
+pub fn zeroed(n: usize) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
+    v.resize(n, 0);
+    Some(v)
 }
 
 /// OS/2 text as the kernel holds it (one character per byte, as

@@ -69,7 +69,7 @@ pub fn dos_peek_npipe(c: &mut Ctx) -> u32 {
         // AVAILDATA: cbpipe, cbmessage (USHORTs).
         let avail = c.ptr(4);
         c.write_u16(avail, in_pipe.min(0xffff) as u16);
-        c.write_u16(avail + 2, in_msg.min(0xffff) as u16);
+        c.write_u16(avail.wrapping_add(2), in_msg.min(0xffff) as u16);
         put(c, c.ptr(5), state);
         Ok(0)
     })())

@@ -32,7 +32,7 @@ pub fn dos_tmr_query_freq(c: &mut Ctx) -> u32 {
 pub fn dos_tmr_query_time(c: &mut Ctx) -> u32 {
     let v = tmr_now();
     let p = c.arg(0);
-    if c.write_u32(p, v as u32) && c.write_u32(p + 4, (v >> 32) as u32) { 0 } else { err::INVALID_ADDRESS }
+    if c.write_u32(p, v as u32) && c.write_u32(p.wrapping_add(4), (v >> 32) as u32) { 0 } else { err::INVALID_ADDRESS }
 }
 
 // ---- DosPerfSysCall ----
@@ -122,14 +122,16 @@ pub fn dos_acquire_spin_lock(c: &mut Ctx) -> u32 {
 }
 
 pub fn dos_release_spin_lock(c: &mut Ctx) -> u32 {
-    if let Some(e) = SPINLOCKS.lock().get_mut(&c.arg(0)) {
+    let h = c.arg(0);
+    if let Some(e) = SPINLOCKS.lock().get_mut(&h) {
         e.1 = 0;
     }
     0
 }
 
 pub fn dos_free_spin_lock(c: &mut Ctx) -> u32 {
-    if SPINLOCKS.lock().remove(&c.arg(0)).is_some() { 0 } else { err::INVALID_HANDLE }
+    let h = c.arg(0);
+    if SPINLOCKS.lock().remove(&h).is_some() { 0 } else { err::INVALID_HANDLE }
 }
 
 /// A process ended: its spin locks go away.

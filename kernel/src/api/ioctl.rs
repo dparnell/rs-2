@@ -189,7 +189,7 @@ fn ioctl(c: &mut Ctx, r: &Req) -> u32 {
     // Category 8 with handle -1: the drive is the parameters' second byte
     // (0 = A:), as IBM's kernel takes it.
     if r.category == 8 && r.handle & 0xffff == 0xffff {
-        let Some(d) = c.read_u8(r.params + 1) else { return err::INVALID_PARAMETER };
+        let Some(d) = c.read_u8(r.params.wrapping_add(1)) else { return err::INVALID_PARAMETER };
         let Some(dev) = crate::fs::drive(d).and_then(|fs| fs.device()) else { return 15 }; // ERROR_INVALID_DRIVE
         let rc = logical(c, &crate::fs::Dasd::new(d, dev), r);
         return if rc == err::INVALID_FUNCTION { dd_error(8, status::UNKNOWN_COMMAND) } else { rc };
@@ -557,7 +557,7 @@ fn logical(c: &Ctx, d: &crate::fs::Dasd, r: &Req) -> u32 {
             let first = u16::from_le_bytes([p[5], p[6]]) as u32;
             let count = u16::from_le_bytes([p[7], p[8]]) as u32;
             // Sector numbers (1-based) come from the track table.
-            let Some(t) = c.read_vec(r.params + 9, (first + count) * 4) else { return err::INVALID_ADDRESS };
+            let Some(t) = c.read_vec(r.params.wrapping_add(9), (first + count) * 4) else { return err::INVALID_ADDRESS };
             let num = |i: u32| u16::from_le_bytes([t[i as usize * 4], t[i as usize * 4 + 1]]) as u64;
             // A diskette's own format; other volumes the synthetic one.
             let fd = crate::drivers::floppy::unit(d.drive);
@@ -765,7 +765,7 @@ fn diskette(c: &Ctx, d: &crate::fs::Dasd, fd: &Arc<crate::drivers::floppy::Drive
             let (cmd, head, cyl, count) = (p[0], le(1), le(3), le(7));
             match cmd {
                 3 => {
-                    return Some(if c.write_u16(r.params + 5, 0x4000) { 0 } else { err::INVALID_ADDRESS });
+                    return Some(if c.write_u16(r.params.wrapping_add(5), 0x4000) { 0 } else { err::INVALID_ADDRESS });
                 }
                 0 | 1 => {}
                 _ => return Some(dd_error(8, status::UNKNOWN_COMMAND)),
@@ -775,7 +775,7 @@ fn diskette(c: &Ctx, d: &crate::fs::Dasd, fd: &Arc<crate::drivers::floppy::Drive
             if cyl >= g.cyls || head >= g.heads || count == 0 || count > 64 {
                 return Some(dd_error(8, status::INVALID_PARAMETER));
             }
-            let Some(t) = c.read_vec(r.params + 9, count as u32 * 4) else { return Some(err::INVALID_ADDRESS) };
+            let Some(t) = c.read_vec(r.params.wrapping_add(9), count as u32 * 4) else { return Some(err::INVALID_ADDRESS) };
             let ids: Vec<[u8; 4]> = t.chunks(4).map(|x| [x[0], x[1], x[2], x[3]]).collect();
             let n = ids[0][3];
             let odd = ids.iter().enumerate().any(|(i, x)| x[2] as usize != i + 1 || x[3] != n) || !(n == 2 || n == 3);
@@ -907,7 +907,7 @@ fn kbd(c: &Ctx, r: &Req) -> u32 {
     use crate::kbd::layout;
     let sid = crate::session::io_session();
     let pbyte = || c.read_u8(r.params);
-    let pword = |o: u32| c.read_u16(r.params + o);
+    let pword = |o: u32| c.read_u16(r.params.wrapping_add(o));
     match r.function {
         // rs2: set and query the keyboard layout.
         0x5f => {
@@ -1153,7 +1153,7 @@ fn mouse(c: &Ctx, r: &Req) -> u32 {
     use crate::mouse;
     let sid = c.process.session.load(core::sync::atomic::Ordering::Relaxed);
     let bad = dd_error(r.category, status::INVALID_PARAMETER);
-    let pword = |o: u32| c.read_u16(r.params + o);
+    let pword = |o: u32| c.read_u16(r.params.wrapping_add(o));
     let words: alloc::vec::Vec<u16> = match r.function {
         // MOU_ALLOWPTRDRAW, MOU_UPDATEDISPLAYMODE, MOU_SCREENSWITCH,
         // MOU_SETHOTKEYBUTTON, MOU_SETPTRSHAPE (the text pointer is a
@@ -1281,7 +1281,7 @@ fn screen(c: &Ctx, r: &Req) -> u32 {
             let Some(pp) = c.read_u32(r.params) else { return err::INVALID_ADDRESS };
             let pp = if c.is16 { c.far16_to_flat(pp) } else { pp };
             let Some(phys) = c.read_u32(pp) else { return err::INVALID_ADDRESS };
-            let cb = c.read_u16(r.params + 4).unwrap_or(0) as u32;
+            let cb = c.read_u16(r.params.wrapping_add(4)).unwrap_or(0) as u32;
             if !(0xa0000..0xc0000).contains(&phys) || phys + cb > 0xc0000 {
                 return err::INVALID_PARAMETER;
             }

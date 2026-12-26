@@ -34,7 +34,7 @@ impl Buf {
         self.b.len()
     }
     fn ptr(&self, off: usize) -> u32 {
-        self.base + off as u32
+        self.base.wrapping_add(off as u32)
     }
     fn u8(&mut self, v: u8) {
         self.b.push(v);

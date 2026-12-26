@@ -317,7 +317,7 @@ pub fn select(c: &mut Ctx) -> u32 {
     }
     let mut socks = alloc::vec![0u32; n];
     for (i, s) in socks.iter_mut().enumerate() {
-        match c.read_u32(at + 4 * i as u32) {
+        match c.read_u32(at.wrapping_add(4 * i as u32)) {
             Some(v) => *s = v,
             None => return EFAULT,
         }
@@ -325,7 +325,7 @@ pub fn select(c: &mut Ctx) -> u32 {
     match so::select(pid(c), &mut socks, nr as usize, nw as usize, ms) {
         Ok(k) => {
             for (i, s) in socks.iter().enumerate() {
-                c.write_u32(at + 4 * i as u32, *s);
+                c.write_u32(at.wrapping_add(4 * i as u32), *s);
             }
             c.write_u32(out, k);
             0
@@ -464,7 +464,7 @@ pub fn resolve(c: &mut Ctx) -> u32 {
         Ok(v) => {
             let n = v.len().min(max as usize);
             for (i, a) in v.iter().take(n).enumerate() {
-                c.write(addrs + 4 * i as u32, &a.0);
+                c.write(addrs.wrapping_add(4 * i as u32), &a.0);
             }
             c.write_u32(out, n as u32);
             0
@@ -502,7 +502,7 @@ pub fn query_sockets(c: &mut Ctx) -> u32 {
         b[12..16].copy_from_slice(&remote.addr.0);
         b[16..20].copy_from_slice(&owner.to_le_bytes());
         b[20..24].copy_from_slice(&handle.to_le_bytes());
-        if !c.write(at + (i * SOCKINFO_SIZE) as u32, &b) {
+        if !c.write(at.wrapping_add((i * SOCKINFO_SIZE) as u32), &b) {
             return EFAULT;
         }
     }

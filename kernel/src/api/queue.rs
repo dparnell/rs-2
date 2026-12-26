@@ -259,7 +259,7 @@ fn read_or_peek(c: &mut Ctx, peek: bool) -> u32 {
     if c.is16 {
         // QUEUERESULT: pidProcess, usEventCode (request)
         c.write_u16(preq, e.pid as u16);
-        c.write_u16(preq + 2, e.request as u16);
+        c.write_u16(preq.wrapping_add(2), e.request as u16);
         c.write_u16(pcb, e.len as u16);
         let far = (crate::vm::tile_selector(e.addr) as u32) << 16 | (e.addr & 0xffff);
         c.write_u32(ppbuf, far);
@@ -268,7 +268,7 @@ fn read_or_peek(c: &mut Ctx, peek: bool) -> u32 {
         }
     } else {
         c.write_u32(preq, e.pid);
-        c.write_u32(preq + 4, e.request);
+        c.write_u32(preq.wrapping_add(4), e.request);
         c.write_u32(pcb, e.len);
         c.write_u32(ppbuf, e.addr);
         if peek {

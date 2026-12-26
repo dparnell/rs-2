@@ -189,6 +189,17 @@ impl SharedMem {
         })
     }
 
+    /// [`SharedMem::new`] for a size a program chose. None: not enough
+    /// memory for the lists of its pages.
+    pub fn try_new(base: u32, size: u32, flags: u32, name: Option<alloc::string::String>) -> Option<Arc<Self>> {
+        let n = (size / PAGE) as usize;
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(n).ok()?;
+        frames.resize(n, 0);
+        let pages = page_states(PageState::Reserved, size).ok()?;
+        Some(Arc::new(SharedMem { base, size, name, flags, frames: SpinLock::new(frames), pages: SpinLock::new(pages), device: false, arena: true }))
+    }
+
     /// An object with the contents `img` (whole pages), all committed. The
     /// memory of a large one becomes the object's. None: not enough memory.
     pub fn filled(base: u32, size: u32, flags: u32, img: Vec<u8>) -> Option<Arc<Self>> {
@@ -295,6 +306,18 @@ impl Region {
         self.pages.iter().filter(|p| **p != PageState::Reserved).count()
     }
 
+    /// What every process that maps it has in common and none may write: a
+    /// DLL's or a program's code and constant data, the kernel's own pages.
+    /// Not memory the programs share by themselves.
+    fn common(&self) -> bool {
+        match &self.backing {
+            Backing::Shared(s) => {
+                !s.device && s.name.is_none() && s.flags & (pag::OBJ_GIVEABLE | pag::OBJ_GETTABLE) == 0 && self.flags & pag::WRITE == 0
+            }
+            Backing::Private => false,
+        }
+    }
+
     fn page_state(&self, i: usize) -> PageState {
         match &self.backing {
             Backing::Private => self.pages[i],
@@ -369,7 +392,9 @@ pub fn reserve_shared_group(objs: &[(u32, u32)]) -> Option<u32> {
 }
 
 fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
-    let size = size.next_multiple_of(TILE);
+    // (A size that wraps to 0 overlaps nothing: it would take the place of
+    // somebody's reservation.)
+    let size = size.checked_next_multiple_of(TILE).filter(|&s| s != 0)?;
     let mut a = shared_arena().lock();
     let overlaps =
         |a: &BTreeMap<u32, u32>, base: u32| a.iter().any(|(&b, &s)| base < b + s && b < base + size);
@@ -429,7 +454,7 @@ pub const WIN16_DLL_TOP: u32 = 0x1000_0000;
 /// Reserve `size` bytes (rounded to 64 KB) for a Windows DLL's segment,
 /// from the bottom of its window; the shared arena when that is full.
 pub fn reserve_win16(size: u32) -> Option<u32> {
-    let size = size.next_multiple_of(TILE);
+    let size = size.checked_next_multiple_of(TILE).filter(|&s| s <= WIN16_DLL_TOP - WIN16_DLL_BASE)?;
     let mut a = shared_arena().lock();
     let mut base = WIN16_DLL_BASE;
     while base + size <= WIN16_DLL_TOP {
@@ -461,6 +486,22 @@ fn shared_overlaps(base: u32, size: u32) -> bool {
     shared_arena().lock().iter().any(|(&b, &s)| base < b + s && b < base + size)
 }
 
+/// An object's size in whole pages; one so big that its tiles would wrap
+/// around the address space does not fit anywhere.
+fn whole_pages(size: u32) -> Result<u32, VmError> {
+    size.checked_next_multiple_of(TILE).map(|_| size.next_multiple_of(PAGE)).ok_or(VmError::NoMemory)
+}
+
+/// The states of a new object's pages (a program's size: no memory for
+/// them is its error).
+fn page_states(state: PageState, size: u32) -> Result<Vec<PageState>, VmError> {
+    let n = (size / PAGE) as usize;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
+    v.resize(n, state);
+    Ok(v)
+}
+
 pub struct AddressSpace {
     /// Physical address of the PML4.
     pub root: u64,
@@ -478,6 +519,9 @@ pub struct AddressSpace {
     /// The access now made must not wait (a fault in the kernel with
     /// interrupts off).
     pub no_wait: bool,
+    /// DosAliasMem's aliases: (alias, first, end of what it shows). They use
+    /// the pages' frames without owning them, so they go when those do.
+    aliases: Vec<(u32, u32, u32)>,
 }
 
 /// Load an address space on this CPU: page tables, LDT, and the CPU mask
@@ -526,7 +570,7 @@ impl AddressSpace {
     pub fn new() -> Option<Self> {
         let root = paging::new_root()?;
         let ldt: Box<[u64; LDT_ENTRIES]> = unsafe { Box::new_zeroed().assume_init() };
-        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false };
+        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false, aliases: Vec::new() };
         s.map_gate();
         crate::infoseg::attach(&mut s);
         // The running thread's local information segment (mm::tlm), for
@@ -571,7 +615,7 @@ impl AddressSpace {
     }
 
     fn free_in_private(&self, base: u32, size: u32) -> bool {
-        let Some(end) = base.checked_add(size.next_multiple_of(TILE)) else { return false };
+        let Some(end) = size.checked_next_multiple_of(TILE).and_then(|s| base.checked_add(s)) else { return false };
         // Within one arena: the low one, or the high private one.
         let ok = if base < HIGH_BASE { base >= ARENA_START && end <= TILED_TOP } else { end <= high_private_top() };
         if !ok {
@@ -583,7 +627,7 @@ impl AddressSpace {
 
     /// Find room for `size` bytes in the private arena.
     pub fn find_private(&self, size: u32) -> Option<u32> {
-        let size = size.next_multiple_of(TILE);
+        let size = size.checked_next_multiple_of(TILE)?;
         let mut base = ARENA_START;
         while base.checked_add(size)? <= TILED_TOP {
             let end = base + size;
@@ -624,7 +668,7 @@ impl AddressSpace {
         if !has_high() {
             return Err(VmError::NoMemory);
         }
-        let size = size.next_multiple_of(PAGE);
+        let size = whole_pages(size)?;
         // Choose and record under the shared arena lock, so a shared
         // reservation made meanwhile cannot take the same range.
         let a = shared_arena().lock();
@@ -636,7 +680,7 @@ impl AddressSpace {
             *e = (*e).max(base + span);
         }
         drop(a);
-        self.insert_high(base, size, flags);
+        self.insert_high(base, size, flags)?;
         Ok(base)
     }
 
@@ -644,10 +688,10 @@ impl AddressSpace {
     /// VIRTUALADDRESSLIMIT and 4 GB, where nothing else is (the limit is
     /// for 32-bit programs), else in the high arena.
     pub fn alloc_stack64(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
-        let size = size.next_multiple_of(PAGE);
+        let size = whole_pages(size)?;
         match self.first_gap(limit(), LIMIT_MAX_MB << 20, size.next_multiple_of(TILE)) {
             Some(base) => {
-                self.insert_high(base, size, flags);
+                self.insert_high(base, size, flags)?;
                 Ok(base)
             }
             None => self.alloc_high(size, flags),
@@ -666,7 +710,7 @@ impl AddressSpace {
         }
     }
 
-    fn insert_high(&mut self, base: u32, size: u32, flags: u32) {
+    fn insert_high(&mut self, base: u32, size: u32, flags: u32) -> Result<(), VmError> {
         let state = if flags & pag::COMMIT != 0 {
             if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed }
         } else {
@@ -676,11 +720,12 @@ impl AddressSpace {
             base,
             size,
             flags,
-            pages: vec![state; (size / PAGE) as usize],
+            pages: page_states(state, size)?,
             backing: Backing::Private,
             seg: SegKind::None,
             seg_limit: None,
         });
+        Ok(())
     }
 
     /// Free address space in one of the arenas, as DosQuerySysInfo's
@@ -776,7 +821,7 @@ impl AddressSpace {
         if size == 0 {
             return Err(VmError::InvalidParameter);
         }
-        let size = size.next_multiple_of(PAGE);
+        let size = whole_pages(size)?;
         let base = match at {
             Some(a) => {
                 if !self.free_in_private(a, size) {
@@ -808,7 +853,7 @@ impl AddressSpace {
             base,
             size,
             flags,
-            pages: vec![state; (size / PAGE) as usize],
+            pages: page_states(state, size)?,
             backing: Backing::Private,
             seg,
             seg_limit: None,
@@ -819,7 +864,7 @@ impl AddressSpace {
     /// Allocate per-process instance data for a DLL at the address its
     /// module reserved in the shared arena.
     pub fn alloc_instance(&mut self, base: u32, size: u32, flags: u32, seg: SegKind) -> Result<u32, VmError> {
-        let size = size.next_multiple_of(PAGE);
+        let size = whole_pages(size)?;
         let end = base + size.next_multiple_of(TILE);
         if self.regions.values().any(|r| base < r.reserved_end() && r.base < end) {
             return Err(VmError::InvalidAddress);
@@ -829,7 +874,7 @@ impl AddressSpace {
             base,
             size,
             flags,
-            pages: vec![state; (size / PAGE) as usize],
+            pages: page_states(state, size)?,
             backing: Backing::Private,
             seg,
             seg_limit: None,
@@ -853,6 +898,10 @@ impl AddressSpace {
     /// Release the object starting at `base`.
     pub fn free(&mut self, base: u32) -> Result<(), VmError> {
         let r = self.regions.remove(&base).ok_or(VmError::InvalidAddress)?;
+        if !self.aliases.is_empty() {
+            self.aliases.retain(|a| a.0 != base);
+            self.drop_aliases(r.base, r.base + r.size);
+        }
         if r.base >= HIGH_BASE && matches!(r.backing, Backing::Private) {
             self.update_high_end();
         }
@@ -881,24 +930,50 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Before an alias of [first, end): of what every process has in common
+    /// the process gets its own copy, for the alias can be made writable.
+    pub fn own_pages(&mut self, first: u32, end: u32) -> bool {
+        !self.region(first).is_some_and(|r| r.common()) || self.patch_code(first, end - first, None)
+    }
+
+    /// The region at `alias` shows the frames of [first, end).
+    pub fn note_alias(&mut self, alias: u32, first: u32, end: u32) {
+        self.aliases.push((alias, first, end));
+    }
+
+    /// Free the aliases of pages about to lose their frames: through one
+    /// that stayed the program would use memory that is another's by then.
+    fn drop_aliases(&mut self, first: u32, end: u32) {
+        while let Some(&(a, ..)) = self.aliases.iter().find(|a| a.1 < end && a.2 > first) {
+            self.aliases.retain(|x| x.0 != a);
+            let _ = self.free(a);
+        }
+    }
+
     /// Commit or decommit pages (DosSetMem).
     pub fn set_mem(&mut self, addr: u32, size: u32, flags: u32) -> Result<(), VmError> {
-        // Shared code made writable (a DLL's, or a program's, which its
-        // instances share): this process's own copy of all of it first, so
+        // Shared code or constant data made writable (a DLL's, or a
+        // program's, which its instances share; the information segments): this process's own copy of all of it first, so
         // that its writes are its own.
-        if flags & pag::WRITE != 0 && flags & pag::DECOMMIT == 0 {
-            if let Some((b, n)) = self.region(addr).map(|r| (r.base, r.size)) {
-                self.patch_code(b, n, None);
-            }
+        //
+        // The range is all in one object. (Its end must not wrap: the loops
+        // below would go on through everything the process has mapped.)
+        let end = addr.checked_add(size).ok_or(VmError::InvalidAddress)?;
+        let (b, n, common) = self.region(addr).filter(|r| end <= r.end()).map(|r| (r.base, r.size, r.common())).ok_or(VmError::InvalidAddress)?;
+        if size == 0 {
+            return Ok(());
+        }
+        if common && flags & pag::WRITE != 0 && flags & pag::DECOMMIT == 0 && !self.patch_code(b, n, None) {
+            return Err(VmError::NoMemory);
+        }
+        if flags & pag::DECOMMIT != 0 {
+            self.drop_aliases(addr & !(PAGE - 1), end);
         }
         let root = self.root;
         let mut frames = Freed::new(self);
         let r = self.region_mut(addr).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE;
-        let last = (addr + size - 1 - r.base) / PAGE;
-        if r.base + (last + 1) * PAGE > r.base + r.size {
-            return Err(VmError::InvalidAddress);
-        }
+        let last = (end - 1 - r.base) / PAGE;
         let mut changed = false;
         for i in first..=last {
             let va = (r.base + i * PAGE) as u64;
@@ -1276,17 +1351,15 @@ impl AddressSpace {
         self.check(addr, data.len() as u32, false) && self.copy_in(addr, data)
     }
 
-    /// The pages [addr, addr + size) of a DLL's shared code become this
+    /// The pages [addr, addr + size) of a DLL's shared code (or constant
+    /// data) become this
     /// process's own, for it to patch (Windows' copy on write: Detours
     /// puts jumps into KERNEL32's functions), and may be written (`write`)
     /// or not. False if it is not such code.
     pub fn patch_code(&mut self, addr: u32, size: u32, write: Option<bool>) -> bool {
         let root = self.root;
         let Some(r) = self.region(addr) else { return false };
-        let code = match &r.backing {
-            Backing::Shared(s) => !s.device && s.name.is_none() && r.flags & (pag::EXECUTE | pag::WRITE) == pag::EXECUTE,
-            _ => false,
-        };
+        let code = r.common();
         let first = addr & !(PAGE - 1);
         let Some(end) = addr.checked_add(size.max(1)).filter(|&e| code && e <= r.end()) else { return false };
         if !self.populate(first, end - first) {
@@ -1394,6 +1467,11 @@ impl AddressSpace {
                 }
             }
         }
+        // What other processes share with this one only this one's copy is
+        // written of (the address may be a program's: its stack pointer).
+        if self.region(va as u32).is_some_and(|r| r.common()) && !self.patch_code(va as u32, PAGE, None) {
+            return false;
+        }
         if !self.populate(va as u32, PAGE) {
             return false;
         }
@@ -1471,7 +1549,7 @@ impl AddressSpace {
     /// Grow a private object in place (within its 64 KB reservation or into
     /// free address space after it).
     pub fn resize(&mut self, base: u32, new_size: u32) -> Result<(), VmError> {
-        let new_size = new_size.next_multiple_of(PAGE);
+        let new_size = whole_pages(new_size)?;
         let (old_size, old_resv) = {
             let r = self.regions.get(&base).ok_or(VmError::InvalidAddress)?;
             (r.size, r.reserved_end())
@@ -1479,7 +1557,7 @@ impl AddressSpace {
         if new_size <= old_size {
             return Ok(());
         }
-        let new_end = (base + new_size).next_multiple_of(TILE);
+        let new_end = base.checked_add(new_size).and_then(|e| e.checked_next_multiple_of(TILE)).ok_or(VmError::NoMemory)?;
         if new_end > old_resv && !self.is_free(old_resv, new_end - old_resv) {
             return Err(VmError::NoMemory);
         }
@@ -1487,6 +1565,8 @@ impl AddressSpace {
         if !matches!(r.backing, Backing::Private) {
             return Err(VmError::AccessDenied);
         }
+        let more = (new_size / PAGE) as usize - r.pages.len();
+        r.pages.try_reserve(more).map_err(|_| VmError::NoMemory)?;
         r.size = new_size;
         r.pages.resize((new_size / PAGE) as usize, PageState::Committed);
         let r = r.clone();
@@ -1607,6 +1687,9 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
     let end = addr.checked_add(len).ok_or(87u32)?.next_multiple_of(PAGE);
     let frames: Vec<u64> = {
         let mut s = src.lock();
+        if !s.own_pages(first, end) {
+            return Err(8);
+        }
         s.fix(first, end - first);
         if !s.check(first, end - first, write) {
             return Err(487);

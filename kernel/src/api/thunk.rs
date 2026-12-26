@@ -27,6 +27,10 @@ struct Saved {
     argbytes: u32,
 }
 
+/// Calls a thread may have open at once, one inside the other (each needs
+/// some 100 bytes of a 64 KB stack).
+const NESTED_MAX: usize = 1024;
+
 static SAVED: SpinLock<Vec<Saved>> = SpinLock::new(Vec::new());
 
 pub fn thk16_unithunk(c: &mut Ctx) -> u32 {
@@ -41,7 +45,12 @@ pub fn thk16_unithunk(c: &mut Ctx) -> u32 {
         return super::err::INVALID_PARAMETER;
     }
     let base = c.args_base();
-    let ret = c.read_u32(base - 4).unwrap_or(0);
+    if SAVED.lock().iter().filter(|x| x.thread == c.thread.id).count() >= NESTED_MAX {
+        // A program in a loop: what it left behind must not use up the
+        // kernel's memory.
+        return super::err::NOT_ENOUGH_MEMORY;
+    }
+    let ret = c.read_u32(base.wrapping_sub(4)).unwrap_or(0);
     let mut args = Vec::new();
     let mut at = base;
     let mut kinds = desc >> 4;
@@ -49,38 +58,38 @@ pub fn thk16_unithunk(c: &mut Ctx) -> u32 {
         let v = match kinds & 3 {
             0 => {
                 let v = c.read_u32(at).unwrap_or(0);
-                at += 4;
+                at = at.wrapping_add(4);
                 v
             }
             1 => {
                 let v = c.read_u32(at).unwrap_or(0);
-                at += 4;
+                at = at.wrapping_add(4);
                 c.far16_to_flat(v)
             }
             2 => {
                 let v = c.read_u16(at).unwrap_or(0) as u32;
-                at += 2;
+                at = at.wrapping_add(2);
                 v
             }
             _ => {
                 let v = c.read_u16(at).unwrap_or(0) as i16 as i32 as u32;
-                at += 2;
+                at = at.wrapping_add(2);
                 v
             }
         };
         args.push(v);
         kinds >>= 2;
     }
-    let argbytes = at - base;
+    let argbytes = at.wrapping_sub(base);
     // Flat stack below the 16-bit frame: arguments as read (the nearest
     // first ends up deepest, i.e. last in _System order), then the return
     // into the gate.
-    let mut esp = (base - 4 - 64) & !3;
+    let mut esp = base.wrapping_sub(4 + 64) & !3;
     for v in args.iter() {
-        esp -= 4;
+        esp = esp.wrapping_sub(4);
         c.write_u32(esp, *v);
     }
-    esp -= 4;
+    esp = esp.wrapping_sub(4);
     c.write_u32(esp, gate::slot_address(0, UNITHUNK_RETURN_ORDINAL));
     SAVED.lock().push(Saved { thread: c.thread.id, frame: *c.f, ret, argbytes });
     let f = &mut *c.f;
@@ -112,4 +121,9 @@ pub fn returned(f: &mut TrapFrame, thread_id: u32) {
     f.rsp = (f.rsp & !0xffff) | sp as u64;
     f.rax = result as u64;
     f.rdx = (f.rdx & !0xffff) | (result >> 16) as u64;
+}
+
+/// A thread is gone, and the calls it never returned from with it.
+pub fn thread_ended(thread_id: u32) {
+    SAVED.lock().retain(|x| x.thread != thread_id);
 }

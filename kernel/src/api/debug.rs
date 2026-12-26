@@ -562,7 +562,7 @@ pub extern "C" fn first_user_return(f: &mut TrapFrame) {
         let held = t.suspend.load(Ordering::Relaxed) > 0 || p.critsec.lock().0 != 0;
         p.debugged.load(Ordering::Relaxed) || held
     };
-    if check && crate::task::before_user_return(f) {
+    if if check { crate::task::before_user_return(f) } else { crate::task::check_selectors(f) } {
         crate::task::sched::exit_current();
     }
 }
@@ -1394,9 +1394,9 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
             while done < len {
                 let n = (len - done).min(chunk.len() as u32) as usize;
                 let ok = if cmd == cmd::READ_MEM_BUF {
-                    peek(&p, addr + done, &mut chunk[..n]) && c.write(buf + done, &chunk[..n])
+                    peek(&p, addr.wrapping_add(done), &mut chunk[..n]) && c.write(buf.wrapping_add(done), &chunk[..n])
                 } else {
-                    c.read(buf + done, &mut chunk[..n]) && poke(&p, addr + done, &chunk[..n])
+                    c.read(buf.wrapping_add(done), &mut chunk[..n]) && poke(&p, addr.wrapping_add(done), &chunk[..n])
                 };
                 if !ok {
                     u.error(err::INVALID_ADDRESS);
@@ -1613,7 +1613,7 @@ fn map_alias(c: &Ctx, p: &Process, u: &mut Udb, write: bool) {
             ALIASES.lock().push(Alias {
                 root,
                 start: first,
-                end: addr + len,
+                end: addr.saturating_add(len),
                 pid: p.pid,
                 debugger: c.process.pid,
                 base: a & !(vm::PAGE - 1),

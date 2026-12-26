@@ -69,7 +69,7 @@ trap_stubs:
 trap_common:
     // From user mode: GS base becomes the per-CPU block (smp.rs).
     test qword ptr [rsp + 24], 3
-    jz 3f
+    jz 4f
     swapgs
 3:
     push rax
@@ -102,6 +102,33 @@ trap_common:
     mov rdi, rsp
     cld
     call {dispatch}
+    jmp trap_return
+
+    // From the kernel. A fault in trap_return's last steps (a selector
+    // another CPU freed after the check, a RIP that is not canonical)
+    // comes with the user's GS base already in place.
+4:
+    push rax
+    push rbx
+    mov rax, [rsp + 32]
+    lea rbx, [rip + trap_return_segs]
+    cmp rax, rbx
+    jb 5f
+    lea rbx, [rip + trap_return_segs_end]
+    cmp rax, rbx
+    jb 6f
+    lea rbx, [rip + trap_return_iret1]
+    cmp rax, rbx
+    je 6f
+    lea rbx, [rip + trap_return_iret2]
+    cmp rax, rbx
+    jne 5f
+6:
+    swapgs
+5:
+    pop rbx
+    pop rax
+    jmp 3b
 
 .global trap_return
 trap_return:
@@ -113,6 +140,8 @@ trap_return:
     // between (iretq restores the user's IF).
     cli
     swapgs
+.global trap_return_segs
+trap_return_segs:
     mov rax, [rsp + 3*8]
     mov ds, ax
     mov rax, [rsp + 2*8]
@@ -121,6 +150,8 @@ trap_return:
     mov fs, ax
     mov rax, [rsp + 0*8]
     mov gs, ax
+.global trap_return_segs_end
+trap_return_segs_end:
 1:
     add rsp, 32
     pop r15
@@ -146,10 +177,14 @@ trap_return:
 2:
     pop rax
     add rsp, 16
+.global trap_return_iret1
+trap_return_iret1:
     iretq
 3:
     mov rsp, [rsp + 2*8]
     pop rax
+.global trap_return_iret2
+trap_return_iret2:
     iretq
 "#,
     dispatch = sym crate::trap::dispatch,
@@ -158,6 +193,54 @@ trap_return:
 unsafe extern "C" {
     static trap_stubs: u8;
     pub fn trap_return();
+    static trap_return_segs: u8;
+    static trap_return_segs_end: u8;
+    static trap_return_iret1: u8;
+    static trap_return_iret2: u8;
+}
+
+/// A fault while trap_return loads what the program is to go on with: the
+/// check before it (task::before_user_return) was right, but another CPU
+/// has freed the selector since. A data selector becomes 0 and the return
+/// starts again; without CS, SS or a possible RIP the process ends.
+pub fn return_fault(f: &mut TrapFrame) -> bool {
+    let at = f.rip;
+    let a = |p: *const u8| p as u64;
+    if at >= a(&raw const trap_return_segs) && at < a(&raw const trap_return_segs_end) {
+        // RSP is still at the whole frame.
+        let old = unsafe { &mut *(f.rsp as *mut TrapFrame) };
+        for seg in [&mut old.ds, &mut old.es, &mut old.fs, &mut old.gs] {
+            if *seg & 0xfffc == f.error & 0xfffc {
+                *seg = 0;
+            }
+        }
+        f.rip = trap_return as *const () as u64;
+        return true;
+    }
+    if at != a(&raw const trap_return_iret1) && at != a(&raw const trap_return_iret2) {
+        return false;
+    }
+    // Perhaps on the espfix window's page: go on at the top of the thread's
+    // own stack, of which nothing is needed any more.
+    let top = crate::task::sched::current().kstack_top() & !15;
+    unsafe {
+        core::arch::asm!(
+            "mov rsp, {top}",
+            "call {end}",
+            "ud2",
+            top = in(reg) top,
+            end = sym return_failed,
+            options(noreturn)
+        )
+    }
+}
+
+extern "C" fn return_failed() -> ! {
+    if let Some(p) = crate::task::sched::current().process() {
+        crate::println!("process {}: CS, SS or RIP not valid any more at return, terminating", p.pid);
+        p.exit(2, 0xffff);
+    }
+    crate::task::sched::exit_current();
 }
 
 #[derive(Clone, Copy)]

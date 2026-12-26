@@ -164,6 +164,11 @@ impl Heap {
                 prev = cur;
                 cur = (*cur).next;
             }
+            // A block freed twice, or with the wrong size.
+            debug_assert!(
+                (prev.is_null() || prev as usize + (*prev).size <= addr) && (cur.is_null() || addr + size <= cur as usize),
+                "heap block {addr:#x} ({size} bytes) freed twice"
+            );
             let node = addr as *mut Free;
             (*node).size = size;
             (*node).next = cur;
@@ -185,19 +190,23 @@ impl Heap {
     fn grow(&mut self, bytes: usize) -> bool {
         let pages = bytes.div_ceil(4096).max(64);
         let start = self.top;
-        for i in 0..pages as u64 {
+        while self.top < start + pages as u64 * 4096 {
             if self.top >= HEAP_BASE + HEAP_MAX {
-                return false;
+                break;
             }
-            let Some(f) = phys::alloc() else { return false };
+            let Some(f) = phys::alloc() else { break };
             if !paging::map(paging::kernel_root(), self.top, f, WRITABLE | NO_EXEC | GLOBAL) {
-                return false;
+                phys::free(f);
+                break;
             }
             self.top += 4096;
-            let _ = i;
         }
-        unsafe { self.insert(start as usize, (self.top - start) as usize) };
-        true
+        // Too little: the pages it did get are the heap's all the same (a
+        // smaller block may still fit), not lost.
+        if self.top > start {
+            unsafe { self.insert(start as usize, (self.top - start) as usize) };
+        }
+        self.top == start + pages as u64 * 4096
     }
 
     unsafe fn alloc(&mut self, layout: Layout) -> *mut u8 {

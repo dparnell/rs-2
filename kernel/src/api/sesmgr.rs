@@ -66,12 +66,12 @@ fn read_start_data(c: &Ctx, at: u32) -> Result<StartData, u32> {
     if len < 24 {
         return Err(ERROR_SMG_INVALID_DATA_LENGTH);
     }
-    let u16_at = |o: u32| if o + 2 <= len { c.read_u16(at + o).unwrap_or(0) } else { 0 };
+    let u16_at = |o: u32| if o + 2 <= len { c.read_u16(at.wrapping_add(o)).unwrap_or(0) } else { 0 };
     let ptr_at = |o: u32| {
         if o + 4 > len {
             return 0;
         }
-        let v = c.read_u32(at + o).unwrap_or(0);
+        let v = c.read_u32(at.wrapping_add(o)).unwrap_or(0);
         if c.is16 { c.far16_to_flat(v) } else { v }
     };
     let str_at = |o: u32| match ptr_at(o) {

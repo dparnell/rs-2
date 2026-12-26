@@ -188,8 +188,8 @@ impl<'a> MsgSeg<'a> {
         if !c.read(hdr, &mut sig) || (&sig != b"\xffMKMSGSEG\0" && &sig != b"\xffMSGSEG32\0") {
             return None;
         }
-        let version = c.read_u8(hdr + 0x0a)?;
-        let data = c.read_u16(hdr + 0x0e)?;
+        let version = c.read_u8(hdr.wrapping_add(0x0a))?;
+        let data = c.read_u16(hdr.wrapping_add(0x0e))?;
         if data == 0 || version == 0 {
             return None;
         }
@@ -197,7 +197,7 @@ impl<'a> MsgSeg<'a> {
     }
 
     fn r16(&self, off: u32) -> Option<u16> {
-        self.c.read_u16(self.base + (off & 0xffff))
+        self.c.read_u16(self.base.wrapping_add((off & 0xffff)))
     }
 
     fn name_matches(&self, off: u16, want: &[u8]) -> Option<bool> {
@@ -288,7 +288,7 @@ impl<'a> MsgSeg<'a> {
                     let mut alt = Vec::new();
                     let mut a = block + 0x2b;
                     while alt.len() < 13 {
-                        let b = self.c.read_u8(self.base + (a & 0xffff))?;
+                        let b = self.c.read_u8(self.base.wrapping_add((a & 0xffff)))?;
                         if b == 0 {
                             break;
                         }
@@ -464,7 +464,7 @@ fn get_message(c: &Ctx, ins: &[Vec<u8>], num: u32, file: &str, msgseg: u32, cb: 
 fn read_table(c: &Ctx, table: u32, count: u32) -> Option<Vec<Vec<u8>>> {
     let mut v = Vec::new();
     for i in 0..count.min(9) {
-        let raw = c.read_u32(table + i * 4)?;
+        let raw = c.read_u32(table.wrapping_add(i * 4))?;
         let p = if c.is16 { c.far16_to_flat(raw) } else { raw };
         // DOSCALL1 skips entries whose offset is 0xFFFF.
         if p == 0 || raw & 0xffff == 0xffff {

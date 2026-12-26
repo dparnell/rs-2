@@ -467,7 +467,7 @@ pub fn file_id(c: &mut Ctx) -> u32 {
     for b in f.path.rel().chars().flat_map(char::to_uppercase) {
         id = (id ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
-    let ok = c.write_u32(p, f.path.drive as u32) && c.write_u32(p + 4, id as u32) && c.write_u32(p + 8, (id >> 32) as u32);
+    let ok = c.write_u32(p, f.path.drive as u32) && c.write_u32(p.wrapping_add(4), id as u32) && c.write_u32(p.wrapping_add(8), (id >> 32) as u32);
     if ok { 0 } else { super::err::INVALID_ADDRESS }
 }
 
@@ -542,8 +542,8 @@ pub fn query_modules(c: &mut Ctx) -> u32 {
     let ms = modules(&c.process);
     for (i, m) in ms.iter().take(max as usize).enumerate() {
         let base = m.objects.first().map_or(0, |o| o.base);
-        c.write_u32(buf + i as u32 * 8, base);
-        c.write_u32(buf + i as u32 * 8 + 4, m.hmte as u32);
+        c.write_u32(buf.wrapping_add(i as u32 * 8), base);
+        c.write_u32(buf.wrapping_add(i as u32 * 8 + 4), m.hmte as u32);
     }
     ms.len() as u32
 }
@@ -619,7 +619,7 @@ pub fn process_memory(c: &mut Ctx) -> u32 {
         let n = (vm::PAGE - (at & (vm::PAGE - 1))).min(cb - done) as usize;
         let chunk = &mut page[..n];
         if write {
-            if !c.read(buf + done, chunk) {
+            if !c.read(buf.wrapping_add(done), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
             if !p.space.lock().debug_write(at, chunk) {
@@ -631,7 +631,7 @@ pub fn process_memory(c: &mut Ctx) -> u32 {
                 ok = false;
                 break;
             }
-            if !c.write(buf + done, chunk) {
+            if !c.write(buf.wrapping_add(done), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
         }
