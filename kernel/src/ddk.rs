@@ -794,9 +794,17 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
 // Display adapters (DDK 1.3): the module's driver takes the place of the
 // built-in ones in `display`. Intel's driver is one (IGFX.KMD).
 
+/// Who drives the display: a module in the kernel, or one in a process (its
+/// driver and its object). The latter's `update` and cursor calls are not
+/// used: they are the timer's.
+#[derive(Clone)]
+enum DisplayServer {
+    Module(DisplayOps, usize),
+    Process(Arc<crate::drvproc::Driver>, u64),
+}
+
 struct ModuleDisplay {
-    ops: DisplayOps,
-    ctx: usize,
+    server: DisplayServer,
     gate: Arc<Gate>,
 }
 
@@ -821,16 +829,24 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
         crate::println!("ddk: display_register: the table is not a module's");
         return false;
     };
+    let updates = ops.update.is_some();
+    if !display_add(DisplayServer::Module(ops, ctx as usize), gate, updates) {
+        return false;
+    }
+    crate::display::driver_added();
+    true
+}
+
+fn display_add(server: DisplayServer, gate: Arc<Gate>, updates: bool) -> bool {
     let mut d = DISPLAY.lock();
     if d.is_some() {
         crate::println!("ddk: display_register: another module's display driver runs");
         return false;
     }
-    DISPLAY_UPDATES.store(ops.update.is_some(), Ordering::Relaxed);
-    *d = Some(ModuleDisplay { ops, ctx: ctx as usize, gate });
+    DISPLAY_UPDATES.store(updates, Ordering::Relaxed);
+    *d = Some(ModuleDisplay { server, gate });
     drop(d);
     crate::println!("ddk: module display driver");
-    crate::display::driver_added();
     true
 }
 
@@ -843,31 +859,44 @@ pub mod display {
         DISPLAY.lock().is_some()
     }
 
-    /// Call `f` with the driver's table and context, inside its gate (not
-    /// holding the lock: the module may wait).
-    fn with<T>(f: impl FnOnce(&DisplayOps, *mut c_void) -> T) -> Option<T> {
-        let (ops, ctx, gate) = {
+    /// The display driver of the process `d`. (Whoever has it registered
+    /// calls `display::driver_added`.)
+    pub fn register_process(object: u64, d: Arc<crate::drvproc::Driver>) -> bool {
+        let gate = d.gate.clone();
+        display_add(DisplayServer::Process(d, object), gate, false)
+    }
+
+    /// Call `f` with the driver, inside its gate (not holding the lock: the
+    /// module may wait).
+    fn with<T>(f: impl FnOnce(&DisplayServer) -> T) -> Option<T> {
+        let (server, gate) = {
             let g = DISPLAY.lock();
             let d = g.as_ref()?;
-            (d.ops, d.ctx, d.gate.clone())
+            (d.server.clone(), d.gate.clone())
         };
         let _p = gate.enter()?;
-        Some(f(&ops, ctx as *mut c_void))
+        Some(f(&server))
     }
 
     pub fn modes() -> Vec<(u32, u32)> {
-        with(|o, c| {
-            let mut v = alloc::vec![[0u32; 2]; 64];
-            let n = unsafe { (o.modes)(c, v.as_mut_ptr(), v.len()) }.min(v.len());
-            v[..n].iter().map(|m| (m[0], m[1])).collect()
+        with(|s| match s {
+            DisplayServer::Module(o, c) => {
+                let mut v = alloc::vec![[0u32; 2]; 64];
+                let n = unsafe { (o.modes)(*c as *mut c_void, v.as_mut_ptr(), v.len()) }.min(v.len());
+                v[..n].iter().map(|m| (m[0], m[1])).collect()
+            }
+            DisplayServer::Process(d, o) => d.display_modes(*o),
         })
         .unwrap_or_default()
     }
 
     pub fn pm_area() -> Option<(u64, u64)> {
-        with(|o, c| {
-            let (mut p, mut n) = (0, 0);
-            unsafe { (o.pm_area)(c, &mut p, &mut n) }.then_some((p, n))
+        with(|s| match s {
+            DisplayServer::Module(o, c) => {
+                let (mut p, mut n) = (0, 0);
+                unsafe { (o.pm_area)(*c as *mut c_void, &mut p, &mut n) }.then_some((p, n))
+            }
+            DisplayServer::Process(d, o) => d.display_pm_area(*o),
         })
         .flatten()
     }
@@ -875,9 +904,12 @@ pub mod display {
     /// Switch modes and move the screens to the new framebuffer, which
     /// must lie in the kernel's physical memory map.
     pub fn set_mode(w: u32, h: u32) -> bool {
-        let Some(Some(fb)) = with(|o, c| {
-            let mut fb = rs2_ddk::Framebuffer::default();
-            unsafe { (o.set_mode)(c, w, h, &mut fb) }.then_some(fb)
+        let Some(Some(fb)) = with(|s| match s {
+            DisplayServer::Module(o, c) => {
+                let mut fb = rs2_ddk::Framebuffer::default();
+                unsafe { (o.set_mode)(*c as *mut c_void, w, h, &mut fb) }.then_some(fb)
+            }
+            DisplayServer::Process(d, o) => d.display_set_mode(*o, w, h),
         }) else {
             return false;
         };
@@ -901,9 +933,12 @@ pub mod display {
 
     /// The display's own resolution (DDK 1.5 drivers).
     pub fn preferred() -> Option<(u32, u32)> {
-        with(|o, c| {
-            let (mut w, mut h) = (0, 0);
-            o.preferred.is_some_and(|f| unsafe { f(c, &mut w, &mut h) }).then_some((w, h))
+        with(|s| match s {
+            DisplayServer::Module(o, c) => {
+                let (mut w, mut h) = (0, 0);
+                o.preferred.is_some_and(|f| unsafe { f(*c as *mut c_void, &mut w, &mut h) }).then_some((w, h))
+            }
+            DisplayServer::Process(d, o) => d.display_preferred(*o),
         })
         .flatten()
     }
@@ -912,16 +947,21 @@ pub mod display {
         if pixels.len() < (w * h) as usize {
             return false;
         }
-        with(|o, c| o.define_cursor.is_some_and(|f| unsafe { f(c, w, h, hx, hy, pixels.as_ptr()) })).unwrap_or(false)
+        with(|s| {
+            let DisplayServer::Module(o, c) = s else { return false };
+            o.define_cursor.is_some_and(|f| unsafe { f(*c as *mut c_void, w, h, hx, hy, pixels.as_ptr()) })
+        })
+        .unwrap_or(false)
     }
 
     /// Timer tick: never waits for the lock.
     pub fn move_cursor(x: u32, y: u32, visible: bool) {
         let Some(g) = DISPLAY.try_lock() else { return };
         let Some(d) = g.as_ref() else { return };
-        let Some(f) = d.ops.move_cursor else { return };
+        let DisplayServer::Module(ops, ctx) = &d.server else { return };
+        let Some(f) = ops.move_cursor else { return };
         let Some(_p) = d.gate.enter() else { return };
-        unsafe { f(d.ctx as *mut c_void, x, y, visible) }
+        unsafe { f(*ctx as *mut c_void, x, y, visible) }
     }
 
     /// Timer tick: hand what changed to a driver with `update`, about 60
@@ -933,11 +973,12 @@ pub mod display {
         let Some(fb) = crate::screen::framebuffer() else { return };
         let Some(g) = DISPLAY.try_lock() else { return };
         let Some(d) = g.as_ref() else { return };
-        let Some(f) = d.ops.update else { return };
+        let DisplayServer::Module(ops, ctx) = &d.server else { return };
+        let Some(f) = ops.update else { return };
         let Some(_p) = d.gate.enter() else { return };
         let dm = crate::display::take_damage(fb.width, fb.height);
         for (i, &(x0, y0, x1, y1)) in dm.rects().iter().enumerate() {
-            if !unsafe { f(d.ctx as *mut c_void, x0, y0, x1 - x0, y1 - y0) } {
+            if !unsafe { f(*ctx as *mut c_void, x0, y0, x1 - x0, y1 - y0) } {
                 crate::display::requeue_damage(&dm.rects()[i..]);
                 break;
             }

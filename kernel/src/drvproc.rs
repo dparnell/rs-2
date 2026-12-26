@@ -369,6 +369,8 @@ pub struct Driver {
     usb: SpinLock<Vec<Arc<usb::Client>>>,
     /// Its sound device.
     sound: SpinLock<Option<Arc<sound::Sound>>>,
+    /// It has registered a display driver, and nobody was told yet.
+    display: AtomicBool,
 }
 
 /// DMA memory of a driver that ended without stopping its devices, some of
@@ -503,6 +505,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             parport: SpinLock::new(None),
             usb: SpinLock::new(Vec::new()),
             sound: SpinLock::new(None),
+            display: AtomicBool::new(false),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -548,6 +551,9 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
     // (A statement of its own: the lock is not held while the driver is asked.)
     let ids = d.ids.lock().clone();
     crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(ids), probe: Probe::Process(d.clone()) });
+    if d.display.swap(false, Ordering::SeqCst) {
+        crate::display::driver_added();
+    }
     let object = d.parport.lock().take();
     if let Some(object) = object
         && crate::ddk::parport::register_process(object, d.clone())
@@ -925,6 +931,10 @@ impl Fixed {
             // VMware's backdoor answers ring 3 without the kernel's leave
             // anyway.
             f.ports.push((0x5658, 4));
+        } else if file.eq_ignore_ascii_case("BGA.KMD") {
+            // The adapter's index register and, at an odd address, its data
+            // register. No base address says so.
+            f.ports.push((0x1ce, 3));
         } else if file.eq_ignore_ascii_case("PARPORT.KMD") {
             // The standard addresses, and what ACPI says. An ECP chip has
             // more registers 400h above.
@@ -1205,6 +1215,7 @@ macro_rules! driver {
 }
 
 // (After the macro, which it uses.)
+mod display;
 mod net;
 mod parport;
 mod sound;
@@ -1621,6 +1632,14 @@ fn register(c: &mut Ctx) -> u32 {
             0
         }
         proto::CLASS_USB => usb::register(d, object),
+        // ([`start`] tells of it: that asks the driver.)
+        proto::CLASS_DISPLAY => {
+            if !d.gate.is_open() || !crate::ddk::display::register_process(object, d.clone()) {
+                return err::ACCESS_DENIED;
+            }
+            d.display.store(true, Ordering::SeqCst);
+            0
+        }
         _ => err::NOT_SUPPORTED,
     }
 }

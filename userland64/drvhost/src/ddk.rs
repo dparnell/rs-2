@@ -378,8 +378,33 @@ unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c
 unsafe extern "C" fn ddk_block_register(_: *const BlockOps, _: *mut c_void, _: bool) -> bool {
     missing("disks")
 }
-unsafe extern "C" fn ddk_display_register(_: *const DisplayOps, _: *mut c_void) -> bool {
-    missing("display adapters")
+/// The module's display driver.
+pub struct DisplayObject {
+    pub ops: DisplayOps,
+    pub ctx: usize,
+}
+
+unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < DISPLAY_OPS_SIZE_1_3 {
+        return false;
+    }
+    // A DDK 1.3 table ends before `preferred` (None).
+    let ops = unsafe {
+        let mut o = core::mem::MaybeUninit::<DisplayOps>::zeroed();
+        core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, (*ops).size.min(size_of::<DisplayOps>()));
+        o.assume_init()
+    };
+    if ops.update.is_some() {
+        // The timer hands it what changed on the screen.
+        return missing("display adapters that are told what changed");
+    }
+    // (A hardware pointer is not used: PM draws its own.)
+    let o = Box::into_raw(Box::new(DisplayObject { ops, ctx: ctx as usize }));
+    let ok = unsafe { sys::register(proto::CLASS_DISPLAY, o as u64, core::ptr::null(), 0) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(o) });
+    }
+    ok
 }
 /// An input device of the module's.
 pub struct InputObject {

@@ -210,6 +210,7 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
         }
         proto::OP_CANCEL => rt::cancel(req.args[0]),
         proto::OP_PARPORT_INFO..=proto::OP_PARPORT_COUNTERS => parallel(req, input, out, &mut r),
+        proto::OP_DISPLAY_MODES..=proto::OP_DISPLAY_PREFERRED => display(req, out, &mut r),
         proto::OP_USB_PROBE | proto::OP_USB_ATTACH => usb::offered(req, input, out, &mut r),
         proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
             let o = unsafe { &*(req.object as *const ddk::CharObject) };
@@ -281,6 +282,39 @@ fn parallel(req: &Request, input: &[u8], out: &mut Vec<u8>, r: &mut Reply) {
         }
     }
     drop(turn);
+}
+
+/// (The kernel asks for one mode change at a time.)
+fn display(req: &Request, out: &mut Vec<u8>, r: &mut Reply) {
+    let o = unsafe { &*(req.object as *const ddk::DisplayObject) };
+    let ctx = o.ctx as *mut core::ffi::c_void;
+    unsafe {
+        match req.op {
+            proto::OP_DISPLAY_MODES => {
+                let mut m = [[0u32; 2]; 64];
+                let max = (req.output as usize / 8).min(m.len());
+                let n = (o.ops.modes)(ctx, m.as_mut_ptr(), max).min(max);
+                m[..n].iter().flatten().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+            }
+            proto::OP_DISPLAY_SET_MODE => {
+                let mut fb = rs2_ddk::Framebuffer::default();
+                if (o.ops.set_mode)(ctx, req.args[0] as u32, req.args[1] as u32, &mut fb) {
+                    r.status = 1;
+                    out.extend_from_slice(proto::bytes_of(&fb));
+                }
+            }
+            proto::OP_DISPLAY_PM_AREA => {
+                let (mut at, mut size) = (0, 0);
+                r.status = (o.ops.pm_area)(ctx, &mut at, &mut size) as u32;
+                r.vals = [at, size];
+            }
+            _ => {
+                let (mut w, mut h) = (0, 0);
+                r.status = o.ops.preferred.is_some_and(|f| f(ctx, &mut w, &mut h)) as u32;
+                r.vals = [w as u64, h as u64];
+            }
+        }
+    }
 }
 
 fn character(req: &Request, o: &CharOps, ctx: *mut core::ffi::c_void, input: &mut [u8], out: &mut Vec<u8>, r: &mut Reply) {
