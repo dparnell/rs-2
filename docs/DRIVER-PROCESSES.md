@@ -1,6 +1,7 @@
 # Drivers in processes of their own (design)
 
-Status: a design, nothing of it is built. December 2026.
+Status: stage 1 is being built on the branch `driver-processes`.
+December 2026.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
 privileges: a bug in one is a kernel crash. This document describes how a
@@ -8,13 +9,20 @@ privileges: a bug in one is a kernel crash. This document describes how a
 driver that crashes ends, its device is stopped, and it is started again
 while the system goes on.
 
-The plan covers the modules. Storage and USB may follow, depending on what
-the first stages measure ([Later](#later)). The file systems, the network
+The aim is to move the drivers out of ring 0 one at a time, until only
+those are left that have to be there ([What stays in ring
+0](#what-stays-in-ring-0)). The stages below cover the modules. Storage and
+USB may follow, depending on what the first stages measure
+([Later](#later)). The file systems, the network
 stack and the OS/2 API stay in the kernel: this makes rs2 a kernel with
 isolated drivers, not a microkernel.
 
 ## Goals
 
+- Ring 3 is where a driver belongs. One that stays in ring 0 needs a reason,
+  written down in [What stays in ring 0](#what-stays-in-ring-0).
+- Drivers move one by one, and each can go back into the kernel by a switch
+  while it proves itself.
 - A driver's crash, endless loop or wild pointer does not stop the system.
 - The same signed `.KMD` file runs in the kernel or in a process: where is
   decided when it is loaded, not when it is built.
@@ -384,6 +392,24 @@ The GPU drivers (IGFX, SVGA, VIOGPU) stay in the kernel. They are given
 lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
+
+## What stays in ring 0
+
+Every driver is in one of three groups. A driver moves up a group when its
+reason no longer holds, and the table is changed with it.
+
+| Drivers | Where | Reason |
+|---|---|---|
+| Interrupt controllers, timers, PCI configuration, the IOMMU, processor power states | Ring 0 for good | They are what keeps driver processes apart. Whoever controls them controls the system |
+| IGFX, SVGA, VIOGPU | Ring 0 for now | Lists of other programs' physical pages, fences shared with the display path. Needs the IOMMU and a design of its own |
+| AHCI, NVMe and the other disk controllers | Ring 0 for now | DRVHOST and the swap file lie behind them, and a restart must not lose writes |
+| xHCI and the USB class drivers in the kernel | Ring 0 for now | They can carry the boot disk and the only keyboard |
+| Serial port and PS/2 controller | Ring 0 for now | The log, the crash screen and the kernel debugger use them when nothing else runs |
+| HDA, AC97, ES137X | To be moved | Undecided until the timing is measured in stage 4 |
+| All other modules | To be moved | Stages 2 to 4 |
+
+A missed limit in stage 3 or 4 is a reason too, but only with its figures
+next to it.
 
 ## Later
 
