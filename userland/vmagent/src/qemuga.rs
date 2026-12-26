@@ -585,11 +585,14 @@ impl Guest for Os2 {
     }
 }
 
-fn main(_s: &os2::Startup) -> u32 {
+fn open_port() -> Option<u32> {
     let (mut h, mut action) = (0u32, 0u32);
-    if unsafe { os2::DosOpen(b"\\DEV\\QEMUGA$\0".as_ptr(), &mut h, &mut action, 0, 0, 0x01, 0x0042, core::ptr::null_mut()) } != 0 {
-        return 1;
-    }
+    let rc = unsafe { os2::DosOpen(b"\\DEV\\QEMUGA$\0".as_ptr(), &mut h, &mut action, 0, 0, 0x01, 0x0042, core::ptr::null_mut()) };
+    (rc == 0).then_some(h)
+}
+
+fn main(_s: &os2::Startup) -> u32 {
+    let Some(mut h) = open_port() else { return 1 };
     // One agent.
     let mut mtx = 0;
     if unsafe { os2::DosCreateMutexSem(b"\\SEM32\\RS2\\QEMUGA\0".as_ptr(), &mut mtx, 0, 0) } != 0 {
@@ -603,6 +606,15 @@ fn main(_s: &os2::Startup) -> u32 {
         let rc = unsafe { os2::DosRead(h, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
         if rc != 0 || n == 0 {
             unsafe { os2::DosSleep(500) };
+            // ERROR_INVALID_HANDLE: the driver was unloaded, or ended. It
+            // may be back.
+            if rc == 6
+                && let Some(again) = open_port()
+            {
+                unsafe { os2::DosClose(h) };
+                h = again;
+                a = Agent::new();
+            }
             continue;
         }
         let out = a.feed(&mut g, &buf[..n as usize]);
