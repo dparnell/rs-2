@@ -66,6 +66,9 @@ const ENTROPY_MS: u64 = 10_000;
 const RESTART_MS: [u64; 3] = [0, 1000, 5000];
 const ENDS_MS: u64 = 60_000;
 
+/// What a sound device may have fetched ahead of what it plays.
+const SILENCE_MS: u64 = 60;
+
 /// DMA memory one driver may have.
 const DMA_MAX: u64 = 64 << 20;
 
@@ -751,7 +754,13 @@ pub fn process_ended(p: &Arc<Process>) {
     // go of the rings in its memory.
     d.gate.close();
     if *d.state.lock() == State::Running {
-        d.spec.sound.store(crate::audio::device_lost(d.gate.id), Ordering::Relaxed);
+        let lost = crate::audio::device_lost(d.gate.id);
+        d.spec.sound.store(lost, Ordering::Relaxed);
+        if lost {
+            // Until the device has fetched the silence: without its memory
+            // it may repeat what it has.
+            sched::sleep_ms(SILENCE_MS);
+        }
     }
     crate::audio::detach_owner(d.gate.id);
     let left: Vec<Arc<Call>> = {

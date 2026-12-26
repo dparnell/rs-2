@@ -447,7 +447,10 @@ pub fn device_lost(id: u32) -> bool {
         return false;
     }
     m.inp = None;
-    m.out = None;
+    // (It may play on: silence.)
+    if let Some(mut o) = m.out.take() {
+        o.ring().fill(0);
+    }
     m.soft = None;
     m.in_soft = None;
     for s in m.streams.iter_mut() {
