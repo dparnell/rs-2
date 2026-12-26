@@ -77,7 +77,7 @@ impl Drop for Pass<'_> {
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 impl Gate {
-    fn new() -> Arc<Gate> {
+    pub(crate) fn new() -> Arc<Gate> {
         Arc::new(Gate {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             open: AtomicBool::new(true),
@@ -108,6 +108,17 @@ impl Gate {
     /// Whether it is not being unloaded.
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
+    }
+
+    /// Let no more calls in (a driver process that is ending).
+    pub(crate) fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
+        self.irq_open.store(false, Ordering::SeqCst);
+    }
+
+    /// Wait until the calls under way are done.
+    pub(crate) fn drain(&self) -> bool {
+        Gate::wait(UNLOAD_WAIT_MS, || self.inflight.load(Ordering::SeqCst) == 0)
     }
 
     /// Enter its interrupt handler.
@@ -174,7 +185,24 @@ pub struct Loaded {
 pub struct PciModule {
     pub file: String,
     pub ids: &'static [PciMatch],
-    pub probe: unsafe extern "C" fn(*const rs2_ddk::PciDevice) -> i32,
+    pub probe: Probe,
+}
+
+/// How a module's `probe` is called.
+pub enum Probe {
+    Kernel(unsafe extern "C" fn(*const rs2_ddk::PciDevice) -> i32),
+    /// It runs in a process of its own.
+    Process(Arc<crate::drvproc::Driver>),
+}
+
+impl PciModule {
+    /// Offer it the function `d`: whether it took it.
+    pub fn probe(&self, d: &crate::drivers::pci::Device, pd: &rs2_ddk::PciDevice) -> bool {
+        match &self.probe {
+            Probe::Kernel(f) => unsafe { f(pd) == rs2_ddk::PROBE_TAKEN },
+            Probe::Process(p) => p.probe(d, pd),
+        }
+    }
 }
 
 /// The loaded modules that drive PCI functions, in load order.
@@ -183,7 +211,7 @@ pub fn pci_drivers() -> Vec<PciModule> {
         .lock()
         .iter()
         .filter(|m| !m.pci_ids.is_empty() && !m.failed)
-        .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: m.pci_ids, probe: m.info.probe? }))
+        .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: m.pci_ids, probe: Probe::Kernel(m.info.probe?) }))
         .collect()
 }
 
@@ -345,9 +373,32 @@ impl Image {
     }
 }
 
-/// Load a module from `data` (the file `file`) and run its `init` with
-/// `args`. Returns the module's name.
-pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
+/// A module's image, relocated and ready to be mapped: in the kernel
+/// ([`load`]) or in a driver process (drvproc.rs).
+pub(crate) struct Built {
+    /// One frame per page. The caller's now.
+    pub frames: Vec<u64>,
+    /// Page permissions: writable, executable (never both, checked).
+    pub write: Vec<bool>,
+    pub exec: Vec<bool>,
+    pub base: u64,
+    pub size: u64,
+    /// `rs2_module`'s offset in the image, and the size it gives itself.
+    pub desc: u64,
+    pub dsize: u32,
+    /// The DDK version it was built for.
+    pub version: (u16, u16),
+    pub signed: bool,
+}
+
+/// Check the module file `data` and build its image. `place` says where an
+/// image of so many bytes goes, `lookup` where its imports are.
+pub(crate) fn build(
+    file: &str,
+    data: &[u8],
+    place: impl FnOnce(u64) -> Result<u64, &'static str>,
+    lookup: impl Fn(&str) -> Option<u64>,
+) -> Result<Built, String> {
     let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
     let (data, signed) = check_signature(file, data)?;
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
@@ -428,14 +479,9 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     // The image and where it goes.
     let pages = top.div_ceil(PAGE) as usize;
     let size = pages as u64 * PAGE;
-    let base = {
-        let mut next = NEXT.lock();
-        if *next + size + PAGE > END {
-            return fail("module region full");
-        }
-        let b = *next;
-        *next += size + PAGE;
-        b
+    let base = match place(size) {
+        Ok(b) => b,
+        Err(e) => return fail(e),
     };
     let Some(mut img) = Image::new(pages) else {
         return fail("out of memory");
@@ -487,8 +533,8 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
                     };
                     let target = if s.shndx != 0 {
                         base.wrapping_add(s.value)
-                    } else if let Some(a) = crate::ddk::lookup(s.name) {
-                        a as u64
+                    } else if let Some(a) = lookup(s.name) {
+                        a
                     } else {
                         if !unresolved.contains(&s.name) {
                             unresolved.push(s.name);
@@ -537,6 +583,30 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
         return fail(&alloc::format!("built for DDK {major}.{minor}, this kernel offers {}.{}", rs2_ddk::DDK_MAJOR, rs2_ddk::DDK_MINOR));
     }
 
+    if (0..pages).any(|p| img.write[p] && img.exec[p]) {
+        img.free();
+        return fail("a page both writable and executable");
+    }
+    let Image { frames, write, exec } = img;
+    Ok(Built { frames, write, exec, base, size, desc: desc.value, dsize, version: (major, minor), signed })
+}
+
+/// Load a module from `data` (the file `file`) and run its `init` with
+/// `args`. Returns the module's name.
+pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
+    let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
+    let place = |size: u64| {
+        let mut next = NEXT.lock();
+        if *next + size + PAGE > END {
+            return Err("module region full");
+        }
+        let b = *next;
+        *next += size + PAGE;
+        Ok(b)
+    };
+    let mut img = build(file, data, place, |name| crate::ddk::lookup(name).map(|a| a as u64))?;
+    let (base, size, desc, dsize, (major, minor), signed) = (img.base, img.size, img.desc, img.dsize, img.version, img.signed);
+
     // Map it.
     let root = paging::kernel_root();
     for (p, &frame) in img.frames.iter().enumerate() {
@@ -555,9 +625,9 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
             return fail("out of memory for page tables");
         }
     }
-    let info: &'static ModuleInfo = unsafe { &*((base + desc.value) as *const ModuleInfo) };
+    let info: &'static ModuleInfo = unsafe { &*((base + desc) as *const ModuleInfo) };
     // exit and cleanup from DDK 1.2 (a larger descriptor), in the image.
-    let (exit, cleanup) = if dsize as usize >= core::mem::size_of::<ModuleInfo>() && desc.value + core::mem::size_of::<ModuleInfo>() as u64 <= size {
+    let (exit, cleanup) = if dsize as usize >= core::mem::size_of::<ModuleInfo>() && desc + core::mem::size_of::<ModuleInfo>() as u64 <= size {
         (info.exit, info.cleanup)
     } else {
         (None, None)
@@ -661,7 +731,7 @@ fn policy() -> SigPolicy {
 }
 
 /// "signed", "unsigned", or "not checked" (rs2modsig=off).
-fn sig_label(signed: bool) -> &'static str {
+pub(crate) fn sig_label(signed: bool) -> &'static str {
     match (signed, policy()) {
         (true, _) => "signed",
         (false, SigPolicy::Off) => "not checked",
@@ -811,6 +881,9 @@ pub fn locate(addr: u64, f: impl FnOnce(&str, u64)) -> bool {
 /// offer it the PCI functions without a driver and mount its disks.
 pub fn load_path(path: &str, args: &str) -> Result<String, String> {
     let file = path.rsplit(['\\', '/', ':']).next().unwrap_or(path).to_ascii_uppercase();
+    if crate::drvproc::runs(&file) {
+        return Err(alloc::format!("{file}: already loaded"));
+    }
     if LOADED.lock().iter().any(|m| m.file.eq_ignore_ascii_case(&file)) {
         return Err(alloc::format!("{file}: already loaded"));
     }
@@ -836,7 +909,7 @@ pub fn list() -> String {
         flags.push(sig_label(m.signed));
         s += &alloc::format!("{}\t{}\t{:#x}\t{}\t{}\n", m.file, m.name, m.base, m.size / 1024, flags.join(","));
     }
-    s
+    s + &crate::drvproc::list()
 }
 
 /// How long unloading waits for calls under way and for threads.
@@ -846,6 +919,9 @@ const UNLOAD_WAIT_MS: u64 = 5000;
 pub fn unload(file: &str) -> Result<(), String> {
     let file = &*file.to_ascii_uppercase();
     let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
+    if crate::drvproc::runs(file) {
+        return crate::drvproc::unload(file);
+    }
     let (gate, exit, cleanup) = {
         let l = LOADED.lock();
         let Some(m) = l.iter().find(|m| m.file == file) else {

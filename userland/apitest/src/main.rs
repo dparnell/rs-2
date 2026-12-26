@@ -78,8 +78,12 @@ fn main(s: &Startup) -> u32 {
     if s.args().trim_ascii() == b"syncparent" {
         return sync_parent();
     }
-    if s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar") || s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar wait") {
-        return ddk_char(s.args().trim_ascii().len() > 7);
+    if s.args().trim_ascii().get(..7).is_some_and(|w| w.eq_ignore_ascii_case(b"ddkchar")) {
+        let how = s.args().trim_ascii()[7..].trim_ascii();
+        if how.eq_ignore_ascii_case(b"BENCH") {
+            return ddk_char_bench();
+        }
+        return ddk_char(!how.is_empty());
     }
     if s.args().trim_ascii().eq_ignore_ascii_case(b"random") {
         return random();
@@ -2000,6 +2004,52 @@ fn random() -> u32 {
         let n = FAILS.load(Ordering::Relaxed);
         println!("random done: {n} failure(s)");
         n
+    }
+}
+
+/// `APITEST DDKCHAR BENCH`: what a request to the module takes, in the
+/// kernel or in a process of its own: the echo IOCtl with 13 bytes, and
+/// writes and reads of 4 KB. The best of ten rounds of each.
+fn ddk_char_bench() -> u32 {
+    unsafe {
+        let (mut h, mut act, mut f) = (0, 0, 0u32);
+        let rc = DosOpen(b"\\DEV\\DDKTEST$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x42, null_mut());
+        if rc != 0 {
+            println!("ddkchar: DosOpen {rc}");
+            return 1;
+        }
+        DosTmrQueryFreq(&mut f);
+        const CALLS: u32 = 500;
+        let mut buf = alloc::vec![7u8; 4096];
+        let mut time = |what: &str, call: &mut dyn FnMut() -> bool| {
+            let (mut best, mut bad) = (u64::MAX, 0);
+            for _ in 0..10 {
+                let (mut t0, mut t1) = (core::mem::zeroed(), core::mem::zeroed());
+                DosTmrQueryTime(&mut t0);
+                for _ in 0..CALLS {
+                    bad += !call() as u32;
+                }
+                DosTmrQueryTime(&mut t1);
+                let t = |t: &_| core::ptr::read_unaligned(t as *const _ as *const u64);
+                best = best.min(t(&t1) - t(&t0));
+            }
+            println!("ddkchar bench: {what}: {} ns each, {bad} failed", best * 1_000_000_000 / f as u64 / CALLS as u64);
+        };
+        time("null call (DosQueryCurrentDisk)", &mut || {
+            let (mut d, mut m) = (0, 0);
+            DosQueryCurrentDisk(&mut d, &mut m) == 0
+        });
+        time("IOCtl, 13 bytes", &mut || {
+            let (mut p, mut d) = (*b"abcd", *b"hello, module");
+            let (mut cp, mut cd) = (0u32, 0u32);
+            DosDevIOCtl(h, 0x80, 1, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd) == 0 && &p == b"dcba"
+        });
+        time("write and read of 4 KB", &mut || {
+            let (mut n, mut m) = (0u32, 0u32);
+            DosWrite(h, buf.as_ptr(), 4096, &mut n) == 0 && DosRead(h, buf.as_mut_ptr(), 4096, &mut m) == 0 && m == 4096
+        });
+        DosClose(h);
+        0
     }
 }
 

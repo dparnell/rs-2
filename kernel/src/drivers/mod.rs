@@ -157,6 +157,11 @@ pub fn offer_to_modules(new: &[alloc::string::String]) {
     registry::offer_free(&mods);
 }
 
+/// Offer the PCI functions without a driver to a driver process.
+pub fn offer_to_process(m: crate::kmod::PciModule) {
+    registry::offer_free(core::slice::from_ref(&m));
+}
+
 /// Take `devs` (a module's disks) out of the disk list; returns them, for
 /// [`restore_disks`].
 pub fn forget_disks(devs: &[Arc<dyn BlockDev>]) -> Vec<Arc<dyn BlockDev>> {

@@ -181,18 +181,27 @@ pub fn intx_enabled() -> bool {
     !crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("nointx"))
 }
 
-/// Deliver `dev`'s INTx pin to `handler(ctx)`: the pin is routed through
-/// the ACPI namespace's `_PRT` to an IOAPIC input, which gets a vector
-/// (shared with the other devices on that input). The input is unmasked
-/// in [`start`]. Returns the GSI, or None when the pin cannot be routed
-/// (no IOAPIC, no `_PRT` entry, `nointx`): the driver polls then.
-pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u32> {
+fn intx_route(dev: &pci::Device) -> Option<crate::aml::Gsi> {
     if !intx_enabled() || crate::acpi::info().is_none_or(|i| i.ioapics.is_empty()) {
         return None;
     }
     let pin = (dev.read(0x3c) >> 8) as u8;
     let line = dev.read(0x3c) as u8;
-    let g = crate::acpi::pci_routing()?.route(dev.bus, dev.dev, pin, line)?;
+    crate::acpi::pci_routing()?.route(dev.bus, dev.dev, pin, line)
+}
+
+/// The GSI [`setup_intx`] would use for `dev`.
+pub fn route_intx(dev: &pci::Device) -> Option<u32> {
+    intx_route(dev).map(|g| g.gsi)
+}
+
+/// Deliver `dev`'s INTx pin to `handler(ctx)`: the pin is routed through
+/// the ACPI namespace's `_PRT` to an IOAPIC input, which gets a vector
+/// (shared with the other devices on that input). The input is unmasked
+/// in [`start`], or at once after it. Returns the GSI, or None when the pin cannot be routed
+/// (no IOAPIC, no `_PRT` entry, `nointx`): the driver polls then.
+pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u32> {
+    let g = intx_route(dev)?;
     let mut lines = LINES.lock();
     if let Some(l) = lines.iter_mut().find(|l| l.gsi == g.gsi) {
         l.handlers.push((handler, ctx));
@@ -201,9 +210,23 @@ pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u
         CONTEXT[v as usize].store(v as usize, Ordering::Relaxed);
         LEVEL[v as usize].store(g.level, Ordering::Relaxed);
         lines.push(Line { gsi: g.gsi, level: g.level, active_low: g.active_low, vector: v, handlers: alloc::vec![(handler, ctx)] });
+        // [`start`] has been already (a module loaded later).
+        if live() {
+            crate::apic::route_gsi(g.gsi, v, g.level, g.active_low, false);
+        }
     }
     dev.set_intx_disabled(false);
     Some(g.gsi)
+}
+
+/// Mask or unmask the interrupt input `gsi` ([`setup_intx`]) at the
+/// IOAPIC: a level that a driver process has yet to quieten would come
+/// again at once. Also from the handler of that input.
+pub fn mask_intx(gsi: u32, masked: bool) {
+    let lines = LINES.lock();
+    if let Some(l) = lines.iter().find(|l| l.gsi == gsi) {
+        crate::apic::route_gsi(l.gsi, l.vector, l.level, l.active_low, masked);
+    }
 }
 
 /// Take a handler [`setup_intx`] added off its line (an unloaded

@@ -1,4 +1,4 @@
-//! RS2API loadable kernel module entries (ordinals 800-802), for KMOD.EXE
+//! RS2API loadable kernel module entries (ordinals 800-803), for KMOD.EXE
 //! (docs/MODULES.md, "Unloading"). 32-bit `_System` calls returning OS/2
 //! error codes.
 //!
@@ -7,6 +7,7 @@
 //! | 800 | Rs2ModList(PCHAR pBuf, ULONG cb, PULONG pcbNeeded) |
 //! | 801 | Rs2ModLoad(PSZ pszPath, PSZ pszArgs, PCHAR pMsg, ULONG cbMsg) |
 //! | 802 | Rs2ModUnload(PSZ pszFile, PCHAR pMsg, ULONG cbMsg) |
+//! | 803 | Rs2ModLoadProcess(PSZ pszPath, PSZ pszArgs, PCHAR pMsg, ULONG cbMsg) |
 //!
 //! Rs2ModList writes one line per loaded module, `FILE\tNAME\tBASE\tKB\t
 //! FLAGS\n` (flags `unloadable`, `failed`), NUL-terminated;
@@ -14,9 +15,13 @@
 //! Rs2ModLoad loads a `.KMD` file with the arguments its `init` gets,
 //! offers it the PCI functions without a driver and mounts its disks; the
 //! message is the module's name. Rs2ModUnload unloads a module by file
-//! name ("PCNET.KMD"). Both fail with ERROR_MOD_NOT_FOUND (126) for a
+//! name ("PCNET.KMD"). Rs2ModLoadProcess is Rs2ModLoad for a module that is
+//! to run in a process of its own (drvproc.rs); its flags in the list have
+//! `process N`. All fail with ERROR_MOD_NOT_FOUND (126) for a
 //! file or module that is not there and ERROR_GEN_FAILURE (31) otherwise;
 //! the message says why.
+
+use alloc::string::String;
 
 use super::{err, Ctx};
 
@@ -56,11 +61,20 @@ pub fn list(c: &mut Ctx) -> u32 {
 
 /// Rs2ModLoad.
 pub fn load(c: &mut Ctx) -> u32 {
+    load_with(c, crate::kmod::load_path)
+}
+
+/// Rs2ModLoadProcess.
+pub fn load_process(c: &mut Ctx) -> u32 {
+    load_with(c, crate::drvproc::load_path)
+}
+
+fn load_with(c: &mut Ctx, how: fn(&str, &str) -> Result<String, String>) -> u32 {
     let (Some(path), args) = (c.read_str(c.arg(0), 260), c.read_str(c.arg(1), 1024).unwrap_or_default()) else {
         return err::INVALID_PARAMETER;
     };
     let (msg, cb) = (c.arg(2), c.arg(3));
-    match crate::kmod::load_path(&path, &args) {
+    match how(&path, &args) {
         Ok(name) => {
             message(c, msg, cb, &name);
             0

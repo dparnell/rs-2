@@ -189,8 +189,7 @@ pub fn offer_free(mods: &[crate::kmod::PciModule]) {
 fn offer_modules(d: &pci::Device, mods: &[crate::kmod::PciModule]) -> Option<String> {
     let pd = ddk_device(d);
     for m in mods.iter().filter(|m| m.ids.iter().any(|id| id.matches(&pd))) {
-        let r = unsafe { (m.probe)(&pd) };
-        if r == rs2_ddk::PROBE_TAKEN {
+        if m.probe(d, &pd) {
             crate::println!("kmod: {} runs {} ({:04x}:{:04x})", m.file, d.bdf(), d.vendor, d.device);
             claim(d, &m.file, true);
             return Some(m.file.clone());

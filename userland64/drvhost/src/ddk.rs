@@ -1,0 +1,417 @@
+//! The DDK's functions in ring 3 (docs/DRIVER-PROCESSES.md, "The DDK in
+//! ring 3"). Each has the type `rs2_ddk::sig` gives it. The classes a driver
+//! process cannot serve yet refuse to register, and say so in the log.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::ffi::c_void;
+use core::ptr::null_mut;
+
+use os2::*;
+use rs2_ddk::process as proto;
+use rs2_ddk::*;
+
+use crate::{rt, sys};
+
+macro_rules! exports {
+    ($($f:ident),* $(,)?) => {
+        /// The functions' addresses, in the order of `EXPORT_NAMES`.
+        pub fn table() -> Vec<usize> {
+            let named: &[(&str, usize)] = &[$((stringify!($f), {
+                let f: sig::$f = $f;
+                f as usize
+            })),*];
+            const _: () = assert!([$(stringify!($f)),*].len() == EXPORT_NAMES.len(), "a DDK export is missing");
+            EXPORT_NAMES.iter().map(|n| named.iter().find(|x| x.0 == *n).map_or(0, |x| x.1)).collect()
+        }
+    };
+}
+
+exports! {
+    ddk_version, ddk_log, ddk_panic, ddk_alloc, ddk_alloc_zeroed, ddk_free, ddk_realloc, ddk_dma_alloc, ddk_dma_free,
+    ddk_phys_to_virt, ddk_virt_to_phys, ddk_mmio_map, ddk_pci_read32, ddk_pci_write32, ddk_irq_setup, ddk_spin_enter,
+    ddk_spin_exit, ddk_spin_relax, ddk_uptime_ms, ddk_sleep_ms, ddk_delay_ms, ddk_yield, ddk_thread_spawn, ddk_event_new,
+    ddk_event_free, ddk_event_signal, ddk_event_wait, ddk_net_register, ddk_net_kick, ddk_audio_present, ddk_audio_register,
+    ddk_thread_stopping, ddk_block_register, ddk_display_register, ddk_input_register, ddk_input_key, ddk_input_pointer,
+    ddk_input_pointer_abs, ddk_input_wheel, ddk_cmdline, ddk_framebuffer, ddk_tsc_per_ms, ddk_free_pages, ddk_display_set_mode,
+    ddk_file_read, ddk_wlan_register, ddk_wlan_kick, ddk_wlan_log, ddk_display_framebuffer, ddk_chardev_register,
+    ddk_entropy_register, ddk_gpu3d_register, ddk_gpu3d_signal, ddk_display_host_size_changed, ddk_usb_register,
+    ddk_usb_control, ddk_usb_start, ddk_usb_send, ddk_usb_recv, ddk_parport_register, ddk_acpi_device, ddk_isa_irq_setup,
+    ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch,
+}
+
+/// Not in a driver process yet.
+fn missing(what: &str) -> bool {
+    rt::log(&alloc::format!("drvhost: {what}: not in a driver process yet\n"));
+    false
+}
+
+unsafe fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
+    if p.is_null() || len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, len) } }
+}
+
+extern "C" fn ddk_version() -> u32 {
+    version_word(DDK_MAJOR, DDK_MINOR)
+}
+
+unsafe extern "C" fn ddk_log(p: *const u8, len: usize) {
+    for piece in unsafe { bytes(p, len) }.chunks(4096) {
+        unsafe { sys::log(piece.as_ptr(), piece.len()) };
+    }
+}
+
+unsafe extern "C" fn ddk_panic(p: *const u8, len: usize) -> ! {
+    unsafe { sys::panic(p, len) };
+    // The process ends as the call returns.
+    loop {
+        unsafe { DosSleep(1000) };
+    }
+}
+
+// ---- Memory ----
+
+static HEAP: heap::Os2Heap = heap::Os2Heap;
+
+unsafe extern "C" fn ddk_alloc(size: usize, align: usize) -> *mut u8 {
+    match Layout::from_size_align(size, align) {
+        Ok(_) if size == 0 => align as *mut u8,
+        Ok(l) => unsafe { HEAP.alloc(l) },
+        Err(_) => null_mut(),
+    }
+}
+
+unsafe extern "C" fn ddk_alloc_zeroed(size: usize, align: usize) -> *mut u8 {
+    match Layout::from_size_align(size, align) {
+        Ok(_) if size == 0 => align as *mut u8,
+        Ok(l) => unsafe { HEAP.alloc_zeroed(l) },
+        Err(_) => null_mut(),
+    }
+}
+
+unsafe extern "C" fn ddk_free(p: *mut u8, size: usize, align: usize) {
+    if let Ok(l) = Layout::from_size_align(size, align)
+        && size != 0
+        && !p.is_null()
+    {
+        unsafe { HEAP.dealloc(p, l) };
+    }
+}
+
+unsafe extern "C" fn ddk_realloc(p: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8 {
+    if size == 0 {
+        return unsafe { ddk_alloc(new_size, align) };
+    }
+    if new_size == 0 {
+        unsafe { ddk_free(p, size, align) };
+        return align as *mut u8;
+    }
+    match (Layout::from_size_align(size, align), Layout::from_size_align(new_size, align)) {
+        (Ok(l), Ok(_)) => unsafe { HEAP.realloc(p, l, new_size) },
+        _ => null_mut(),
+    }
+}
+
+/// DMA memory: physical address, bytes, address here.
+static DMA: rt::Lock<Vec<(u64, u64, u64)>> = rt::Lock::new(Vec::new());
+
+extern "C" fn ddk_dma_alloc(size: usize, limit: u64) -> u64 {
+    let mut out = [0u64; 2];
+    if unsafe { sys::dma_alloc(size, limit, &mut out) } != 0 {
+        return 0;
+    }
+    DMA.with(|v| v.push((out[0], size.max(1).next_multiple_of(4096) as u64, out[1])));
+    out[0]
+}
+
+extern "C" fn ddk_dma_free(phys: u64, _bytes: usize) {
+    let at = DMA.with(|v| v.iter().position(|d| d.0 == phys).map(|i| v.swap_remove(i).2));
+    if let Some(at) = at {
+        unsafe { sys::dma_free(at) };
+    }
+}
+
+extern "C" fn ddk_phys_to_virt(phys: u64) -> *mut u8 {
+    let at = DMA.with(|v| v.iter().find(|d| (d.0..d.0 + d.1).contains(&phys)).map(|d| d.2 + (phys - d.0)));
+    at.unwrap_or_else(|| {
+        rt::log(&alloc::format!("drvhost: phys_to_virt({phys:#x}): not the driver's DMA memory\n"));
+        0
+    }) as *mut u8
+}
+
+extern "C" fn ddk_virt_to_phys(p: *const u8) -> u64 {
+    let a = p as u64;
+    DMA.with(|v| v.iter().find(|d| (d.2..d.2 + d.1).contains(&a)).map(|d| d.0 + (a - d.2))).unwrap_or_else(|| {
+        rt::log(&alloc::format!("drvhost: virt_to_phys({a:#x}): not the driver's DMA memory\n"));
+        0
+    })
+}
+
+extern "C" fn ddk_mmio_map(phys: u64, size: u64) -> *mut u8 {
+    let mut at = 0;
+    if unsafe { sys::mmio_map(phys, size, &mut at) } != 0 {
+        return null_mut();
+    }
+    at as *mut u8
+}
+
+// ---- PCI and interrupts ----
+
+extern "C" fn ddk_pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    let mut v = u32::MAX;
+    unsafe { sys::pci_read(proto::bdf(bus, dev, func), off as u32, &mut v) };
+    v
+}
+
+extern "C" fn ddk_pci_write32(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
+    unsafe { sys::pci_write(proto::bdf(bus, dev, func), off as u32, v) };
+}
+
+unsafe extern "C" fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: IrqHandler, ctx: usize, out: *mut IrqInfo) -> bool {
+    let d = unsafe { &*dev };
+    let mut o = [0u32; 3];
+    let ok = unsafe { sys::irq_setup(proto::bdf(d.bus, d.dev, d.func), want, &mut o) } == 0 && rt::handle(o[0], handler, ctx);
+    if !out.is_null() {
+        unsafe { *out = if ok { IrqInfo { kind: o[1], number: o[2] } } else { IrqInfo::default() } };
+    }
+    ok
+}
+
+unsafe extern "C" fn ddk_isa_irq_setup(_level: u8, _handler: IrqHandler, _ctx: usize) -> bool {
+    missing("ISA interrupts")
+}
+
+unsafe extern "C" fn ddk_acpi_device(_hid: *const u8, _len: usize, _index: u32, _out: *mut AcpiDevice) -> bool {
+    missing("ACPI devices")
+}
+
+// ---- Locks, time, threads, events ----
+
+extern "C" fn ddk_spin_enter() -> bool {
+    rt::enter();
+    true
+}
+
+extern "C" fn ddk_spin_exit(_irq: bool) {
+    rt::exit();
+}
+
+extern "C" fn ddk_spin_relax() {
+    rt::relax();
+}
+
+extern "C" fn ddk_may_sleep() -> bool {
+    rt::may_sleep()
+}
+
+extern "C" fn ddk_uptime_ms() -> u64 {
+    rt::query()[0]
+}
+
+extern "C" fn ddk_free_pages() -> u64 {
+    rt::query()[1]
+}
+
+extern "C" fn ddk_tsc_per_ms() -> u64 {
+    rt::tsc_per_ms()
+}
+
+extern "C" fn ddk_sleep_ms(ms: u64) {
+    rt::sleep(ms);
+}
+
+extern "C" fn ddk_delay_ms(ms: u64) {
+    rt::delay(ms);
+}
+
+extern "C" fn ddk_yield() {
+    unsafe { DosSleep(0) };
+}
+
+unsafe extern "C" fn ddk_thread_spawn(_name: *const u8, _len: usize, entry: ThreadEntry, ctx: usize) -> bool {
+    rt::spawn(entry, ctx)
+}
+
+extern "C" fn ddk_thread_stopping() -> bool {
+    rt::stopping()
+}
+
+extern "C" fn ddk_thread_interrupted() -> bool {
+    rt::stopping()
+}
+
+extern "C" fn ddk_event_new() -> *mut c_void {
+    rt::event_new() as usize as *mut c_void
+}
+
+unsafe extern "C" fn ddk_event_free(e: *mut c_void) {
+    if !e.is_null() {
+        rt::event_free(e as usize as u32);
+    }
+}
+
+unsafe extern "C" fn ddk_event_signal(e: *mut c_void) {
+    rt::event_signal(e as usize as u32);
+}
+
+unsafe extern "C" fn ddk_event_wait(e: *mut c_void, ms: u64) -> bool {
+    rt::event_wait(e as usize as u32, ms)
+}
+
+// ---- The system ----
+
+static CMDLINE: rt::Lock<(Vec<u8>, usize)> = rt::Lock::new((Vec::new(), 0));
+
+pub fn set_cmdline(b: &[u8], whole: usize) {
+    CMDLINE.with(|c| *c = (b.to_vec(), whole));
+}
+
+unsafe extern "C" fn ddk_cmdline(buf: *mut u8, cap: usize) -> usize {
+    CMDLINE.with(|c| {
+        let n = c.0.len().min(cap);
+        unsafe { core::ptr::copy_nonoverlapping(c.0.as_ptr(), buf, n) };
+        c.1
+    })
+}
+
+unsafe extern "C" fn ddk_file_read(path: *const u8, len: usize, data: *mut *mut u8, out_len: *mut usize) -> bool {
+    // (A copy: DosOpen takes no name above 4 GB, where the module is.)
+    let mut name = unsafe { bytes(path, len) }.to_vec();
+    name.push(0);
+    let mut got: Vec<u8> = Vec::new();
+    let (mut h, mut act) = (0, 0);
+    unsafe {
+        // Read only, others may read.
+        if DosOpen(name.as_ptr() as PCSZ, &mut h, &mut act, 0, 0, 1, 0x20, null_mut()) != 0 {
+            return false;
+        }
+        let mut ok = true;
+        loop {
+            if got.try_reserve(0x1_0000).is_err() {
+                ok = false;
+                break;
+            }
+            let mut n = 0;
+            let at = got.as_mut_ptr().add(got.len());
+            if DosRead(h, at as PVOID, 0x1_0000, &mut n) != 0 {
+                ok = false;
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            got.set_len(got.len() + n as usize);
+        }
+        DosClose(h);
+        if !ok {
+            return false;
+        }
+        let p = if got.is_empty() { null_mut() } else { ddk_alloc(got.len(), 1) };
+        if !got.is_empty() {
+            if p.is_null() {
+                return false;
+            }
+            core::ptr::copy_nonoverlapping(got.as_ptr(), p, got.len());
+        }
+        *data = p;
+        *out_len = got.len();
+    }
+    true
+}
+
+// ---- Classes ----
+
+/// A character device of the module's: requests name it by its address.
+pub struct CharObject {
+    pub ops: CharOps,
+    pub ctx: usize,
+}
+
+unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *const CharOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < CHAR_OPS_SIZE_1_8 {
+        return false;
+    }
+    // A DDK 1.8 table ends before `read` and `write` (None).
+    let ops = unsafe {
+        let mut o = core::mem::MaybeUninit::<CharOps>::zeroed();
+        core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, (*ops).size.min(size_of::<CharOps>()));
+        o.assume_init()
+    };
+    let o = Box::into_raw(Box::new(CharObject { ops, ctx: ctx as usize }));
+    let ok = unsafe { sys::register(proto::CLASS_CHAR, o as u64, name, len) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(o) });
+    }
+    ok
+}
+
+unsafe extern "C" fn ddk_net_register(_: *const NicOps, _: *mut c_void) -> bool {
+    missing("network adapters")
+}
+extern "C" fn ddk_net_kick() {}
+
+/// (There is one, for all a driver process can do: a sound driver
+/// declines.)
+extern "C" fn ddk_audio_present() -> bool {
+    true
+}
+unsafe extern "C" fn ddk_audio_register(_: *const AudioOutOps, _: *mut c_void, _: *const AudioInOps, _: *mut c_void) -> bool {
+    missing("sound")
+}
+unsafe extern "C" fn ddk_block_register(_: *const BlockOps, _: *mut c_void, _: bool) -> bool {
+    missing("disks")
+}
+unsafe extern "C" fn ddk_display_register(_: *const DisplayOps, _: *mut c_void) -> bool {
+    missing("display adapters")
+}
+unsafe extern "C" fn ddk_input_register(_: *const InputOps, _: *mut c_void) -> u32 {
+    missing("input devices") as u32
+}
+extern "C" fn ddk_input_key(_: u32, _: u8, _: bool) {}
+extern "C" fn ddk_input_pointer(_: u32, _: u8, _: i32, _: i32) {}
+extern "C" fn ddk_input_pointer_abs(_: u32, _: u8, _: u32, _: u32, _: u32, _: u32) {}
+extern "C" fn ddk_input_wheel(_: u32, _: i32, _: i32) {}
+extern "C" fn ddk_input_touch(_: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) {}
+unsafe extern "C" fn ddk_framebuffer(_: *mut Framebuffer) -> bool {
+    false
+}
+extern "C" fn ddk_display_set_mode(_: u32, _: u32) -> bool {
+    false
+}
+unsafe extern "C" fn ddk_wlan_register(_: *const WlanOps, _: *mut c_void) -> bool {
+    missing("WiFi chips")
+}
+extern "C" fn ddk_wlan_kick() {}
+unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
+    unsafe { ddk_log(p, len) };
+    rt::log("\n");
+}
+unsafe extern "C" fn ddk_display_framebuffer(_: *const Framebuffer) -> bool {
+    false
+}
+unsafe extern "C" fn ddk_entropy_register(_: *const EntropyOps, _: *mut c_void) -> bool {
+    missing("entropy sources")
+}
+unsafe extern "C" fn ddk_gpu3d_register(_: *const Gpu3dOps, _: *mut c_void) -> bool {
+    missing("3D acceleration")
+}
+extern "C" fn ddk_gpu3d_signal() {}
+extern "C" fn ddk_display_host_size_changed() {}
+unsafe extern "C" fn ddk_usb_register(_: *const UsbDriverOps, _: *mut c_void) -> bool {
+    missing("USB drivers")
+}
+unsafe extern "C" fn ddk_usb_control(_: u64, _: *const u8, _: *mut u8, _: u64) -> i32 {
+    USB_GONE
+}
+extern "C" fn ddk_usb_start(_: u64, _: usize) -> bool {
+    false
+}
+unsafe extern "C" fn ddk_usb_send(_: u64, _: *const u8, _: usize) -> bool {
+    false
+}
+unsafe extern "C" fn ddk_usb_recv(_: u64, _: *mut u8, _: usize) -> isize {
+    -1
+}
+unsafe extern "C" fn ddk_parport_register(_: *const ParportOps, _: *mut c_void) -> bool {
+    missing("parallel ports")
+}

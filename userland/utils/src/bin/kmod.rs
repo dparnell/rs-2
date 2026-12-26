@@ -4,6 +4,8 @@
 //! ```text
 //! KMOD                         the loaded modules
 //! KMOD LOAD path [arguments]   load a module (arguments go to its init)
+//! KMOD LOAD /P path [args]     load it into a process of its own
+//!                              (docs/DRIVER-PROCESSES.md)
 //! KMOD UNLOAD file             unload one ("KMOD UNLOAD PCNET.KMD")
 //! ```
 #![no_std]
@@ -21,6 +23,8 @@ unsafe extern "C" {
     fn Rs2ModLoad(path: *const u8, args: *const u8, msg: *mut u8, cb: u32) -> u32;
     #[link_name = "RS2API.802"]
     fn Rs2ModUnload(file: *const u8, msg: *mut u8, cb: u32) -> u32;
+    #[link_name = "RS2API.803"]
+    fn Rs2ModLoadProcess(path: *const u8, args: *const u8, msg: *mut u8, cb: u32) -> u32;
 }
 
 fn sz(s: &str) -> Vec<u8> {
@@ -63,13 +67,18 @@ fn list() -> u32 {
 }
 
 fn main(s: &os2::Startup) -> u32 {
-    let a = args(s);
+    let mut a = args(s);
+    let process = a.len() >= 3 && a[0].eq_ignore_ascii_case("LOAD") && a[1].eq_ignore_ascii_case("/P");
+    if process {
+        a.remove(1);
+    }
     let mut msg = [0u8; 256];
     match a.first().map(|x| x.to_ascii_uppercase()).as_deref() {
         None => list(),
         Some("LOAD") if a.len() >= 2 => {
             let rest = a[2..].join(" ");
-            let rc = unsafe { Rs2ModLoad(sz(&a[1]).as_ptr(), sz(&rest).as_ptr(), msg.as_mut_ptr(), msg.len() as u32) };
+            let load = if process { Rs2ModLoadProcess } else { Rs2ModLoad };
+            let rc = unsafe { load(sz(&a[1]).as_ptr(), sz(&rest).as_ptr(), msg.as_mut_ptr(), msg.len() as u32) };
             if rc == 0 {
                 outln(&alloc::format!("Loaded {}.", text(&msg)));
             } else {
@@ -87,7 +96,7 @@ fn main(s: &os2::Startup) -> u32 {
             rc
         }
         _ => {
-            eprint("Usage: KMOD [LOAD path [arguments] | UNLOAD file]\r\n");
+            eprint("Usage: KMOD [LOAD [/P] path [arguments] | UNLOAD file]\r\n");
             1
         }
     }

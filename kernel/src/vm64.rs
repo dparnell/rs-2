@@ -14,6 +14,11 @@
 //! 722-725): `map64` at a given address, `unmap64` of any part of one or
 //! more objects (what is left stays, as objects of their own),
 //! `protect64`, also to no access at all, and `discard64`.
+//!
+//! Driver processes (drvproc.rs) also have objects the kernel makes for
+//! them there (`place64`, `install64`): the driver's image and DMA memory,
+//! and device registers. The process can use them, but not free, move or
+//! change them ([`Kind64`]).
 
 use alloc::vec::Vec;
 
@@ -82,9 +87,24 @@ fn apply(root: u64, va: u64, p: Page64) -> bool {
     old & !new & (USER | WRITABLE) != 0
 }
 
-/// A private object in the 64-bit arena.
+/// Whose an object is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind64 {
+    /// The process's own: it may do anything with it.
+    Private,
+    /// Made by the kernel, every page there from the start. The frames
+    /// belong to the address space and are freed with it.
+    Fixed,
+    /// Made by the kernel, of frames that are not the address space's:
+    /// device registers. Never freed, and never touched by the kernel for
+    /// the process (`read_bytes64` and its like fail there).
+    Foreign,
+}
+
+/// An object in the 64-bit arena.
 #[derive(Clone)]
 pub struct Region64 {
+    pub kind: Kind64,
     pub base: u64,
     /// Bytes, rounded up to pages.
     pub size: u64,
@@ -150,8 +170,52 @@ impl AddressSpace {
         let mut pages = Vec::new();
         pages.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
         pages.resize(n, page);
-        self.high64.insert(base, Region64 { base, size, pages });
+        self.high64.insert(base, Region64 { kind: Kind64::Private, base, size, pages });
         Ok(())
+    }
+
+    /// Room for an object the kernel makes (`kind` not Private); its pages
+    /// come with [`AddressSpace::install64`].
+    pub fn place64(&mut self, size: u64, kind: Kind64) -> Result<u64, VmError> {
+        if size == 0 || size > MAX_OBJECT {
+            return Err(VmError::InvalidParameter);
+        }
+        let size = size.next_multiple_of(PAGE64);
+        // A free tile after it: running off its end must fault.
+        let base = self.find64(size.next_multiple_of(TILE64) + TILE64).ok_or(VmError::NoMemory)?;
+        self.insert64(base, size, Page64::new(PageState::Committed, pag::READ))?;
+        self.high64.get_mut(&base).unwrap().kind = kind;
+        Ok(base)
+    }
+
+    /// Map `frame` as page `index` of the object [`AddressSpace::place64`]
+    /// made at `base`, with access `prot` and the page table bits `extra`
+    /// (caching). Pages that are not executable get NO_EXEC. False: no
+    /// memory for the page tables (the frame stays the caller's).
+    pub fn install64(&mut self, base: u64, index: u64, frame: u64, prot: u32, extra: u64) -> bool {
+        let root = self.root;
+        let Some(r) = self.high64.get_mut(&base).filter(|r| r.kind != Kind64::Private && index < r.size / PAGE64) else { return false };
+        let page = Page64::new(PageState::Committed, prot);
+        let nx = if prot & pag::EXECUTE == 0 { paging::NO_EXEC } else { 0 };
+        if !paging::map(root, base + index * PAGE64, frame, page.bits() | nx | extra) {
+            return false;
+        }
+        r.pages[index as usize] = page;
+        true
+    }
+
+    /// The frames of the object at `base` are not the address space's any
+    /// more: they are never freed.
+    pub fn disown64(&mut self, base: u64) {
+        if let Some(r) = self.high64.get_mut(&base) {
+            r.kind = Kind64::Foreign;
+        }
+    }
+
+    /// Whether `[addr, end)` touches an object that is not the process's
+    /// to change.
+    fn kernels64(&self, addr: u64, end: u64) -> bool {
+        self.high64.range(..end).rev().take_while(|(_, r)| r.end() > addr).any(|(_, r)| r.kind != Kind64::Private)
     }
 
     /// The page range `[addr, addr+size)` in the arena, checked.
@@ -176,6 +240,9 @@ impl AddressSpace {
         let wanted = Self::range64(hint, size);
         if fixed {
             let (at, end) = wanted?;
+            if self.kernels64(at, end) {
+                return Err(VmError::InvalidAddress);
+            }
             // Inside one object (committing part of a reservation): the
             // object stays in one piece.
             if self.region64(at).is_some_and(|r| end <= r.end()) {
@@ -202,6 +269,9 @@ impl AddressSpace {
     /// after the range stays.
     pub fn unmap64(&mut self, addr: u64, size: u64) -> Result<(), VmError> {
         let (addr, end) = Self::range64(addr, size)?;
+        if self.kernels64(addr, end) {
+            return Err(VmError::InvalidAddress);
+        }
         // Room for the pieces first, so that running out of memory leaves
         // everything as it is.
         let hit: Vec<u64> = self.overlapping64(addr, end);
@@ -227,7 +297,7 @@ impl AddressSpace {
             }
         }
         for (size, pages) in tails {
-            self.high64.insert(end, Region64 { base: end, size, pages });
+            self.high64.insert(end, Region64 { kind: Kind64::Private, base: end, size, pages });
         }
         Ok(())
     }
@@ -275,7 +345,7 @@ impl AddressSpace {
     /// Reserved pages stay reserved, with that access once committed.
     pub fn protect64(&mut self, addr: u64, size: u64, prot: u32) -> Result<(), VmError> {
         let (addr, end) = Self::range64(addr, size)?;
-        if !self.covered64(addr, end) {
+        if !self.covered64(addr, end) || self.kernels64(addr, end) {
             return Err(VmError::InvalidAddress);
         }
         let root = self.root;
@@ -301,7 +371,7 @@ impl AddressSpace {
     /// the pages stay and are zero when they are next touched.
     pub fn discard64(&mut self, addr: u64, size: u64) -> Result<(), VmError> {
         let (addr, end) = Self::range64(addr, size)?;
-        if !self.covered64(addr, end) {
+        if !self.covered64(addr, end) || self.kernels64(addr, end) {
             return Err(VmError::InvalidAddress);
         }
         self.drop_frames64(addr, end);
@@ -310,7 +380,22 @@ impl AddressSpace {
 
     /// DosFreeMem of an object in the 64-bit arena.
     pub fn free64(&mut self, base: u64) -> Result<(), VmError> {
+        if self.high64.get(&base).is_none_or(|r| r.kind != Kind64::Private) {
+            return Err(VmError::InvalidAddress);
+        }
+        self.release64(base)
+    }
+
+    /// Free an object, whoever made it (the kernel, or the process ends).
+    pub fn release64(&mut self, base: u64) -> Result<(), VmError> {
         let r = self.high64.remove(&base).ok_or(VmError::InvalidAddress)?;
+        if r.kind == Kind64::Foreign {
+            for i in 0..r.size / PAGE64 {
+                paging::unmap(self.root, r.base + i * PAGE64);
+            }
+            self.shootdown();
+            return Ok(());
+        }
         let mut frames = Freed::new(self);
         for i in 0..r.size / PAGE64 {
             if r.pages[i as usize].state() == PageState::Reserved {
@@ -332,7 +417,7 @@ impl AddressSpace {
         }
         let root = self.root;
         let mut frames = Freed::new(self);
-        let r = self.region64_mut(addr).ok_or(VmError::InvalidAddress)?;
+        let r = self.region64_mut(addr).filter(|r| r.kind == Kind64::Private).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE64;
         let last = (addr + size - 1 - r.base) / PAGE64;
         if last >= r.size / PAGE64 {
@@ -431,6 +516,11 @@ impl AddressSpace {
         let i = ((addr - r.base) / PAGE64) as usize;
         let va = r.base + i as u64 * PAGE64;
         let page = r.pages[i];
+        let kind = r.kind;
+        if kind == Kind64::Foreign {
+            // Always mapped: a fault there is an access it does not have.
+            return Fault::Protection;
+        }
         match page.state() {
             PageState::Reserved => return Fault::Invalid,
             PageState::Guard => {
@@ -451,6 +541,9 @@ impl AddressSpace {
             if crate::swap::is_swapped(e) {
                 return Fault::Swapped;
             }
+        }
+        if kind == Kind64::Fixed {
+            return Fault::Protection;
         }
         let Some(frame) = phys::alloc_user() else { return Fault::NoMemory };
         if !paging::map(root, va, frame, page.bits()) {
@@ -547,7 +640,7 @@ impl AddressSpace {
     pub(crate) fn free_all64(&mut self) {
         let bases: Vec<u64> = self.high64.keys().copied().collect();
         for b in bases {
-            let _ = self.free64(b);
+            let _ = self.release64(b);
         }
     }
 

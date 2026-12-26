@@ -28,6 +28,7 @@ mod kmod;
 mod debug;
 mod display;
 mod drivers;
+mod drvproc;
 mod ec;
 mod fs;
 mod infoseg;

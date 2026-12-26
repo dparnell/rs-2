@@ -523,6 +523,9 @@ pub struct AddressSpace {
     /// The access now made must not wait (a fault in the kernel with
     /// interrupts off).
     pub no_wait: bool,
+    /// Nothing of it goes to the swap file: a driver process, which
+    /// bringing a page back in might have to wait for (drvproc.rs).
+    pub pinned: bool,
     /// DosAliasMem's aliases: (alias, first, end of what it shows). They use
     /// the pages' frames without owning them, so they go when those do.
     aliases: Vec<(u32, u32, u32)>,
@@ -574,7 +577,7 @@ impl AddressSpace {
     pub fn new() -> Option<Self> {
         let root = paging::new_root()?;
         let ldt: Box<[u64; LDT_ENTRIES]> = unsafe { Box::new_zeroed().assume_init() };
-        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false, aliases: Vec::new() };
+        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false, pinned: false, aliases: Vec::new() };
         s.map_gate();
         crate::infoseg::attach(&mut s);
         // The running thread's local information segment (mm::tlm), for

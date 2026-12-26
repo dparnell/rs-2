@@ -23,6 +23,12 @@
 //! bytes, a read gives back what was written. APITEST DDKCHAR [WAIT]
 //! drives it.
 
+//!
+//! Ways to fail: `/PANIC` in init, `/HANG` (init never returns), and half a
+//! second after loading `/CRASH` (a write to address 0) and `/WILD` (a write
+//! into the kernel). In the kernel they end the system. In a process of its
+//! own (`KMOD LOAD /P`, docs/DRIVER-PROCESSES.md) they end the process.
+
 #![no_std]
 
 extern crate alloc;
@@ -166,6 +172,22 @@ fn init(args: &str) -> bool {
     if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/PANIC")) {
         panic_now();
     }
+    if has(args, "/HANG") {
+        log!("ddktest: /HANG: init does not return");
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    for (switch, at) in [("/CRASH", 0usize), ("/WILD", 0xffff_e000_0000_0000)] {
+        if has(args, switch) {
+            thread::spawn("ddktest crash", move || {
+                time::sleep_ms(500);
+                log!("ddktest: {switch}: writing to {at:#x}");
+                write_to(at);
+                log!("ddktest: FAILED: {switch}: the write went through");
+            });
+        }
+    }
     // A thread that waits for good, until unloading ends it (KMOD UNLOAD:
     // its wait returns and thread::stopping() says why).
     if let Some(ev) = Event::new() {
@@ -233,9 +255,11 @@ fn init(args: &str) -> bool {
     // Address translation of the module's own static and of the heap.
     STATIC_WORD.fetch_add(1, Ordering::Relaxed);
     c.check("module static writable", STATIC_WORD.load(Ordering::Relaxed) == 0x5eee);
-    c.check("virt_to_phys of a module static", rs2_ddk::virt_to_phys(&STATIC_WORD as *const _ as *const u8) != 0);
+    // (A driver process is told of its DMA memory only.)
+    let known = !in_process();
+    c.check("virt_to_phys of a module static", (rs2_ddk::virt_to_phys(&STATIC_WORD as *const _ as *const u8) != 0) == known);
     let b = Box::new(0u64);
-    c.check("virt_to_phys of the heap", rs2_ddk::virt_to_phys(&*b as *const u64 as *const u8) != 0);
+    c.check("virt_to_phys of the heap", (rs2_ddk::virt_to_phys(&*b as *const u64 as *const u8) != 0) == known);
 
     // PCI configuration space: the host bridge at 00:00.0.
     let host = pci::Device(PciDevice { bus: 0, dev: 0, func: 0, irq: 0, vendor: 0, device: 0, class: 0, subclass: 0, progif: 0, _reserved: 0 });
@@ -252,7 +276,8 @@ fn init(args: &str) -> bool {
 
     c.check("uptime advances or holds", time::uptime_ms() >= t0);
 
-    log!("ddktest: {} checks passed, {} failed (PCI 00:00.0 is {:04x}:{:04x})", c.passed, c.failed, id as u16, id >> 16);
+    let place = if in_process() { "in ring 3" } else { "in ring 0" };
+    log!("ddktest: {} checks passed, {} failed, {place} (PCI 00:00.0 is {:04x}:{:04x})", c.passed, c.failed, id as u16, id >> 16);
 
     // Threads, sleeping and an event, after init has returned.
     if let Some(ev) = Event::new() {
@@ -272,6 +297,22 @@ fn init(args: &str) -> bool {
         }
     }
     c.failed == 0
+}
+
+fn has(args: &str, switch: &str) -> bool {
+    args.split_whitespace().any(|w| w.eq_ignore_ascii_case(switch))
+}
+
+/// Whether this runs in ring 3.
+fn in_process() -> bool {
+    let cs: u16;
+    unsafe { core::arch::asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags)) };
+    cs & 3 == 3
+}
+
+#[inline(never)]
+fn write_to(at: usize) {
+    unsafe { core::arch::asm!("mov byte ptr [{}], 1", in(reg) at, options(nostack, preserves_flags)) };
 }
 
 #[inline(never)]
