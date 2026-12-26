@@ -1,10 +1,12 @@
 # Drivers in processes of their own
 
-Status: stages 1 and 2 are done on the branch `driver-processes` (December
+Status: stages 1 to 3 are done on the branch `driver-processes` (December
 2026). `KMOD LOAD /P` and `rs2drvproc=` run DDKTEST.KMD
-([stage 1](#stage-1-as-built)) and VIORNG.KMD, the first real driver
-([stage 2](#stage-2-as-built)), in ring 3, and a driver that ends is started
-again. By default every driver still runs in the kernel. The rest is a
+([stage 1](#stage-1-as-built)), VIORNG.KMD
+([stage 2](#stage-2-as-built)) and the network driver E1000.KMD
+([stage 3](#stage-3-as-built)) in ring 3, and a driver that ends is started
+again. By default every driver still runs in the kernel. Whether to go on is
+to be decided with [stage 3's figures](#stage-3s-figures). The rest is a
 design.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
@@ -275,6 +277,14 @@ Two rings in shared memory, frames copied into slots of 2 KB:
 One wake-up serves as many frames as are there. That is what makes the cost
 bearable under load.
 
+As built: the driver is woken once per batch the stack sends (`Nic::flush`),
+by one thread per adapter. Received frames are taken by the interrupt's own
+thread before it waits for the next interrupt, and that wait also kicks the
+network thread. The shared memory belongs to the kernel and is only mapped
+into the process. Each side keeps its own count of frames to itself and only
+publishes it, so a driver that writes nonsense there loses frames and
+nothing else.
+
 ### Sound
 
 The mixer calls `position` and writes the ring from the timer tick, with
@@ -315,7 +325,9 @@ path:
 4. **Only then** is its DMA memory freed. Step 2 therefore runs before the
    process's `release_memory`, first thing in `Process::finish`. If the
    device cannot be stopped, the pages are kept for good and the log says
-   so.
+   so. If it stopped but was not reset (many cannot be), it still knows the
+   addresses, and the next driver turns bus mastering on before it sets the
+   device up: the pages are kept until a driver process has taken it over.
 5. The function is reset if it can be (function level reset), and is free
    again in the registry. This comes before step 4, since a reset also stops
    a device that did not stop otherwise. After a clean unload there is none.
@@ -378,6 +390,57 @@ kernel on the same machine:
 PCIDs are worth trying if the limits are missed. They would help every
 process switch, and are a change of their own.
 
+### Stage 3's figures
+
+`NETTEST bench` (medians; three turns of three times 16 MB each way and 1000
+pings, kernel and process in turn), release kernel, QEMU, the same build.
+MSI is the 82574L, INTx the 82540EM.
+
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| Sending, 2 processors, INTx | 37.5 MB/s | 41.3 MB/s | 10 % more | 15 % less |
+| Sending, 2 processors, MSI | 37.4 MB/s | 36.4 MB/s | 3 % less | |
+| Sending, 1 processor, MSI | 37.7 MB/s | 36.3 MB/s | 4 % less | |
+| **Receiving, 2 processors, INTx** | 76.1 MB/s | 63.8 MB/s | **16 % less** | 15 % less |
+| Receiving, 2 processors, MSI | 76.2 MB/s | 64.8 MB/s | 15 % less | |
+| **Receiving, 1 processor, MSI** | 72.9 MB/s | 60.1 MB/s | **18 % less** | |
+| Processor time, sending | 17.2-18.0 ms/MB | 19.5-22.5 ms/MB | 13-29 % more | 50 % more |
+| Processor time, receiving | 13.6-13.9 ms/MB | 16.7-17.5 ms/MB | 21-27 % more | |
+| Ping, 2 processors, MSI, median | 0.60 ms | 0.69 ms | 0.09 ms more | 0.1 ms more |
+| **Ping, 1 processor, MSI**, fastest tenth | 0.27 ms | 0.39 ms | **0.12 ms more** | |
+| **Ping, 1 processor, MSI**, median | 0.28 ms | 0.82 ms | **0.53 ms more** | |
+
+(MB/s are thousands of KB/s.) So processor time is within its limit,
+receiving is at its limit or just past it, and ping is past it on one
+processor. The pings have a step of about 1 ms in most setups, in the kernel
+too, which moves the medians; it looks like QEMU's timers on macOS, but that
+is not proven. INTx pings are all but equal (1.52 and 1.53 ms) for the same
+reason and say nothing.
+
+Where the time goes: about 21 frames come per batch and 10 go per wake-up,
+some 80 wake-ups for a megabyte. 82 % of the driver's own time is one
+register write, in which QEMU does the adapter's work. What is left is the
+switches between address spaces. QEMU interprets the processor and has to
+translate addresses anew after each, so it makes them dearer than a
+processor does. **These figures do not settle it: VMware and the Surface
+do**, and neither has been measured. The Surface has no E1000, so there it
+takes MWIFIEX or a USB adapter, which are stage 4's.
+
+To measure on VMware, with an E1000 or E1000E adapter: on the host
+
+    python3 -I tools/scripts/nettesthost.py --port 5586 --client 0
+
+and in rs2 (HOST is the host's address)
+
+    NETTEST bench -host HOST -port 5586
+    KMOD UNLOAD E1000.KMD
+    KMOD LOAD /P C:\RS2\BOOT\MODULES\E1000.KMD
+    NETTEST bench -host HOST -port 5586
+
+If receiving misses there too, there are two things to try before giving up:
+PCIDs, and leaving a process's page tables loaded while a kernel thread runs
+(the scheduler does that for the idle thread only).
+
 ## Stages
 
 Each ends with something that works and is committed.
@@ -393,7 +456,7 @@ Each ends with something that works and is committed.
    and a hundred ends in a row leave no memory, vector or thread behind.
    VIORNG is the right first one: 153 lines, one queue, one call that may
    wait, and a system that does without it.
-3. **E1000.KMD.** The frame rings. *Done when* the limits above are
+3. **E1000.KMD** (done, the decision is open). The frame rings. *Done when* the limits above are
    measured, and a file copy over the LAN survives its driver being ended.
    **Then decide whether to go on.**
 4. **The other modules**, roughly in this order: VIONET, VMXNET3 and PCNET;
@@ -417,6 +480,40 @@ The GPU drivers (IGFX, SVGA, VIOGPU) stay in the kernel. They are given
 lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
+
+### Stage 3 as built
+
+| Where | What |
+|---|---|
+| `crates/rs2-ddk/src/process.rs` (`ring`) | The rings, and ordinals 824-826 |
+| `kernel/src/drvproc/net.rs` | The adapter as the network layer sees it |
+| `userland64/drvhost/src/net.rs` | The driver's side |
+
+E1000.KMD is the same file in both places. An adapter without an interrupt
+is looked at every 2 ms (untested, both E1000 have one).
+
+Tested under QEMU with two processors, on an 82540EM (INTx) and an 82574L
+(MSI), in the release and the checked kernel:
+
+- NETTEST's `config`, `ping`, `connect` and `bulk`, and `urgent` with INTx
+  in the release kernel.
+- **A copy of 250 MB from a share to the same share** (SMB, so both ways at
+  once) while the driver is ended three times (`APITEST DRVKILL E1000.KMD 3
+  2500`): the copy finishes and is identical. It takes 20 to 22 s, of which
+  6 are the waits before the restarts, and 11 s undisturbed.
+- Forty ends in a row (twenty in the checked kernel) leave free memory and
+  the number of threads level, and no second interface appears.
+- Process, kernel, process: each takes over the interface of the one
+  before.
+- A DRVHOST changed to write impossible lengths and counts into the ring:
+  its network stops, the log says so, and the system goes on.
+
+The log says at the end how many frames there were per wake-up.
+
+Not tested: VMware and real hardware, several adapters, IPv4 forwarding
+between them, frames arriving just as a new driver turns bus mastering on
+(the case the pages are kept for). If a driver in the kernel takes the
+device over instead, those pages stay kept.
 
 ### Stage 2 as built
 

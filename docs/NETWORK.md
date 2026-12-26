@@ -341,6 +341,10 @@ pcnet (also behind a PCI bridge, and with its registers in 32-bit mode;
 IBM FTP's `get`/`put` of 300 KB byte-identical on each model too): all checks pass, about 5-7 MB/s each way under
 TCG; apitest and stress still pass with a NIC present.
 
+`NETTEST bench` (only when named; `-size` MB, `-rounds`) measures throughput
+and processor time each way and the round trip, for comparing drivers. It
+needs `nettesthost.py` too.
+
 Further NETTEST sections: `race` (select() on a UDP socket that
 another thread closes and at once replaces with a readable one, which
 takes its stack id: select must end with ENOTSOCK, not report the

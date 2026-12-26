@@ -314,8 +314,8 @@ Done (DDK 1.2, December 2026). A module that names an `exit` function in
 unloaded. `KMOD` (`OS2\KMOD.EXE`, RS2API 800-802) lists the loaded
 modules, loads one (`KMOD LOAD C:\RS2\BOOT\MODULES\PCNET.KMD [args]`)
 and unloads one (`KMOD UNLOAD PCNET.KMD`). `KMOD LOAD /P` loads one into a
-process of its own in ring 3, so far only character devices and entropy
-sources. `rs2drvproc=VIORNG.KMD` on the kernel's command line does it from
+process of its own in ring 3, so far only character devices, entropy
+sources and network adapters. `rs2drvproc=VIORNG.KMD` on the kernel's command line does it from
 boot
 ([DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)).
 
