@@ -423,10 +423,10 @@ register write, in which QEMU does the adapter's work. What is left is the
 switches between address spaces. QEMU interprets the processor and has to
 translate addresses anew after each, so it makes them dearer than a
 processor does. **These figures do not settle it: VMware and the Surface
-do**, and neither has been measured. The Surface has no E1000, so there it
+do**, and neither has given figures that count yet. The Surface has no E1000, so there it
 takes MWIFIEX or a USB adapter, which are stage 4's.
 
-To measure on VMware, with an E1000 or E1000E adapter: on the host
+To measure on VMware, with an E1000E adapter: on the host
 
     python3 -I tools/scripts/nettesthost.py --port 5586 --client 0
 
@@ -436,6 +436,31 @@ and in rs2 (HOST is the host's address)
     KMOD UNLOAD E1000.KMD
     KMOD LOAD /P C:\RS2\BOOT\MODULES\E1000.KMD
     NETTEST bench -host HOST -port 5586
+
+**VMware, first run** (Workstation, 82545EM, two processors, the other end
+another machine on the LAN, 128 MB each way, build 2439):
+
+| | In the kernel | In a process |
+|---|---|---|
+| Sending | 40.0 MB/s, 25.0 ms/MB | 19.6 MB/s, 25.9 ms/MB |
+| Receiving | 25.7 MB/s, 18.9 ms/MB | 21.0 MB/s, 19.9 ms/MB |
+| Ping, median | 1.00 ms | 2.01 ms |
+
+This does not measure the rings. The adapter had **no interrupt** (the
+82545EM offers no MSI that rs2 found, and rs2 finds no `_PRT` in VMware's
+ACPI tables: `acpi: PCI routing: 0 table(s)`), so it was polled: by the
+kernel every millisecond, by DRVHOST every two. The pings show just that.
+Processor time per megabyte, 4 to 6 % more, does count, but polling also
+makes for few wake-ups.
+
+DRVHOST polls every millisecond now. In QEMU with `nointx` that brings the
+ping from 2.57 to 1.30 ms (1.28 in the kernel). Sending is 34 MB/s there
+against 47 in the kernel, receiving 37 to 38 against 36. (At two
+milliseconds QEMU was faster, 73 and 89: throughput while polling depends on
+the other end, and compares badly.) VMware has not been run with it.
+
+What is needed is a run with interrupts: `ethernet0.virtualDev = "e1000e"`,
+and the log must say `MSI vector` for the adapter.
 
 If receiving misses there too, there are two things to try before giving up:
 PCIDs, and leaving a process's page tables loaded while a kernel thread runs
@@ -490,7 +515,7 @@ own, after the IOMMU.
 | `userland64/drvhost/src/net.rs` | The driver's side |
 
 E1000.KMD is the same file in both places. An adapter without an interrupt
-is looked at every 2 ms (untested, both E1000 have one).
+is looked at every millisecond (tested with `nointx`).
 
 Tested under QEMU with two processors, on an 82540EM (INTx) and an 82574L
 (MSI), in the release and the checked kernel:

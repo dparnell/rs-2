@@ -40,8 +40,9 @@ unsafe impl Send for Nic {}
 unsafe impl Sync for Nic {}
 
 /// How often the sender looks at an adapter that does not interrupt, and at
-/// the link of one that does, in ms.
-const POLL_MS: u32 = 2;
+/// the link of one that does, in ms. (Every tick, as the kernel does: at half
+/// that a ping took twice as long, and VMware sent half as fast.)
+const POLL_MS: u32 = 1;
 const LOOK_MS: u32 = 500;
 /// Room a driver's `receive` should find: it hands over all it has.
 const ROOM: u32 = 128;
