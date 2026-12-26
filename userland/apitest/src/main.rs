@@ -85,6 +85,9 @@ fn main(s: &Startup) -> u32 {
         }
         return ddk_char(!how.is_empty());
     }
+    if s.args().trim_ascii().get(..5).is_some_and(|w| w.eq_ignore_ascii_case(b"mouse")) {
+        return mouse_events(core::str::from_utf8(s.args().trim_ascii()[5..].trim_ascii()).ok().and_then(|n| n.parse().ok()).unwrap_or(10));
+    }
     if s.args().trim_ascii().get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"drvend")) {
         return drv_end(core::str::from_utf8(s.args().trim_ascii()[6..].trim_ascii()).unwrap_or(""));
     }
@@ -2057,6 +2060,54 @@ fn ddk_char_bench() -> u32 {
         DosClose(h);
         0
     }
+}
+
+/// `APITEST MOUSE [SECONDS]`: what the session's mouse queue gets, a line per
+/// event.
+fn mouse_events(seconds: u32) -> u32 {
+    unsafe {
+        let (mut h, mut act) = (0, 0);
+        let rc = DosOpen(b"\\DEV\\MOUSE$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x42, null_mut());
+        if rc != 0 {
+            println!("DosOpen MOUSE$: {rc}");
+            return rc;
+        }
+        // The session's mouse is opened with the 16-bit call only.
+        unsafe extern "C" {
+            #[link_name = "MOUCALLS.17"]
+            fn MOU16OPEN();
+        }
+        let buf = alloc::vec![0u16; 1];
+        let p = os2::vio::ptr_words(buf.as_ptr());
+        let rc = os2::vio::call16(MOU16OPEN as *const () as usize, &[0, 0, p[0], p[1]]);
+        if rc != 0 {
+            println!("MouOpen: {rc}");
+            return rc as u32;
+        }
+        let mut mask = 0x7fu16.to_le_bytes();
+        let mut n = 2u32;
+        DosDevIOCtl(h, 7, 0x54, mask.as_mut_ptr(), 2, &mut n, null_mut(), 0, null_mut());
+        let mut left = seconds * 100;
+        while left > 0 {
+            let (mut wait, mut e) = ([0u8; 2], [0u8; 10]);
+            let (mut np, mut nd) = (2u32, 10u32);
+            let rc = DosDevIOCtl(h, 7, 0x63, wait.as_mut_ptr(), 2, &mut np, e.as_mut_ptr(), 10, &mut nd);
+            let w = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
+            if rc != 0 {
+                println!("reading the event queue: {rc}");
+                return rc;
+            }
+            // (Without an event the time is 0.)
+            if w(2) | w(4) == 0 {
+                DosSleep(10);
+                left -= 1;
+                continue;
+            }
+            println!("events {:#04x} row {} column {}", w(0), w(6), w(8));
+        }
+        DosClose(h);
+    }
+    0
 }
 
 /// `APITEST DRVEND PATH [N]`: load the driver `PATH` into a process and end

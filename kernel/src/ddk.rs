@@ -949,14 +949,41 @@ pub mod display {
 // ---------------------------------------------------------------------
 // Input devices (DDK 1.3).
 
+/// Who has an input device: a module in the kernel, or one in a process
+/// (its driver and its object), which is told and not waited for.
+#[derive(Clone)]
+enum InputServer {
+    Module(InputOps, usize),
+    Process(Arc<crate::drvproc::Driver>, u64),
+}
+
 struct ModuleInput {
     handle: u32,
     kinds: u32,
-    ops: InputOps,
-    ctx: usize,
+    server: InputServer,
     gate: Arc<Gate>,
     /// The LED state last sent.
     leds: u8,
+    /// Keys held (scan code, bit 7 E0-prefixed), pointer buttons held, and
+    /// a finger on the panel: let go when the module is gone.
+    down: [u32; 8],
+    buttons: bool,
+    touching: bool,
+}
+
+impl ModuleInput {
+    /// Release what is held.
+    fn let_go(&self) {
+        for k in (0..256usize).filter(|k| self.down[k / 32] & 1 << (k % 32) != 0) {
+            crate::kbd::key(k as u8 | 0x80, k & 0x80 != 0);
+        }
+        if self.buttons {
+            crate::mouse::motion(0, 0, 0);
+        }
+        if self.touching {
+            crate::touch::report(self.handle, false, 0, 0, 1, 1, 0);
+        }
+    }
 }
 
 static INPUTS: SpinLock<Vec<ModuleInput>> = SpinLock::new(Vec::new());
@@ -979,21 +1006,28 @@ unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) 
         crate::println!("ddk: input_register: the table is not a module's");
         return 0;
     };
-    let kinds = ops.kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER | rs2_ddk::INPUT_TOUCH);
+    let aux = ops.aux_ready.is_some() && ops.aux_interrupt.is_some();
+    input_add(ops.kinds, aux, InputServer::Module(ops, ctx as usize), gate)
+}
+
+/// An input device of a driver process's.
+pub fn input_register_process(kinds: u32, aux: bool, object: u64, d: Arc<crate::drvproc::Driver>) -> u32 {
+    let gate = d.gate.clone();
+    input_add(kinds, aux, InputServer::Process(d, object), gate)
+}
+
+fn input_add(kinds: u32, aux: bool, server: InputServer, gate: Arc<Gate>) -> u32 {
+    let kinds = kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER | rs2_ddk::INPUT_TOUCH);
     let handle = NEXT_INPUT.fetch_add(1, Ordering::Relaxed);
-    let aux = match (ops.aux_ready, ops.aux_interrupt) {
-        (Some(ready), Some(interrupt)) => {
-            let mut a = AUX.lock();
-            if a.is_none() {
-                *a = Some(AuxHook { ready, interrupt, ctx: ctx as usize, gate: gate.clone(), started: false });
-                true
-            } else {
-                false
-            }
+    let aux = aux && {
+        let mut a = AUX.lock();
+        let free = a.is_none();
+        if free {
+            *a = Some(AuxHook { server: server.clone(), gate: gate.clone(), started: false });
         }
-        _ => false,
+        free
     };
-    INPUTS.lock().push(ModuleInput { handle, kinds, ops, ctx: ctx as usize, gate, leds: 0xff });
+    INPUTS.lock().push(ModuleInput { handle, kinds, server, gate, leds: 0xff, down: [0; 8], buttons: false, touching: false });
     let what = match kinds {
         3 => "keyboard and pointer",
         1 => "keyboard",
@@ -1010,11 +1044,9 @@ unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) 
 
 /// A module pointer that signals through the PS/2 mouse port (DDK 2.2).
 struct AuxHook {
-    ready: unsafe extern "C" fn(*mut c_void),
-    interrupt: unsafe extern "C" fn(*mut c_void) -> u32,
-    ctx: usize,
+    server: InputServer,
     gate: Arc<Gate>,
-    /// `ready` was called.
+    /// `aux_ready` was called.
     started: bool,
 }
 
@@ -1029,14 +1061,21 @@ fn aux_start() {
         match a.as_mut() {
             Some(h) if !h.started && PS2_UP.load(Ordering::SeqCst) => {
                 h.started = true;
-                Some((h.ready, h.ctx, h.gate.clone()))
+                Some((h.server.clone(), h.gate.clone()))
             }
             _ => None,
         }
     };
-    if let Some((ready, ctx, gate)) = call {
+    if let Some((server, gate)) = call {
         let Some(_p) = gate.enter() else { return };
-        unsafe { ready(ctx as *mut c_void) };
+        match server {
+            InputServer::Module(ops, ctx) => {
+                if let Some(ready) = ops.aux_ready {
+                    unsafe { ready(ctx as *mut c_void) }
+                }
+            }
+            InputServer::Process(d, object) => d.input_aux_ready(object),
+        }
     }
 }
 
@@ -1049,41 +1088,74 @@ pub fn input_aux_ready() {
 /// A PS/2 mouse interrupt (`mouse::irq`): the module pointer's answer
 /// (buttons held, [`rs2_ddk::AUX_TAKEN`]), or None without one.
 pub fn input_aux_interrupt() -> Option<u32> {
-    let (interrupt, ctx, gate) = {
+    let (server, gate) = {
         let a = AUX.lock();
         let h = a.as_ref().filter(|h| h.started)?;
-        (h.interrupt, h.ctx, h.gate.clone())
+        (h.server.clone(), h.gate.clone())
     };
     let _p = gate.enter()?;
-    Some(unsafe { interrupt(ctx as *mut c_void) })
+    match server {
+        InputServer::Module(ops, ctx) => ops.aux_interrupt.map(|f| unsafe { f(ctx as *mut c_void) }),
+        InputServer::Process(d, object) => Some(d.input_aux_interrupt(object)),
+    }
 }
 
 /// Whether `handle` is a registered device of `kind` whose module is not
 /// being unloaded.
 fn input_live(handle: u32, kind: u32) -> bool {
-    INPUTS.lock().iter().any(|i| i.handle == handle && i.kinds & kind != 0 && i.gate.is_open())
+    input_note(handle, kind, |_| ())
+}
+
+/// The same, and `f` notes what the device has held now.
+fn input_note(handle: u32, kind: u32, f: impl FnOnce(&mut ModuleInput)) -> bool {
+    let mut l = INPUTS.lock();
+    let Some(i) = l.iter_mut().find(|i| i.handle == handle && i.kinds & kind != 0 && i.gate.is_open()) else { return false };
+    f(i);
+    true
+}
+
+/// An event of a driver process's device `handle`. False: it is not its.
+pub fn input_event(d: &crate::drvproc::Driver, handle: u32, e: &rs2_ddk::process::InputEvent) -> bool {
+    use rs2_ddk::process as p;
+    if !INPUTS.lock().iter().any(|i| i.handle == handle && i.gate.id == d.gate.id) {
+        return false;
+    }
+    let a = e.args;
+    match e.what {
+        p::EVENT_KEY => ddk_input_key(handle, a[0] as u8, a[1] != 0),
+        p::EVENT_POINTER => ddk_input_pointer(handle, a[0] as u8, a[1] as i32, a[2] as i32),
+        p::EVENT_POINTER_ABS => ddk_input_pointer_abs(handle, a[0] as u8, a[1], a[2], a[3], a[4]),
+        p::EVENT_WHEEL => ddk_input_wheel(handle, a[0] as i32, a[1] as i32),
+        p::EVENT_TOUCH => ddk_input_touch(handle, a[0], a[1], a[2], a[3], a[4], a[5]),
+        _ => return false,
+    }
+    true
 }
 
 extern "C" fn ddk_input_key(handle: u32, scancode: u8, ext: bool) {
-    if input_live(handle, rs2_ddk::INPUT_KEYBOARD) {
+    let k = (scancode & 0x7f) as usize | (ext as usize) << 7;
+    if input_note(handle, rs2_ddk::INPUT_KEYBOARD, |i| {
+        let bit = 1 << (k % 32);
+        if scancode & 0x80 == 0 { i.down[k / 32] |= bit } else { i.down[k / 32] &= !bit }
+    }) {
         crate::kbd::key(scancode, ext);
     }
 }
 
 extern "C" fn ddk_input_pointer(handle: u32, buttons: u8, dx: i32, dy: i32) {
-    if input_live(handle, rs2_ddk::INPUT_POINTER) {
+    if input_note(handle, rs2_ddk::INPUT_POINTER, |i| i.buttons = buttons & 7 != 0) {
         crate::mouse::motion(buttons & 7, dx, dy);
     }
 }
 
 extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
-    if input_live(handle, rs2_ddk::INPUT_POINTER) && max_x > 0 && max_y > 0 {
+    if max_x > 0 && max_y > 0 && input_note(handle, rs2_ddk::INPUT_POINTER, |i| i.buttons = buttons & 7 != 0) {
         crate::mouse::motion_abs(buttons & 7, x.min(max_x), y.min(max_y), max_x, max_y);
     }
 }
 
 extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
-    if input_live(handle, rs2_ddk::INPUT_TOUCH) && max_x > 0 && max_y > 0 {
+    if max_x > 0 && max_y > 0 && input_note(handle, rs2_ddk::INPUT_TOUCH, |i| i.touching = contact != 0) {
         crate::touch::report(handle, contact != 0, x.min(max_x), y.min(max_y), max_x, max_y, z.min(255));
     }
 }
@@ -1111,19 +1183,22 @@ pub fn input_tick(ticks: u64) {
     }
     let want = crate::drivers::hid::leds();
     // Called outside the lock (the module may send a key from set_leds).
-    let calls: Vec<(InputOps, usize, Arc<Gate>)> = {
+    let calls: Vec<(InputServer, Arc<Gate>)> = {
         let Some(mut l) = INPUTS.try_lock() else { return };
         l.iter_mut()
             .filter(|i| i.kinds & rs2_ddk::INPUT_KEYBOARD != 0 && i.leds != want)
             .map(|i| {
                 i.leds = want;
-                (i.ops, i.ctx, i.gate.clone())
+                (i.server.clone(), i.gate.clone())
             })
             .collect()
     };
-    for (ops, ctx, gate) in calls {
+    for (server, gate) in calls {
         let Some(_p) = gate.enter() else { continue };
-        unsafe { (ops.set_leds)(ctx as *mut c_void, want) };
+        match server {
+            InputServer::Module(ops, ctx) => unsafe { (ops.set_leds)(ctx as *mut c_void, want) },
+            InputServer::Process(d, object) => d.input_leds(object, want),
+        }
     }
 }
 
@@ -1189,13 +1264,18 @@ pub fn detach_owner(id: u32) {
         crate::println!("ddk: module display driver removed");
     }
     drop(d);
-    INPUTS.lock().retain(|i| i.gate.id != id);
-    {
+    let gone: Vec<ModuleInput> = {
+        let mut l = INPUTS.lock();
+        let (g, stay) = core::mem::take(&mut *l).into_iter().partition(|i| i.gate.id == id);
+        *l = stay;
+        g
+    };
+    gone.iter().for_each(|i| i.let_go());
+    let hook = {
         let mut a = AUX.lock();
-        if a.as_ref().is_some_and(|h| h.gate.id == id) {
-            *a = None;
-        }
-    }
+        if a.as_ref().is_some_and(|h| h.gate.id == id) { a.take() } else { None }
+    };
+    drop(hook);
 }
 
 // Files.

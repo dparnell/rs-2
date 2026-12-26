@@ -11,7 +11,7 @@
 
 use crate::PciMatch;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// (version, exports, count, info, sizeof info): the first call. `exports`
 /// are the addresses of DRVHOST's `ddk_*` functions in the order of
@@ -64,7 +64,36 @@ pub const ORD_NET_WAIT: u16 = 825;
 /// wait in [`ORD_NET_WAIT`] ([`KICK_DRIVER`]).
 pub const ORD_NET_KICK: u16 = 826;
 
-pub const ORD_LAST: u16 = ORD_NET_KICK;
+/// (object, kinds, out u32): an input device (`INPUT_*`, and [`INPUT_AUX`]
+/// if it signals through the PS/2 mouse port); its number for
+/// [`ORD_INPUT_EVENT`].
+pub const ORD_INPUT_REGISTER: u16 = 827;
+/// (device, [`InputEvent`])
+pub const ORD_INPUT_EVENT: u16 = 828;
+
+pub const ORD_LAST: u16 = ORD_INPUT_EVENT;
+
+pub const INPUT_AUX: u32 = 0x8000_0000;
+
+/// What an input device tells: the arguments of the DDK's call for it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputEvent {
+    /// `EVENT_*`.
+    pub what: u32,
+    pub args: [u32; 6],
+}
+
+/// Scan code, E0-prefixed.
+pub const EVENT_KEY: u32 = 1;
+/// Buttons, dx, dy.
+pub const EVENT_POINTER: u32 = 2;
+/// Buttons, x, y, largest x, largest y.
+pub const EVENT_POINTER_ABS: u32 = 3;
+/// Up, right.
+pub const EVENT_WHEEL: u32 = 4;
+/// Contact, x, y, largest x, largest y, pressure.
+pub const EVENT_TOUCH: u32 = 5;
 
 pub const IRQ_SEND: u32 = 1;
 pub const NET_FRAMES: u32 = 0;
@@ -161,6 +190,14 @@ pub const OP_CHAR_WRITE: u32 = 19;
 pub const OP_CHAR_CANCEL: u32 = 20;
 /// Data: random bytes, at most the request's `output`.
 pub const OP_ENTROPY_FILL: u32 = 32;
+// These three nobody waits for, and one that is still queued stands for
+// those that follow it.
+/// Argument: the lock keys (`InputOps::set_leds`).
+pub const OP_INPUT_LEDS: u32 = 48;
+/// `InputOps::aux_ready`.
+pub const OP_INPUT_AUX_READY: u32 = 49;
+/// `InputOps::aux_interrupt`. Status: what it returned.
+pub const OP_INPUT_AUX: u32 = 50;
 
 /// A network adapter, as [`ORD_NET_REGISTER`] tells of it.
 #[repr(C)]
@@ -234,6 +271,7 @@ unsafe impl Plain for Facts {}
 unsafe impl Plain for Request {}
 unsafe impl Plain for Reply {}
 unsafe impl Plain for NetInfo {}
+unsafe impl Plain for InputEvent {}
 
 pub fn bytes_of<T: Plain>(v: &T) -> &[u8] {
     unsafe { core::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }

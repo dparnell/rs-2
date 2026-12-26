@@ -32,6 +32,7 @@ mod drvproc;
 mod ec;
 mod fs;
 mod infoseg;
+mod iommu;
 mod irq;
 mod kbd;
 mod keychain;

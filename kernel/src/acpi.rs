@@ -40,6 +40,8 @@ pub struct Info {
     /// AML definition blocks (DSDT first, then SSDTs): physical address
     /// of the AML (after the header) and its length.
     pub aml: Vec<(u64, usize)>,
+    /// The DMAR table (iommu.rs): physical address and length.
+    pub dmar: Option<(u64, usize)>,
     /// The DSDT's revision (below 2: AML integers are 32-bit).
     pub dsdt_revision: u8,
     /// The embedded controller the ECDT describes, if any.
@@ -71,8 +73,14 @@ pub fn pci_routing() -> Option<&'static crate::aml::Routing> {
         return None;
     }
     let blocks: Vec<&[u8]> = i.aml.iter().map(|&(a, n)| unsafe { core::slice::from_raw_parts(phys_to_virt(a) as *const u8, n) }).collect();
-    let r = crate::aml::Routing::from_aml(&blocks);
-    crate::println!("acpi: PCI routing: {} table(s), {} entries", r.table_count(), r.entries());
+    let word = |w: &str| crate::boot_info().cmdline().split_whitespace().any(|x| x == w);
+    let mut r = crate::aml::Routing::from_aml(&blocks);
+    let mut how = "";
+    if (r.entries() == 0 || word("rs2prt=run")) && !word("noaml") {
+        r = crate::acpipm::routing(i);
+        how = " (interpreted)";
+    }
+    crate::println!("acpi: PCI routing: {} table(s), {} entries{how}", r.table_count(), r.entries());
     ROUTING.set(r);
     ROUTING.get()
 }
@@ -251,6 +259,7 @@ pub fn init(rsdp: u64) {
                     info.ecdt = Some(Ecdt { command: u64_at(t + 40) as u16, data: u64_at(t + 52) as u16, gpe: u8_at(t + 64), id });
                 }
             },
+            b"DMAR" => info.dmar = Some((t, unsafe { u32_at(t + 4) } as usize)).filter(|x| x.1 >= 48),
             b"MCFG" => unsafe {
                 if u32_at(t + 4) >= 44 + 16 {
                     info.ecam = Some((u64_at(t + 44), u8_at(t + 54), u8_at(t + 55)));

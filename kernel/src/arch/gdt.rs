@@ -48,11 +48,76 @@ pub struct Tss {
     pub iomap: u16,
 }
 
+/// A TSS with the map of the I/O ports ring 3 may use: only driver
+/// processes have any ([`set_ports`]).
+#[repr(C)]
+struct TssIo {
+    tss: Tss,
+    /// A clear bit allows the port. (The CPU may read one byte more.)
+    map: [u8; PORT_BYTES + 1],
+    /// Which [`IoMap`] `map` is a copy of.
+    loaded: u64,
+}
+
+const PORT_BYTES: usize = 8192;
+const IOMAP: u16 = core::mem::offset_of!(TssIo, map) as u16;
+/// An offset beyond the TSS: no port is allowed.
+const NO_IOMAP: u16 = u16::MAX;
+const TSS_LIMIT: u32 = (core::mem::offset_of!(TssIo, map) + PORT_BYTES) as u32;
+
+/// The ports a process may use. It does not change once a process has it.
+pub struct IoMap {
+    serial: u64,
+    map: [u8; PORT_BYTES],
+}
+
+impl IoMap {
+    /// One that allows `ranges` (first port, how many).
+    pub fn new(ranges: &[(u16, u16)]) -> alloc::boxed::Box<IoMap> {
+        static SERIAL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+        let mut m = alloc::boxed::Box::new(IoMap { serial: SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed), map: [0xff; PORT_BYTES] });
+        for &(first, n) in ranges {
+            for p in (first as usize..first as usize + n as usize).take_while(|p| *p < PORT_BYTES * 8) {
+                m.map[p / 8] &= !(1 << (p % 8));
+            }
+        }
+        m
+    }
+}
+
+/// The ports ring 3 may use on this CPU from now on (null: none).
+/// Interrupts off; `m` stays valid for the call.
+pub fn set_ports(m: *const IoMap) {
+    unsafe {
+        let t = *crate::smp::this().tss.get();
+        if t.is_null() {
+            return;
+        }
+        if m.is_null() {
+            if (*t).iomap != NO_IOMAP {
+                (*t).iomap = NO_IOMAP;
+            }
+            return;
+        }
+        // (Every TSS is the start of a `TssIo`.)
+        let io = t as *mut TssIo;
+        if (*io).loaded != (*m).serial {
+            core::ptr::copy_nonoverlapping((&raw const (*m).map) as *const u8, (&raw mut (*io).map) as *mut u8, PORT_BYTES);
+            (*io).loaded = (*m).serial;
+        }
+        (*t).iomap = IOMAP;
+    }
+}
+
 #[repr(C, align(4096))]
 struct Gdt([u64; ENTRIES]);
 
 static mut GDT: Gdt = Gdt([0; ENTRIES]);
-static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 0 };
+static mut TSS: TssIo = TssIo {
+    tss: Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: NO_IOMAP },
+    map: [0xff; PORT_BYTES + 1],
+    loaded: 0,
+};
 
 /// Stacks for double faults and NMIs, used through the IST.
 #[repr(C, align(16))]
@@ -112,7 +177,7 @@ pub fn boot_gdt() -> *mut u64 {
 }
 
 pub fn boot_tss() -> *mut Tss {
-    core::ptr::addr_of_mut!(TSS)
+    core::ptr::addr_of_mut!(TSS) as *mut Tss
 }
 
 /// Set a global entry, on every CPU.
@@ -157,7 +222,7 @@ pub fn set_tib_base(base: u32, limit: u32) {
 /// Kernel stack used when an interrupt arrives from user mode (this CPU).
 pub fn set_kernel_stack(rsp0: u64) {
     let t = unsafe { *crate::smp::this().tss.get() };
-    let t = if t.is_null() { core::ptr::addr_of_mut!(TSS) } else { t };
+    let t = if t.is_null() { boot_tss() } else { t };
     unsafe { (*t).rsp[0] = rsp0 };
 }
 
@@ -167,7 +232,7 @@ pub const IST_NMI: u8 = 2;
 #[repr(C, align(4096))]
 struct ApTables {
     gdt: Gdt,
-    tss: Tss,
+    tss: TssIo,
     df: Stack,
     nmi: Stack,
 }
@@ -178,14 +243,15 @@ pub fn init_ap(c: &'static crate::smp::PerCpu) {
     let t: &'static mut ApTables = alloc::boxed::Box::leak(unsafe { alloc::boxed::Box::new_zeroed().assume_init() });
     unsafe {
         t.gdt.0.copy_from_slice(&(*core::ptr::addr_of!(GDT)).0);
-        t.tss.ist[IST_DOUBLE_FAULT as usize - 1] = core::ptr::addr_of!(t.df) as u64 + size_of::<Stack>() as u64;
-        t.tss.ist[IST_NMI as usize - 1] = core::ptr::addr_of!(t.nmi) as u64 + size_of::<Stack>() as u64;
-        t.tss.iomap = size_of::<Tss>() as u16;
+        t.tss.tss.ist[IST_DOUBLE_FAULT as usize - 1] = core::ptr::addr_of!(t.df) as u64 + size_of::<Stack>() as u64;
+        t.tss.tss.ist[IST_NMI as usize - 1] = core::ptr::addr_of!(t.nmi) as u64 + size_of::<Stack>() as u64;
+        t.tss.tss.iomap = NO_IOMAP;
+        t.tss.map = [0xff; PORT_BYTES + 1];
         *c.gdt.get() = t.gdt.0.as_mut_ptr();
-        *c.tss.get() = core::ptr::addr_of_mut!(t.tss);
+        *c.tss.get() = core::ptr::addr_of_mut!(t.tss) as *mut Tss;
     }
     let tss = core::ptr::addr_of!(t.tss) as u64;
-    set_system(TSS_SEL as usize / 8, tss, size_of::<Tss>() as u32 - 1, access::TSS64);
+    set_system(TSS_SEL as usize / 8, tss, TSS_LIMIT, access::TSS64);
     load(t.gdt.0.as_ptr());
 }
 
@@ -247,12 +313,11 @@ pub fn init() {
     set_tib_base(0, 0xfff);
 
     unsafe {
-        let tss = &mut *core::ptr::addr_of_mut!(TSS);
+        let tss = &mut *boot_tss();
         tss.ist[IST_DOUBLE_FAULT as usize - 1] =
             core::ptr::addr_of!(DF_STACK) as u64 + size_of::<Stack>() as u64;
         tss.ist[IST_NMI as usize - 1] = core::ptr::addr_of!(NMI_STACK) as u64 + size_of::<Stack>() as u64;
-        tss.iomap = size_of::<Tss>() as u16;
-        set_system(TSS_SEL as usize / 8, core::ptr::addr_of!(TSS) as u64, size_of::<Tss>() as u32 - 1, TSS64);
+        set_system(TSS_SEL as usize / 8, core::ptr::addr_of!(TSS) as u64, TSS_LIMIT, TSS64);
     }
     load(g.as_ptr());
 }

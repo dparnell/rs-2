@@ -28,6 +28,12 @@
 //! second after loading `/CRASH` (a write to address 0) and `/WILD` (a write
 //! into the kernel). In the kernel they end the system. In a process of its
 //! own (`KMOD LOAD /P`, docs/DRIVER-PROCESSES.md) they end the process.
+//! `/PORT` reads the keyboard controller's status port: nothing in the
+//! kernel, the end of a process, which has not been given that port.
+//! With the edu device: `/DMA` has it copy memory there and back;
+//! `/BADDMA` has it write to a page the module has freed. **Only for a
+//! process behind an IOMMU** (`xtask run --iommu`), where nothing is written
+//! and the driver is ended: anywhere else it overwrites that page.
 
 #![no_std]
 
@@ -38,7 +44,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rs2_ddk::dma::Dma;
 use rs2_ddk::sync::SpinLock;
@@ -57,6 +63,9 @@ rs2_ddk::module! {
 fn exit() {
     log!("ddktest: exit");
 }
+
+static DMA: AtomicBool = AtomicBool::new(false);
+static BAD_DMA: AtomicBool = AtomicBool::new(false);
 
 /// QEMU's edu device: its registers and an event for its interrupt.
 struct Edu {
@@ -91,6 +100,54 @@ unsafe extern "C" fn edu_interrupt(ctx: usize) {
 }
 
 static EDU: AtomicUsize = AtomicUsize::new(0);
+
+impl Edu {
+    /// Copy between its buffer and memory at `at`.
+    fn copy(&self, at: u64, bytes: u32, to_memory: bool) -> bool {
+        const BUFFER: u32 = 0x40000;
+        let (from, to) = if to_memory { (BUFFER, at as u32) } else { (at as u32, BUFFER) };
+        self.write(0x80, from);
+        self.write(0x88, to);
+        self.write(0x90, bytes);
+        self.write(0x98, 1 | (to_memory as u32) << 1);
+        for _ in 0..200 {
+            time::sleep_ms(10);
+            if self.read(0x98) & 1 == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn dma(&self, bad: bool) {
+        // (It has 28 address bits.)
+        let page = || Dma::below(4096, 0x0fff_ffff);
+        let (Some(a), Some(b)) = (page(), page()) else {
+            log!("ddktest: edu DMA: FAILED: no memory");
+            return;
+        };
+        for i in 0..4096 {
+            unsafe {
+                a.ptr(i).write_volatile((i * 7 + i / 256) as u8);
+                b.ptr(i).write_volatile(0);
+            }
+        }
+        let done = self.copy(a.addr(0), 4096, false) && self.copy(b.addr(0), 4096, true);
+        let same = a.bytes(0, 4096) == b.bytes(0, 4096);
+        log!("ddktest: edu DMA there and back: {}", if done && same { "ok" } else { "FAILED" });
+        if bad {
+            // Something the page does not hold already.
+            (0..4096).for_each(|i| unsafe { a.ptr(i).write_volatile(0xbd) });
+            self.copy(a.addr(0), 4096, false);
+            let at = b.addr(0);
+            drop(b);
+            log!("ddktest: /BADDMA: the device writes to {at:#x}, which is not ours any more");
+            let done = self.copy(at, 4096, true);
+            time::sleep_ms(1000);
+            log!("ddktest: FAILED: /BADDMA: still here (done {done})");
+        }
+    }
+}
 
 fn probe(d: &pci::Device) -> bool {
     if d.class == 2 {
@@ -133,6 +190,10 @@ fn probe(d: &pci::Device) -> bool {
             "ddktest: edu interrupt ({kind}): {}",
             if got { alloc::format!("received ({} so far)", edu.interrupts.load(Ordering::Relaxed)) } else { String::from("FAILED: none within 3 s") }
         );
+        let bad = BAD_DMA.load(Ordering::Relaxed);
+        if bad || DMA.load(Ordering::Relaxed) {
+            edu.dma(bad);
+        }
     });
     true
 }
@@ -171,6 +232,16 @@ fn init(args: &str) -> bool {
     // module's frames (docs/MODULES.md, "Debugging").
     if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/PANIC")) {
         panic_now();
+    }
+    DMA.store(has(args, "/DMA"), Ordering::Relaxed);
+    BAD_DMA.store(has(args, "/BADDMA"), Ordering::Relaxed);
+    if has(args, "/PORT") {
+        thread::spawn("ddktest port", || {
+            time::sleep_ms(500);
+            log!("ddktest: /PORT: reading port 0x64");
+            let v = unsafe { rs2_ddk::port::inb(0x64) };
+            log!("ddktest: /PORT: got {v:#04x}");
+        });
     }
     if has(args, "/HANG") {
         log!("ddktest: /HANG: init does not return");

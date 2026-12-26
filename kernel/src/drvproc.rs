@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-826
+//! - what the driver asks of the kernel are RS2API calls 810-828
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -81,10 +81,12 @@ enum State {
     Ended,
 }
 
-/// A PCI function given to a driver, and its memory BARs (address, size).
+/// A PCI function given to a driver, its memory BARs (address, size) and
+/// its I/O ports (first, how many).
 struct Function {
     dev: pci::Device,
     bars: Vec<(u64, u64)>,
+    ports: Vec<(u16, u16)>,
     /// Pages of them that are not mapped into the process: the MSI-X
     /// table's (start, end). Whoever writes it sends any interrupt. PCI has
     /// nothing else of the device share those pages.
@@ -105,7 +107,8 @@ impl Function {
             let start = base + (t & !7) as u64;
             (start & !(PAGE - 1), (start + size * 16).next_multiple_of(PAGE))
         });
-        Function { dev: *f, bars: memory_bars(f), hidden, saved: Saved::of(f) }
+        let (bars, ports) = resources(f);
+        Function { dev: *f, bars, ports, hidden, saved: Saved::of(f) }
     }
 }
 
@@ -308,6 +311,12 @@ pub struct Driver {
     image: SpinLock<(u64, u64)>,
     calls: SpinLock<Calls>,
     work: WaitQueue,
+    /// What its pointer on the PS/2 mouse port answered last, and when
+    /// (`input_aux_interrupt`).
+    aux: AtomicU32,
+    /// What its devices reach, if an IOMMU sees to that (iommu.rs).
+    domain: Mutex<Option<crate::iommu::Domain>>,
+    aux_events: AtomicU64,
     functions: SpinLock<Vec<Function>>,
     mapped: SpinLock<Vec<Mapped>>,
     /// DMA memory: physical address, bytes, address in the process.
@@ -437,6 +446,9 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             image: SpinLock::new((0, 0)),
             calls: SpinLock::new(Calls::default()),
             work: WaitQueue::new(),
+            aux: AtomicU32::new(0),
+            domain: Mutex::new(None),
+            aux_events: AtomicU64::new(0),
             functions: SpinLock::new(Vec::new()),
             mapped: SpinLock::new(Vec::new()),
             dma: SpinLock::new(Vec::new()),
@@ -705,6 +717,12 @@ pub fn process_ended(p: &Arc<Process>) {
             armed.push(proto::bdf(f.dev.bus, f.dev.dev, f.dev.func));
         }
     }
+    // They have stopped, or their memory is kept: the IOMMU need not hold
+    // them any longer.
+    functions.iter().for_each(|f| d.set_free(&f.dev));
+    if let Some(m) = d.domain.lock().take() {
+        m.free();
+    }
     if !stopped {
         // It may still write to that memory: kept for good.
         let dma = core::mem::take(&mut *d.dma.lock());
@@ -733,6 +751,17 @@ pub fn process_ended(p: &Arc<Process>) {
     d.changed.wake_all();
     if let Some(ms) = again {
         restart(d.spec.clone(), ms);
+    }
+}
+
+/// The IOMMU kept the function `bdf` from memory that is not its driver's.
+pub fn dma_fault(bdf: u32, at: u64, read: bool, reason: u8) {
+    let d = DRIVERS.lock().iter().find(|d| d.owns(bdf).is_some()).cloned();
+    let name = alloc::format!("{:02x}:{:02x}.{}", bdf >> 16, bdf >> 8 & 0xff, bdf & 0xff);
+    let what = if read { "read" } else { "write" };
+    match d {
+        Some(d) => d.end(&alloc::format!("DMA {what} of {name} at {at:#x}, which is not its memory (reason {reason})")),
+        None => crate::println!("iommu: DMA {what} of {name} at {at:#x} refused (reason {reason})"),
     }
 }
 
@@ -808,12 +837,27 @@ const CAP_MSI: u8 = 0x05;
 const CAP_EXPRESS: u8 = 0x10;
 const CAP_MSIX: u8 = 0x11;
 
-/// The memory BARs of a function no driver runs: (address, size). Decoding
-/// is off while they are sized.
-fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
+/// The I/O ports of modules that drive something without a PCI function.
+/// Only what is in this list can be had that way.
+fn fixed_ports(file: &str) -> &'static [(u16, u16)] {
+    // VMware's backdoor answers ring 3 without the kernel's leave anyway.
+    if file.eq_ignore_ascii_case("VMWARE.KMD") { &[(0x5658, 4)] } else { &[] }
+}
+
+/// Ports no driver process gets, whatever a base address says: the
+/// chipset's own and PCI configuration.
+fn system_ports(first: u16, n: u16) -> bool {
+    let end = first as u32 + n as u32;
+    first < 0x100 || end > 0x1_0000 || (first < 0xd00 && end > 0xcf8)
+}
+
+/// The memory BARs (address, size) and I/O BARs (port, how many) of a
+/// function no driver runs. Decoding is off while they are sized.
+fn resources(f: &pci::Device) -> (Vec<(u64, u64)>, Vec<(u16, u16)>) {
     let cmd = f.read(4) & 0xffff;
     f.write(4, cmd & !3);
     let mut v = Vec::new();
+    let mut ports = Vec::new();
     // Only an ordinary function has six.
     let count = if (f.read(0x0c) >> 16) & 0x7f == 0 { 6u8 } else { 2 };
     let mut n = 0;
@@ -822,6 +866,13 @@ fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
         let lo = f.read(off);
         n += 1;
         if lo & 1 != 0 {
+            f.write(off, u32::MAX);
+            let size = (!(f.read(off) & 0xfffc) & 0xffff).wrapping_add(1);
+            f.write(off, lo);
+            let first = (lo & 0xfffc) as u16;
+            if first != 0 && size <= 0x1000 && !system_ports(first, size as u16) {
+                ports.push((first, size as u16));
+            }
             continue;
         }
         let wide = (lo >> 1) & 3 == 2 && n < count;
@@ -843,7 +894,7 @@ fn memory_bars(f: &pci::Device) -> Vec<(u64, u64)> {
         }
     }
     f.write(4, cmd);
-    v
+    (v, ports)
 }
 
 fn same(a: &pci::Device, bdf: u32) -> bool {
@@ -909,11 +960,14 @@ impl Driver {
     /// takes it.
     pub fn probe(&self, f: &pci::Device, pd: &PciDevice) -> bool {
         self.functions.lock().push(Function::new(f));
+        self.grant_ports();
+        self.confine(f);
         let raw = unsafe { core::slice::from_raw_parts(pd as *const PciDevice as *const u8, size_of::<PciDevice>()) };
         let taken = self.call(proto::OP_PROBE, 0, [0; 4], raw, 0, Some(PROBE_MS)).is_some_and(|a| a.status == rs2_ddk::PROBE_TAKEN as u32);
         if !taken {
             let bdf = proto::bdf(f.bus, f.dev, f.func);
             self.functions.lock().retain(|x| !same(&x.dev, bdf));
+            self.grant_ports();
             let irqs: Vec<Arc<Irq>> = {
                 let mut l = self.irqs.lock();
                 let g = l.iter().filter(|i| i.bdf == bdf).cloned().collect();
@@ -921,6 +975,7 @@ impl Driver {
                 g
             };
             irqs.iter().for_each(|i| i.close());
+            self.set_free(f);
             let gone: Vec<u64> = {
                 let mut m = self.mapped.lock();
                 let g = m.iter().filter(|m| m.bdf == bdf).map(|m| m.base).collect();
@@ -938,6 +993,36 @@ impl Driver {
         taken
     }
 
+    /// Have the IOMMU, if there is one, keep the function to this driver's
+    /// DMA memory.
+    fn confine(&self, f: &pci::Device) {
+        let mut d = self.domain.lock();
+        let dma: Vec<(u64, u64)> = self.dma.lock().iter().map(|x| (x.0, x.1)).collect();
+        match crate::iommu::confine(&mut d, f, &dma) {
+            Ok(true) => crate::println!("drvproc: {}: {} reaches its DMA memory only", self.file, f.bdf()),
+            Ok(false) => {}
+            Err(why) => crate::println!("drvproc: {}: the IOMMU does not confine {}: {why}", self.file, f.bdf()),
+        }
+    }
+
+    /// The function passes the IOMMU as if there were none.
+    fn set_free(&self, f: &pci::Device) {
+        if self.domain.lock().is_some() {
+            crate::iommu::release(f);
+        }
+    }
+
+    /// Its process may use its functions' I/O ports, and only those.
+    fn grant_ports(&self) {
+        let mut all: Vec<(u16, u16)> = fixed_ports(&self.file).to_vec();
+        self.functions.lock().iter().for_each(|f| all.extend_from_slice(&f.ports));
+        if let Some(p) = self.process()
+            && (!all.is_empty() || !p.io_map.load(Ordering::Relaxed).is_null())
+        {
+            p.allow_ports(&all);
+        }
+    }
+
     fn owns(&self, bdf: u32) -> Option<pci::Device> {
         self.functions.lock().iter().find(|f| same(&f.dev, bdf)).map(|f| f.dev)
     }
@@ -947,7 +1032,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-826: what DRVHOST calls.
+// RS2API 810-828: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -969,6 +1054,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_NET_REGISTER => net::register,
         proto::ORD_NET_WAIT => net::wait,
         proto::ORD_NET_KICK => net::kick,
+        proto::ORD_INPUT_REGISTER => input_register,
+        proto::ORD_INPUT_EVENT => input_event,
         _ => return None,
     })
 }
@@ -1028,6 +1115,8 @@ fn attach(c: &mut Ctx) -> u32 {
         }
     }
     *d.image.lock() = (b.base, b.size);
+    d.grant_ports();
+    c.process.load_ports();
     d.signed.store(b.signed, Ordering::Relaxed);
     let mut info: Info = proto::zeroed();
     info.module = b.base + b.desc;
@@ -1096,6 +1185,12 @@ fn serve(c: &mut Ctx) -> u32 {
             l.running.iter().position(|x| x.req.id == r.id).map(|i| l.running.swap_remove(i))
         };
         let Some(call) = call else { return err::INVALID_PARAMETER };
+        if call.req.op == proto::OP_INPUT_AUX {
+            d.aux.store(r.status, Ordering::Relaxed);
+            if r.status & rs2_ddk::AUX_TAKEN != 0 {
+                d.aux_events.store(crate::irq::uptime_ms(), Ordering::Relaxed);
+            }
+        }
         // More than was asked for, or data that is not there: an error, as
         // if the driver had said so.
         let good = if r.output > call.req.output {
@@ -1140,6 +1235,7 @@ fn serve(c: &mut Ctx) -> u32 {
         return proto::MORE_DATA;
     }
     let Some(call) = next else { return ERROR_INTERRUPT };
+    c.process.load_ports();
     if !c.uwrite(req, bytes_of(&call.req)) || (!call.input.is_empty() && !c.uwrite(buf, &call.input)) {
         d.calls.lock().running.retain(|x| !Arc::ptr_eq(x, &call));
         call.finish(Some(Answer { status: ERROR_GEN_FAILURE, vals: [0; 2], data: Vec::new() }));
@@ -1188,7 +1284,16 @@ fn dma_alloc(c: &mut Ctx) -> u32 {
             return err::NOT_ENOUGH_MEMORY;
         }
     }
-    d.dma.lock().push((phys, size, at));
+    {
+        let mut m = d.domain.lock();
+        if let Some(m) = m.as_mut()
+            && !m.map(phys, size)
+        {
+            let _ = c.space().release64(at);
+            return err::NOT_ENOUGH_MEMORY;
+        }
+        d.dma.lock().push((phys, size, at));
+    }
     let mut b = [0u8; 16];
     b[..8].copy_from_slice(&phys.to_le_bytes());
     b[8..].copy_from_slice(&at.to_le_bytes());
@@ -1199,9 +1304,15 @@ fn dma_free(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let at = c.arg64(0);
     {
-        let mut l = d.dma.lock();
-        let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
-        l.swap_remove(i);
+        let mut m = d.domain.lock();
+        let (phys, size, _) = {
+            let mut l = d.dma.lock();
+            let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
+            l.swap_remove(i)
+        };
+        if let Some(m) = m.as_mut() {
+            m.unmap(phys, size);
+        }
     }
     let r = c.space().release64(at);
     r.map_or_else(|e| e.code(), |()| 0)
@@ -1407,6 +1518,71 @@ impl Driver {
 
     pub fn char_cancel(&self, object: u64) {
         let _ = self.call(proto::OP_CHAR_CANCEL, object, [0; 4], &[], 0, Some(CANCEL_MS));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Input devices (ddk.rs asks these, from interrupts too: nobody waits).
+
+fn input_register(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let (object, kinds, out) = (c.arg64(0), c.arg(1), c.uptr(2));
+    if !d.gate.is_open() {
+        return err::ACCESS_DENIED;
+    }
+    let h = crate::ddk::input_register_process(kinds, kinds & proto::INPUT_AUX != 0, object, d);
+    if c.uwrite_u32(out, h) { 0 } else { err::INVALID_ADDRESS }
+}
+
+fn input_event(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let mut e = proto::InputEvent::default();
+    if !c.uread(c.uptr(1), bytes_of_mut(&mut e)) {
+        return err::INVALID_ADDRESS;
+    }
+    if crate::ddk::input_event(&d, c.arg(0), &e) { 0 } else { err::INVALID_PARAMETER }
+}
+
+/// How long after events of an absolute pointer the PS/2 mouse's packets
+/// are taken for its signals, in ms.
+const AUX_MS: u64 = 250;
+
+impl Driver {
+    /// Ask for something without waiting for it. If the same is queued
+    /// still, it is asked once, with the newer arguments.
+    fn post(&self, op: u32, object: u64, args: [u64; 4]) {
+        {
+            let mut c = self.calls.lock();
+            if c.closed {
+                return;
+            }
+            let req = Request { id: NEXT_CALL.fetch_add(1, Ordering::Relaxed), object, args, op, ..Request::default() };
+            let call = Arc::new(Call { req, input: Vec::new(), done: SpinLock::new(None), wait: WaitQueue::new() });
+            match c.queued.iter_mut().find(|q| q.req.op == op && q.req.object == object) {
+                Some(q) => *q = call,
+                None => c.queued.push_back(call),
+            }
+        }
+        self.work.wake_one();
+    }
+
+    pub fn input_leds(&self, object: u64, leds: u8) {
+        self.post(proto::OP_INPUT_LEDS, object, [leds as u64, 0, 0, 0]);
+    }
+
+    pub fn input_aux_ready(&self, object: u64) {
+        self.post(proto::OP_INPUT_AUX_READY, object, [0; 4]);
+    }
+
+    /// A PS/2 mouse interrupt: the driver looks at its device soon. Whether
+    /// this one was for events of its is not known yet, so those that
+    /// follow events closely are taken to be (what else comes then is a
+    /// packet that only signals, and moves by a pixel at most).
+    pub fn input_aux_interrupt(&self, object: u64) -> u32 {
+        self.post(proto::OP_INPUT_AUX, object, [0; 4]);
+        let last = self.aux.load(Ordering::Relaxed) & 7;
+        let at = self.aux_events.load(Ordering::Relaxed);
+        if at != 0 && crate::irq::uptime_ms() - at < AUX_MS { last | rs2_ddk::AUX_TAKEN } else { last }
     }
 }
 

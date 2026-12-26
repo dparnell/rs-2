@@ -369,14 +369,51 @@ unsafe extern "C" fn ddk_block_register(_: *const BlockOps, _: *mut c_void, _: b
 unsafe extern "C" fn ddk_display_register(_: *const DisplayOps, _: *mut c_void) -> bool {
     missing("display adapters")
 }
-unsafe extern "C" fn ddk_input_register(_: *const InputOps, _: *mut c_void) -> u32 {
-    missing("input devices") as u32
+/// An input device of the module's.
+pub struct InputObject {
+    pub ops: InputOps,
+    pub ctx: usize,
+    /// Held while the module looks at it for a PS/2 mouse interrupt.
+    pub aux: rt::Lock<()>,
 }
-extern "C" fn ddk_input_key(_: u32, _: u8, _: bool) {}
-extern "C" fn ddk_input_pointer(_: u32, _: u8, _: i32, _: i32) {}
-extern "C" fn ddk_input_pointer_abs(_: u32, _: u8, _: u32, _: u32, _: u32, _: u32) {}
-extern "C" fn ddk_input_wheel(_: u32, _: i32, _: i32) {}
-extern "C" fn ddk_input_touch(_: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) {}
+
+unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) -> u32 {
+    if ops.is_null() || unsafe { (*ops).size } < INPUT_OPS_SIZE_1_3 {
+        return 0;
+    }
+    // A DDK 1.3 table ends before the PS/2 port's entries (None).
+    let ops = unsafe {
+        let mut o = core::mem::MaybeUninit::<InputOps>::zeroed();
+        core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, (*ops).size.min(size_of::<InputOps>()));
+        o.assume_init()
+    };
+    let aux = if ops.aux_ready.is_some() && ops.aux_interrupt.is_some() { proto::INPUT_AUX } else { 0 };
+    let kinds = ops.kinds & !proto::INPUT_AUX | aux;
+    // (It stays: the kernel may ask it something at once.)
+    let o = Box::into_raw(Box::new(InputObject { ops, ctx: ctx as usize, aux: rt::Lock::new(()) }));
+    let mut handle = 0;
+    if unsafe { sys::input_register(o as u64, kinds, &mut handle) } == 0 { handle } else { 0 }
+}
+
+fn input_event(handle: u32, what: u32, args: [u32; 6]) {
+    unsafe { sys::input_event(handle, &proto::InputEvent { what, args }) };
+}
+
+extern "C" fn ddk_input_key(handle: u32, scancode: u8, ext: bool) {
+    input_event(handle, proto::EVENT_KEY, [scancode as u32, ext as u32, 0, 0, 0, 0]);
+}
+extern "C" fn ddk_input_pointer(handle: u32, buttons: u8, dx: i32, dy: i32) {
+    input_event(handle, proto::EVENT_POINTER, [buttons as u32, dx as u32, dy as u32, 0, 0, 0]);
+}
+extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+    input_event(handle, proto::EVENT_POINTER_ABS, [buttons as u32, x, y, max_x, max_y, 0]);
+}
+extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
+    input_event(handle, proto::EVENT_WHEEL, [v as u32, h as u32, 0, 0, 0, 0]);
+}
+extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
+    input_event(handle, proto::EVENT_TOUCH, [contact, x, y, max_x, max_y, z]);
+}
 unsafe extern "C" fn ddk_framebuffer(_: *mut Framebuffer) -> bool {
     false
 }

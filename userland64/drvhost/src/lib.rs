@@ -25,7 +25,7 @@ os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, NetInfo, Reply, Request};
+    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request};
 
     unsafe extern "C" {
         #[link_name = "RS2API.810"]
@@ -62,6 +62,10 @@ pub(crate) mod sys {
         pub fn net_wait(id: u32, tail: u32, ms: u32) -> u32;
         #[link_name = "RS2API.826"]
         pub fn net_kick(whom: u32) -> u32;
+        #[link_name = "RS2API.827"]
+        pub fn input_register(object: u64, kinds: u32, out: *mut u32) -> u32;
+        #[link_name = "RS2API.828"]
+        pub fn input_event(handle: u32, event: *const InputEvent) -> u32;
     }
 }
 
@@ -182,6 +186,17 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
         proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
             let o = unsafe { &*(req.object as *const ddk::CharObject) };
             character(req, &o.ops, o.ctx as *mut _, input, out, &mut r);
+        }
+        proto::OP_INPUT_LEDS..=proto::OP_INPUT_AUX => {
+            let o = unsafe { &*(req.object as *const ddk::InputObject) };
+            let ctx = o.ctx as *mut _;
+            match (req.op, o.ops.aux_ready, o.ops.aux_interrupt) {
+                (proto::OP_INPUT_LEDS, ..) => unsafe { (o.ops.set_leds)(ctx, req.args[0] as u8) },
+                (proto::OP_INPUT_AUX_READY, Some(f), _) => unsafe { f(ctx) },
+                // Two threads of [`serve`] may have one each.
+                (proto::OP_INPUT_AUX, _, Some(f)) => r.status = o.aux.with(|_| unsafe { f(ctx) }),
+                _ => {}
+            }
         }
         proto::OP_ENTROPY_FILL => {
             let o = unsafe { &*(req.object as *const ddk::EntropyObject) };
