@@ -115,7 +115,10 @@ interrupt line the firmware set. Devices behind bridges without a
 `_PRT` are swizzled up to one. The GSI gets an IOAPIC input and a
 vector, programmed and unmasked when the LAPICs are up (`msi::start`);
 level-triggered lines are acknowledged after the handlers ran, and
-devices on one line share it. On QEMU q35 the e1000 at 00:02.0 lands on
+devices on one line share it. Firmware whose tables this search finds
+nothing in (VMware's) has its `_PRT`s run by the AML interpreter instead
+(`acpipm::routing`; `rs2prt=run` does so on any machine, and the log then
+says `(interpreted)`). On QEMU q35 the e1000 at 00:02.0 lands on
 GSI 22 (level, active high). `nointx` on the kernel command line turns
 this off. NICs without a vector (`nomsi` for the MSI ones, `nointx`
 for the others) keep interrupts masked: the timer tick (interrupt
