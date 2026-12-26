@@ -10,6 +10,8 @@ Servers on 0.0.0.0 (the guest reaches them as 10.0.2.2, QEMU's gateway):
   PORT+3   urgent data out: "ab", "!" as out-of-band data, "cd", close
   PORT+4   urgent data in: reads to the end, answers what came in band
            and out of band ("inband=... oob=...")
+  PORT+6   (bench) a sink that checks nothing, closes at the end
+  PORT+7   (bench) a source: reads a line, the bytes wanted, sends them
   PORT+5   silent: accepts and waits (the guest's keepalives keep the
            connection; QEMU's network stack answers the probes), then
            answers a line after it
@@ -92,6 +94,25 @@ def sink(c):
 def source(c):
     data = bytes(i % 251 for i in range(1 << 20))
     c.sendall(data)
+    c.close()
+
+
+def fast_sink(c):
+    b = bytearray(1 << 20)
+    while c.recv_into(b):
+        pass
+    c.close()
+
+
+def fast_source(c):
+    n = int(c.makefile('rb').readline())
+    b = bytes(1 << 20)
+    try:
+        while n > 0:
+            c.sendall(b[:n] if n < len(b) else b)
+            n -= len(b)
+    except OSError as e:
+        log('source:', e)
     c.close()
 
 
@@ -182,7 +203,9 @@ serve(PORT + 2, source)
 serve(PORT + 3, oob_out)
 serve(PORT + 4, oob_in)
 serve(PORT + 5, silent)
-log('serving on %d-%d' % (PORT, PORT + 5))
+serve(PORT + 6, fast_sink)
+serve(PORT + 7, fast_source)
+log('serving on %d-%d' % (PORT, PORT + 7))
 if CLIENT:
     threading.Thread(target=client, daemon=True).start()
 time.sleep(FOR)

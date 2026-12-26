@@ -263,21 +263,49 @@ struct Handler {
     ctx: usize,
 }
 
+/// Threads that run an interrupt handler: 1, and 2 once it kicked the
+/// network.
+static KICKED: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
+
+/// The module kicks the network. True: from its interrupt handler, which
+/// sees to it when it is done.
+pub fn kicked() -> bool {
+    // (Only the thread itself changes its entry.)
+    let k = &KICKED[tid()];
+    let handler = k.load(Ordering::Relaxed) != 0;
+    if handler {
+        k.store(2, Ordering::Relaxed);
+    }
+    handler
+}
+
+/// Call into the module, unless it is being unloaded (None).
+pub fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
+    HANDLING.fetch_add(1, Ordering::SeqCst);
+    let r = if DEAF.load(Ordering::SeqCst) { None } else { Some(f()) };
+    HANDLING.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
 unsafe extern "C" fn interrupt_thread(p: usize) {
     let h = unsafe { Box::from_raw(p as *mut Handler) };
+    let me = &KICKED[tid()];
+    let mut kick = false;
     loop {
-        match unsafe { sys::irq_wait(h.id) } {
-            0 => {}
+        match unsafe { sys::irq_wait(h.id, kick as u32) } {
+            0 => kick = false,
             crate::ERROR_INTERRUPT => continue,
             _ => return,
         }
-        HANDLING.fetch_add(1, Ordering::SeqCst);
-        if !DEAF.load(Ordering::SeqCst) {
+        guarded(|| {
+            me.store(1, Ordering::Relaxed);
             enter();
             unsafe { (h.f)(h.ctx) };
             exit();
-        }
-        HANDLING.fetch_sub(1, Ordering::SeqCst);
+            if me.swap(0, Ordering::Relaxed) == 2 {
+                kick = crate::net::after_interrupt();
+            }
+        });
     }
 }
 

@@ -49,6 +49,8 @@ pub trait Nic: Send + Sync {
     /// Queue a frame (without FCS) for transmission; false if the
     /// transmit ring is full.
     fn send(&self, frame: &[u8]) -> bool;
+    /// That was the last frame for now.
+    fn flush(&self) {}
     /// Hand every received frame to `f`; returns how many there were.
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> usize;
     /// Frames are waiting. Called from the timer interrupt: must not
@@ -366,12 +368,17 @@ fn flush_and_log() {
 }
 
 fn transmit(st: &mut Stack, nics: &[Arc<dyn Nic>]) {
+    let mut sent = false;
     while let Some((i, f)) = st.take_frame() {
         if let Some(nic) = i.checked_sub(1).and_then(|n| nics.get(n)) {
             if !nic.send(&f) {
                 st.ifaces[i].stats.tx_packets -= 1;
             }
+            sent = true;
         }
+    }
+    if sent {
+        nics.iter().for_each(|n| n.flush());
     }
 }
 

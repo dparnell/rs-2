@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod ddk;
+mod net;
 mod rt;
 
 use alloc::vec::Vec;
@@ -24,7 +25,7 @@ os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, Reply, Request};
+    use rs2_ddk::process::{Facts, Info, NetInfo, Reply, Request};
 
     unsafe extern "C" {
         #[link_name = "RS2API.810"]
@@ -50,11 +51,17 @@ pub(crate) mod sys {
         #[link_name = "RS2API.820"]
         pub fn irq_setup(bdf: u32, want: u32, out: *mut [u32; 3]) -> u32;
         #[link_name = "RS2API.821"]
-        pub fn irq_wait(id: u32) -> u32;
+        pub fn irq_wait(id: u32, kick: u32) -> u32;
         #[link_name = "RS2API.822"]
         pub fn register(class: u32, object: u64, name: *const u8, len: usize) -> u32;
         #[link_name = "RS2API.823"]
         pub fn query(out: *mut [u64; 2]) -> u32;
+        #[link_name = "RS2API.824"]
+        pub fn net_register(object: u64, info: *mut NetInfo) -> u32;
+        #[link_name = "RS2API.825"]
+        pub fn net_wait(id: u32, tail: u32, ms: u32) -> u32;
+        #[link_name = "RS2API.826"]
+        pub fn net_kick(whom: u32) -> u32;
     }
 }
 

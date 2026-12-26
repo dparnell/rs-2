@@ -345,10 +345,15 @@ unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *con
     ok
 }
 
-unsafe extern "C" fn ddk_net_register(_: *const NicOps, _: *mut c_void) -> bool {
-    missing("network adapters")
+unsafe extern "C" fn ddk_net_register(ops: *const NicOps, ctx: *mut c_void) -> bool {
+    !ops.is_null() && unsafe { (*ops).size } >= size_of::<NicOps>() && crate::net::register(unsafe { &*ops }, ctx)
 }
-extern "C" fn ddk_net_kick() {}
+
+extern "C" fn ddk_net_kick() {
+    if !rt::kicked() {
+        unsafe { sys::net_kick(proto::KICK_DRIVER) };
+    }
+}
 
 /// (There is one, for all a driver process can do: a sound driver
 /// declines.)

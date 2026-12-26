@@ -6,12 +6,13 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-823
+//! - what the driver asks of the kernel are RS2API calls 810-826
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
 //!   one of the process's threads fetches with [`serve`]. The kernel copies
 //!   the data to and from the driver's memory once and checks the copy;
+//! - frames go through rings in memory both sides have (`drvproc/net.rs`);
 //! - when the process ends, for whatever reason, [`process_ended`] stops the
 //!   device before the memory it may still write to is freed, and takes the
 //!   driver's objects out of the kernel.
@@ -312,6 +313,36 @@ pub struct Driver {
     /// DMA memory: physical address, bytes, address in the process.
     dma: SpinLock<Vec<(u64, u64, u64)>>,
     irqs: SpinLock<Vec<Arc<Irq>>>,
+    /// Its network adapters, and where their rings are in the process.
+    nics: SpinLock<Vec<(Arc<net::ProcessNic>, u64)>>,
+}
+
+/// DMA memory of a driver that ended without stopping its devices, some of
+/// which cannot be reset by themselves. They cannot reach it, with bus
+/// mastering off, but still know its address; and a driver turns bus
+/// mastering on before it sets its device up. So the memory is kept until a
+/// driver process has taken over all of them.
+struct Left {
+    functions: Vec<u32>,
+    /// Physical address and bytes.
+    dma: Vec<(u64, u64)>,
+}
+
+static LEFT: SpinLock<Vec<Left>> = SpinLock::new(Vec::new());
+
+/// A driver has set up the function `bdf` anew.
+fn taken_over(bdf: u32) {
+    let mut free = Vec::new();
+    LEFT.lock().retain_mut(|l| {
+        l.functions.retain(|&f| f != bdf);
+        if l.functions.is_empty() {
+            free.append(&mut l.dma);
+        }
+        !l.functions.is_empty()
+    });
+    for (phys, bytes) in free {
+        (0..bytes / PAGE).for_each(|i| phys::free(phys + i * PAGE));
+    }
 }
 
 static DRIVERS: SpinLock<Vec<Arc<Driver>>> = SpinLock::new(Vec::new());
@@ -410,6 +441,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             mapped: SpinLock::new(Vec::new()),
             dma: SpinLock::new(Vec::new()),
             irqs: SpinLock::new(Vec::new()),
+            nics: SpinLock::new(Vec::new()),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -661,13 +693,17 @@ pub fn process_ended(p: &Arc<Process>) {
     // too, where they can be: what the driver had them do is not known.
     let clean = d.exited.load(Ordering::Relaxed);
     let mut stopped = true;
+    let mut armed = Vec::new();
     let functions = core::mem::take(&mut *d.functions.lock());
     let quiet: Vec<bool> = functions.iter().map(|f| stop_function(&f.dev)).collect();
     for i in core::mem::take(&mut *d.irqs.lock()) {
         i.close();
     }
     for (f, quiet) in functions.iter().zip(quiet) {
-        stopped &= (clean && quiet) || reset_function(f) || quiet;
+        if !((clean && quiet) || reset_function(f)) {
+            stopped &= quiet;
+            armed.push(proto::bdf(f.dev.bus, f.dev.dev, f.dev.func));
+        }
     }
     if !stopped {
         // It may still write to that memory: kept for good.
@@ -677,7 +713,16 @@ pub fn process_ended(p: &Arc<Process>) {
             sp.disown64(at);
             crate::println!("drvproc: {}: {bytes} bytes of DMA memory at {phys:#x} kept (the device did not stop)", d.file);
         }
+    } else if !armed.is_empty() {
+        let dma = core::mem::take(&mut *d.dma.lock());
+        if !dma.is_empty() {
+            let mut sp = p.space.lock();
+            dma.iter().for_each(|x| sp.disown64(x.2));
+            drop(sp);
+            LEFT.lock().push(Left { functions: armed, dma: dma.iter().map(|x| (x.0, x.1)).collect() });
+        }
     }
+    d.drop_nics(p);
     crate::ddk::detach_owner(d.gate.id);
     crate::drivers::registry::release_owner(d.gate.id);
     let was = core::mem::replace(&mut *d.state.lock(), State::Ended);
@@ -887,6 +932,8 @@ impl Driver {
                     let _ = p.space.lock().release64(b);
                 }
             }
+        } else {
+            taken_over(proto::bdf(f.bus, f.dev, f.func));
         }
         taken
     }
@@ -900,7 +947,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-823: what DRVHOST calls.
+// RS2API 810-826: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -919,6 +966,9 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_IRQ_WAIT => irq_wait,
         proto::ORD_REGISTER => register,
         proto::ORD_QUERY => query,
+        proto::ORD_NET_REGISTER => net::register,
+        proto::ORD_NET_WAIT => net::wait,
+        proto::ORD_NET_KICK => net::kick,
         _ => return None,
     })
 }
@@ -939,6 +989,9 @@ macro_rules! driver {
         }
     };
 }
+
+// (After the macro, which it uses.)
+mod net;
 
 fn attach(c: &mut Ctx) -> u32 {
     // The process may be here before it is in the list.
@@ -1269,7 +1322,10 @@ fn irq_setup(c: &mut Ctx) -> u32 {
 
 fn irq_wait(c: &mut Ctx) -> u32 {
     let d = driver!(c);
-    let id = c.arg(0);
+    let (id, kick) = (c.arg(0), c.arg(1));
+    if kick != 0 {
+        crate::net::kick();
+    }
     let Some(i) = d.irqs.lock().iter().find(|i| i.id == id).cloned() else { return err::INVALID_PARAMETER };
     i.unmask();
     let mut open = true;

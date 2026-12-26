@@ -88,6 +88,9 @@ fn main(s: &Startup) -> u32 {
     if s.args().trim_ascii().get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"drvend")) {
         return drv_end(core::str::from_utf8(s.args().trim_ascii()[6..].trim_ascii()).unwrap_or(""));
     }
+    if s.args().trim_ascii().get(..8).is_some_and(|w| w.eq_ignore_ascii_case(b"drvkill ")) {
+        return drv_kill(core::str::from_utf8(s.args().trim_ascii()[8..].trim_ascii()).unwrap_or(""));
+    }
     if s.args().trim_ascii().eq_ignore_ascii_case(b"random") {
         return random();
     }
@@ -2212,6 +2215,37 @@ fn drv_end(args: &str) -> u32 {
     let n = FAILS.load(Ordering::Relaxed);
     println!("drvend done: {n} failure(s)");
     n
+}
+
+/// `APITEST DRVKILL FILE [N [MS]]`: end the process the driver runs in, N
+/// times (1), each after MS milliseconds (0).
+fn drv_kill(args: &str) -> u32 {
+    unsafe extern "C" {
+        #[link_name = "RS2API.26"]
+        fn end_process(pid: u32) -> u32;
+        #[link_name = "RS2API.800"]
+        fn list(buf: *mut u8, cb: u32, pcb: *mut u32) -> u32;
+    }
+    let mut words = args.split_whitespace();
+    let file = words.next().unwrap_or("").to_ascii_uppercase();
+    let times: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(1);
+    let ms: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+    let pid = || {
+        let mut b = alloc::vec![0u8; 8192];
+        let mut n = 0u32;
+        unsafe { list(b.as_mut_ptr(), b.len() as u32, &mut n) };
+        let t = alloc::string::String::from_utf8_lossy(&b[..(n as usize).min(b.len())]).into_owned();
+        t.lines().find(|l| l.starts_with(&file)).and_then(|l| l.split("process ").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok())
+    };
+    for _ in 0..times {
+        unsafe { DosSleep(ms) };
+        let Some(p) = pid() else {
+            println!("drvkill: {file} does not run in a process");
+            return 1;
+        };
+        println!("drvkill: {file}, process {p}: {}", unsafe { end_process(p) });
+    }
+    0
 }
 
 fn ddk_char(wait: bool) -> u32 {
