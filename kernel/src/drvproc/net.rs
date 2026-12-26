@@ -80,6 +80,17 @@ impl ProcessNic {
         self.wait.wake_all();
     }
 
+    fn sum_up(&self) {
+        crate::println!(
+            "drvproc: {}: {} frames sent in {} wake-ups, {} received in {} batches",
+            self.name,
+            self.sent.load(Ordering::Relaxed),
+            self.wakes.load(Ordering::Relaxed),
+            *self.taken.lock(),
+            self.batches.load(Ordering::Relaxed)
+        );
+    }
+
     fn nonsense(&self) {
         if !self.odd.swap(true, Ordering::Relaxed) {
             crate::println!("drvproc: {}: its frame ring makes no sense; frames are lost", self.name);
@@ -310,6 +321,24 @@ pub(super) fn kick(c: &mut Ctx) -> u32 {
     0
 }
 
+/// An adapter was unplugged. The driver has seen to it that none of its
+/// threads uses the rings any more.
+pub(super) fn drop_nic(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let id = c.arg(0);
+    let (n, base) = {
+        let mut l = d.nics.lock();
+        let Some(i) = l.iter().position(|n| n.0.id == id) else { return err::INVALID_PARAMETER };
+        l.swap_remove(i)
+    };
+    n.rings.word(ring::GONE).store(1, Ordering::SeqCst);
+    let r = c.space().release64(base);
+    n.wait.wake_all();
+    n.sum_up();
+    net::kick();
+    r.map_or_else(|e| e.code(), |()| 0)
+}
+
 impl Driver {
     /// Its process `p` has ended: take the rings out of its memory. (The
     /// gate is closed: the adapters are gone for the network layer.)
@@ -317,14 +346,7 @@ impl Driver {
         for (n, base) in core::mem::take(&mut *self.nics.lock()) {
             let _ = p.space.lock().release64(base);
             n.wait.wake_all();
-            crate::println!(
-                "drvproc: {}: {} frames sent in {} wake-ups, {} received in {} batches",
-                n.name,
-                n.sent.load(Ordering::Relaxed),
-                n.wakes.load(Ordering::Relaxed),
-                *n.taken.lock(),
-                n.batches.load(Ordering::Relaxed)
-            );
+            n.sum_up();
         }
     }
 }

@@ -124,6 +124,14 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (826, 0),
     (827, 0),
     (828, 0),
+    (829, 0),
+    (830, 0),
+    (831, 0),
+    (832, 0),
+    (833, 0),
+    (834, 0),
+    (835, 0),
+    (836, 0),
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit

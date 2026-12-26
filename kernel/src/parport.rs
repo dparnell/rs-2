@@ -42,6 +42,9 @@ pub const XFER_FIFO: u8 = 1;
 const INVALID_FUNCTION: u32 = 1;
 const INVALID_HANDLE: u32 = 6;
 const BAD_COMMAND: u32 = ieee1284::BAD_COMMAND;
+/// Also: the driver's process ended while it printed. What it had been
+/// given last may be on paper or not, so whoever prints decides.
+pub const WRITE_FAULT: u32 = ieee1284::WRITE_FAULT;
 const INVALID_PARAMETER: u32 = 87;
 const INTERRUPT: u32 = ieee1284::INTERRUPT;
 
@@ -104,6 +107,9 @@ static OWNER_WAIT: WaitQueue = WaitQueue::new();
 /// what it finds).
 pub fn init() {
     if !hw::present() {
+        if crate::drvproc::chosen("PARPORT.KMD") {
+            return;
+        }
         crate::println!("parport: no parallel port driver (PARPORT.KMD) loaded");
         return;
     }
@@ -130,7 +136,7 @@ pub fn present(n: usize) -> bool {
 }
 
 /// Whether the current context may sleep.
-fn may_sleep() -> bool {
+pub fn may_sleep() -> bool {
     crate::smp::this().irq_depth.load(Ordering::Relaxed) == 0
         && crate::sync::held_spin_locks() == 0
         && crate::task::sched::current_opt().is_some_and(|t| !t.is_idle())
@@ -168,14 +174,20 @@ fn how(n: usize, caps: u8) -> ParportWrite {
 /// Output to LPTn (0-based): (error, bytes taken). Without a port the
 /// bytes go nowhere.
 pub fn write(n: usize, data: &[u8]) -> (u32, usize) {
-    let Some(f) = info(n) else { return (0, data.len()) };
+    // A driver process that ended comes back in a moment.
+    hw::await_driver();
+    let Some(f) = info(n) else { return if hw::lost() { (WRITE_FAULT, 0) } else { (0, data.len()) } };
     let _own = Owner::take(n);
     let mut done = 0;
     loop {
         let how = how(n, f.caps);
-        let Some((r, k)) = hw::write(n, &data[done..], &how) else {
-            // The driver went away meanwhile.
-            return (0, data.len());
+        let (r, k) = match hw::write(n, &data[done..], &how) {
+            Some(x) => x,
+            // Its process ended before it got this.
+            None if hw::await_driver() => continue,
+            None if hw::lost() => (WRITE_FAULT, 0),
+            // The driver was unloaded meanwhile.
+            None => return (0, data.len()),
         };
         done += k;
         match r {

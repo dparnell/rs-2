@@ -177,6 +177,8 @@ struct Irq {
     /// The IOAPIC input of an INTx interrupt: masked from the interrupt
     /// until the driver has handled it.
     gsi: Option<u32>,
+    /// An ISA interrupt, of no function. (An edge: nothing to mask.)
+    isa: Option<u8>,
     open: AtomicBool,
     masked: AtomicBool,
     pending: AtomicU32,
@@ -200,7 +202,25 @@ fn irq_handler(ctx: usize) {
     i.wait.wake_all();
 }
 
+unsafe extern "C" fn isa_handler(ctx: usize) {
+    irq_handler(ctx)
+}
+
 impl Irq {
+    fn new(bdf: u32, gsi: Option<u32>, isa: Option<u8>) -> Arc<Irq> {
+        Arc::new(Irq {
+            id: NEXT_IRQ.fetch_add(1, Ordering::Relaxed),
+            bdf,
+            vector: AtomicU32::new(0),
+            gsi,
+            isa,
+            open: AtomicBool::new(true),
+            masked: AtomicBool::new(false),
+            pending: AtomicU32::new(0),
+            wait: WaitQueue::new(),
+        })
+    }
+
     fn unmask(&self) {
         if let Some(gsi) = self.gsi
             && self.masked.swap(false, Ordering::SeqCst)
@@ -215,6 +235,9 @@ impl Irq {
         if self.gsi.is_some() {
             crate::msi::remove_intx(irq_handler, self as *const Irq as usize);
             crate::msi::quiesce();
+        }
+        if let Some(level) = self.isa {
+            crate::ddk::isa_irq_remove(level, self as *const Irq as usize);
         }
         let v = self.vector.swap(0, Ordering::SeqCst);
         if v != 0 {
@@ -317,6 +340,8 @@ pub struct Driver {
     /// What its devices reach, if an IOMMU sees to that (iommu.rs).
     domain: Mutex<Option<crate::iommu::Domain>>,
     aux_events: AtomicU64,
+    /// What it has without a PCI function.
+    fixed: Fixed,
     functions: SpinLock<Vec<Function>>,
     mapped: SpinLock<Vec<Mapped>>,
     /// DMA memory: physical address, bytes, address in the process.
@@ -324,6 +349,10 @@ pub struct Driver {
     irqs: SpinLock<Vec<Arc<Irq>>>,
     /// Its network adapters, and where their rings are in the process.
     nics: SpinLock<Vec<(Arc<net::ProcessNic>, u64)>>,
+    /// Its parallel port driver, until its functions have been offered.
+    parport: SpinLock<Option<u64>>,
+    /// Its USB drivers.
+    usb: SpinLock<Vec<Arc<usb::Client>>>,
 }
 
 /// DMA memory of a driver that ended without stopping its devices, some of
@@ -449,11 +478,14 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             aux: AtomicU32::new(0),
             domain: Mutex::new(None),
             aux_events: AtomicU64::new(0),
+            fixed: Fixed::of(&file),
             functions: SpinLock::new(Vec::new()),
             mapped: SpinLock::new(Vec::new()),
             dma: SpinLock::new(Vec::new()),
             irqs: SpinLock::new(Vec::new()),
             nics: SpinLock::new(Vec::new()),
+            parport: SpinLock::new(None),
+            usb: SpinLock::new(Vec::new()),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -499,6 +531,13 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
     // (A statement of its own: the lock is not held while the driver is asked.)
     let ids = d.ids.lock().clone();
     crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(ids), probe: Probe::Process(d.clone()) });
+    let object = d.parport.lock().take();
+    if let Some(object) = object
+        && crate::ddk::parport::register_process(object, d.clone())
+    {
+        // (It looks for the ports, and says what it finds.)
+        crate::parport::init();
+    }
     let name = d.name.lock().clone();
     Ok(name)
 }
@@ -837,11 +876,49 @@ const CAP_MSI: u8 = 0x05;
 const CAP_EXPRESS: u8 = 0x10;
 const CAP_MSIX: u8 = 0x11;
 
-/// The I/O ports of modules that drive something without a PCI function.
-/// Only what is in this list can be had that way.
-fn fixed_ports(file: &str) -> &'static [(u16, u16)] {
-    // VMware's backdoor answers ring 3 without the kernel's leave anyway.
-    if file.eq_ignore_ascii_case("VMWARE.KMD") { &[(0x5658, 4)] } else { &[] }
+/// The I/O ports (first, how many) and ISA interrupts of a module that
+/// drives something without a PCI function. Only what is given here can be
+/// had that way.
+#[derive(Default)]
+struct Fixed {
+    ports: Vec<(u16, u16)>,
+    levels: Vec<u8>,
+}
+
+impl Fixed {
+    fn of(file: &str) -> Fixed {
+        let mut f = Fixed::default();
+        if file.eq_ignore_ascii_case("VMWARE.KMD") {
+            // VMware's backdoor answers ring 3 without the kernel's leave
+            // anyway.
+            f.ports.push((0x5658, 4));
+        } else if file.eq_ignore_ascii_case("PARPORT.KMD") {
+            // The standard addresses, and what ACPI says. An ECP chip has
+            // more registers 400h above.
+            let mut all = alloc::vec![(0x378, 8), (0x278, 8), (0x3bc, 4)];
+            f.levels.extend_from_slice(&[5, 7]);
+            for hid in ["PNP0400", "PNP0401"] {
+                for a in (0..).map_while(|i| crate::ddk::acpi_device(hid, i)) {
+                    let n = (a.io_count as usize).min(4);
+                    all.extend(a.io_base[..n].iter().copied().zip(a.io_len[..n].iter().copied()));
+                    if a.irq != rs2_ddk::PARPORT_NO_IRQ {
+                        f.levels.push(a.irq);
+                    }
+                }
+            }
+            for (first, n) in all {
+                // (No port has more than eight at a time.)
+                let n = n.min(8);
+                if n != 0 && !system_ports(first, n) {
+                    f.ports.push((first, n));
+                }
+                if first < 0x400 {
+                    f.ports.push((first + 0x400, 4));
+                }
+            }
+        }
+        f
+    }
 }
 
 /// Ports no driver process gets, whatever a base address says: the
@@ -948,10 +1025,17 @@ impl Driver {
             return call.done.lock().take().flatten();
         }
         // Not fetched yet: it never is. Otherwise its answer is dropped.
-        self.calls.lock().queued.retain(|c| !Arc::ptr_eq(c, &call));
+        let fetched = {
+            let mut c = self.calls.lock();
+            c.queued.retain(|c| !Arc::ptr_eq(c, &call));
+            c.running.iter().any(|c| Arc::ptr_eq(c, &call))
+        };
         if let Some(ms) = limit {
             self.end(&alloc::format!("no answer to request {op} within {ms} ms"));
             return None;
+        }
+        if fetched {
+            self.post(proto::OP_CANCEL, req.id, [req.id, 0, 0, 0]);
         }
         Some(Answer { status: ERROR_INTERRUPT, vals: [0; 2], data: Vec::new() })
     }
@@ -1014,7 +1098,7 @@ impl Driver {
 
     /// Its process may use its functions' I/O ports, and only those.
     fn grant_ports(&self) {
-        let mut all: Vec<(u16, u16)> = fixed_ports(&self.file).to_vec();
+        let mut all: Vec<(u16, u16)> = self.fixed.ports.clone();
         self.functions.lock().iter().for_each(|f| all.extend_from_slice(&f.ports));
         if let Some(p) = self.process()
             && (!all.is_empty() || !p.io_map.load(Ordering::Relaxed).is_null())
@@ -1056,6 +1140,14 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_NET_KICK => net::kick,
         proto::ORD_INPUT_REGISTER => input_register,
         proto::ORD_INPUT_EVENT => input_event,
+        proto::ORD_ISA_IRQ => isa_irq,
+        proto::ORD_ACPI_DEVICE => acpi_device,
+        proto::ORD_USB_WAIT => usb::wait,
+        proto::ORD_USB_CONTROL => usb::control,
+        proto::ORD_USB_START => usb::start,
+        proto::ORD_USB_SEND => usb::send,
+        proto::ORD_USB_RECV => usb::recv,
+        proto::ORD_NET_DROP => net::drop_nic,
         _ => return None,
     })
 }
@@ -1079,6 +1171,8 @@ macro_rules! driver {
 
 // (After the macro, which it uses.)
 mod net;
+mod parport;
+pub mod usb;
 
 fn attach(c: &mut Ctx) -> u32 {
     // The process may be here before it is in the list.
@@ -1392,18 +1486,7 @@ fn irq_setup(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let (b, want, out) = (c.arg(0), c.arg(1), c.uptr(2));
     let Some(f) = d.owns(b) else { return err::ACCESS_DENIED };
-    let make = |gsi| {
-        Arc::new(Irq {
-            id: NEXT_IRQ.fetch_add(1, Ordering::Relaxed),
-            bdf: b,
-            vector: AtomicU32::new(0),
-            gsi,
-            open: AtomicBool::new(true),
-            masked: AtomicBool::new(false),
-            pending: AtomicU32::new(0),
-            wait: WaitQueue::new(),
-        })
-    };
+    let make = |gsi| Irq::new(b, gsi, None);
     let mut got = None;
     if want & (rs2_ddk::IRQ_WANT_MSIX | rs2_ddk::IRQ_WANT_MSI) != 0 {
         let i = make(None);
@@ -1429,6 +1512,32 @@ fn irq_setup(c: &mut Ctx) -> u32 {
         o[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
     if c.uwrite(out, &o) { 0 } else { err::INVALID_ADDRESS }
+}
+
+/// No function's: not one that [`Driver::owns`].
+const NO_BDF: u32 = u32::MAX;
+
+fn isa_irq(c: &mut Ctx) -> u32 {
+    let d = driver!(c);
+    let (level, out) = (c.arg(0), c.uptr(1));
+    if !d.fixed.levels.iter().any(|&l| l as u32 == level) {
+        crate::println!("drvproc: {}: ISA interrupt {level} is not its device's; refused", d.file);
+        return err::ACCESS_DENIED;
+    }
+    let i = Irq::new(NO_BDF, None, Some(level as u8));
+    if !crate::ddk::isa_irq_add(level as u8, isa_handler, Arc::as_ptr(&i) as usize, d.gate.clone()) {
+        return err::NOT_SUPPORTED;
+    }
+    let id = i.id;
+    d.irqs.lock().push(i);
+    if c.uwrite_u32(out, id) { 0 } else { err::INVALID_ADDRESS }
+}
+
+fn acpi_device(c: &mut Ctx) -> u32 {
+    let _ = driver!(c);
+    let Some(hid) = c.uread_vec(c.uptr(0), c.arg(1).min(16)) else { return err::INVALID_ADDRESS };
+    let Some(a) = crate::ddk::acpi_device(&String::from_utf8_lossy(&hid), c.arg(2)) else { return err::FILE_NOT_FOUND };
+    if c.uwrite(c.uptr(3), bytes_of(&a)) { 0 } else { err::INVALID_ADDRESS }
 }
 
 fn irq_wait(c: &mut Ctx) -> u32 {
@@ -1465,6 +1574,13 @@ fn register(c: &mut Ctx) -> u32 {
             crate::ddk::entropy::register_process(object, d);
             0
         }
+        // ([`start`] sees to it when the functions have been offered: the
+        // ports are looked for once.)
+        proto::CLASS_PARPORT => {
+            *d.parport.lock() = Some(object);
+            0
+        }
+        proto::CLASS_USB => usb::register(d, object),
         _ => err::NOT_SUPPORTED,
     }
 }

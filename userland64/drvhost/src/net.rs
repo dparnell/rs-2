@@ -9,7 +9,7 @@
 
 use alloc::boxed::Box;
 use core::ffi::c_void;
-use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use os2::*;
 use rs2_ddk::process::{self as proto, ring, NetInfo};
@@ -19,9 +19,9 @@ use crate::{rt, sys};
 
 const MAX: usize = 16;
 
-/// The adapters: never taken out again.
+/// The adapters. One that was removed goes from here ([`retire`]), but its
+/// [`Nic`] stays: a thread may still have a look at it.
 static NICS: [AtomicPtr<Nic>; MAX] = [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX];
-static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct Nic {
     ops: NicOps,
@@ -41,6 +41,10 @@ struct Nic {
     /// The adapter takes nothing: what is there to send is dropped, as it
     /// is in the kernel when an adapter's own ring is full.
     stuck: AtomicBool,
+    /// Threads that use it, of those that go through [`all`]. None begins
+    /// to once it is `retired`.
+    users: AtomicU32,
+    retired: AtomicBool,
 }
 
 unsafe impl Send for Nic {}
@@ -167,14 +171,56 @@ unsafe extern "C" fn sink(ctx: *mut c_void, frame: *const u8, len: usize) {
     unsafe { &*(ctx as *const Nic) }.take(frame, len);
 }
 
-fn all() -> impl Iterator<Item = &'static Nic> {
-    NICS[..COUNT.load(Ordering::Acquire).min(MAX)].iter().filter_map(|p| unsafe { p.load(Ordering::Acquire).as_ref() })
+/// An adapter in use: its rings stay.
+struct Used(&'static Nic);
+
+impl core::ops::Deref for Used {
+    type Target = Nic;
+    fn deref(&self) -> &Nic {
+        self.0
+    }
+}
+
+impl Drop for Used {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn all() -> impl Iterator<Item = Used> {
+    NICS.iter().filter_map(|p| {
+        let n = unsafe { p.load(Ordering::Acquire).as_ref() }?;
+        n.users.fetch_add(1, Ordering::SeqCst);
+        let u = Used(n);
+        (!n.retired.load(Ordering::SeqCst)).then_some(u)
+    })
+}
+
+/// The adapter was unplugged: give its rings and its place back. (Called by
+/// its sender, which ends.)
+fn retire(n: &'static Nic) {
+    n.look();
+    n.retired.store(true, Ordering::SeqCst);
+    for p in &NICS {
+        if core::ptr::eq(p.load(Ordering::Acquire), n) {
+            p.store(core::ptr::null_mut(), Ordering::Release);
+        }
+    }
+    while n.users.load(Ordering::SeqCst) != 0 {
+        unsafe { DosSleep(1) };
+    }
+    unsafe { sys::net_drop(n.id) };
 }
 
 /// The thread that sends.
 unsafe extern "C" fn sender(p: usize) {
-    let n = unsafe { &*(p as *const Nic) };
+    let n: &'static Nic = unsafe { &*(p as *const Nic) };
     loop {
+        match rt::guarded(|| unsafe { (n.ops.gone)(n.ctx()) }) {
+            None => return,
+            Some(true) => return retire(n),
+            Some(false) => {}
+        }
         // (Before sending: what comes after this wakes the thread, also when
         // another one is sending now.)
         let seen = n.word(ring::TX_HEAD).load(Ordering::SeqCst);
@@ -208,8 +254,8 @@ pub fn after_interrupt() -> bool {
 }
 
 pub fn register(ops: &NicOps, ctx: *mut c_void) -> bool {
-    let i = COUNT.load(Ordering::Relaxed);
-    if i == MAX {
+    if NICS.iter().all(|p| !p.load(Ordering::Relaxed).is_null()) {
+        rt::log("drvhost: too many network adapters\n");
         return false;
     }
     let mut info: NetInfo = proto::zeroed();
@@ -234,13 +280,13 @@ pub fn register(ops: &NicOps, ctx: *mut c_void) -> bool {
         tail: AtomicU32::new(0),
         sending: AtomicBool::new(false),
         stuck: AtomicBool::new(false),
+        users: AtomicU32::new(0),
+        retired: AtomicBool::new(false),
     }));
-    // (Probes come one at a time, so registrations do too.)
-    NICS[i].store(n, Ordering::Release);
-    COUNT.store(i + 1, Ordering::Release);
-    if !rt::start_thread(sender, n as usize) {
+    let placed = NICS.iter().any(|p| p.compare_exchange(core::ptr::null_mut(), n, Ordering::SeqCst, Ordering::SeqCst).is_ok());
+    if !placed || !rt::start_thread(sender, n as usize) {
         // (The kernel has the adapter by now: only the end takes it back.)
-        let why = "no thread for the network adapter";
+        let why = "no place or no thread for the network adapter";
         unsafe { sys::panic(why.as_ptr(), why.len()) };
     }
     // Frames may have come before there was a ring for them.

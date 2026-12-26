@@ -11,7 +11,7 @@
 
 use crate::PciMatch;
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// (version, exports, count, info, sizeof info): the first call. `exports`
 /// are the addresses of DRVHOST's `ddk_*` functions in the order of
@@ -71,7 +71,41 @@ pub const ORD_INPUT_REGISTER: u16 = 827;
 /// (device, [`InputEvent`])
 pub const ORD_INPUT_EVENT: u16 = 828;
 
-pub const ORD_LAST: u16 = ORD_INPUT_EVENT;
+/// (level, out u32): an ISA interrupt, one of those the kernel gives this
+/// module; its id for [`ORD_IRQ_WAIT`].
+pub const ORD_ISA_IRQ: u16 = 829;
+/// (hid, its length, index, [`crate::AcpiDevice`]): as
+/// [`crate::sig::ddk_acpi_device`].
+pub const ORD_ACPI_DEVICE: u16 = 830;
+
+/// (object, kick, [`UsbEvent`], buf, cap): what happened on the USB devices
+/// of the driver `object`, in order, its data (cut to `cap`) in `buf`.
+/// Waits; `kick` is [`ORD_IRQ_WAIT`]'s, and so is [`IRQ_SEND`].
+pub const ORD_USB_WAIT: u16 = 831;
+/// (dev, setup, data, ms, out i32): as [`crate::sig::ddk_usb_control`].
+pub const ORD_USB_CONTROL: u16 = 832;
+/// (dev, rx size)
+pub const ORD_USB_START: u16 = 833;
+/// (dev, data, len)
+pub const ORD_USB_SEND: u16 = 834;
+/// (dev, buf, cap, out u32): the length of the oldest received transfer.
+/// An error: there is none.
+pub const ORD_USB_RECV: u16 = 835;
+/// (id): a network adapter that was removed. Its rings go.
+pub const ORD_NET_DROP: u16 = 836;
+
+pub const ORD_LAST: u16 = ORD_NET_DROP;
+
+/// What [`ORD_USB_WAIT`] tells.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UsbEvent {
+    pub dev: u64,
+    /// `USB_EVENT_*`.
+    pub kind: u32,
+    /// Bytes of data.
+    pub len: u32,
+}
 
 pub const INPUT_AUX: u32 = 0x8000_0000;
 
@@ -113,6 +147,10 @@ pub const fn bdf(bus: u8, dev: u8, func: u8) -> u32 {
 pub const CLASS_CHAR: u32 = 1;
 /// [`ORD_REGISTER`]: an entropy source.
 pub const CLASS_ENTROPY: u32 = 2;
+/// [`ORD_REGISTER`]: the parallel ports' driver.
+pub const CLASS_PARPORT: u32 = 3;
+/// [`ORD_REGISTER`]: a USB driver.
+pub const CLASS_USB: u32 = 4;
 
 pub const ARGS_MAX: usize = 1024;
 pub const CMDLINE_MAX: usize = 2048;
@@ -179,6 +217,9 @@ pub struct Reply {
 pub const OP_PROBE: u32 = 1;
 /// The module is being unloaded: `exit`, end its threads, `cleanup`.
 pub const OP_EXIT: u32 = 2;
+/// Nobody waits for the request with the number in argument 0 any more: the
+/// thread that asked ends. (Nor for this one.)
+pub const OP_CANCEL: u32 = 3;
 pub const OP_CHAR_OPEN: u32 = 16;
 /// Arguments: category, function, bytes of parameters, bytes of data (the
 /// request's data is both). Reply: how many of each come back, and those.
@@ -198,6 +239,25 @@ pub const OP_INPUT_LEDS: u32 = 48;
 pub const OP_INPUT_AUX_READY: u32 = 49;
 /// `InputOps::aux_interrupt`. Status: what it returned.
 pub const OP_INPUT_AUX: u32 = 50;
+// The parallel ports (`ParportOps`). Argument 0 is the port.
+/// Status: whether there is one. Data: [`crate::ParportInfo`].
+pub const OP_PARPORT_INFO: u32 = 64;
+/// Arguments: `comm`, `xfer` and `infinite` in a byte each, and the timeout.
+/// Reply: how many bytes were sent.
+pub const OP_PARPORT_WRITE: u32 = 65;
+pub const OP_PARPORT_INIT: u32 = 66;
+/// Data: the device ID.
+pub const OP_PARPORT_ID: u32 = 67;
+/// Status: the status register.
+pub const OP_PARPORT_STATUS: u32 = 68;
+pub const OP_PARPORT_RESET: u32 = 69;
+/// Reply: both counters.
+pub const OP_PARPORT_COUNTERS: u32 = 70;
+/// Data: [`crate::UsbDeviceInfo`] and the configuration. Status: whether to
+/// drive it. Data back: [`crate::UsbClaim`].
+pub const OP_USB_PROBE: u32 = 80;
+/// The same data; argument 0 is the device. Status: whether it was taken.
+pub const OP_USB_ATTACH: u32 = 81;
 
 /// A network adapter, as [`ORD_NET_REGISTER`] tells of it.
 #[repr(C)]
@@ -272,6 +332,11 @@ unsafe impl Plain for Request {}
 unsafe impl Plain for Reply {}
 unsafe impl Plain for NetInfo {}
 unsafe impl Plain for InputEvent {}
+unsafe impl Plain for UsbEvent {}
+unsafe impl Plain for crate::AcpiDevice {}
+unsafe impl Plain for crate::ParportInfo {}
+unsafe impl Plain for crate::UsbDeviceInfo {}
+unsafe impl Plain for crate::UsbClaim {}
 
 pub fn bytes_of<T: Plain>(v: &T) -> &[u8] {
     unsafe { core::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }

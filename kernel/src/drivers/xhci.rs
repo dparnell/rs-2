@@ -58,6 +58,7 @@ use super::pci;
 use super::storage;
 use super::usb::{self, speed, Setup};
 use super::hid;
+use crate::ddk::usb::{Job, Offer};
 use crate::fs::block::BlockDev;
 use crate::mm::{mmio, phys};
 use crate::msi::{self, Event as IrqEvent};
@@ -291,8 +292,12 @@ struct Ring {
 }
 
 impl Ring {
-    /// Ring in the zeroed page at `base`.
+    /// Ring in the page at `base`, which is cleared: a device that gets
+    /// another driver has its rings in the same pages again, and what is
+    /// left of the old ones carries the cycle bit the controller waits for
+    /// (it would go on past the new entries into them).
     fn new(base: u64) -> Ring {
+        unsafe { core::ptr::write_bytes(phys::phys_to_virt(base), 0, TRBS * 16) };
         let link = unsafe { phys::phys_to_virt(base).add((TRBS - 1) * 16) as *mut u32 };
         unsafe {
             write_volatile(link, base as u32);
@@ -496,6 +501,15 @@ impl FuncDev {
     }
 }
 
+/// Whether a configuration has a driver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Taken,
+    Nobody,
+    /// A module's, in a process, is being asked.
+    Later,
+}
+
 /// A transfer started from thread context, and its outcome.
 struct SyncXfer {
     dci: u8,
@@ -543,6 +557,9 @@ struct Device {
     hub: Option<HubDev>,
     msc: Option<Msc>,
     func: Option<FuncDev>,
+    /// What drivers in processes said to a configuration: the driver's gate,
+    /// the configuration's index, what it claims.
+    answers: Vec<(u32, u8, Option<rs2_ddk::UsbClaim>)>,
     /// Index of the configuration being read or used, and its length.
     config_index: u8,
     config_len: u16,
@@ -581,6 +598,7 @@ impl Device {
             hub: None,
             msc: None,
             func: None,
+            answers: Vec::new(),
             config_index: 0,
             config_len: 0,
             reprobing: false,
@@ -1667,11 +1685,18 @@ impl Ctrl {
             Step::Configure => self.start_running(i),
             Step::Deconfigure => {
                 let d = self.dev(i);
+                let mut again = false;
                 if let Some(f) = d.func.take() {
                     free_func(f.bufs);
+                    // Another driver may have registered meanwhile (the same
+                    // one, in a new process).
+                    again = !crate::ddk::usb::registered(f.drv.gate.id);
                 }
                 d.step = Step::Unused;
                 changed();
+                if again {
+                    self.reread(i);
+                }
             }
             Step::Ep0Reset => {
                 let d = self.dev(i);
@@ -1948,7 +1973,13 @@ impl Ctrl {
                 let (value, ifaces) = usb::parse_interfaces(&raw);
                 d.config = value;
                 d.iface_class = if d.desc.class != 0 { d.desc.class } else { ifaces.iter().find(|f| f.alt == 0).map_or(0, |f| f.class) };
-                if !self.choose_driver(i, &ifaces, &raw) {
+                let choice = self.choose_driver(i, &ifaces, &raw);
+                if choice == Choice::Later {
+                    // `func_answered` goes on from here.
+                    self.dev(i).step = Step::Unused;
+                    return;
+                }
+                if choice == Choice::Nobody {
                     let d = self.dev(i);
                     if d.config_index + 1 < d.desc.configs {
                         // Another configuration may have a driver.
@@ -2072,20 +2103,20 @@ impl Ctrl {
 
     /// Pick the driver for a configuration: hub, mass storage (Bulk-Only),
     /// a module's USB driver, or HID boot devices.
-    fn choose_driver(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> bool {
+    fn choose_driver(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> Choice {
         let name = self.name.clone();
         let d = self.dev(i);
         let alt0 = || ifaces.iter().filter(|f| f.alt == 0);
         if let Some(f) = alt0().find(|f| f.class == usb::CLASS_HUB) {
-            let Some(ep) = usb::Endpoint::find(&f.endpoints, usb::EP_INTERRUPT, true) else { return false };
+            let Some(ep) = usb::Endpoint::find(&f.endpoints, usb::EP_INTERRUPT, true) else { return Choice::Nobody };
             if d.depth >= MAX_DEPTH {
                 crate::println!("{name}: port {}: hub nested too deeply", d.path());
-                return false;
+                return Choice::Nobody;
             }
             let ring = Ring::new(d.page(4));
             let hub = Hub::new(d.speed >= speed::SUPER);
             d.hub = Some(HubDev { hub, ep, ring, children: [None; hub::MAX_PORTS as usize + 1], errors: 0 });
-            return true;
+            return Choice::Taken;
         }
         let msc = alt0().find(|f| f.class == usb::CLASS_STORAGE && f.protocol == usb::MSC_BOT);
         if let Some(f) = msc {
@@ -2097,11 +2128,12 @@ impl Ctrl {
                 }
                 let (ring_in, ring_out) = (Ring::new(d.page(4)), Ring::new(d.page(5)));
                 d.msc = Some(Msc { iface: f.number, ep_in, ep_out, ring_in, ring_out });
-                return true;
+                return Choice::Taken;
             }
         }
-        if self.choose_module(i, ifaces, raw) {
-            return true;
+        let choice = self.choose_module(i, ifaces, raw);
+        if choice != Choice::Nobody {
+            return choice;
         }
         let d = self.dev(i);
         let usable = usb::hid_interfaces(ifaces).into_iter().filter(|f| {
@@ -2118,13 +2150,13 @@ impl Ctrl {
             let len = f.max_packet.clamp(1, REPORT_MAX as u16);
             d.hids.push(Hid { iface: f, kind, layout: None, boot, dci, ring, len, handle: 0, errors: 0 });
         }
-        !d.hids.is_empty()
+        if d.hids.is_empty() { Choice::Nobody } else { Choice::Taken }
     }
 
     /// Offer the configuration to the modules' USB drivers.
-    fn choose_module(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> bool {
+    fn choose_module(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> Choice {
         let name = self.name.clone();
-        let limit = self.limit;
+        let (limit, index) = (self.limit, self.index);
         let d = self.dev(i);
         let info = rs2_ddk::UsbDeviceInfo {
             vendor: d.desc.vendor,
@@ -2137,7 +2169,16 @@ impl Ctrl {
             config_index: d.config_index,
             configs: d.desc.configs,
         };
-        let Some((drv, claim)) = crate::ddk::usb::probe(&info, raw) else { return false };
+        let answered = |id| d.answers.iter().find(|a| (a.0, a.1) == (id, info.config_index)).map(|a| a.2);
+        let (drv, claim) = match crate::ddk::usb::probe(&info, raw, answered) {
+            Offer::Nobody => return Choice::Nobody,
+            Offer::Claimed(drv, claim) => (drv, claim),
+            Offer::Ask(drv) => {
+                let h = Handle { ctrl: index, dev: i, epoch: d.epoch };
+                crate::ddk::usb::JOBS.post(Job::Ask(h, drv, info, raw.to_vec()));
+                return Choice::Later;
+            }
+        };
         let find = |addr: u8, kind: u8, is_in: bool| -> Result<Option<usb::Endpoint>, ()> {
             if addr == 0 {
                 return Ok(None);
@@ -2149,11 +2190,11 @@ impl Ctrl {
             (find(claim.bulk_in, usb::EP_BULK, true), find(claim.bulk_out, usb::EP_BULK, false), find(claim.interrupt_in, usb::EP_INTERRUPT, true))
         else {
             crate::println!("{name}: port {}: {} claimed endpoints the configuration does not have", d.path(), drv.name);
-            return false;
+            return Choice::Nobody;
         };
         let Some(bufs) = alloc_pages(FUNC_BUF_PAGES, limit) else {
             crate::println!("{name}: port {}: out of memory for {}", self.dev(i).path(), drv.name);
-            return false;
+            return Choice::Nobody;
         };
         let d = self.dev(i);
         let idle = RxBuf { state: RxState::Idle, trbs: [0; FUNC_RX_MAX_PAGES], len: 0 };
@@ -2179,7 +2220,7 @@ impl Ctrl {
             started: false,
             attached: false,
         });
-        true
+        Choice::Taken
     }
 
     /// xHCI endpoint interval (2^n * 125 us) for an interrupt endpoint.
@@ -2299,7 +2340,7 @@ impl Ctrl {
         }
         if let Some(f) = &d.func {
             crate::println!("{name}: port {path}: {vendor:04x}:{product:04x} for {} (slot {slot})", f.drv.name);
-            crate::ddk::usb::ATTACH.post(Handle { ctrl: index, dev: i, epoch: d.epoch });
+            crate::ddk::usb::JOBS.post(Job::Attach(Handle { ctrl: index, dev: i, epoch: d.epoch }));
             return;
         }
         // Force the first LED update.
@@ -2476,6 +2517,15 @@ impl Ctrl {
         let ctl = TRB_CONFIGURE << 10 | 1 << 9 | (d.slot as u32) << 24;
         d.step = Step::Deconfigure;
         self.command(i, Cmd::Step, 0, ctl);
+    }
+
+    /// Read the configurations of a device without a driver again.
+    fn reread(&mut self, i: usize) {
+        let Some(d) = self.devs[i].as_mut().filter(|d| d.step == Step::Unused && d.slot != 0) else { return };
+        d.reprobing = true;
+        d.config_index = 0;
+        d.step = Step::ConfigHead;
+        self.control(i, Setup::get_config(0, 9));
     }
 
     /// Endpoint `dci` was reset after an error and its queue dropped:
@@ -2898,6 +2948,31 @@ pub fn func_attach_info(h: Handle) -> Option<(crate::ddk::usb::Driver, rs2_ddk::
     .flatten()
 }
 
+/// The gate of the module that drives the device.
+pub fn func_owner(h: Handle) -> Option<u32> {
+    with_dev(h, |c| c.dev(h.dev).func.as_ref().map(|f| f.drv.gate.id)).ok().flatten()
+}
+
+/// The driver process with gate `id` has said what it claims of
+/// configuration `index`: the device goes on where it stopped to ask.
+pub fn func_answered(h: Handle, id: u32, index: u8, claim: Option<rs2_ddk::UsbClaim>) {
+    const KEPT: usize = 16;
+    let mut cs = CTRLS.lock();
+    let Some(c) = cs.get_mut(h.ctrl) else { return };
+    // (Not `with_dev`: that is for devices that run.)
+    let Some(d) = c.devs.get_mut(h.dev).and_then(|d| d.as_mut()).filter(|d| d.epoch == h.epoch) else { return };
+    d.answers.retain(|a| (a.0, a.1) != (id, index));
+    if d.answers.len() >= KEPT {
+        d.answers.remove(0);
+    }
+    d.answers.push((id, index, claim));
+    if d.step == Step::Unused && d.slot != 0 {
+        d.config_index = index;
+        d.step = Step::ConfigHead;
+        c.control(h.dev, Setup::get_config(index, 9));
+    }
+}
+
 /// The driver's `attach` returned `ok`. If the device went meanwhile, a
 /// driver that took it is told now; one that declined it leaves it
 /// without a driver.
@@ -2915,7 +2990,8 @@ pub fn func_attached(h: Handle, ok: bool, drv: &crate::ddk::usb::Driver) {
     let name = c.name.clone();
     let d = c.dev(h.dev);
     let path = d.path();
-    let Some(f) = d.func.as_mut() else { return };
+    // (Its driver's process may have ended, and another one have it now.)
+    let Some(f) = d.func.as_mut().filter(|f| f.drv.gate.id == drv.gate.id) else { return };
     if ok {
         f.attached = true;
     } else {
@@ -3000,6 +3076,21 @@ pub fn func_send(h: Handle, data: &[u8]) -> bool {
     .unwrap_or(false)
 }
 
+/// [`func_recv`] into new memory, at most `cap` bytes.
+pub fn func_recv_vec(h: Handle, cap: usize) -> Option<Vec<u8>> {
+    // (Most often there is none: nothing is allocated for that.)
+    let len = with_dev(h, |c| {
+        let f = c.dev(h.dev).func.as_ref().filter(|f| f.ready_len != 0)?;
+        Some(f.rx[f.ready[f.ready_head] as usize].len.min(cap))
+    })
+    .ok()
+    .flatten()?;
+    let mut v = alloc::vec![0u8; len];
+    let n = func_recv(h, &mut v)?;
+    v.truncate(n);
+    Some(v)
+}
+
 /// The oldest received transfer, copied into `buf` (cut to its length);
 /// its buffer is queued again. None when none waits.
 pub fn func_recv(h: Handle, buf: &mut [u8]) -> Option<usize> {
@@ -3028,14 +3119,7 @@ pub fn reprobe() {
     let mut cs = CTRLS.lock();
     for c in cs.iter_mut() {
         for i in 0..c.devs.len() {
-            let Some(d) = c.devs[i].as_mut() else { continue };
-            if d.step != Step::Unused || d.slot == 0 {
-                continue;
-            }
-            d.reprobing = true;
-            d.config_index = 0;
-            d.step = Step::ConfigHead;
-            c.control(i, Setup::get_config(0, 9));
+            c.reread(i);
         }
     }
 }

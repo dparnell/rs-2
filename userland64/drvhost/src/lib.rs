@@ -13,19 +13,21 @@ extern crate alloc;
 mod ddk;
 mod net;
 mod rt;
+mod usb;
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use os2::*;
 use rs2_ddk::process::{self as proto, Facts, Info, Reply, Request};
-use rs2_ddk::{CharOps, ModuleInfo, PciDevice};
+use rs2_ddk::{CharOps, ModuleInfo, ParportWrite, PciDevice};
 
 os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request};
+    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, UsbEvent};
+    use rs2_ddk::AcpiDevice;
 
     unsafe extern "C" {
         #[link_name = "RS2API.810"]
@@ -66,6 +68,22 @@ pub(crate) mod sys {
         pub fn input_register(object: u64, kinds: u32, out: *mut u32) -> u32;
         #[link_name = "RS2API.828"]
         pub fn input_event(handle: u32, event: *const InputEvent) -> u32;
+        #[link_name = "RS2API.829"]
+        pub fn isa_irq(level: u32, out: *mut u32) -> u32;
+        #[link_name = "RS2API.830"]
+        pub fn acpi_device(hid: *const u8, len: usize, index: u32, out: *mut AcpiDevice) -> u32;
+        #[link_name = "RS2API.831"]
+        pub fn usb_wait(object: u64, kick: u32, event: *mut UsbEvent, buf: *mut u8, cap: usize) -> u32;
+        #[link_name = "RS2API.832"]
+        pub fn usb_control(dev: u64, setup: *const u8, data: *mut u8, ms: u64, out: *mut i32) -> u32;
+        #[link_name = "RS2API.833"]
+        pub fn usb_start(dev: u64, rx_size: usize) -> u32;
+        #[link_name = "RS2API.834"]
+        pub fn usb_send(dev: u64, data: *const u8, len: usize) -> u32;
+        #[link_name = "RS2API.835"]
+        pub fn usb_recv(dev: u64, buf: *mut u8, cap: usize, out: *mut u32) -> u32;
+        #[link_name = "RS2API.836"]
+        pub fn net_drop(id: u32) -> u32;
     }
 }
 
@@ -164,7 +182,9 @@ fn serve() -> ! {
             spawn_server();
         }
         out.clear();
+        rt::serving(req.id);
         let mut a = answer(&req, &mut buf, &mut out);
+        rt::serving(0);
         a.id = req.id;
         a.output = out.len() as u32;
         reply = Some(a);
@@ -183,6 +203,9 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
             let m = MODULE.get();
             r.status = !rt::unload(m.and_then(|m| m.exit), m.and_then(|m| m.cleanup)) as u32;
         }
+        proto::OP_CANCEL => rt::cancel(req.args[0]),
+        proto::OP_PARPORT_INFO..=proto::OP_PARPORT_COUNTERS => parallel(req, input, out, &mut r),
+        proto::OP_USB_PROBE | proto::OP_USB_ATTACH => usb::offered(req, input, out, &mut r),
         proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
             let o = unsafe { &*(req.object as *const ddk::CharObject) };
             character(req, &o.ops, o.ctx as *mut _, input, out, &mut r);
@@ -211,6 +234,48 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
         }
     }
     r
+}
+
+fn parallel(req: &Request, input: &[u8], out: &mut Vec<u8>, r: &mut Reply) {
+    let o = unsafe { &*(req.object as *const ddk::ParportObject) };
+    let (ctx, n) = (o.ctx as *mut core::ffi::c_void, req.args[0] as u32);
+    // One at a time per port: one the kernel does not wait for any more may
+    // still be at it.
+    let turn = matches!(req.op, proto::OP_PARPORT_WRITE | proto::OP_PARPORT_INIT | proto::OP_PARPORT_ID).then(|| o.turn(n));
+    unsafe {
+        match req.op {
+            proto::OP_PARPORT_INFO => {
+                let mut i = rs2_ddk::ParportInfo::default();
+                if (o.ops.info)(ctx, n, &mut i) {
+                    r.status = 1;
+                    out.extend_from_slice(proto::bytes_of(&i));
+                }
+            }
+            proto::OP_PARPORT_WRITE => {
+                let m = req.args[1];
+                let how = ParportWrite { comm: m as u8, xfer: (m >> 8) as u8, infinite: (m >> 16) as u8, _reserved: 0, timeout_ms: req.args[2] as u32 };
+                let mut done = 0usize;
+                r.status = (o.ops.write)(ctx, n, input.as_ptr(), input.len(), &how, &mut done);
+                r.vals[0] = done as u64;
+            }
+            proto::OP_PARPORT_INIT => (o.ops.init_printer)(ctx, n),
+            proto::OP_PARPORT_ID => {
+                let cap = req.output as usize;
+                out.resize(cap, 0);
+                let mut len = 0usize;
+                r.status = (o.ops.device_id)(ctx, n, out.as_mut_ptr(), cap, &mut len);
+                out.truncate(len);
+            }
+            proto::OP_PARPORT_STATUS => r.status = (o.ops.status)(ctx, n) as u32,
+            proto::OP_PARPORT_RESET => (o.ops.reset_modes)(ctx, n),
+            _ => {
+                let (mut s, mut a) = (0u64, 0u64);
+                (o.ops.counters)(ctx, n, &mut s, &mut a);
+                r.vals = [s, a];
+            }
+        }
+    }
+    drop(turn);
 }
 
 fn character(req: &Request, o: &CharOps, ctx: *mut core::ffi::c_void, input: &mut [u8], out: &mut Vec<u8>, r: &mut Reply) {
