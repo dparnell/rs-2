@@ -29,8 +29,12 @@ static LOCK: AtomicBool = AtomicBool::new(false);
 static mut HEAP: Heap = Heap { head: null_mut() };
 
 fn lock() {
+    let mut turns = 0u32;
     while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        unsafe { DosSleep(0) };
+        // A thread of lower priority may have it: that one runs only while
+        // this one sleeps.
+        turns += 1;
+        unsafe { DosSleep((turns % 32 == 0) as u32) };
     }
 }
 

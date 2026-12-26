@@ -60,6 +60,8 @@ fn tell(what: &str, diag: unsafe extern "C" fn(*mut c_void, *mut u8, usize) -> u
 }
 
 unsafe extern "C" fn player(p: usize) {
+    // The mixer is 100 ms ahead, no more.
+    rt::set_critical();
     let d = unsafe { Box::from_raw(p as *mut Device) };
     let mut r = SoundReport::default();
     let mut w = SoundWanted::default();

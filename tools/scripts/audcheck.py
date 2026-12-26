@@ -9,6 +9,11 @@ tone's length and frequency (rising zero crossings; Goertzel filters for
 the two-stream mix) must match what AUDTEST plays (see the table in
 userland/audtest/src/main.rs). A dropout inside a tone splits it and
 fails the check. Exit code 0 when everything matches.
+
+    python3 -I tools/scripts/audcheck.py out.wav 440 8
+
+checks a recording of `AUDTEST LOAD`: one tone of 440 Hz, 8 s long, and
+where it jumps (a piece missing or repeated, however short).
 """
 
 import math
@@ -98,9 +103,33 @@ def goertzel(rate, x, f):
     return math.sqrt(max(s1 * s1 + s2 * s2 - k * s1 * s2, 0)) / len(x)
 
 
+def one_tone(path, hz, secs):
+    rate, x = read(path)
+    segs = segments(rate, x)
+    if not segs:
+        print("FAIL no sound")
+        return 1
+    a, b = segs[0][0], segs[-1][1]
+    # A sine goes on as the two samples before say; a jump does not.
+    k = 2 * math.cos(2 * math.pi * hz / rate)
+    peak = max(abs(v) for v in x[a:b])
+    jumps, last = [], -rate
+    for i in range(a + 200, b - 200):
+        if abs(x[i + 1] - k * x[i] + x[i - 1]) > peak * 0.05:
+            if i - last > rate // 200:
+                jumps.append((i - a) / rate)
+            last = i
+    length = (b - a) / rate
+    ok = len(segs) == 1 and not jumps and abs(length - secs) < 0.05
+    print(f"{'PASS' if ok else 'FAIL'} {hz} Hz: {length:.3f} s in {len(segs)} piece(s), {len(jumps)} jump(s)" + "".join(f" {t:.2f}" for t in jumps[:12]))
+    return 0 if ok else 1
+
+
 def main():
+    if len(sys.argv) == 4:
+        return one_tone(sys.argv[1], float(sys.argv[2]), float(sys.argv[3]))
     if len(sys.argv) != 2:
-        sys.exit("usage: audcheck.py FILE.wav")
+        sys.exit("usage: audcheck.py FILE.wav [HZ SECONDS]")
     rate, x = read(sys.argv[1])
     segs = segments(rate, x)
     print(f"{sys.argv[1]}: {len(x) / rate:.2f} s at {rate} Hz, {len(segs)} tone(s)")

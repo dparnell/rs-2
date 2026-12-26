@@ -3,8 +3,10 @@
 //! In the kernel a spin lock keeps interrupts off so that a handler cannot
 //! wait for a lock its own CPU holds. Here a handler is a thread like the
 //! others, so a lock needs only one thing: whoever spins must let the holder
-//! run. rs2 runs threads strictly by priority, so all threads of this
+//! run. rs2 runs threads strictly by priority, so the threads of this
 //! process have the same one, and [`relax`] gives up the CPU now and then.
+//! Only the sound device's thread is above them ([`set_critical`]): it sleeps
+//! while it waits for a lock.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -104,7 +106,7 @@ pub fn relax() {
     static TURNS: AtomicUsize = AtomicUsize::new(0);
     core::hint::spin_loop();
     if TURNS.fetch_add(1, Ordering::Relaxed) % 64 == 63 {
-        unsafe { DosSleep(0) };
+        unsafe { DosSleep((CRITICAL.load(Ordering::Relaxed) == tid()) as u32) };
     }
 }
 
@@ -125,6 +127,16 @@ pub fn may_sleep() -> bool {
 /// The one priority of every thread here, above ordinary programs.
 pub fn set_priority() {
     unsafe { DosSetPriority(PRTYS_THREAD, PRTYC_FOREGROUNDSERVER, 0, 0) };
+}
+
+/// The one thread with a higher priority.
+static CRITICAL: AtomicUsize = AtomicUsize::new(0);
+
+/// Give the calling thread, one only, the highest priority there is: a
+/// program's time-critical threads are not to keep it from its work.
+pub fn set_critical() {
+    CRITICAL.store(tid(), Ordering::Relaxed);
+    unsafe { DosSetPriority(PRTYS_THREAD, PRTYC_TIMECRITICAL, 31, 0) };
 }
 
 struct Start(unsafe extern "C" fn(usize), usize);

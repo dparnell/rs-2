@@ -24,7 +24,8 @@
 //! rate and converts it to its format, and queues it for Rs2AudioRead
 //! (at most [`CAPTURE_SECS`]; the oldest goes when a reader falls
 //! behind). An input whose position stands still for [`STALL_MS`] is
-//! replaced by silence at the clock's pace, as for output.
+//! replaced by silence at the clock's pace, as for output, until it moves
+//! again.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -85,6 +86,11 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// [`Stream::step`] from `rate` to the hardware's.
+    fn step(rate: u32, hw: u32) -> u32 {
+        ((((rate as u64) << 16) + hw as u64 / 2) / hw as u64) as u32
+    }
+
     pub fn frame_bytes(&self) -> usize {
         (self.channels * self.bits / 8) as usize
     }
@@ -432,6 +438,46 @@ pub fn detach_owner(id: u32) {
     crate::println!("audio: sound device detached (module unloaded)");
 }
 
+/// The driver process with gate `id` ended, and is to be started again: if
+/// the sound device is its (the answer), let it go. The streams wait for the
+/// device to come back ([`attach`]) or not to ([`gave_up`]).
+pub fn device_lost(id: u32) -> bool {
+    let mut m = MIXER.lock();
+    if m.out.as_ref().is_none_or(|o| o.owner() != id) {
+        return false;
+    }
+    m.inp = None;
+    m.out = None;
+    m.soft = None;
+    m.in_soft = None;
+    for s in m.streams.iter_mut() {
+        s.marks.clear();
+        s.played = s.consumed;
+    }
+    drop(m);
+    crate::println!("audio: sound device lost");
+    true
+}
+
+/// A lost device does not come back: its streams end.
+pub fn gave_up() {
+    let mut m = MIXER.lock();
+    if m.out.is_some() {
+        return;
+    }
+    m.cap = None;
+    m.streams.clear();
+    INPUT.store(false, Ordering::Release);
+    PRESENT.store(false, Ordering::Release);
+    drop(m);
+    WAITERS.wake_all();
+}
+
+/// Whether a driver has the sound device: another one declines.
+pub fn taken() -> bool {
+    MIXER.lock().out.is_some()
+}
+
 /// The driver found an output (and maybe an input): use it if it is the
 /// first one (returns whether it was).
 pub fn attach(out: Output, inp: Option<Input>) -> bool {
@@ -439,12 +485,16 @@ pub fn attach(out: Output, inp: Option<Input>) -> bool {
     if m.out.is_some() {
         return false;
     }
-    m.rate = out.rate();
+    let rate = out.rate();
+    m.rate = rate;
     m.out = Some(out);
+    // Those that waited for a lost device.
+    m.streams.iter_mut().for_each(|s| s.step = Stream::step(s.rate, rate));
     PRESENT.store(true, Ordering::Release);
-    if inp.is_some() {
-        m.inp = inp;
-        INPUT.store(true, Ordering::Release);
+    INPUT.store(inp.is_some(), Ordering::Release);
+    m.inp = inp;
+    if m.cap.is_some() && !m.start_input() {
+        m.cap = None;
     }
     true
 }
@@ -474,7 +524,7 @@ impl Mixer {
             consumed: 0,
             played: 0,
             marks: VecDeque::new(),
-            step: ((((rate as u64) << 16) + self.rate as u64 / 2) / self.rate as u64) as u32,
+            step: Stream::step(rate, self.rate),
             phase: 0,
             prev: [0; 2],
             primed: false,
@@ -507,14 +557,10 @@ impl Mixer {
         if self.cap.is_some() {
             return Err(true);
         }
-        let Some(inp) = self.inp.as_mut() else { return Err(false) };
-        let in_rate = inp.rate();
-        inp.start();
-        let now = crate::irq::ticks();
-        self.in_last = 0;
-        self.in_moved = now;
-        self.in_soft = None;
-        self.in_frames = 0;
+        if !self.start_input() {
+            return Err(false);
+        }
+        let in_rate = self.inp.as_ref().map_or(48000, |i| i.rate());
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.cap = Some(Capture {
@@ -536,6 +582,16 @@ impl Mixer {
             level_frames: 0,
         });
         Ok(id)
+    }
+
+    fn start_input(&mut self) -> bool {
+        let Some(inp) = self.inp.as_mut() else { return false };
+        inp.start();
+        self.in_last = 0;
+        self.in_moved = crate::irq::ticks();
+        self.in_soft = None;
+        self.in_frames = 0;
+        true
     }
 
     fn close_input(&mut self) {
@@ -572,6 +628,11 @@ impl Mixer {
             }
             self.in_frames += n;
             cap.trim();
+            let pos = inp.position();
+            if pos != self.in_last {
+                crate::println!("audio: the input's position moves again");
+                (self.in_last, self.in_moved, self.in_soft) = (pos, now, None);
+            }
             return n != 0;
         }
         let pos = inp.position();
@@ -579,7 +640,7 @@ impl Mixer {
         if avail == 0 {
             if now - self.in_moved >= STALL_MS * hz / 1000 {
                 crate::println!(
-                    "audio: the input's position stays at {pos} ({}); recording silence by the clock from now on",
+                    "audio: the input's position stays at {pos} ({}); recording silence by the clock",
                     inp.diag()
                 );
                 self.in_soft = Some((now, self.in_frames));
@@ -639,6 +700,13 @@ impl Mixer {
         let hz = crate::irq::HZ;
         if let Some((t0, f0)) = self.soft {
             self.hw = self.hw.max(f0 + (now - t0) * self.rate as u64 / hz);
+            let pos = out.position();
+            if pos != self.last_pos {
+                // On from the hardware's place in the ring.
+                crate::println!("audio: the output's position moves again");
+                self.hw += ((pos + RING_FRAMES - self.hw as usize % RING_FRAMES) % RING_FRAMES) as u64;
+                (self.last_pos, self.moved_at, self.soft) = (pos, now, None);
+            }
         } else {
             let pos = out.position();
             let delta = (pos + RING_FRAMES - self.last_pos) % RING_FRAMES;
@@ -648,7 +716,7 @@ impl Mixer {
                 self.moved_at = now;
             } else if now - self.moved_at >= STALL_MS * hz / 1000 {
                 crate::println!(
-                    "audio: the output's position stays at {pos} ({}); pacing by the clock from now on, without sound",
+                    "audio: the output's position stays at {pos} ({}); pacing by the clock, without sound",
                     out.diag()
                 );
                 self.soft = Some((now, self.hw));

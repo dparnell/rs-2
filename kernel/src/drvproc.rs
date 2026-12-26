@@ -289,11 +289,22 @@ struct Spec {
     /// When it ended lately (ms since boot).
     ends: SpinLock<Vec<u64>>,
     restarts: AtomicU32,
+    /// It had the sound device when it ended: programs wait for that.
+    sound: AtomicBool,
 }
 
 impl Spec {
     fn new(file: &str, args: &str, data: Arc<[u8]>) -> Arc<Spec> {
-        Arc::new(Spec { file: String::from(file), args: String::from(args), data, ends: SpinLock::new(Vec::new()), restarts: AtomicU32::new(0) })
+        Arc::new(Spec { file: String::from(file), args: String::from(args), data, ends: SpinLock::new(Vec::new()), restarts: AtomicU32::new(0), sound: AtomicBool::new(false) })
+    }
+}
+
+impl Spec {
+    /// It is not started again: programs need not wait for its device.
+    fn no_more_sound(&self) {
+        if self.sound.swap(false, Ordering::Relaxed) {
+            crate::audio::gave_up();
+        }
     }
 }
 
@@ -570,6 +581,7 @@ fn note_end(spec: &Arc<Spec>) -> Option<u64> {
         l.push(Between { spec: spec.clone(), stopped: false });
     }
     if delay.is_none() {
+        spec.no_more_sound();
         l.iter_mut().filter(|b| Arc::ptr_eq(&b.spec, spec)).for_each(|b| b.stopped = true);
     }
     delay
@@ -591,6 +603,8 @@ fn restart(spec: Arc<Spec>, delay: u64) {
                 Ok(_) => {
                     // From here on [`process_ended`] sees to it.
                     spec.restarts.fetch_add(1, Ordering::Relaxed);
+                    // (Its device is back by now, or does not come.)
+                    spec.no_more_sound();
                     return;
                 }
                 // KMOD UNLOAD was quicker, or KMOD LOAD.
@@ -689,8 +703,9 @@ pub fn unload(file: &str) -> Result<(), String> {
                 None => {
                     let mut l = BETWEEN.lock();
                     let Some(i) = l.iter().position(|b| b.spec.file.eq_ignore_ascii_case(file)) else { return fail("not loaded") };
-                    l.remove(i);
+                    let b = l.remove(i);
                     drop(l);
+                    b.spec.no_more_sound();
                     crate::println!("drvproc: {file} unloaded");
                     return Ok(());
                 }
@@ -735,6 +750,9 @@ pub fn process_ended(p: &Arc<Process>) {
     // Nothing more is asked of it, and nobody waits for it. The mixer lets
     // go of the rings in its memory.
     d.gate.close();
+    if *d.state.lock() == State::Running {
+        d.spec.sound.store(crate::audio::device_lost(d.gate.id), Ordering::Relaxed);
+    }
     crate::audio::detach_owner(d.gate.id);
     let left: Vec<Arc<Call>> = {
         let mut c = d.calls.lock();
@@ -1603,7 +1621,7 @@ fn query(c: &mut Ctx) -> u32 {
     let mut b = [0u8; 24];
     b[..8].copy_from_slice(&crate::irq::uptime_ms().to_le_bytes());
     b[8..16].copy_from_slice(&phys::free_count().to_le_bytes());
-    b[16] = crate::audio::present() as u8;
+    b[16] = crate::audio::taken() as u8;
     if c.uwrite(c.uptr(0), &b) { 0 } else { err::INVALID_ADDRESS }
 }
 

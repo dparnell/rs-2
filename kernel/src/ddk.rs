@@ -669,7 +669,7 @@ impl crate::audio::AudioIn for ModuleAudioIn {
 }
 
 extern "C" fn ddk_audio_present() -> bool {
-    crate::audio::present()
+    crate::audio::taken()
 }
 
 unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool {
@@ -682,7 +682,7 @@ unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c
         crate::println!("ddk: audio_register: input table too small");
         return false;
     }
-    if crate::audio::present() {
+    if crate::audio::taken() {
         return false;
     }
     let ops = unsafe { core::ptr::read(out) };

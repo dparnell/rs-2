@@ -29,6 +29,12 @@
 //! mciSendCommand (the same `--sound-in`): into a memory playlist's DATA
 //! buffers, and into a new file element that it saves.
 //!
+//! `AUDTEST LOAD [CLASS]` plays 440 Hz for 8 s from a time-critical thread
+//! while eight threads of priority class CLASS (default 2, regular; 4,
+//! foreground server; 3, time-critical) use up the processors, those of
+//! classes 3 and 4 for 60 of every 100 ms (`audcheck.py FILE 440 8` finds
+//! where the sound jumps).
+//!
 //! Every run first checks MDM's MCI_SYSINFO_ITEM queries (the installed
 //! devices as Multimedia Setup reads them).
 
@@ -641,6 +647,50 @@ fn sysinfo_items() {
     check("MCI_SYSINFO_QUERY_DRIVER of no device", item(0x2, none.as_mut_ptr()) != 0);
 }
 
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.236"]
+    fn DosSetPriority(scope: u32, class: u32, delta: i32, id: u32) -> u32;
+}
+
+/// Of the calling thread.
+fn set_priority(class: u32, delta: i32) {
+    unsafe { DosSetPriority(2, class, delta, 0) };
+}
+
+static HOGS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn hog(class: u32) {
+    set_priority(class, 0);
+    while HOGS.load(Ordering::Relaxed) != 0 {
+        let t = ms();
+        while ms() - t < 60 {
+            core::hint::spin_loop();
+        }
+        if class != 2 {
+            unsafe { DosSleep(40) };
+        }
+    }
+}
+
+fn load(class: u32) {
+    set_priority(3, 31);
+    let Some(h) = open(48000, 2, 16) else { return check("open", false) };
+    let data = tone(440.0, 48000, 2, 16, 8.0);
+    HOGS.store(1, Ordering::Relaxed);
+    let mut t = 0;
+    for _ in 0..8 {
+        unsafe { DosCreateThread(&mut t, hog, class, 0, 16384) };
+    }
+    let rc = write(h, &data);
+    let d = unsafe { Rs2AudioDrain(h, 5000) };
+    HOGS.store(0, Ordering::Relaxed);
+    println!("  write {rc}, drain {d}, position {} of {}", pos(h), data.len());
+    check("played under load", rc == 0 && d == 0 && pos(h) == data.len() as u32);
+    unsafe { Rs2AudioClose(h) };
+    // (The driver says how it went when the device stops.)
+    unsafe { DosSleep(2500) };
+}
+
 fn main(s: &Startup) -> u32 {
     sysinfo_items();
     let args = core::str::from_utf8(s.args()).unwrap_or("").trim();
@@ -649,6 +699,12 @@ fn main(s: &Startup) -> u32 {
     if mode.eq_ignore_ascii_case("mci") {
         let hz = words.next().and_then(|w| w.parse::<f64>().ok()).unwrap_or(440.0);
         mci_tests(hz);
+        let f = FAILS.load(Ordering::Relaxed);
+        println!("audtest done: {f} failure(s)");
+        return f;
+    }
+    if mode.eq_ignore_ascii_case("load") {
+        load(words.next().and_then(|w| w.parse().ok()).unwrap_or(2));
         let f = FAILS.load(Ordering::Relaxed);
         println!("audtest done: {f} failure(s)");
         return f;
