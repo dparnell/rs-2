@@ -298,10 +298,14 @@ nothing else.
 
 The mixer calls `position` and writes the ring from the timer tick, with
 its lock held. The ring is DMA memory the kernel also reaches, so writing
-it stays as it is. The position becomes shared state: a driver thread
-publishes (frame, TSC) at short intervals and the proxy adds the time since
-then. Whether that is steady enough is for stage 4 to find out. If not,
-sound stays in the kernel.
+it stays as it is. The position is shared state: one thread of the driver's
+reports it with its time every 4 ms and learns what is wanted (run, stop,
+rate), and the proxy adds the time since then. A report is trusted for
+250 ms, and the position never goes back.
+
+That thread is time-critical. At the priority of the other driver threads
+the sound jumped as soon as programs of the time-critical class kept all
+processors busy (measured in [Stage 4 so far](#stage-4-so-far)).
 
 ## Locks and priorities
 
@@ -577,7 +581,7 @@ Each ends with something that works and is committed.
    **Then decide whether to go on.**
 4. **The other modules** ([so far](#stage-4-so-far)), roughly in this order: VIONET, VMXNET3 and PCNET;
    the character devices and input (VIOCON, VBOX, VIOINPUT, VMWARE) with
-   the I/O bitmap; USBNET; PARPORT (done up to here); MWIFIEX; BGA; sound. Each keeps the
+   the I/O bitmap; USBNET; PARPORT; MWIFIEX; BGA; sound (all done). Each keeps the
    kernel as a way back.
 5. **The IOMMU** ([so far](#stage-5-so-far); Intel VT-d first). The DMAR table, translation for driver
    processes' functions with only their own pages mapped, at their physical
@@ -691,9 +695,55 @@ VMWARE driver was not tried on VMware.
 No real printer, parallel port or USB adapter was tried. A port at 3BCh has
 no EPP registers granted (they would be the VGA's).
 
-Left: MWIFIEX, BGA and sound, whose classes a driver process cannot serve
-yet (MWIFIEX needs WiFi's). VMAGENT and
-the other clipboard agents do not open their ports again as QEMUGA does.
+**Sound** (HDA, AC97, ES137X; RS2API 837 and 838). Played by
+`AUDTEST` into a file whose tones `tools/scripts/audcheck.py` checks, in
+QEMU with two processors, release and checked: no failure with any of the
+three. The position the mixer used was 8 ms old at most. `AUDTEST LOAD
+[CLASS]` plays while threads of a priority class keep every processor busy
+(HDA, 8 seconds):
+
+| | Classes 2, 3 and 4 |
+|---|---|
+| Driver in the kernel | no jump |
+| In a process, all threads at the drivers' priority | class 3: 3 jumps, position up to 1.3 s old |
+| In a process, sound thread time-critical | no jump, position up to 7 ms old |
+| The same with one processor (class 3 only) | no jump, up to 33 ms old |
+
+So sound can run in a process. Streams outlive the end of their driver: a
+program that plays hears about half a second of silence and goes on, and its
+position adds up. Only when the driver is stopped for good do its calls fail
+(error 6). When the driver ends, the ring is filled with silence, because
+the card goes on playing it until it is stopped.
+
+**Displays** (BGA; no new ordinal, the general register call serves). The
+driver only lists and sets modes; PM draws into the memory it names, which
+must lie in the driver's own BARs. A driver that must be told what changed
+(`update`: VIOGPU, VMWARE) or that has a hardware cursor is refused in a
+process. The picture stays when the driver ends. Tested with PM's desktop
+and `modetest=N` (another mode for 5 seconds and back), also after two ends.
+
+**WiFi** (MWIFIEX; RS2API 839 and 840). The WiFi layer in the kernel keeps
+the networks, keychain and WPA2 as before and asks the process for the rest.
+Frames to send are queued, since the stack has a lock when it sends;
+received ones come with the answer to `poll`. `flush_tx` waits for that
+queue as well: message 4 of the handshake must have left before the key is
+set. A restarted driver joins the network again that was in use.
+
+**MWIFIEX itself has not run in a process.** QEMU has no such chip; it only
+loads there and finds nothing. What was tested is the class, with
+DDKTEST's simulated chip (`/WLAN`), release and checked, in a process and in
+the kernel: an open network, a WPA2 one whose access point checks the
+handshake and the keys, PING through both, a refused association, a wrong
+passphrase, an access point that ends the association (`/WLANDROP`), and the
+driver ended while connected.
+
+Each driver of these classes was ended 40 to 60 times in a row
+(`APITEST DRVEND`); free memory and the number of threads stay level.
+
+Not tested: a real sound card, display or WiFi chip.
+
+Left: VMAGENT and the other clipboard agents do not open their ports again
+as QEMUGA does. Display drivers with `update` and hardware cursors.
 
 ### Stage 3 as built
 
@@ -804,7 +854,9 @@ reason no longer holds, and the table is changed with it.
 | AHCI, NVMe and the other disk controllers | Ring 0 for now | DRVHOST and the swap file lie behind them, and a restart must not lose writes |
 | xHCI and the USB class drivers in the kernel | Ring 0 for now | They can carry the boot disk and the only keyboard |
 | Serial port and PS/2 controller | Ring 0 for now | The log, the crash screen and the kernel debugger use them when nothing else runs |
-| HDA, AC97, ES137X | To be moved | Undecided until the timing is measured in stage 4 |
+| HDA, AC97, ES137X | Can be moved | The timing is steady enough with a time-critical thread (stage 4); not tried on a real card |
+| BGA | Can be moved | Works in a process in QEMU (stage 4) |
+| MWIFIEX | Can be moved | Its class works with a simulated chip (stage 4); the chip itself not tried |
 | E1000, VIONET, VMXNET3, PCNET | Ring 0 by default | [Stage 3's figures](#stage-3s-figures) on VMware: sending 39 % slower, receiving 18 % |
 | All other modules | To be moved | Stages 2 to 4 |
 
