@@ -1,13 +1,16 @@
 # Drivers in processes of their own
 
-Status: stages 1 to 3 are done on the branch `driver-processes` (December
-2026). `KMOD LOAD /P` and `rs2drvproc=` run DDKTEST.KMD
-([stage 1](#stage-1-as-built)), VIORNG.KMD
-([stage 2](#stage-2-as-built)) and the network driver E1000.KMD
-([stage 3](#stage-3-as-built)) in ring 3, and a driver that ends is started
-again. By default every driver still runs in the kernel. Whether to go on is
-to be decided with [stage 3's figures](#stage-3s-figures). The rest is a
-design.
+Status (December 2026): stages 1 to 3 are done, 4 and 5 in part. `KMOD LOAD
+/P` and `rs2drvproc=` run these in ring 3, and one that ends is started
+again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
+([stage 2](#stage-2-as-built)), E1000 ([stage 3](#stage-3-as-built)),
+VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT and VMWARE
+([stage 4](#stage-4-so-far)). Behind an Intel IOMMU their devices reach
+nothing but their own DMA memory ([stage 5](#stage-5-so-far)).
+
+By default every driver still runs in the kernel. After [stage 3's
+figures](#stage-3s-figures) network drivers stay there: processes are meant
+for devices with little traffic.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
 privileges: a bug in one is a kernel crash. This document describes how a
@@ -39,7 +42,7 @@ isolated drivers, not a microkernel.
 ## Non-goals
 
 - **Protection from a hostile driver without an IOMMU.** A device writes
-  wherever its driver tells it to. Until stage 5 this contains bugs in the
+  wherever its driver tells it to. Without one this contains bugs in the
   driver's own code, not bad DMA addresses.
 - **A pure microkernel.** See [Later](#later).
 - **IBM's drivers**, as in MODULES.md.
@@ -197,11 +200,14 @@ The kernel keeps, for each driver process, what it may touch.
   pages the MSI-X table touches are left out, since who writes it can send
   any interrupt. PCI has devices keep nothing else there. A driver that
   touches them is ended.
-- **Ports:** its functions' I/O BARs, what `ddk_acpi_device` returned to it,
-  and ports the module declares. The last need a new optional field at the
-  end of `ModuleInfo` (it has a size field), for example 0x1CE-0x1CF for
-  BGA.
-- **DMA memory:** what it allocated, up to a limit per process.
+- **Ports:** its functions' I/O BARs. Never the chipset's (below 0x100) or
+  PCI configuration's, whatever a BAR says. VMWARE.KMD, which has no PCI
+  function, has the backdoor's from a list in `drvproc.rs`. Any other port
+  is an access violation. (Planned: what `ddk_acpi_device` returned to it,
+  and ports the module declares in a new field of `ModuleInfo`, for example
+  0x1CE-0x1CF for BGA.)
+- **DMA memory:** what it allocated, up to a limit per process. Behind an
+  IOMMU its devices reach that and nothing else.
 - **Interrupts:** its functions' own.
 
 The I/O bitmap is 8 KB per CPU behind the TSS. The switch to a driver
@@ -564,23 +570,22 @@ Each ends with something that works and is committed.
    and a hundred ends in a row leave no memory, vector or thread behind.
    VIORNG is the right first one: 153 lines, one queue, one call that may
    wait, and a system that does without it.
-3. **E1000.KMD** (done, the decision is open). The frame rings. *Done when* the limits above are
+3. **E1000.KMD** (done; network drivers stay in the kernel). The frame rings. *Done when* the limits above are
    measured, and a file copy over the LAN survives its driver being ended.
    **Then decide whether to go on.**
-4. **The other modules**, roughly in this order: VIONET, VMXNET3 and PCNET;
+4. **The other modules** ([so far](#stage-4-so-far)), roughly in this order: VIONET, VMXNET3 and PCNET;
    the character devices and input (VIOCON, VBOX, VIOINPUT, VMWARE) with
    the I/O bitmap; USBNET; PARPORT; MWIFIEX; BGA; sound. Each keeps the
    kernel as a way back.
-5. **The IOMMU** (Intel VT-d first). The DMAR table, translation for driver
+5. **The IOMMU** ([so far](#stage-5-so-far); Intel VT-d first). The DMAR table, translation for driver
    processes' functions with only their own pages mapped, at their physical
    addresses so that drivers see no difference, everything else passed
    through, and interrupt remapping: without it a device can write a
    message that looks like any interrupt. *Done when* a bad DMA address in
    DDKTEST ends the driver and changes nothing.
 
-   For testing, QEMU has `intel-iommu`. Its virtio devices go around it
-   unless they are given `iommu_platform=on` and the driver accepts
-   VIRTIO_F_ACCESS_PLATFORM, which `rs2_ddk::virtio` does not yet.
+   For testing, QEMU has `intel-iommu` (`xtask run --iommu`). Its virtio
+   devices go around it unless they are given `iommu_platform=on`.
 
 Stage 5 does not depend on stage 4 and can come before it.
 
@@ -588,6 +593,73 @@ The GPU drivers (IGFX, SVGA, VIOGPU) stay in the kernel. They are given
 lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
+
+### Stage 5 so far
+
+`kernel/src/iommu.rs`. Nothing is switched on before a driver process is
+offered a PCI function, and then only the unit that function is behind. A
+context table in which everything passes through serves all buses; a bus with
+a confined function gets a copy. Each driver has a domain (four or three
+levels of tables, 4 KB pages) with its DMA memory at the physical addresses.
+`ddk_dma_free` takes pages out and waits until the unit has forgotten them
+before they are freed. When the driver ends, its devices are stopped as
+before, then pass through again.
+
+A fault is reported by interrupt (and looked for twice a second in case that
+is lost) and ends the driver:
+
+    drvproc: DDKTEST.KMD: DMA write of 00:05.0 at 0xb77000, which is not its memory (reason 5); the driver is ended
+
+It is started again like any that ended.
+
+The driver runs unconfined, and the log says why, when the unit cannot pass
+requests through, when the firmware left it on, or when the function is
+behind a conventional PCI bridge, whose requester id it shares. Memory the
+firmware reserved for a device (RMRR) stays mapped for it. `noiommu` keeps
+all of it off.
+
+Tested in QEMU, release and checked kernels: DDKTEST `/DMA` (QEMU's edu
+device copies memory there and back) and `/BADDMA` (it writes to a page the
+driver has freed: refused, the page unchanged; without the IOMMU the bytes
+arrive), E1000 with NETTEST, VIORNG with `iommu_platform=on` and three
+levels, 70 ends in a row with the free memory level.
+
+**Not tested on hardware or on VMware.** Left:
+
+- Interrupt remapping. A device can still write a message that looks like
+  any interrupt.
+- AMD's IOMMU.
+- Drivers in the kernel are not confined.
+- Two functions of one card, or behind one switch, may reach each other
+  without passing the IOMMU (ACS is not looked at).
+
+### Stage 4 so far
+
+- **VIONET and VMXNET3** needed nothing new.
+- **I/O ports**, for PCNET. The TSS has a bitmap, and a switch to a process
+  with ports copies its own in if this CPU last held another. DDKTEST
+  `/PORT` reads a port it was not given, which ends it.
+- **Input devices**, for VIOINPUT and VMWARE: RS2API 827 registers one, 828
+  hands an event over. Lock keys and PS/2 port interrupts are posted
+  (`Driver::post`), nobody waits for them. VMWARE's pointer signals by PS/2
+  packets, and the kernel must tell at once whether a packet is one of
+  those: it takes those within 250 ms of an event for it. When a module
+  goes, in a process or not, the keys and buttons it had held are let go.
+- **VIOCON** needed nothing new. The guest agent QEMUGA now opens its port
+  again after the driver was replaced.
+
+Tested in QEMU, release and checked: NETTEST in a process, after its end and
+back in the kernel; keyboard, tablet and QEMU's vmmouse through a driver
+that is ended in between (`APITEST MOUSE` shows the events); VIOCON, VIONET,
+VIOINPUT, VMWARE and VIORNG in processes at once, the agent's commands going
+through VIOCON.
+
+VBOX has all it needs too, but was not tried: QEMU has no such device. The
+VMWARE driver was not tried on VMware.
+
+Left: USBNET, PARPORT, MWIFIEX, BGA and sound, whose classes a driver process
+cannot serve yet, with ISA interrupts and ACPI devices (PARPORT). VMAGENT and
+the other clipboard agents do not open their ports again as QEMUGA does.
 
 ### Stage 3 as built
 
@@ -684,8 +756,7 @@ and, but for INTx, `/HANG` and the repeated loads, in the checked one:
   so do fourteen crashes with a program waiting in the device.
 - Four threads that fight for a spin lock on two processors finish.
 
-Left for stage 4: ports (`in` and `out`
-trap), ISA interrupts, ACPI devices.
+Left for stage 4: ports (done), ISA interrupts, ACPI devices.
 
 ## What stays in ring 0
 
@@ -700,6 +771,7 @@ reason no longer holds, and the table is changed with it.
 | xHCI and the USB class drivers in the kernel | Ring 0 for now | They can carry the boot disk and the only keyboard |
 | Serial port and PS/2 controller | Ring 0 for now | The log, the crash screen and the kernel debugger use them when nothing else runs |
 | HDA, AC97, ES137X | To be moved | Undecided until the timing is measured in stage 4 |
+| E1000, VIONET, VMXNET3, PCNET | Ring 0 by default | [Stage 3's figures](#stage-3s-figures) on VMware: sending 39 % slower, receiving 18 % |
 | All other modules | To be moved | Stages 2 to 4 |
 
 A missed limit in stage 3 or 4 is a reason too, but only with its figures

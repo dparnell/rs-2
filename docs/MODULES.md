@@ -315,7 +315,7 @@ unloaded. `KMOD` (`OS2\KMOD.EXE`, RS2API 800-802) lists the loaded
 modules, loads one (`KMOD LOAD C:\RS2\BOOT\MODULES\PCNET.KMD [args]`)
 and unloads one (`KMOD UNLOAD PCNET.KMD`). `KMOD LOAD /P` loads one into a
 process of its own in ring 3, so far only character devices, entropy
-sources and network adapters. `rs2drvproc=VIORNG.KMD` on the kernel's command line does it from
+sources, network adapters and input devices. `rs2drvproc=VIORNG.KMD` on the kernel's command line does it from
 boot
 ([DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)).
 
