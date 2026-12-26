@@ -46,6 +46,8 @@ through the DDK's `NicOps`; USB adapters are built in.
   cleared, legacy descriptors: 128 receive buffers of 2 KB kept owned by
   the hardware, 64 transmit buffers frames are copied into. CRC stripped,
   short frames padded by the hardware.
+  `/ITR:N` (KMOD LOAD, CONFIG.SYS) limits it to N interrupts a second; without
+  it a limit is set only while many frames come one by one.
 * **VMware vmxnet3** (`VMXNET3.KMD`, `modules/vmxnet3`, 15ad:07b0; QEMU's
   `vmxnet3`): device and UPT revision 1 selected through BAR 1's
   VRRS/UVRS, MAC address from MACL/MACH (or the GET_PERM_MAC commands),

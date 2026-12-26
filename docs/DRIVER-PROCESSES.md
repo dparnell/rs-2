@@ -279,8 +279,9 @@ bearable under load.
 
 As built: the driver is woken once per batch the stack sends (`Nic::flush`),
 by one thread per adapter. Received frames are taken by the interrupt's own
-thread before it waits for the next interrupt, and that wait also kicks the
-network thread. The shared memory belongs to the kernel and is only mapped
+thread before it waits for the next interrupt. With that wait it runs the
+network stack too, and comes back to send what that produced, so that no
+other thread is woken for it. The shared memory belongs to the kernel and is only mapped
 into the process. Each side keeps its own count of frames to itself and only
 publishes it, so a driver that writes nonsense there loses frames and
 nothing else.
@@ -483,16 +484,44 @@ network thread and of the sender. The process costs 62 us more per frame sent
 the likely explanation, not a measured one: the driver's wake-up counts are
 in the log only once it is unloaded.
 
-To try before giving up, in this order:
+**What was changed because of it** (not run on VMware yet):
 
-1. **Interrupt moderation.** E1000.KMD never sets the adapter's ITR register,
-   so there may be an interrupt for every frame. A limit (Linux allows 4000
-   to 20000 a second) gathers frames for each wake-up, for the driver in the
-   kernel too. It costs latency, unless it adapts to the load.
-2. **Fewer wake-ups:** the interrupt's thread looks at the adapter again for
-   a short while before it sleeps, and sends what is in the ring itself.
-3. PCIDs, and leaving a process's page tables loaded while a kernel thread
-   runs (the scheduler does that for the idle thread only).
+1. **One wake-up in place of three.** The interrupt's thread is in the
+   kernel anyway when it reports frames (`ORD_IRQ_WAIT` with `kick`): it runs
+   the network stack there itself (`net::pass`), and if that made frames to
+   send, the call returns `IRQ_SEND` at once and the thread sends them. The
+   network thread and the sender are woken only for what programs send and
+   for timers.
+2. **Interrupt moderation** (E1000.KMD, in the kernel too). When 8 frames or
+   more come in a millisecond and an interrupt brings only one or two, the
+   adapter may interrupt 8000 times a second, from 100 frames 16000 times.
+   `KMOD LOAD ... /ITR:N` fixes the limit, 0 is none. QEMU brings twenty
+   frames at a time by itself, so the choice by load does nothing there; only
+   fixed limits were tried (4000 cost a seventh of the receiving speed, 8000
+   and 16000 nothing that shows).
+3. **Fewer register accesses,** each of which leaves the virtual machine:
+   receive buffers are given back eight at a time, and the link is read when
+   an interrupt tells of a change, or every half second.
+
+QEMU with these (82574L, MSI, medians of 3, two turns):
+
+| | In the kernel | In a process |
+|---|---|---|
+| Sending, 2 processors | 39.5 MB/s, 16.7 ms/MB | 39.3 MB/s, 20.3 ms/MB |
+| Receiving, 2 processors | 83.0 MB/s, 12.1 ms/MB | 67.6 MB/s, 14.6 ms/MB |
+| Sending, 1 processor | 39.7 MB/s, 15.9 ms/MB | 39.6 MB/s, 17.0 ms/MB |
+| Receiving, 1 processor | 83.2 MB/s, 12.0 ms/MB | 61.3 MB/s, 14.3 ms/MB |
+
+So in QEMU sending is even, and receiving still misses its limit (19 % less
+with two processors, 26 % with one). VMware decides. Left to try: PCIDs, and
+leaving a process's page tables loaded while a kernel thread runs (the
+scheduler does that for the idle thread only).
+
+**A fault found on the way,** in the kernel before this branch too: loading a
+driver from a program could hang the machine for good. `msi::poll`, the wait
+under `ddk_delay_ms`, ran with interrupts off and waited for a clock that
+stands still then when no other thread is ready. Repeated `KMOD UNLOAD` and
+`KMOD LOAD` of E1000.KMD hung within five turns; now 25 pass.
 
 ## Stages
 
