@@ -54,6 +54,9 @@ pub struct PerCpu {
     /// Run queue index (class * 32 + level) of the running thread, for
     /// preemption decisions made on other CPUs.
     pub cur_class: AtomicU8,
+    /// The thread whose FPU state is in the registers (its id; see
+    /// `task::sched::schedule`).
+    pub fpu_owner: AtomicU32,
     /// Page-table root of the address space this CPU runs (the process's
     /// own root even while CR3 holds this CPU's thread-local memory
     /// copies), 0 for the kernel's.
@@ -73,6 +76,14 @@ pub struct PerCpu {
     /// The thread this CPU just switched away from, released once the
     /// switch is complete (see `task::sched::finish_switch`).
     switched_from: UnsafeCell<Option<Arc<Thread>>>,
+    /// The idle thread left this process's address space loaded (its root
+    /// and CPU mask): the next thread is often the same process's, and then
+    /// neither CR3 nor the TLB has to change. The CPU's bit stays in the
+    /// mask, for which the address space's end waits: so the mask is there.
+    lazy: UnsafeCell<Option<(u64, *const AtomicU64)>>,
+    /// The same for other CPUs to see: 0 no, 1 yes, 2 yes and its TLB has
+    /// to be flushed before a thread of the process runs here again.
+    lazy_state: AtomicU8,
     /// This CPU's GDT and TSS.
     pub gdt: UnsafeCell<*mut u64>,
     pub tss: UnsafeCell<*mut arch::gdt::Tss>,
@@ -87,6 +98,7 @@ impl PerCpu {
             apic_id: AtomicU32::new(0),
             online: AtomicBool::new(false),
             held_locks: AtomicU32::new(0),
+            fpu_owner: AtomicU32::new(0),
             irq_depth: AtomicU32::new(0),
             need_resched: AtomicBool::new(false),
             slice_end: AtomicU64::new(0),
@@ -100,6 +112,8 @@ impl PerCpu {
             lockdep_busy: AtomicBool::new(false),
             current: UnsafeCell::new(None),
             idle: UnsafeCell::new(None),
+            lazy: UnsafeCell::new(None),
+            lazy_state: AtomicU8::new(0),
             switched_from: UnsafeCell::new(None),
             gdt: UnsafeCell::new(core::ptr::null_mut()),
             tss: UnsafeCell::new(core::ptr::null_mut()),
@@ -113,6 +127,35 @@ impl PerCpu {
 
     pub fn idle(&self) -> &mut Option<Arc<Thread>> {
         unsafe { &mut *self.idle.get() }
+    }
+
+    /// The address space idle runs on. Only for this CPU, interrupts off.
+    pub fn lazy(&self) -> Option<(u64, *const AtomicU64)> {
+        unsafe { *self.lazy.get() }
+    }
+
+    /// Idle begins on this address space.
+    pub fn enter_lazy(&self, root: u64, cpus: *const AtomicU64) {
+        unsafe { *self.lazy.get() = Some((root, cpus)) };
+        self.lazy_state.store(1, Ordering::SeqCst);
+    }
+
+    /// Idle's address space, if it was on one, for the next thread to stay
+    /// on or leave; its TLB is as good as if it had never been idle.
+    pub fn take_lazy(&self) -> Option<(u64, *const AtomicU64)> {
+        let l = unsafe { (*self.lazy.get()).take() }?;
+        if self.lazy_state.swap(0, Ordering::SeqCst) == 2 {
+            unsafe { arch::write_cr3(arch::read_cr3()) };
+        }
+        Some(l)
+    }
+
+    /// A change to user memory needs no TLB flush here now: the CPU is idle
+    /// and does it before it runs the process again. Its page tables must
+    /// stay (the CPU may still walk them).
+    pub fn flush_later(&self) -> bool {
+        self.lazy_state.load(Ordering::SeqCst) != 0
+            && self.lazy_state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).unwrap_or_else(|v| v) != 0
     }
 
     pub fn switched_from(&self) -> &mut Option<Arc<Thread>> {
@@ -241,6 +284,20 @@ pub fn tlb_shootdown(mask: u64) {
     }
 }
 
+/// This CPU, idle, lets go of the address space of the process it ran last.
+/// Interrupts are off.
+pub fn leave_lazy() {
+    let c = this();
+    if let Some((_, cpus)) = c.take_lazy() {
+        c.space_root.store(0, Ordering::Relaxed);
+        unsafe {
+            arch::write_cr3(crate::mm::paging::kernel_root());
+            // The mask may be gone right after.
+            (*cpus).fetch_and(!c.bit(), Ordering::SeqCst);
+        }
+    }
+}
+
 /// Do a TLB flush other CPUs asked of this one (see [`tlb_shootdown`]).
 #[inline]
 pub fn service_tlb() {
@@ -250,7 +307,12 @@ pub fn service_tlb() {
     let c = this();
     let r = c.tlb_req.load(Ordering::Acquire);
     if c.tlb_done.load(Ordering::Relaxed) < r {
-        unsafe { arch::write_cr3(arch::read_cr3()) };
+        // Idle needs nothing of what changed: nor will it be asked again.
+        if c.lazy().is_some() {
+            leave_lazy();
+        } else {
+            unsafe { arch::write_cr3(arch::read_cr3()) };
+        }
         // (Not a store: the IPI may come in between and answer a later
         // request, which this must not take back.)
         c.tlb_done.fetch_max(r, Ordering::AcqRel);

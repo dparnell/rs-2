@@ -150,6 +150,18 @@ impl Frames {
         self.alloc()
     }
 
+    fn first_used(&self, mut x: u64, end: u64) -> Option<u64> {
+        while x < end {
+            let v = self.bitmap[(x / 64) as usize] >> (x % 64);
+            if v != 0 {
+                let u = x + v.trailing_zeros() as u64;
+                return (u < end).then_some(u);
+            }
+            x = (x / 64 + 1) * 64;
+        }
+        None
+    }
+
     /// Allocate `n` contiguous frames below `limit` aligned to `align` frames.
     fn alloc_contig(&mut self, n: u64, align: u64, limit: u64) -> Option<u64> {
         let max = (limit / PAGE).min(self.frames);
@@ -159,8 +171,13 @@ impl Frames {
             if base + n > max {
                 break;
             }
-            match (base..base + n).find(|&x| self.bitmap[(x / 64) as usize] & (1 << (x % 64)) != 0) {
-                Some(used) => fr = used + 1,
+            match self.first_used(base, base + n) {
+                Some(used) => {
+                    fr = used + 1;
+                    while fr % 64 == 0 && fr < max && self.bitmap[(fr / 64) as usize] == !0 {
+                        fr += 64;
+                    }
+                }
                 None => {
                     for x in base..base + n {
                         self.set(x);

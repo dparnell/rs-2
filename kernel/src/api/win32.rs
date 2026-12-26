@@ -437,6 +437,7 @@ pub fn thread_context(c: &mut Ctx) -> u32 {
     if set {
         load_context(&b, t.user_frame());
         load_float(&b, unsafe { &mut *t.fpu.get() });
+        t.fpu_cpu.store(0, core::sync::atomic::Ordering::Relaxed);
         return 0;
     }
     let f = *t.user_frame();

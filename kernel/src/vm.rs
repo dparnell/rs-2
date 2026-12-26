@@ -310,10 +310,14 @@ impl Region {
     /// DLL's or a program's code and constant data, the kernel's own pages.
     /// Not memory the programs share by themselves.
     fn common(&self) -> bool {
+        self.image() && self.flags & pag::WRITE == 0
+    }
+
+    /// The same, or once was: this process has made its view writable (its
+    /// pages are copies), but the object behind it is still everyone's.
+    fn image(&self) -> bool {
         match &self.backing {
-            Backing::Shared(s) => {
-                !s.device && s.name.is_none() && s.flags & (pag::OBJ_GIVEABLE | pag::OBJ_GETTABLE) == 0 && self.flags & pag::WRITE == 0
-            }
+            Backing::Shared(s) => !s.device && s.name.is_none() && s.flags & (pag::OBJ_GIVEABLE | pag::OBJ_GETTABLE) == 0,
             Backing::Private => false,
         }
     }
@@ -959,9 +963,15 @@ impl AddressSpace {
         // The range is all in one object. (Its end must not wrap: the loops
         // below would go on through everything the process has mapped.)
         let end = addr.checked_add(size).ok_or(VmError::InvalidAddress)?;
-        let (b, n, common) = self.region(addr).filter(|r| end <= r.end()).map(|r| (r.base, r.size, r.common())).ok_or(VmError::InvalidAddress)?;
+        let (b, n, common, image) =
+            self.region(addr).filter(|r| end <= r.end()).map(|r| (r.base, r.size, r.common(), r.image())).ok_or(VmError::InvalidAddress)?;
         if size == 0 {
             return Ok(());
+        }
+        // Which pages there are is the same for all who have the object: one
+        // process cannot take them from the others.
+        if image && flags & pag::DECOMMIT != 0 {
+            return Err(VmError::AccessDenied);
         }
         if common && flags & pag::WRITE != 0 && flags & pag::DECOMMIT == 0 && !self.patch_code(b, n, None) {
             return Err(VmError::NoMemory);
@@ -984,6 +994,10 @@ impl AddressSpace {
                     if matches!(r.backing, Backing::Private) || old & paging::SW_COW != 0 {
                         frames.push(old);
                     }
+                }
+            } else if image {
+                if flags & pag::COMMIT != 0 && r.page_state(i as usize) == PageState::Reserved {
+                    r.set_page_state(i as usize, PageState::Committed);
                 }
             } else if flags & pag::COMMIT != 0 {
                 let st = if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed };
@@ -1042,9 +1056,16 @@ impl AddressSpace {
         let mut va = addr & !(PAGE - 1);
         let end = addr.checked_add(size.max(1)).ok_or(VmError::InvalidAddress)?;
         while va < end {
+            // A shared image's page states are everyone's: only this
+            // process's page table changes, for which the page must be there.
+            let image = self.region(va).is_some_and(|r| r.image());
+            if image && on && !self.populate(va, PAGE) {
+                return Err(VmError::NoMemory);
+            }
             let r = self.region_mut(va).ok_or(VmError::InvalidAddress)?;
             let i = ((va - r.base) / PAGE) as usize;
             match (r.page_state(i), on) {
+                _ if image => {}
                 (PageState::Committed, true) => r.set_page_state(i, PageState::NoAccess),
                 (PageState::NoAccess, false) => r.set_page_state(i, PageState::Committed),
                 (PageState::Reserved, _) => return Err(VmError::InvalidAddress),
@@ -1262,7 +1283,7 @@ impl AddressSpace {
         if let Some(e) = paging::entry(root, va) {
             if e & PRESENT != 0 {
                 // Present but faulted: a protection problem.
-                return if write && e & WRITABLE == 0 { Fault::Protection } else { Fault::Resolved };
+                return if e & USER == 0 || write && e & WRITABLE == 0 { Fault::Protection } else { Fault::Resolved };
             }
             if crate::swap::is_swapped(e) {
                 return Fault::Swapped;
@@ -1737,7 +1758,14 @@ fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
     // read (a CPU joining sets its bit, then loads CR3 and walks the
     // tables): a full fence, which a SeqCst load alone is not on x86.
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    let mask = cpus.load(core::sync::atomic::Ordering::SeqCst);
+    let mut mask = cpus.load(core::sync::atomic::Ordering::SeqCst);
+    if mask & !crate::smp::this().bit() != 0 {
+        for c in crate::smp::online() {
+            if mask & c.bit() != 0 && c.flush_later() {
+                mask &= !c.bit();
+            }
+        }
+    }
     if mask & !crate::smp::this().bit() != 0 {
         crate::smp::tlb_shootdown(mask);
     }
@@ -1780,7 +1808,20 @@ impl Drop for Freed {
 
 impl Drop for AddressSpace {
     fn drop(&mut self) {
-        // Never free the tables we are running on.
+        // Never free the tables we are running on, nor those idle CPUs
+        // still have loaded: asked to flush, they let go of them.
+        let was = crate::arch::interrupts_enabled();
+        crate::arch::disable_interrupts();
+        if crate::smp::this().lazy().is_some_and(|l| l.0 == self.root) {
+            crate::smp::leave_lazy();
+        }
+        if was {
+            crate::arch::enable_interrupts();
+        }
+        let on = self.cpus.load(core::sync::atomic::Ordering::SeqCst) & !crate::smp::this().bit();
+        if on != 0 {
+            crate::smp::tlb_shootdown(on);
+        }
         if paging::current_root() == self.root {
             crate::smp::this().space_root.store(0, core::sync::atomic::Ordering::Relaxed);
             unsafe { crate::arch::write_cr3(paging::kernel_root()) };

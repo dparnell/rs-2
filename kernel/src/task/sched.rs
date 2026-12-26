@@ -42,6 +42,8 @@ const BOOST_QUEUE: usize = 3 * 32;
 struct Sched {
     /// Ready threads by effective priority (index 0 = lowest).
     ready: [VecDeque<Arc<Thread>>; QUEUES],
+    /// Bit n: queue n may have threads (set for every one that has).
+    bits: u128,
     sleepers: Vec<Arc<Thread>>,
     /// Threads that exited; freed once no CPU is on their stack.
     dead: Vec<Arc<Thread>>,
@@ -49,9 +51,29 @@ struct Sched {
 
 static SCHED: SpinLock<Sched> = SpinLock::new(Sched {
     ready: [const { VecDeque::new() }; QUEUES],
+    bits: 0,
     sleepers: Vec::new(),
     dead: Vec::new(),
 });
+
+impl Sched {
+    /// The first thread of the highest queue that has one.
+    fn pop(&mut self) -> Option<Arc<Thread>> {
+        while self.bits != 0 {
+            let i = 127 - self.bits.leading_zeros() as usize;
+            if let Some(t) = self.ready[i].pop_front() {
+                return Some(t);
+            }
+            self.bits &= !(1 << i);
+        }
+        None
+    }
+}
+
+/// No sleeper is due before this tick (it may be earlier than the first
+/// one's: the scan then finds nothing and corrects it). Changed under the
+/// scheduler lock.
+static NEXT_DUE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 static LOCK_WARNED: AtomicBool = AtomicBool::new(false);
 /// Bumped whenever a thread is queued (or left queued for another try):
@@ -154,6 +176,7 @@ fn enqueue(s: &mut Sched, t: &Arc<Thread>) -> usize {
     let i = queue_index(t);
     t.ready_since.store(irq::ticks(), Ordering::Relaxed);
     s.ready[i].push_back(t.clone());
+    s.bits |= 1 << i;
     READY_GEN.fetch_add(1, Ordering::Release);
     i
 }
@@ -235,7 +258,12 @@ fn make_ready(s: &mut Sched, t: &Arc<Thread>) -> Option<usize> {
     if t.is_idle() {
         return None;
     }
-    s.sleepers.retain(|x| !Arc::ptr_eq(x, t));
+    // Only a thread that waits with a deadline is there.
+    if t.wake_at() != u64::MAX {
+        if let Some(i) = s.sleepers.iter().position(|x| Arc::ptr_eq(x, t)) {
+            s.sleepers.swap_remove(i);
+        }
+    }
     Some(enqueue(s, t))
 }
 
@@ -287,6 +315,7 @@ fn block_inner(deadline: Option<u64>, interruptible: bool) {
         t.set_state(State::Blocked);
         if let Some(d) = deadline {
             t.set_wake_at(d);
+            NEXT_DUE.fetch_min(d, Ordering::Relaxed);
             if !s.sleepers.iter().any(|x| Arc::ptr_eq(x, &t)) {
                 s.sleepers.push(t.clone());
             }
@@ -377,17 +406,20 @@ pub fn tick() {
     // new wait (DosRequestMutexSem without a timeout), which must not get
     // this wake-up or a timed-out mark that belongs to the old one.
     let mut queues = Vec::new();
-    {
+    if NEXT_DUE.load(Ordering::Relaxed) <= now {
         let mut s = SCHED.lock();
         let mut due = Vec::new();
+        let mut next = u64::MAX;
         s.sleepers.retain(|t| {
             if t.wake_at() <= now {
                 due.push(t.clone());
                 false
             } else {
+                next = next.min(t.wake_at());
                 true
             }
         });
+        NEXT_DUE.store(next, Ordering::Relaxed);
         for t in due {
             if t.state() == State::Blocked && t.wake_at() <= now {
                 t.set_timed_out(true);
@@ -424,6 +456,7 @@ fn boost_starved(now: u64) {
         for t in &moved {
             t.boosted.store(true, Ordering::Relaxed);
             s.ready[BOOST_QUEUE].push_back(t.clone());
+            s.bits |= 1 << BOOST_QUEUE;
         }
         !moved.is_empty()
     };
@@ -437,7 +470,16 @@ pub fn need_resched() -> bool {
 }
 
 fn has_ready() -> bool {
-    SCHED.lock().ready.iter().any(|q| q.iter().any(|t| !t.on_cpu.load(Ordering::Acquire)))
+    let s = SCHED.lock();
+    let mut bits = s.bits;
+    while bits != 0 {
+        let i = bits.trailing_zeros() as usize;
+        if s.ready[i].iter().any(|t| !t.on_cpu.load(Ordering::Acquire)) {
+            return true;
+        }
+        bits &= bits - 1;
+    }
+    false
 }
 
 /// Preempt if the time slice ran out and someone else can run.
@@ -504,7 +546,7 @@ pub fn schedule() {
         // another CPU is still switching away from.
         let mut skipped = Vec::new();
         let next = loop {
-            match (0..QUEUES).rev().find_map(|i| s.ready[i].pop_front()) {
+            match s.pop() {
                 Some(t) if t.state() != State::Ready => continue,
                 Some(t) if t.on_cpu.load(Ordering::Acquire) && !Arc::ptr_eq(&t, &me) => skipped.push(t),
                 Some(t) => break Some(t),
@@ -518,6 +560,7 @@ pub fn schedule() {
         for t in skipped.into_iter().rev() {
             let i = queue_index(&t);
             s.ready[i].push_front(t);
+            s.bits |= 1 << i;
         }
         let next = match next {
             Some(t) => {
@@ -547,12 +590,20 @@ pub fn schedule() {
         prepare_switch(&me, &next);
         let save = me.rsp_slot();
         let target = unsafe { *next.rsp_slot() };
-        // Eager FPU/SSE switch (the kernel itself never uses the FPU).
-        unsafe {
-            let p = (*me.fpu.get()).0.as_mut_ptr();
-            let n = (*next.fpu.get()).0.as_ptr();
-            core::arch::asm!("fxsave64 [{}]", in(reg) p, options(nostack));
-            core::arch::asm!("fxrstor64 [{}]", in(reg) n, options(nostack));
+        // FPU/SSE state: always saved when a program's thread leaves, so
+        // it may go on on any CPU. The kernel itself never uses the FPU:
+        // its own threads (idle above all) leave the registers as they
+        // are, and a thread that comes back to them needs no restore.
+        let here = c.index() as u32 + 1;
+        if me.process_cpu.is_some() {
+            unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) (*me.fpu.get()).0.as_mut_ptr(), options(nostack)) };
+            me.fpu_cpu.store(here, Ordering::Relaxed);
+        }
+        if next.process_cpu.is_some() {
+            if c.fpu_owner.load(Ordering::Relaxed) != next.id || next.fpu_cpu.load(Ordering::Relaxed) != here {
+                unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) (*next.fpu.get()).0.as_ptr(), options(nostack)) };
+            }
+            c.fpu_owner.store(next.id, Ordering::Relaxed);
         }
         *c.current() = Some(next);
         // The new thread clears `me.on_cpu` once we are off this stack. A
@@ -574,12 +625,26 @@ fn prepare_switch(prev: &Arc<Thread>, next: &Arc<Thread>) {
     gdt::set_kernel_stack(next.kstack_top());
     let (pp, np) = (prev.process(), next.process());
     crate::api::debug::switch_in(np.as_deref());
-    let same = matches!((&pp, &np), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+    let c = smp::this();
+    // Idle on the address space of a process (see below) goes on with a
+    // thread of that one or leaves it. (Taken first: an answer to a TLB
+    // shootdown while this waits for a lock then only flushes.)
+    let lazy = c.take_lazy();
+    let same = matches!((&pp, &np), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+        || matches!((&lazy, &np), (Some(l), Some(b)) if l.0 == b.cr3);
     // This CPU leaves the previous address space (TLB shootdowns) once
     // CR3 no longer points at it: the space's tables may be freed by
     // another CPU as soon as the bit is clear (vm.rs, AddressSpace::drop).
     let leave = pp.as_ref().filter(|_| !same).map(|pp| pp.cpus.clone());
     match np {
+        // To idle: the process's tables stay loaded until something else
+        // runs here, or a change to them (a TLB shootdown) or their end
+        // makes this CPU leave them.
+        None if next.is_idle() && prev.state() != State::Dead && pp.is_some() => {
+            let p = pp.as_ref().unwrap();
+            c.enter_lazy(p.cr3, Arc::as_ptr(&p.cpus));
+            return;
+        }
         Some(p) => {
             // With thread-local memory this CPU runs on its own copies of
             // the top page tables, mapping the next thread's page.
@@ -608,6 +673,10 @@ fn prepare_switch(prev: &Arc<Thread>, next: &Arc<Thread>) {
         }
     }
     if let Some(cpus) = leave {
-        cpus.fetch_and(!smp::this().bit(), Ordering::SeqCst);
+        cpus.fetch_and(!c.bit(), Ordering::SeqCst);
+    }
+    if let Some((_, cpus)) = lazy.filter(|_| !same) {
+        // (The mask is there while this CPU's bit is in it.)
+        unsafe { (*cpus).fetch_and(!c.bit(), Ordering::SeqCst) };
     }
 }

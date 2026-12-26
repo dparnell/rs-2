@@ -23,11 +23,38 @@ struct Free {
 struct Heap {
     head: *mut Free,
     top: u64,
+    /// Freed blocks kept by size (see [`class`]), last in first out: what
+    /// the kernel allocates all the time comes from here without a walk
+    /// through the free list, whose length grows with the system's age.
+    cache: [(*mut Free, u32); CLASSES],
+}
+
+/// Multiples of 16 bytes up to 1 KB, then powers of two up to 128 KB (page
+/// and descriptor tables, kernel stacks).
+const SMALL: usize = 1024 / MIN;
+const CLASSES: usize = SMALL + 7;
+/// At most this much is kept of a size (but two blocks of any); the rest
+/// is merged with its neighbours in the free list.
+const KEEP: usize = 64 << 10;
+
+/// The class of blocks of exactly `size` bytes (a multiple of [`MIN`]).
+fn class(size: usize) -> Option<usize> {
+    if size <= 1024 {
+        Some(size / MIN - 1)
+    } else if size.is_power_of_two() && size <= 128 << 10 {
+        Some(SMALL + size.trailing_zeros() as usize - 11)
+    } else {
+        None
+    }
+}
+
+fn class_size(i: usize) -> usize {
+    if i < SMALL { (i + 1) * MIN } else { 2048 << (i - SMALL) }
 }
 
 unsafe impl Send for Heap {}
 
-static HEAP: SpinLock<Heap> = SpinLock::new(Heap { head: ptr::null_mut(), top: HEAP_BASE });
+static HEAP: SpinLock<Heap> = SpinLock::new(Heap { head: ptr::null_mut(), top: HEAP_BASE, cache: [(ptr::null_mut(), 0); CLASSES] });
 
 const MIN: usize = core::mem::size_of::<Free>();
 
@@ -209,9 +236,54 @@ impl Heap {
         self.top == start + pages as u64 * 4096
     }
 
+    /// Take a freed block back: kept for the next one of its size, or
+    /// merged into the free list.
+    unsafe fn free(&mut self, addr: usize, size: usize) {
+        unsafe {
+            if let Some(i) = class(size).filter(|&i| (self.cache[i].1 as usize) < (KEEP / size).max(2)) {
+                let b = addr as *mut Free;
+                if cfg!(debug_assertions) {
+                    let mut x = self.cache[i].0;
+                    while !x.is_null() {
+                        assert!(x != b, "heap block {addr:#x} ({size} bytes) freed twice");
+                        x = (*x).next;
+                    }
+                }
+                (*b).next = self.cache[i].0;
+                self.cache[i] = (b, self.cache[i].1 + 1);
+                return;
+            }
+            self.insert(addr, size);
+        }
+    }
+
+    /// Everything kept goes to the free list; false if nothing was.
+    unsafe fn flush(&mut self) -> bool {
+        let mut any = false;
+        for i in 0..CLASSES {
+            let mut b = core::mem::replace(&mut self.cache[i], (ptr::null_mut(), 0)).0;
+            while !b.is_null() {
+                any = true;
+                unsafe {
+                    let next = (*b).next;
+                    self.insert(b as usize, class_size(i));
+                    b = next;
+                }
+            }
+        }
+        any
+    }
+
     unsafe fn alloc(&mut self, layout: Layout) -> *mut u8 {
         let size = layout.size().max(MIN).next_multiple_of(MIN);
         let align = layout.align().max(MIN);
+        if let Some(i) = class(size) {
+            let b = self.cache[i].0;
+            if !b.is_null() && b as usize % align == 0 {
+                self.cache[i] = (unsafe { (*b).next }, self.cache[i].1 - 1);
+                return b as *mut u8;
+            }
+        }
         loop {
             unsafe {
                 let mut prev: *mut Free = ptr::null_mut();
@@ -249,7 +321,7 @@ impl Heap {
                     cur = (*cur).next;
                 }
             }
-            if !self.grow(size + align) {
+            if !self.grow(size + align) && !unsafe { self.flush() } {
                 return ptr::null_mut();
             }
         }
@@ -356,7 +428,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
         }
         // Blocks that absorbed a tiny tail are freed without it; the few
         // bytes are recovered when neighbours coalesce.
-        unsafe { HEAP.lock().insert(p as usize, size) };
+        unsafe { HEAP.lock().free(p as usize, size) };
     }
 }
 

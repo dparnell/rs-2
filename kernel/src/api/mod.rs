@@ -569,6 +569,9 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
         // Code above 4 GB is never the gate (no truncation to a slot).
         let rip = f.rip.wrapping_sub(2);
         (u32::try_from(rip).unwrap_or(0), true, f.rsp as u32)
+    } else if f.cs == crate::arch::gdt::USER_CS as u64 && f.ss == crate::arch::gdt::USER_DS as u64 {
+        // The flat selectors: base 0, no table to look at.
+        ((f.rip as u32).wrapping_sub(2), true, f.rsp as u32)
     } else {
         let space = process.space.lock();
         let lin = code_linear(&space, f.cs as u16, f.rip.wrapping_sub(2));
