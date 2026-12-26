@@ -1,8 +1,11 @@
 # Drivers in processes of their own
 
-Status: stage 1 is done on the branch `driver-processes` (December 2026):
-`KMOD LOAD /P` runs DDKTEST.KMD in ring 3 ([Stage 1](#stage-1-as-built)).
-No real driver runs in a process yet. The rest is a design.
+Status: stages 1 and 2 are done on the branch `driver-processes` (December
+2026). `KMOD LOAD /P` and `rs2drvproc=` run DDKTEST.KMD
+([stage 1](#stage-1-as-built)) and VIORNG.KMD, the first real driver
+([stage 2](#stage-2-as-built)), in ring 3, and a driver that ends is started
+again. By default every driver still runs in the kernel. The rest is a
+design.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
 privileges: a bug in one is a kernel crash. This document describes how a
@@ -137,7 +140,8 @@ where CONFIG.SYS's modules load now. A chosen module the boot loader
 brought is held back until then, and so are the PCI functions it matches
 (else a built-in driver would take them). No chosen module may be needed to
 reach C:. That holds for all of today's modules on supported machines,
-since the boot disks' drivers are built in.
+since the boot disks' drivers are built in. If DRVHOST.EXE cannot be started
+at all, the module is loaded into the kernel instead, and the log says so.
 
 **The image.** The kernel, not DRVHOST, loads the `.KMD`:
 
@@ -187,9 +191,10 @@ The kernel keeps, for each driver process, what it may touch.
   own. Writes to the BARs are refused unless they put back the value that was
   there (MWIFIEX does so after a chip reset), and writes to the MSI and
   MSI-X capabilities are refused: the kernel owns interrupt routing.
-- **Device memory:** only inside its functions' memory BARs, uncached. A
-  page that holds nothing but the MSI-X table is not mapped (stage 2: it is
-  now).
+- **Device memory:** only inside its functions' memory BARs, uncached. The
+  pages the MSI-X table touches are left out, since who writes it can send
+  any interrupt. PCI has devices keep nothing else there. A driver that
+  touches them is ended.
 - **Ports:** its functions' I/O BARs, what `ddk_acpi_device` returned to it,
   and ports the module declares. The last need a new optional field at the
   end of `ModuleInfo` (it has a size field), for example 0x1CE-0x1CF for
@@ -312,7 +317,9 @@ path:
    device cannot be stopped, the pages are kept for good and the log says
    so.
 5. The function is reset if it can be (function level reset), and is free
-   again in the registry.
+   again in the registry. This comes before step 4, since a reset also stops
+   a device that did not stop otherwise. After a clean unload there is none.
+6. Its interrupt vectors are given back once no handler runs any more.
 
 An unload runs the module's `exit` first, as now.
 
@@ -380,7 +387,7 @@ Each ends with something that works and is committed.
    `KMOD LOAD /P`. *Done when* DDKTEST passes its checks in a process (less
    those for physical addresses of its statics and heap), `/WILD` and
    `/CRASH` end only the process, and a request's time is measured.
-2. **VIORNG.KMD, the pilot.** The entropy proxy, MSI-X and INTx, stopping
+2. **VIORNG.KMD, the pilot** (done). The entropy proxy, MSI-X and INTx, stopping
    the device, restarting. *Done when* `\DEV\RANDOM$` reads through the
    process, ending it during reads costs no more than a change to RDRAND,
    and a hundred ends in a row leave no memory, vector or thread behind.
@@ -411,6 +418,39 @@ lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
 
+### Stage 2 as built
+
+- **Entropy:** `ddk/entropy.rs` asks a driver process like a module, up to
+  4 KB a request, for at most 10 s.
+- **Vectors:** `msi::free` gives a vector back, for driver processes and for
+  modules unloaded from the kernel.
+- **Restarting:** `drvproc.rs`, `restart`. `KMOD` shows `restarted 2 times`,
+  `restarting` or `stopped`. Unloading a driver calls off its restart. An
+  end while it starts again counts like any other. One that fails the first
+  time it is loaded is not tried again.
+- **The virtio driver** in the kernel claimed every virtio function no module
+  had taken, also of types it does not run. VIORNG and its like could not be
+  loaded later. It claims only its own now.
+
+`APITEST DRVEND PATH [N]` loads a driver, ends it N times and reads
+`\DEV\RANDOM$` all the while; `APITEST DRVEND PATH STOP` ends it until the
+kernel gives up. Tested under QEMU with two processors, release and checked
+kernel:
+
+- A hundred ends in a row, spread over its start and its work. In the
+  release kernel it had its device 97 times, always on vector 0x33, and was
+  reset each time. Free memory and the number of threads stay level. None of
+  46499 reads of 16 KB failed, and the slowest took 12 ms. (Where the
+  driver was gone, RDRAND gave the bytes.)
+- It runs again about 20 ms after the first end, then after 1 and 5 seconds,
+  and the fourth end stops it. This with INTx, on a device that cannot be
+  reset.
+- `rs2drvproc=VIORNG.KMD` runs it from boot.
+- Unloaded from the kernel and loaded again, it gets its old vector.
+
+Not tested: a machine without DRVHOST.EXE, `rs2drvproc=` with a module
+CONFIG.SYS loads, a device that does not stop, real hardware.
+
 ### Stage 1 as built
 
 | Where | What |
@@ -436,13 +476,10 @@ and, but for INTx, `/HANG` and the repeated loads, in the checked one:
 - A program waiting in the device's IOCtl gets 95 when the module is
   unloaded and 6 when its process crashes.
 - Twenty loads, uses and unloads in a row leave the free memory level, and
-  so do fourteen crashes with a program waiting in the device. Each load
-  still uses up an interrupt vector with MSI, as unloading a module from
-  the kernel does.
+  so do fourteen crashes with a program waiting in the device.
 - Four threads that fight for a spin lock on two processors finish.
 
-Left for stage 2: restarting, `rs2drvproc=`, function level reset, vectors
-given back, the MSI-X table's page. Left for stage 4: ports (`in` and `out`
+Left for stage 4: ports (`in` and `out`
 trap), ISA interrupts, ACPI devices.
 
 ## What stays in ring 0

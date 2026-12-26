@@ -452,7 +452,9 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             return fail(if why.is_empty() { "ended while starting (see the log)" } else { &why });
         }
     }
-    crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(d.ids.lock().clone()), probe: Probe::Process(d.clone()) });
+    // (A statement of its own: the lock is not held while the driver is asked.)
+    let ids = d.ids.lock().clone();
+    crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(ids), probe: Probe::Process(d.clone()) });
     let name = d.name.lock().clone();
     Ok(name)
 }
