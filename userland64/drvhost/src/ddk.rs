@@ -364,13 +364,16 @@ extern "C" fn ddk_net_kick() {
     }
 }
 
-/// (There is one, for all a driver process can do: a sound driver
-/// declines.)
 extern "C" fn ddk_audio_present() -> bool {
-    true
+    rt::query()[2] != 0
 }
-unsafe extern "C" fn ddk_audio_register(_: *const AudioOutOps, _: *mut c_void, _: *const AudioInOps, _: *mut c_void) -> bool {
-    missing("sound")
+unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool {
+    unsafe {
+        if out.is_null() || (*out).size < size_of::<AudioOutOps>() || (!inp.is_null() && (*inp).size < size_of::<AudioInOps>()) {
+            return false;
+        }
+        crate::sound::register(&*out, out_ctx, inp.as_ref().map(|i| (*i, in_ctx)))
+    }
 }
 unsafe extern "C" fn ddk_block_register(_: *const BlockOps, _: *mut c_void, _: bool) -> bool {
     missing("disks")

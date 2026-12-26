@@ -13,6 +13,7 @@ extern crate alloc;
 mod ddk;
 mod net;
 mod rt;
+mod sound;
 mod usb;
 
 use alloc::vec::Vec;
@@ -26,7 +27,7 @@ os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, UsbEvent};
+    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, SoundInfo, SoundReport, SoundWanted, UsbEvent};
     use rs2_ddk::AcpiDevice;
 
     unsafe extern "C" {
@@ -57,7 +58,7 @@ pub(crate) mod sys {
         #[link_name = "RS2API.822"]
         pub fn register(class: u32, object: u64, name: *const u8, len: usize) -> u32;
         #[link_name = "RS2API.823"]
-        pub fn query(out: *mut [u64; 2]) -> u32;
+        pub fn query(out: *mut [u64; 3]) -> u32;
         #[link_name = "RS2API.824"]
         pub fn net_register(object: u64, info: *mut NetInfo) -> u32;
         #[link_name = "RS2API.825"]
@@ -84,6 +85,10 @@ pub(crate) mod sys {
         pub fn usb_recv(dev: u64, buf: *mut u8, cap: usize, out: *mut u32) -> u32;
         #[link_name = "RS2API.836"]
         pub fn net_drop(id: u32) -> u32;
+        #[link_name = "RS2API.837"]
+        pub fn sound_register(info: *const SoundInfo) -> u32;
+        #[link_name = "RS2API.838"]
+        pub fn sound_wait(report: *const SoundReport, wanted: *mut SoundWanted, ms: u32) -> u32;
     }
 }
 

@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-828
+//! - what the driver asks of the kernel are RS2API calls 810-840
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -353,6 +353,8 @@ pub struct Driver {
     parport: SpinLock<Option<u64>>,
     /// Its USB drivers.
     usb: SpinLock<Vec<Arc<usb::Client>>>,
+    /// Its sound device.
+    sound: SpinLock<Option<Arc<sound::Sound>>>,
 }
 
 /// DMA memory of a driver that ended without stopping its devices, some of
@@ -486,6 +488,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             nics: SpinLock::new(Vec::new()),
             parport: SpinLock::new(None),
             usb: SpinLock::new(Vec::new()),
+            sound: SpinLock::new(None),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -704,6 +707,7 @@ pub fn unload(file: &str) -> Result<(), String> {
         }
         *s = State::Unloading;
     }
+    crate::audio::detach_owner(d.gate.id);
     crate::ddk::detach_owner(d.gate.id);
     d.gate.close();
     if !d.gate.drain() {
@@ -728,8 +732,10 @@ pub fn process_ended(p: &Arc<Process>) {
         drop(STARTING.lock());
     }
     let Some(d) = by_pid(p.pid) else { return };
-    // Nothing more is asked of it, and nobody waits for it.
+    // Nothing more is asked of it, and nobody waits for it. The mixer lets
+    // go of the rings in its memory.
     d.gate.close();
+    crate::audio::detach_owner(d.gate.id);
     let left: Vec<Arc<Call>> = {
         let mut c = d.calls.lock();
         c.closed = true;
@@ -1116,7 +1122,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-828: what DRVHOST calls.
+// RS2API 810-840: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -1148,6 +1154,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_USB_SEND => usb::send,
         proto::ORD_USB_RECV => usb::recv,
         proto::ORD_NET_DROP => net::drop_nic,
+        proto::ORD_SOUND_REGISTER => sound::register,
+        proto::ORD_SOUND_WAIT => sound::wait,
         _ => return None,
     })
 }
@@ -1172,6 +1180,7 @@ macro_rules! driver {
 // (After the macro, which it uses.)
 mod net;
 mod parport;
+mod sound;
 pub mod usb;
 
 fn attach(c: &mut Ctx) -> u32 {
@@ -1402,6 +1411,10 @@ fn dma_free(c: &mut Ctx) -> u32 {
         let (phys, size, _) = {
             let mut l = d.dma.lock();
             let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
+            if d.sound.lock().as_ref().is_some_and(|s| s.uses(at)) {
+                crate::println!("drvproc: {}: the mixer uses the DMA memory at {at:#x}; not freed", d.file);
+                return err::ACCESS_DENIED;
+            }
             l.swap_remove(i)
         };
         if let Some(m) = m.as_mut() {
@@ -1587,9 +1600,10 @@ fn register(c: &mut Ctx) -> u32 {
 
 fn query(c: &mut Ctx) -> u32 {
     let _ = driver!(c);
-    let mut b = [0u8; 16];
+    let mut b = [0u8; 24];
     b[..8].copy_from_slice(&crate::irq::uptime_ms().to_le_bytes());
-    b[8..].copy_from_slice(&phys::free_count().to_le_bytes());
+    b[8..16].copy_from_slice(&phys::free_count().to_le_bytes());
+    b[16] = crate::audio::present() as u8;
     if c.uwrite(c.uptr(0), &b) { 0 } else { err::INVALID_ADDRESS }
 }
 

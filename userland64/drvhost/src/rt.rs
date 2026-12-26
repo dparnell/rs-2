@@ -212,8 +212,8 @@ pub fn cancelled() -> bool {
 
 // ---- Time ----
 
-pub fn query() -> [u64; 2] {
-    let mut q = [0u64; 2];
+pub fn query() -> [u64; 3] {
+    let mut q = [0u64; 3];
     unsafe { sys::query(&mut q) };
     q
 }
@@ -365,6 +365,7 @@ pub fn handle(id: u32, f: IrqHandler, ctx: usize) -> bool {
 pub fn unload(exit: Option<unsafe extern "C" fn()>, cleanup: Option<unsafe extern "C" fn()>) -> bool {
     STOPPING.store(true, Ordering::SeqCst);
     unsafe { DosPostEventSem(STOP.load(Ordering::Relaxed)) };
+    crate::sound::finish();
     if let Some(f) = exit {
         unsafe { f() };
     }
