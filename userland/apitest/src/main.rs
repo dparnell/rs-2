@@ -85,6 +85,9 @@ fn main(s: &Startup) -> u32 {
         }
         return ddk_char(!how.is_empty());
     }
+    if s.args().trim_ascii().get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"drvend")) {
+        return drv_end(core::str::from_utf8(s.args().trim_ascii()[6..].trim_ascii()).unwrap_or(""));
+    }
     if s.args().trim_ascii().eq_ignore_ascii_case(b"random") {
         return random();
     }
@@ -2051,6 +2054,164 @@ fn ddk_char_bench() -> u32 {
         DosClose(h);
         0
     }
+}
+
+/// `APITEST DRVEND PATH [N]`: load the driver `PATH` into a process and end
+/// that process N times in all (100), twice each time before it is unloaded
+/// (it is started again at once after the first). Meanwhile another thread
+/// reads \DEV\RANDOM$ all the time. `APITEST DRVEND PATH STOP`: until the
+/// kernel gives up on it.
+fn drv_end(args: &str) -> u32 {
+    unsafe extern "C" {
+        #[link_name = "RS2API.25"]
+        fn report(buf: *mut u8, cb: u32) -> u32;
+        #[link_name = "RS2API.26"]
+        fn end_process(pid: u32) -> u32;
+        #[link_name = "RS2API.800"]
+        fn list(buf: *mut u8, cb: u32, pcb: *mut u32) -> u32;
+        #[link_name = "RS2API.802"]
+        fn unload(file: *const u8, msg: *mut u8, cb: u32) -> u32;
+        #[link_name = "RS2API.803"]
+        fn load(path: *const u8, args: *const u8, msg: *mut u8, cb: u32) -> u32;
+    }
+    static STOP: AtomicU32 = AtomicU32::new(0);
+    static READS: AtomicU32 = AtomicU32::new(0);
+    static BAD: AtomicU32 = AtomicU32::new(0);
+    static SLOWEST: AtomicU32 = AtomicU32::new(0);
+    fn ms() -> u32 {
+        let mut t = 0u32;
+        unsafe { DosQuerySysInfo(14, 14, &mut t as *mut u32 as *mut _, 4) };
+        t
+    }
+    unsafe extern "C" fn reader(_: u32) {
+        unsafe {
+            let (mut h, mut act) = (0, 0);
+            if DosOpen(b"\\DEV\\RANDOM$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x40, null_mut()) != 0 {
+                BAD.store(1, Ordering::Relaxed);
+                return;
+            }
+            let mut b = alloc::vec![0u8; 16384];
+            while STOP.load(Ordering::Relaxed) == 0 {
+                b.fill(0);
+                let (mut n, t) = (0u32, ms());
+                let rc = DosRead(h, b.as_mut_ptr(), b.len() as u32, &mut n);
+                SLOWEST.fetch_max(ms() - t, Ordering::Relaxed);
+                READS.fetch_add(1, Ordering::Relaxed);
+                // All of it, each piece of 64 random.
+                if rc != 0 || n as usize != b.len() || b.chunks(64).any(|c| c.iter().all(|&x| x == c[0])) {
+                    BAD.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            DosClose(h);
+        }
+    }
+    let mut words = args.split_whitespace();
+    let path = words.next().unwrap_or("");
+    let how = words.next().unwrap_or("100");
+    let file = path.rsplit(['\\', ':']).next().unwrap_or(path).to_ascii_uppercase();
+    let (pathz, filez) = (alloc::format!("{path}\0"), alloc::format!("{file}\0"));
+    let mut msg = [0u8; 256];
+    // Its line in KMOD's list.
+    let line = || {
+        let mut b = alloc::vec![0u8; 8192];
+        let mut n = 0u32;
+        unsafe { list(b.as_mut_ptr(), b.len() as u32, &mut n) };
+        let t = alloc::string::String::from_utf8_lossy(&b[..(n as usize).min(b.len())]).into_owned();
+        t.lines().find(|l| l.starts_with(&file)).map(alloc::string::String::from).unwrap_or_default()
+    };
+    let pid = || line().split("process ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()).unwrap_or(0);
+    // Another process than `old`, within 20 s.
+    let next = |old: u32| {
+        let t = ms();
+        while ms() - t < 20_000 {
+            let p = pid();
+            if p != 0 && p != old {
+                return p;
+            }
+            unsafe { DosSleep(10) };
+        }
+        0
+    };
+    let state = || {
+        let mut free = 0u32;
+        unsafe { DosQuerySysInfo(19, 19, &mut free as *mut u32 as *mut _, 4) };
+        let mut b = alloc::vec![0u8; 256 * 1024];
+        let n = unsafe { report(b.as_mut_ptr(), b.len() as u32) } as usize;
+        (free / 1024, b[..n].iter().filter(|&&c| c == b'\n').count())
+    };
+    unsafe {
+        if load(pathz.as_ptr(), c"".as_ptr() as *const u8, msg.as_mut_ptr(), 256) != 0 {
+            println!("drvend: cannot load {path}");
+            return 1;
+        }
+        let mut tid = 0;
+        DosCreateThread(&mut tid, reader, 0, 0, 65536);
+        if how.eq_ignore_ascii_case("STOP") {
+            let mut p = next(0);
+            for i in 1..=4 {
+                let t = ms();
+                end_process(p);
+                if i == 4 {
+                    DosSleep(1000);
+                    break;
+                }
+                p = next(p);
+                println!("drvend: end {i}: runs again after {} ms", ms() - t);
+                check("the driver is started again", p != 0);
+                // Until it has its device.
+                DosSleep(300);
+            }
+            let l = line();
+            println!("drvend: {}", l.replace('\t', " "));
+            check("the fourth end within a minute stops it", l.contains("stopped"));
+            check("a stopped driver can be unloaded", unload(filez.as_ptr(), msg.as_mut_ptr(), 256) == 0 && line().is_empty());
+        } else {
+            let ends: u32 = how.parse().unwrap_or(100);
+            let mut done = 0;
+            while done < ends {
+                // (Not always at the same point: some before it has its
+                // device, most while it gives bytes.)
+                let p = next(0);
+                DosSleep(done * 7 % 160);
+                end_process(p);
+                let q = next(p);
+                DosSleep(done * 11 % 160);
+                end_process(q);
+                done += 2;
+                if p == 0 || q == 0 {
+                    check("the driver is started again", false);
+                    break;
+                }
+                let rc = unload(filez.as_ptr(), msg.as_mut_ptr(), 256);
+                if rc != 0 {
+                    // Too early or too late: it is starting.
+                    DosSleep(500);
+                    if unload(filez.as_ptr(), msg.as_mut_ptr(), 256) != 0 && !line().is_empty() {
+                        check("unloading", false);
+                        break;
+                    }
+                }
+                if done % 10 == 0 {
+                    DosSleep(100);
+                    let (kb, lines) = state();
+                    println!("drvend: {done} ends: {kb} KB free, thread report {lines} lines");
+                }
+                if load(pathz.as_ptr(), c"".as_ptr() as *const u8, msg.as_mut_ptr(), 256) != 0 {
+                    println!("drvend: {}", line().replace('\t', " "));
+                    check("loading again", false);
+                    break;
+                }
+            }
+            check("unloading at the end", unload(filez.as_ptr(), msg.as_mut_ptr(), 256) == 0);
+        }
+        STOP.store(1, Ordering::Relaxed);
+        DosWaitThread(&mut tid, 0);
+    }
+    println!("drvend: {} reads of 16 KB meanwhile, {} bad, the slowest took {} ms", READS.load(Ordering::Relaxed), BAD.load(Ordering::Relaxed), SLOWEST.load(Ordering::Relaxed));
+    check("RANDOM$ went on", READS.load(Ordering::Relaxed) > 0 && BAD.load(Ordering::Relaxed) == 0);
+    let n = FAILS.load(Ordering::Relaxed);
+    println!("drvend done: {n} failure(s)");
+    n
 }
 
 fn ddk_char(wait: bool) -> u32 {

@@ -389,8 +389,22 @@ unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
 unsafe extern "C" fn ddk_display_framebuffer(_: *const Framebuffer) -> bool {
     false
 }
-unsafe extern "C" fn ddk_entropy_register(_: *const EntropyOps, _: *mut c_void) -> bool {
-    missing("entropy sources")
+/// An entropy source of the module's.
+pub struct EntropyObject {
+    pub ops: EntropyOps,
+    pub ctx: usize,
+}
+
+unsafe extern "C" fn ddk_entropy_register(ops: *const EntropyOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < size_of::<EntropyOps>() {
+        return false;
+    }
+    let o = Box::into_raw(Box::new(EntropyObject { ops: unsafe { *ops }, ctx: ctx as usize }));
+    let ok = unsafe { sys::register(proto::CLASS_ENTROPY, o as u64, core::ptr::null(), 0) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(o) });
+    }
+    ok
 }
 unsafe extern "C" fn ddk_gpu3d_register(_: *const Gpu3dOps, _: *mut c_void) -> bool {
     missing("3D acceleration")

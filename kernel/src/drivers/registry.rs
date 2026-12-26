@@ -121,6 +121,8 @@ pub struct Claim {
     /// A built-in driver's name, or a module's file name ("PCNET.KMD").
     pub driver: String,
     pub module: bool,
+    /// The driver process that has it (its gate's id), else 0.
+    owner: u32,
 }
 
 pub static CLAIMS: SpinLock<Vec<Claim>> = SpinLock::new(Vec::new());
@@ -131,7 +133,11 @@ pub fn claim_of(d: &pci::Device) -> Option<Claim> {
 }
 
 fn claim(d: &pci::Device, driver: &str, module: bool) {
-    CLAIMS.lock().push(Claim { bus: d.bus, dev: d.dev, func: d.func, driver: String::from(driver), module });
+    claim_for(d, driver, module, 0);
+}
+
+fn claim_for(d: &pci::Device, driver: &str, module: bool, owner: u32) {
+    CLAIMS.lock().push(Claim { bus: d.bus, dev: d.dev, func: d.func, driver: String::from(driver), module, owner });
 }
 
 fn ddk_device(d: &pci::Device) -> rs2_ddk::PciDevice {
@@ -164,6 +170,10 @@ pub fn offer(d: &pci::Device, mods: &[crate::kmod::PciModule], found: &mut Stora
     if claim_of(d).is_some() {
         return None;
     }
+    if let Some(file) = held(d) {
+        crate::println!("kmod: {} is kept for {file}, in a process", d.bdf());
+        return None;
+    }
     if let Some(m) = offer_modules(d, mods) {
         return Some(m);
     }
@@ -174,6 +184,12 @@ pub fn offer(d: &pci::Device, mods: &[crate::kmod::PciModule], found: &mut Stora
         }
     }
     None
+}
+
+/// The module that is to run `d` in a process once C: is there
+/// (`rs2drvproc=`).
+pub fn held(d: &pci::Device) -> Option<String> {
+    crate::drvproc::held(&ddk_device(d))
 }
 
 /// The second pass: offer every PCI function still without a driver to
@@ -189,10 +205,25 @@ pub fn offer_free(mods: &[crate::kmod::PciModule]) {
 fn offer_modules(d: &pci::Device, mods: &[crate::kmod::PciModule]) -> Option<String> {
     let pd = ddk_device(d);
     for m in mods.iter().filter(|m| m.ids.iter().any(|id| id.matches(&pd))) {
+        // A process may end at any time, and its functions are free then
+        // ([`release_owner`]): it has the claim before it is asked.
+        let owner = match &m.probe {
+            crate::kmod::Probe::Process(p) => p.gate.id,
+            _ => 0,
+        };
+        if owner != 0 {
+            claim_for(d, &m.file, true, owner);
+        }
         if m.probe(d, &pd) {
             crate::println!("kmod: {} runs {} ({:04x}:{:04x})", m.file, d.bdf(), d.vendor, d.device);
-            claim(d, &m.file, true);
+            if owner == 0 {
+                claim(d, &m.file, true);
+            }
             return Some(m.file.clone());
+        }
+        if owner != 0 {
+            let me = |c: &Claim| (c.bus, c.dev, c.func, c.owner) == (d.bus, d.dev, d.func, owner);
+            CLAIMS.lock().retain(|c| !me(c));
         }
         crate::println!("kmod: {} declined {}", m.file, d.bdf());
     }
@@ -205,10 +236,15 @@ pub fn release(file: &str) {
     CLAIMS.lock().retain(|c| !(c.module && c.driver == file));
 }
 
+/// The driver process `owner` ended: so are the ones it ran.
+pub fn release_owner(owner: u32) {
+    CLAIMS.lock().retain(|c| c.owner != owner);
+}
+
 /// Mark virtio functions as the virtio driver's (it is given every
-/// unclaimed one at once).
+/// unclaimed one at once), those it runs.
 pub fn claim_virtio(devs: &[pci::Device]) {
-    for d in devs {
+    for d in devs.iter().filter(|d| virtio::drives(d)) {
         claim(d, "VIRTIO", false);
     }
 }

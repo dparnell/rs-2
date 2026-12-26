@@ -289,19 +289,37 @@ fn module_irq(ctx: usize) {
     unsafe { (h.handler)(h.ctx) };
 }
 
+/// A module that is being unloaded has stopped its device: its interrupts
+/// are given back.
+pub fn free_irqs(gate: &Gate) {
+    let vectors = core::mem::take(&mut *gate.vectors.lock());
+    let lines = core::mem::take(&mut *gate.intx.lock());
+    for &(v, _) in &vectors {
+        crate::msi::free(v);
+    }
+    for &(h, ctx) in &lines {
+        crate::msi::remove_intx(h, ctx);
+    }
+    crate::msi::quiesce();
+    for ctx in vectors.iter().map(|x| x.1).chain(lines.iter().map(|x| x.1)) {
+        drop(unsafe { Box::from_raw(ctx as *mut ModuleIrq) });
+    }
+}
+
 unsafe extern "C" fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: IrqHandler, ctx: usize, out: *mut IrqInfo) -> bool {
     let d = kernel_device(unsafe { &*dev });
     let Some(gate) = gate_of(handler as usize) else {
         crate::println!("ddk: irq_setup: the handler is not in a module");
         return false;
     };
-    // Kept for good, also after unloading: an MSI vector stays assigned.
+    // Freed when the module is unloaded ([`free_irqs`]).
     let h = Box::into_raw(Box::new(ModuleIrq { handler, ctx, gate: gate.clone() })) as usize;
     let mut info = IrqInfo::default();
     if want & (rs2_ddk::IRQ_WANT_MSIX | rs2_ddk::IRQ_WANT_MSI) != 0
         && let Some((v, kind)) = crate::msi::setup(&d, want & rs2_ddk::IRQ_WANT_MSIX != 0, module_irq, h)
     {
         info = IrqInfo { kind: if kind == "MSI-X" { rs2_ddk::IRQ_MSIX } else { rs2_ddk::IRQ_MSI }, number: v as u32 };
+        gate.vectors.lock().push((v, h));
     }
     if info.kind == rs2_ddk::IRQ_NONE
         && want & rs2_ddk::IRQ_WANT_INTX != 0

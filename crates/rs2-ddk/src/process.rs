@@ -61,6 +61,8 @@ pub const fn bdf(bus: u8, dev: u8, func: u8) -> u32 {
 
 /// [`ORD_REGISTER`]: a character device.
 pub const CLASS_CHAR: u32 = 1;
+/// [`ORD_REGISTER`]: an entropy source.
+pub const CLASS_ENTROPY: u32 = 2;
 
 pub const ARGS_MAX: usize = 1024;
 pub const CMDLINE_MAX: usize = 2048;
@@ -136,6 +138,8 @@ pub const OP_CHAR_READ: u32 = 18;
 /// Reply: how many bytes it took.
 pub const OP_CHAR_WRITE: u32 = 19;
 pub const OP_CHAR_CANCEL: u32 = 20;
+/// Data: random bytes, at most the request's `output`.
+pub const OP_ENTROPY_FILL: u32 = 32;
 
 /// For copying these structures across the boundary.
 ///

@@ -176,6 +176,13 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
             let o = unsafe { &*(req.object as *const ddk::CharObject) };
             character(req, &o.ops, o.ctx as *mut _, input, out, &mut r);
         }
+        proto::OP_ENTROPY_FILL => {
+            let o = unsafe { &*(req.object as *const ddk::EntropyObject) };
+            let cap = req.output as usize;
+            out.resize(cap, 0);
+            let n = unsafe { (o.ops.fill)(o.ctx as *mut _, out.as_mut_ptr(), cap) };
+            out.truncate(n);
+        }
         op => {
             rt::log(&alloc::format!("drvhost: request {op} is not known\n"));
             r.status = 1;

@@ -16,8 +16,16 @@
 //!   device before the memory it may still write to is freed, and takes the
 //!   driver's objects out of the kernel.
 //!
+//! A driver that ends without being unloaded is started again ([`restart`])
+//! and offered its functions, up to three times a minute.
+//!
+//! `rs2drvproc=A.KMD,B.KMD` on the kernel's command line has those modules
+//! run this way from boot: the PCI functions they drive are kept for them
+//! ([`held`]) until C:, and DRVHOST with it, is there ([`start_held`]).
+//!
 //! Nothing of the process is ever swapped out (`AddressSpace::pinned`).
 
+use alloc::borrow::Cow;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -49,6 +57,14 @@ const PROBE_MS: u64 = 30_000;
 const CANCEL_MS: u64 = 5_000;
 const EXIT_MS: u64 = 15_000;
 
+/// To give random bytes (VIORNG itself waits 5 s for its device).
+const ENTROPY_MS: u64 = 10_000;
+
+/// How long to wait before a driver is started again, by how often it has
+/// ended within [`ENDS_MS`]. After one more it stays stopped.
+const RESTART_MS: [u64; 3] = [0, 1000, 5000];
+const ENDS_MS: u64 = 60_000;
+
 /// DMA memory one driver may have.
 const DMA_MAX: u64 = 64 << 20;
 
@@ -68,6 +84,74 @@ enum State {
 struct Function {
     dev: pci::Device,
     bars: Vec<(u64, u64)>,
+    /// Pages of them that are not mapped into the process: the MSI-X
+    /// table's (start, end). Whoever writes it sends any interrupt. PCI has
+    /// nothing else of the device share those pages.
+    hidden: (u64, u64),
+    /// Its configuration, for after a reset.
+    saved: Saved,
+}
+
+impl Function {
+    fn new(f: &pci::Device) -> Function {
+        let hidden = f.find_cap(CAP_MSIX).map_or((0, 0), |cap| {
+            let (size, t) = ((f.read(cap) >> 16 & 0x7ff) as u64 + 1, f.read(cap + 4));
+            let bir = (t & 7) as u8;
+            let base = if bir < 6 { f.bar(bir) } else { 0 };
+            if base == 0 {
+                return (0, 0);
+            }
+            let start = base + (t & !7) as u64;
+            (start & !(PAGE - 1), (start + size * 16).next_multiple_of(PAGE))
+        });
+        Function { dev: *f, bars: memory_bars(f), hidden, saved: Saved::of(f) }
+    }
+}
+
+/// What a function level reset takes from a function's configuration space.
+struct Saved {
+    header: [u32; 16],
+    /// PCI Express: device and link control, and the second ones.
+    express: [u16; 4],
+}
+
+const EXPRESS_SAVED: [u8; 4] = [0x08, 0x10, 0x28, 0x30];
+
+impl Saved {
+    fn of(f: &pci::Device) -> Saved {
+        let mut s = Saved { header: [0; 16], express: [0; 4] };
+        for (i, w) in s.header.iter_mut().enumerate() {
+            *w = f.read(i as u8 * 4);
+        }
+        if let Some(cap) = f.find_cap(CAP_EXPRESS) {
+            for (w, off) in s.express.iter_mut().zip(Saved::express_registers(f, cap)) {
+                *w = f.read16(cap + off);
+            }
+        }
+        s
+    }
+
+    /// (Version 1 of the capability has no second ones.)
+    fn express_registers(f: &pci::Device, cap: u8) -> impl Iterator<Item = u8> {
+        let n = if f.read(cap) >> 16 & 0xf >= 2 { 4 } else { 2 };
+        EXPRESS_SAVED.into_iter().take(n)
+    }
+
+    /// Put it back, bus mastering and INTx off.
+    fn restore(&self, f: &pci::Device) {
+        if let Some(cap) = f.find_cap(CAP_EXPRESS) {
+            for (w, off) in self.express.iter().zip(Saved::express_registers(f, cap)) {
+                f.write16(cap + off, *w);
+            }
+        }
+        // The command register last: decoding needs the addresses.
+        for i in (2..16).rev() {
+            if f.read(i as u8 * 4) != self.header[i] {
+                f.write(i as u8 * 4, self.header[i]);
+            }
+        }
+        f.write(4, self.header[1] & 0xffff & !MASTER | NO_INTX);
+    }
 }
 
 /// Device memory mapped into the process.
@@ -79,10 +163,13 @@ struct Mapped {
     bdf: u32,
 }
 
-/// An interrupt of a driver process. Never freed: its vector stays
-/// assigned, as an unloaded module's does.
+/// An interrupt of a driver process.
 struct Irq {
     id: u32,
+    /// The function it belongs to.
+    bdf: u32,
+    /// Its message vector, 0 for INTx.
+    vector: AtomicU32,
     /// The IOAPIC input of an INTx interrupt: masked from the interrupt
     /// until the driver has handled it.
     gsi: Option<u32>,
@@ -118,12 +205,19 @@ impl Irq {
         }
     }
 
-    fn close(&'static self) {
+    /// Give it back. No handler looks at it any more afterwards.
+    fn close(&self) {
         self.open.store(false, Ordering::SeqCst);
         if self.gsi.is_some() {
             crate::msi::remove_intx(irq_handler, self as *const Irq as usize);
+            crate::msi::quiesce();
+        }
+        let v = self.vector.swap(0, Ordering::SeqCst);
+        if v != 0 {
+            crate::msi::free(v as u8);
         }
         self.unmask();
+        self.wait.wake_all();
     }
 }
 
@@ -159,24 +253,55 @@ struct Calls {
     closed: bool,
 }
 
+/// What a driver is started from, over all the processes that run it.
+struct Spec {
+    /// "DDKTEST.KMD".
+    file: String,
+    args: String,
+    data: Arc<[u8]>,
+    /// When it ended lately (ms since boot).
+    ends: SpinLock<Vec<u64>>,
+    restarts: AtomicU32,
+}
+
+impl Spec {
+    fn new(file: &str, args: &str, data: Arc<[u8]>) -> Arc<Spec> {
+        Arc::new(Spec { file: String::from(file), args: String::from(args), data, ends: SpinLock::new(Vec::new()), restarts: AtomicU32::new(0) })
+    }
+}
+
+/// A driver without a process: about to be started again, or stopped after
+/// too many ends.
+struct Between {
+    spec: Arc<Spec>,
+    stopped: bool,
+}
+
+static BETWEEN: SpinLock<Vec<Between>> = SpinLock::new(Vec::new());
+
 /// A module in a process of its own.
 pub struct Driver {
     /// "DDKTEST.KMD".
     pub file: String,
-    args: String,
+    spec: Arc<Spec>,
     pid: AtomicU32,
     /// Its objects in the kernel are recognised by its gate's id, as a
     /// module's in the kernel are.
     pub gate: Arc<Gate>,
-    /// The file, until it is attached.
-    data: SpinLock<Option<Arc<[u8]>>>,
+    /// Its image has been put into the process.
+    attached: AtomicBool,
     state: SpinLock<State>,
     changed: WaitQueue,
+    /// It has been [`State::Running`]: from then on its end is
+    /// [`process_ended`]'s to deal with, not [`start`]'s.
+    ran: AtomicBool,
     /// Why it ended, if it said so.
     why: SpinLock<String>,
     name: SpinLock<String>,
     ids: SpinLock<Vec<PciMatch>>,
     can_exit: AtomicBool,
+    /// It has unloaded itself, its device with it.
+    exited: AtomicBool,
     signed: AtomicBool,
     /// The image in the process: address and size.
     image: SpinLock<(u64, u64)>,
@@ -186,7 +311,7 @@ pub struct Driver {
     mapped: SpinLock<Vec<Mapped>>,
     /// DMA memory: physical address, bytes, address in the process.
     dma: SpinLock<Vec<(u64, u64, u64)>>,
-    irqs: SpinLock<Vec<&'static Irq>>,
+    irqs: SpinLock<Vec<Arc<Irq>>>,
 }
 
 static DRIVERS: SpinLock<Vec<Arc<Driver>>> = SpinLock::new(Vec::new());
@@ -203,9 +328,14 @@ fn by_pid(pid: u32) -> Option<Arc<Driver>> {
     DRIVERS.lock().iter().find(|d| d.pid.load(Ordering::Relaxed) == pid).cloned()
 }
 
-/// Whether the module `file` runs in a process.
+/// Whether the module `file` runs in a process, or is about to again.
 pub fn runs(file: &str) -> bool {
-    by_file(file).is_some()
+    by_file(file).is_some() || BETWEEN.lock().iter().any(|b| !b.stopped && b.spec.file.eq_ignore_ascii_case(file))
+}
+
+/// Whether [`list`] has it: also one that is stopped.
+pub fn known(file: &str) -> bool {
+    by_file(file).is_some() || BETWEEN.lock().iter().any(|b| b.spec.file.eq_ignore_ascii_case(file))
 }
 
 /// Whether process `pid` is a driver.
@@ -224,7 +354,15 @@ pub fn list() -> String {
             flags.push("unloadable".into());
         }
         flags.push(crate::kmod::sig_label(d.signed.load(Ordering::Relaxed)).into());
+        match d.spec.restarts.load(Ordering::Relaxed) {
+            0 => {}
+            1 => flags.push("restarted once".into()),
+            n => flags.push(alloc::format!("restarted {n} times")),
+        }
         s += &alloc::format!("{}\t{}\t{base:#x}\t{}\t{}\n", d.file, *d.name.lock(), size / 1024, flags.join(","));
+    }
+    for b in BETWEEN.lock().iter() {
+        s += &alloc::format!("{}\t{}\t0x0\t0\t{}\n", b.spec.file, b.spec.file, if b.stopped { "stopped" } else { "restarting" });
     }
     s
 }
@@ -233,25 +371,37 @@ pub fn list() -> String {
 /// offer it the PCI functions without a driver. Returns the module's name.
 pub fn load_path(path: &str, args: &str) -> Result<String, String> {
     let file = path.rsplit(['\\', '/', ':']).next().unwrap_or(path).to_ascii_uppercase();
-    let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
     let data = crate::fs::read_file(path).ok_or_else(|| alloc::format!("{path} not found"))?;
+    start(&Spec::new(&file, args, data), false)
+}
+
+/// Start `spec`'s driver: for the first time, or `again` after it ended
+/// (which KMOD UNLOAD may have called off).
+fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
+    let file = spec.file.clone();
+    let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
     let d = {
         let _g = STARTING.lock();
-        if runs(&file) || crate::kmod::LOADED.lock().iter().any(|m| m.file.eq_ignore_ascii_case(&file)) {
-            return fail("already loaded");
+        if by_file(&file).is_some() || crate::kmod::LOADED.lock().iter().any(|m| m.file.eq_ignore_ascii_case(&file)) || (!again && runs(&file)) {
+            return fail(LOADED_ALREADY);
+        }
+        if again && !BETWEEN.lock().iter().any(|b| Arc::ptr_eq(&b.spec, spec)) {
+            return fail(CALLED_OFF);
         }
         let d = Arc::new(Driver {
             file: file.clone(),
-            args: String::from(args),
+            spec: spec.clone(),
             pid: AtomicU32::new(0),
             gate: Gate::new(),
-            data: SpinLock::new(Some(data)),
+            attached: AtomicBool::new(false),
             state: SpinLock::new(State::Starting),
             changed: WaitQueue::new(),
+            ran: AtomicBool::new(false),
             why: SpinLock::new(String::new()),
             name: SpinLock::new(file.clone()),
             ids: SpinLock::new(Vec::new()),
             can_exit: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
             signed: AtomicBool::new(false),
             image: SpinLock::new((0, 0)),
             calls: SpinLock::new(Calls::default()),
@@ -272,11 +422,12 @@ pub fn load_path(path: &str, args: &str) -> Result<String, String> {
             session: 1,
             traced: false,
         })
-        .map_err(|e| alloc::format!("{file}: cannot start {HOST_PATH}: error {e}"))?;
+        .map_err(|e| alloc::format!("{file}: {NO_HOST}: error {e}"))?;
         p.space.lock().pinned = true;
         p.background.store(true, Ordering::Relaxed);
         d.pid.store(p.pid, Ordering::Relaxed);
         DRIVERS.lock().push(d.clone());
+        BETWEEN.lock().retain(|b| !b.spec.file.eq_ignore_ascii_case(&file));
         d
     };
     let deadline = crate::irq::ticks() + START_MS * crate::irq::HZ / 1000;
@@ -286,32 +437,178 @@ pub fn load_path(path: &str, args: &str) -> Result<String, String> {
         State::Running => {}
         State::Failed(code) => {
             d.end("");
+            d.await_end();
             return fail(&alloc::format!("initialisation failed ({code})"));
         }
         State::Starting => {
             d.end("its init does not return");
+            d.await_end();
             return fail("its init does not return; ended");
         }
+        // It came up and has been unloaded or ended since.
+        State::Unloading | State::Ended if d.ran.load(Ordering::SeqCst) => return Ok(d.name.lock().clone()),
         State::Unloading | State::Ended => {
             let why = d.why.lock().clone();
             return fail(if why.is_empty() { "ended while starting (see the log)" } else { &why });
         }
     }
-    crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: leak_ids(&d), probe: Probe::Process(d.clone()) });
+    crate::drivers::offer_to_process(PciModule { file: file.clone(), ids: Cow::Owned(d.ids.lock().clone()), probe: Probe::Process(d.clone()) });
     let name = d.name.lock().clone();
     Ok(name)
 }
 
-/// The registry's match tables are `'static` (a module's own); a process's
-/// is a copy of a few bytes, kept.
-fn leak_ids(d: &Driver) -> &'static [PciMatch] {
-    d.ids.lock().clone().leak()
+const LOADED_ALREADY: &str = "already loaded";
+const CALLED_OFF: &str = "unloaded";
+const NO_HOST: &str = "cannot start C:\\RS2\\DRVHOST.EXE";
+
+/// `spec`'s driver ended: whether and after how many milliseconds it is to
+/// be started again. Until then it is in [`BETWEEN`].
+fn note_end(spec: &Arc<Spec>) -> Option<u64> {
+    let now = crate::irq::uptime_ms();
+    let n = {
+        let mut e = spec.ends.lock();
+        e.push(now);
+        e.retain(|t| now - t < ENDS_MS);
+        e.len()
+    };
+    let delay = RESTART_MS.get(n - 1).copied();
+    match delay {
+        Some(0) => crate::println!("drvproc: {}: started again", spec.file),
+        Some(ms) => crate::println!("drvproc: {}: started again in {} s", spec.file, ms / 1000),
+        None => crate::println!("drvproc: {}: ended {n} times within a minute; stopped", spec.file),
+    }
+    let mut l = BETWEEN.lock();
+    if !l.iter().any(|b| Arc::ptr_eq(&b.spec, spec)) {
+        l.push(Between { spec: spec.clone(), stopped: false });
+    }
+    if delay.is_none() {
+        l.iter_mut().filter(|b| Arc::ptr_eq(&b.spec, spec)).for_each(|b| b.stopped = true);
+    }
+    delay
+}
+
+/// Start `spec`'s driver again in `delay` ms, on a thread of the kernel's.
+fn restart(spec: Arc<Spec>, delay: u64) {
+    crate::task::kthread::spawn("drvproc", move || {
+        let mut delay = delay;
+        loop {
+            if delay != 0 {
+                sched::sleep_ms(delay);
+            }
+            // KMOD UNLOAD called it off, or it was loaded anew.
+            if !BETWEEN.lock().iter().any(|b| Arc::ptr_eq(&b.spec, &spec)) {
+                return;
+            }
+            match start(&spec, true) {
+                Ok(_) => {
+                    // From here on [`process_ended`] sees to it.
+                    spec.restarts.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                // KMOD UNLOAD was quicker, or KMOD LOAD.
+                Err(e) if e.ends_with(CALLED_OFF) || e.ends_with(LOADED_ALREADY) => return,
+                Err(e) => crate::println!("drvproc: {e}"),
+            }
+            let Some(ms) = note_end(&spec) else { return };
+            delay = ms;
+        }
+    });
+}
+
+// ---------------------------------------------------------------------
+// rs2drvproc=
+
+/// A module of the boot loader's that waits for C:.
+struct Held {
+    spec: Arc<Spec>,
+    ids: Vec<PciMatch>,
+}
+
+static HELD: SpinLock<Vec<Held>> = SpinLock::new(Vec::new());
+
+/// Whether the command line has the module `file` run in a process.
+pub fn chosen(file: &str) -> bool {
+    const KEY: &str = "rs2drvproc=";
+    crate::boot_info()
+        .cmdline()
+        .split_whitespace()
+        .filter(|w| w.get(..KEY.len()).is_some_and(|k| k.eq_ignore_ascii_case(KEY)))
+        .any(|w| w[KEY.len()..].split(',').any(|n| n.eq_ignore_ascii_case(file)))
+}
+
+/// Keep the boot loader's module `file`, and the PCI functions it drives,
+/// for [`start_held`].
+pub fn hold(file: &str, data: &[u8]) {
+    match crate::kmod::pci_ids(file, data) {
+        Ok(ids) => {
+            crate::println!("kmod: {file}: waits for C:, to run in a process (rs2drvproc)");
+            HELD.lock().push(Held { spec: Spec::new(&file.to_ascii_uppercase(), "", Arc::from(data)), ids });
+        }
+        Err(e) => crate::println!("kmod: {e}"),
+    }
+}
+
+/// The held module that drives `d`.
+pub fn held(d: &PciDevice) -> Option<String> {
+    HELD.lock().iter().find(|h| h.ids.iter().any(|i| i.matches(d))).map(|h| h.spec.file.clone())
+}
+
+/// C: is there: start the modules kept for it.
+pub fn start_held() {
+    loop {
+        let h = {
+            let mut l = HELD.lock();
+            if l.is_empty() {
+                return;
+            }
+            l.remove(0)
+        };
+        if !start_chosen(&h.spec.file, h.spec.data.clone(), &h.spec.args) {
+            match crate::kmod::load(&h.spec.file, &h.spec.data, &h.spec.args) {
+                Ok(_) => crate::drivers::offer_to_modules(core::slice::from_ref(&h.spec.file)),
+                Err(e) => crate::println!("kmod: {e}"),
+            }
+        }
+    }
+}
+
+/// Start a module the command line chose. False: there is no DRVHOST to
+/// run it, so it belongs into the kernel.
+pub fn start_chosen(file: &str, data: Arc<[u8]>, args: &str) -> bool {
+    match start(&Spec::new(file, args, data), false) {
+        Ok(_) => true,
+        Err(e) => {
+            crate::println!("drvproc: {e}");
+            let no_host = e.contains(NO_HOST);
+            if no_host {
+                crate::println!("drvproc: {file} is loaded into the kernel instead");
+            }
+            !no_host
+        }
+    }
 }
 
 /// Unload the module `file`.
 pub fn unload(file: &str) -> Result<(), String> {
     let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
-    let Some(d) = by_file(file) else { return fail("not loaded") };
+    let d = match by_file(file) {
+        Some(d) => d,
+        None => {
+            // About to be started again, or stopped.
+            let _g = STARTING.lock();
+            match by_file(file) {
+                Some(d) => d,
+                None => {
+                    let mut l = BETWEEN.lock();
+                    let Some(i) = l.iter().position(|b| b.spec.file.eq_ignore_ascii_case(file)) else { return fail("not loaded") };
+                    l.remove(i);
+                    drop(l);
+                    crate::println!("drvproc: {file} unloaded");
+                    return Ok(());
+                }
+            }
+        }
+    };
     if !d.can_exit.load(Ordering::Relaxed) {
         return fail("cannot be unloaded (no exit entry: built before DDK 1.2, or without exit:)");
     }
@@ -328,12 +625,12 @@ pub fn unload(file: &str) -> Result<(), String> {
         crate::println!("drvproc: {file}: calls into it do not finish");
     }
     let clean = d.call(proto::OP_EXIT, 0, [0; 4], &[], 0, Some(EXIT_MS)).is_some_and(|a| a.status == 0);
+    d.exited.store(clean, Ordering::Relaxed);
     if !clean {
         crate::println!("drvproc: {file}: did not unload by itself; ended");
     }
     d.end("");
-    let deadline = crate::irq::ticks() + EXIT_MS * crate::irq::HZ / 1000;
-    if !d.changed.wait_uninterruptible_until(deadline, || *d.state.lock() == State::Ended) {
+    if !d.await_end() {
         return fail("its process does not end");
     }
     Ok(())
@@ -358,14 +655,17 @@ pub fn process_ended(p: &Arc<Process>) {
     for c in left {
         c.finish(None);
     }
-    // Its devices stop.
+    // Its devices stop. After anything but a clean unload they are reset
+    // too, where they can be: what the driver had them do is not known.
+    let clean = d.exited.load(Ordering::Relaxed);
     let mut stopped = true;
     let functions = core::mem::take(&mut *d.functions.lock());
-    for f in &functions {
-        stopped &= stop_function(&f.dev);
-    }
+    let quiet: Vec<bool> = functions.iter().map(|f| stop_function(&f.dev)).collect();
     for i in core::mem::take(&mut *d.irqs.lock()) {
         i.close();
+    }
+    for (f, quiet) in functions.iter().zip(quiet) {
+        stopped &= (clean && quiet) || reset_function(f) || quiet;
     }
     if !stopped {
         // It may still write to that memory: kept for good.
@@ -377,11 +677,16 @@ pub fn process_ended(p: &Arc<Process>) {
         }
     }
     crate::ddk::detach_owner(d.gate.id);
-    crate::drivers::registry::release(&d.file);
+    crate::drivers::registry::release_owner(d.gate.id);
     let was = core::mem::replace(&mut *d.state.lock(), State::Ended);
-    DRIVERS.lock().retain(|x| !Arc::ptr_eq(x, &d));
     crate::println!("drvproc: {} {} (process {})", d.file, if was == State::Unloading { "unloaded" } else { "ended" }, p.pid);
+    // (One that ended before it ran is `start`'s caller's business.)
+    let again = if was == State::Running { note_end(&d.spec) } else { None };
+    DRIVERS.lock().retain(|x| !Arc::ptr_eq(x, &d));
     d.changed.wake_all();
+    if let Some(ms) = again {
+        restart(d.spec.clone(), ms);
+    }
 }
 
 /// A driver faulted at `rip`: say where in the module that is.
@@ -397,8 +702,6 @@ pub fn crashed(p: &Process, rip: u64, what: &str) {
 /// Stop the function's DMA and interrupts. False: it still has transactions
 /// under way.
 fn stop_function(f: &pci::Device) -> bool {
-    const MASTER: u32 = 1 << 2;
-    const NO_INTX: u32 = 1 << 10;
     let cmd = f.read(4) & 0xffff;
     f.write(4, cmd & !MASTER | NO_INTX);
     if let Some(cap) = f.find_cap(CAP_MSI) {
@@ -419,6 +722,41 @@ fn stop_function(f: &pci::Device) -> bool {
     false
 }
 
+/// Reset the function, its configuration space put back. False: it cannot
+/// be reset by itself.
+fn reset_function(f: &Function) -> bool {
+    let d = &f.dev;
+    if let Some(cap) = d.find_cap(CAP_EXPRESS)
+        && d.read(cap + 4) & 1 << 28 != 0
+    {
+        // (The error bits above the control register clear on a one.)
+        d.write16(cap + 8, d.read16(cap + 8) | 1 << 15);
+    } else if let Some(cap) = d.find_cap(CAP_AF)
+        && d.read(cap) >> 24 & 2 != 0
+    {
+        d.write16(cap + 4, 1);
+    } else {
+        return false;
+    }
+    // 100 ms at least; a slow one answers with ones for longer.
+    sched::sleep_ms(100);
+    for _ in 0..100 {
+        if d.read(0) == f.saved.header[0] {
+            f.saved.restore(d);
+            crate::println!("drvproc: {} reset", d.bdf());
+            return true;
+        }
+        sched::sleep_ms(10);
+    }
+    crate::println!("drvproc: {} does not come back from its reset", d.bdf());
+    false
+}
+
+/// Command register bits: bus master, INTx off.
+const MASTER: u32 = 1 << 2;
+const NO_INTX: u32 = 1 << 10;
+
+const CAP_AF: u8 = 0x13;
 const CAP_MSI: u8 = 0x05;
 const CAP_EXPRESS: u8 = 0x10;
 const CAP_MSIX: u8 = 0x11;
@@ -481,6 +819,12 @@ impl Driver {
         }
     }
 
+    /// Wait until its process has ended.
+    fn await_end(&self) -> bool {
+        let deadline = crate::irq::ticks() + EXIT_MS * crate::irq::HZ / 1000;
+        self.changed.wait_uninterruptible_until(deadline, || *self.state.lock() == State::Ended)
+    }
+
     /// Ask the driver for something and wait for the answer. None: it has
     /// ended, or took longer than `limit` ms and is ended for it. Without a
     /// limit (what a program waits for may take any time) the wait ends
@@ -517,12 +861,19 @@ impl Driver {
     /// Offer it a PCI function. It may use the function from here on, if it
     /// takes it.
     pub fn probe(&self, f: &pci::Device, pd: &PciDevice) -> bool {
-        self.functions.lock().push(Function { dev: *f, bars: memory_bars(f) });
+        self.functions.lock().push(Function::new(f));
         let raw = unsafe { core::slice::from_raw_parts(pd as *const PciDevice as *const u8, size_of::<PciDevice>()) };
         let taken = self.call(proto::OP_PROBE, 0, [0; 4], raw, 0, Some(PROBE_MS)).is_some_and(|a| a.status == rs2_ddk::PROBE_TAKEN as u32);
         if !taken {
             let bdf = proto::bdf(f.bus, f.dev, f.func);
             self.functions.lock().retain(|x| !same(&x.dev, bdf));
+            let irqs: Vec<Arc<Irq>> = {
+                let mut l = self.irqs.lock();
+                let g = l.iter().filter(|i| i.bdf == bdf).cloned().collect();
+                l.retain(|i| i.bdf != bdf);
+                g
+            };
+            irqs.iter().for_each(|i| i.close());
             let gone: Vec<u64> = {
                 let mut m = self.mapped.lock();
                 let g = m.iter().filter(|m| m.bdf == bdf).map(|m| m.base).collect();
@@ -597,13 +948,15 @@ fn attach(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     let Some(raw) = c.uread_vec(exports, count as u32 * 8) else { return err::INVALID_ADDRESS };
-    let Some(data) = d.data.lock().take() else { return err::ACCESS_DENIED };
+    if d.attached.swap(true, Ordering::SeqCst) {
+        return err::ACCESS_DENIED;
+    }
     let addr = |name: &str| {
         let i = rs2_ddk::EXPORT_NAMES.iter().position(|n| *n == name)?;
         Some(u64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().ok()?))
     };
     let place = |size: u64| c.space().place64(size, Kind64::Fixed).map_err(|_| "no room in the process");
-    let b = match crate::kmod::build(&d.file, &data, place, addr) {
+    let b = match crate::kmod::build(&d.file, &d.spec.data, place, addr) {
         Ok(b) => b,
         Err(e) => {
             // `build` names the file itself.
@@ -626,7 +979,7 @@ fn attach(c: &mut Ctx) -> u32 {
     info.image = b.base;
     info.image_size = b.size;
     info.tsc_per_ms = crate::rtc::tsc_per_ms();
-    let args = crate::api::os2_bytes(&d.args);
+    let args = crate::api::os2_bytes(&d.spec.args);
     let n = args.len().min(proto::ARGS_MAX);
     info.args[..n].copy_from_slice(&args[..n]);
     info.args_len = n as u32;
@@ -669,6 +1022,7 @@ fn ready(c: &mut Ctx) -> u32 {
             return err::INVALID_PARAMETER;
         }
         *s = if code == 0 { State::Running } else { State::Failed(code) };
+        d.ran.store(code == 0, Ordering::SeqCst);
     }
     d.changed.wake_all();
     0
@@ -804,9 +1158,9 @@ fn mmio_map(c: &mut Ctx) -> u32 {
     let owner = phys.checked_add(size).filter(|_| size != 0).and_then(|end| {
         let l = d.functions.lock();
         let f = l.iter().find(|f| f.bars.iter().any(|&(b, n)| phys >= b && end <= b + n))?;
-        Some((proto::bdf(f.dev.bus, f.dev.dev, f.dev.func), end))
+        Some((proto::bdf(f.dev.bus, f.dev.dev, f.dev.func), end, f.hidden))
     });
-    let Some((bdf, end)) = owner else {
+    let Some((bdf, end, hidden)) = owner else {
         crate::println!("drvproc: {}: device memory {phys:#x} ({size:#x} bytes) is not its device's; refused", d.file);
         return err::ACCESS_DENIED;
     };
@@ -818,6 +1172,10 @@ fn mmio_map(c: &mut Ctx) -> u32 {
         None => {
             let Ok(b) = c.space().place64(len, Kind64::Foreign) else { return err::NOT_ENOUGH_MEMORY };
             for i in 0..len / PAGE {
+                // Left out: an access there ends the driver.
+                if (hidden.0..hidden.1).contains(&(start + i * PAGE)) {
+                    continue;
+                }
                 if !c.space().install64(b, i, start + i * PAGE, pag::READ | pag::WRITE, NO_CACHE | WRITE_THROUGH) {
                     let _ = c.space().release64(b);
                     return err::NOT_ENOUGH_MEMORY;
@@ -868,20 +1226,23 @@ fn irq_setup(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let (b, want, out) = (c.arg(0), c.arg(1), c.uptr(2));
     let Some(f) = d.owns(b) else { return err::ACCESS_DENIED };
-    let make = |gsi| -> &'static mut Irq {
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(Irq {
+    let make = |gsi| {
+        Arc::new(Irq {
             id: NEXT_IRQ.fetch_add(1, Ordering::Relaxed),
+            bdf: b,
+            vector: AtomicU32::new(0),
             gsi,
             open: AtomicBool::new(true),
             masked: AtomicBool::new(false),
             pending: AtomicU32::new(0),
             wait: WaitQueue::new(),
-        }))
+        })
     };
     let mut got = None;
     if want & (rs2_ddk::IRQ_WANT_MSIX | rs2_ddk::IRQ_WANT_MSI) != 0 {
-        let i: &'static Irq = make(None);
-        if let Some((v, kind)) = crate::msi::setup(&f, want & rs2_ddk::IRQ_WANT_MSIX != 0, irq_handler, i as *const Irq as usize) {
+        let i = make(None);
+        if let Some((v, kind)) = crate::msi::setup(&f, want & rs2_ddk::IRQ_WANT_MSIX != 0, irq_handler, Arc::as_ptr(&i) as usize) {
+            i.vector.store(v as u32, Ordering::SeqCst);
             got = Some((i, if kind == "MSI-X" { rs2_ddk::IRQ_MSIX } else { rs2_ddk::IRQ_MSI }, v as u32));
         }
     }
@@ -889,15 +1250,16 @@ fn irq_setup(c: &mut Ctx) -> u32 {
         && want & rs2_ddk::IRQ_WANT_INTX != 0
         && let Some(gsi) = crate::msi::route_intx(&f)
     {
-        let i: &'static Irq = make(Some(gsi));
-        if crate::msi::setup_intx(&f, irq_handler, i as *const Irq as usize).is_some() {
+        let i = make(Some(gsi));
+        if crate::msi::setup_intx(&f, irq_handler, Arc::as_ptr(&i) as usize).is_some() {
             got = Some((i, rs2_ddk::IRQ_INTX, gsi));
         }
     }
     let Some((i, kind, number)) = got else { return err::NOT_SUPPORTED };
+    let id = i.id;
     d.irqs.lock().push(i);
     let mut o = [0u8; 12];
-    for (k, v) in [i.id, kind, number].iter().enumerate() {
+    for (k, v) in [id, kind, number].iter().enumerate() {
         o[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
     if c.uwrite(out, &o) { 0 } else { err::INVALID_ADDRESS }
@@ -906,19 +1268,33 @@ fn irq_setup(c: &mut Ctx) -> u32 {
 fn irq_wait(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let id = c.arg(0);
-    let Some(i) = d.irqs.lock().iter().find(|i| i.id == id).copied() else { return err::INVALID_PARAMETER };
+    let Some(i) = d.irqs.lock().iter().find(|i| i.id == id).cloned() else { return err::INVALID_PARAMETER };
     i.unmask();
-    if i.wait.wait_until(None, || i.pending.swap(0, Ordering::SeqCst) != 0) { 0 } else { ERROR_INTERRUPT }
+    let mut open = true;
+    let woke = i.wait.wait_until(None, || {
+        open = i.open.load(Ordering::SeqCst);
+        !open || i.pending.swap(0, Ordering::SeqCst) != 0
+    });
+    match (open, woke) {
+        // Given back: the probe of its function declined.
+        (false, _) => err::INVALID_PARAMETER,
+        (_, true) => 0,
+        _ => ERROR_INTERRUPT,
+    }
 }
 
 fn register(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let (class, object, name, len) = (c.arg(0), c.arg64(1), c.uptr(2), c.arg(3));
-    let Some(name) = c.uread_vec(name, len.min(64)) else { return err::INVALID_ADDRESS };
-    let name = String::from_utf8_lossy(&name).into_owned();
     match class {
         proto::CLASS_CHAR => {
+            let Some(name) = c.uread_vec(name, len.min(64)) else { return err::INVALID_ADDRESS };
+            let name = String::from_utf8_lossy(&name).into_owned();
             if crate::ddk::chardev::register_process(&name, object, d) { 0 } else { err::ACCESS_DENIED }
+        }
+        proto::CLASS_ENTROPY => {
+            crate::ddk::entropy::register_process(object, d);
+            0
         }
         _ => err::NOT_SUPPORTED,
     }
@@ -973,5 +1349,19 @@ impl Driver {
 
     pub fn char_cancel(&self, object: u64) {
         let _ = self.call(proto::OP_CHAR_CANCEL, object, [0; 4], &[], 0, Some(CANCEL_MS));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Entropy (ddk/entropy.rs asks this).
+
+impl Driver {
+    /// Random bytes for `buf`: how many it gave.
+    pub fn entropy_fill(&self, object: u64, buf: &mut [u8]) -> usize {
+        let want = buf.len().min(PAGE as usize);
+        let Some(a) = self.call(proto::OP_ENTROPY_FILL, object, [0; 4], &[], want, Some(ENTROPY_MS)) else { return 0 };
+        let n = a.data.len().min(want);
+        buf[..n].copy_from_slice(&a.data[..n]);
+        n
     }
 }

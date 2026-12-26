@@ -272,6 +272,7 @@ pub mod boot {
         }
         // BASEDEV=/DEVICE= modules, before the network starts: a NIC
         // module's adapter is there for it.
+        crate::drvproc::start_held();
         crate::kmod::load_config_modules(&cfg.drivers);
         start_network(cmdline, cfg.network.as_deref());
         crate::net::wlan::start();

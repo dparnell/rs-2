@@ -210,7 +210,7 @@ pub fn init() {
     let registry::Storage { mut disks, mut optical, mut usb_disks, mut usb_optical } = found;
     // Paravirtual (virtio) storage counts as built in. The virtio driver
     // sets up every virtio function no module took.
-    let free: Vec<pci::Device> = devs.iter().filter(|d| d.vendor == 0x1af4 && registry::claim_of(d).is_none()).copied().collect();
+    let free: Vec<pci::Device> = devs.iter().filter(|d| d.vendor == 0x1af4 && registry::claim_of(d).is_none() && registry::held(d).is_none()).copied().collect();
     registry::claim_virtio(&free);
     let mut vio = virtio::probe(&free);
     // The resource manager shows virtio disks on the first virtio block

@@ -26,6 +26,7 @@
 //! interrupt handlers, lets it free what is left (`cleanup`), and unmaps
 //! the image. Its address range is not reused.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -61,6 +62,8 @@ pub struct Gate {
     pub thread_handles: SpinLock<Vec<Arc<crate::task::thread::Thread>>>,
     /// INTx handlers to remove from their lines: (handler, context).
     pub intx: SpinLock<Vec<(fn(usize), usize)>>,
+    /// Its message vectors and the contexts of their handlers.
+    pub vectors: SpinLock<Vec<(u8, usize)>>,
     /// Its disks (the kernel's handles on them).
     pub disks: SpinLock<Vec<Arc<dyn crate::fs::block::BlockDev>>>,
 }
@@ -86,6 +89,7 @@ impl Gate {
             threads: AtomicUsize::new(0),
             thread_handles: SpinLock::new(Vec::new()),
             intx: SpinLock::new(Vec::new()),
+            vectors: SpinLock::new(Vec::new()),
             disks: SpinLock::new(Vec::new()),
         })
     }
@@ -184,7 +188,7 @@ pub struct Loaded {
 /// A module's PCI driver, as the registry offers functions to it.
 pub struct PciModule {
     pub file: String,
-    pub ids: &'static [PciMatch],
+    pub ids: Cow<'static, [PciMatch]>,
     pub probe: Probe,
 }
 
@@ -211,7 +215,7 @@ pub fn pci_drivers() -> Vec<PciModule> {
         .lock()
         .iter()
         .filter(|m| !m.pci_ids.is_empty() && !m.failed)
-        .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: m.pci_ids, probe: Probe::Kernel(m.info.probe?) }))
+        .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: Cow::Borrowed(m.pci_ids), probe: Probe::Kernel(m.info.probe?) }))
         .collect()
 }
 
@@ -697,6 +701,10 @@ pub fn load_boot_modules() {
             continue;
         }
         let data = unsafe { core::slice::from_raw_parts(phys::phys_to_virt(m.base), m.len as usize) };
+        if crate::drvproc::chosen(file) {
+            crate::drvproc::hold(file, data);
+            continue;
+        }
         if let Err(e) = load(file, data, "") {
             crate::println!("kmod: {e}");
         }
@@ -783,6 +791,38 @@ fn check_signature<'a>(file: &str, data: &'a [u8]) -> Result<(&'a [u8], bool), S
     Ok((body, false))
 }
 
+/// The PCI functions the module in `data` drives, without loading it (its
+/// signature is checked).
+pub(crate) fn pci_ids(file: &str, data: &[u8]) -> Result<Vec<PciMatch>, String> {
+    // Anywhere: nothing of it runs or is mapped.
+    const AT: u64 = 1 << 32;
+    let b = build(file, data, |_| Ok(AT), |_| Some(AT))?;
+    let read = |off: u64, out: &mut [u8]| {
+        out.iter_mut().enumerate().all(|(i, x)| {
+            let o = off + i as u64;
+            let Some(&f) = b.frames.get((o / PAGE) as usize) else { return false };
+            *x = unsafe { *phys::phys_to_virt(f).add((o % PAGE) as usize) };
+            true
+        })
+    };
+    let field = |off: usize| {
+        let mut w = [0u8; 8];
+        (read(b.desc + off as u64, &mut w)).then_some(u64::from_le_bytes(w))
+    };
+    let mut ids = Vec::new();
+    if let (Some(at), Some(n)) = (field(core::mem::offset_of!(ModuleInfo, pci_ids)), field(core::mem::offset_of!(ModuleInfo, pci_count))) {
+        for i in 0..n.min(rs2_ddk::process::PCI_MAX as u64) {
+            let mut raw = [0u8; core::mem::size_of::<PciMatch>()];
+            if at < AT || !read(at - AT + i * raw.len() as u64, &mut raw) {
+                break;
+            }
+            ids.push(unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const PciMatch) });
+        }
+    }
+    b.frames.iter().for_each(|&f| phys::free(f));
+    Ok(ids)
+}
+
 /// Whether the command line keeps the module `file` from loading:
 /// `rs2nomod` keeps all of them (`file` None asks only that),
 /// `rs2nomod=A.KMD,B.KMD` the ones named.
@@ -836,6 +876,10 @@ pub fn load_config_modules(lines: &[String]) {
             crate::println!("kmod: {file}: already loaded");
             continue;
         }
+        if crate::drvproc::known(&file) {
+            crate::println!("kmod: {file}: already loaded, in a process");
+            continue;
+        }
         let full = if path.contains(':') {
             String::from(path)
         } else if let Some(p) = path.strip_prefix('\\') {
@@ -849,6 +893,9 @@ pub fn load_config_modules(lines: &[String]) {
             crate::println!("kmod: {file}: {full} not found");
             continue;
         };
+        if crate::drvproc::chosen(&file) && crate::drvproc::start_chosen(&file, data.clone(), args) {
+            continue;
+        }
         match load(&file, &data, args) {
             Ok(_) => new.push(file),
             Err(e) => crate::println!("kmod: {e}"),
@@ -919,7 +966,7 @@ const UNLOAD_WAIT_MS: u64 = 5000;
 pub fn unload(file: &str) -> Result<(), String> {
     let file = &*file.to_ascii_uppercase();
     let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
-    if crate::drvproc::runs(file) {
+    if crate::drvproc::known(file) {
         return crate::drvproc::unload(file);
     }
     let (gate, exit, cleanup) = {
@@ -964,9 +1011,7 @@ pub fn unload(file: &str) -> Result<(), String> {
 
     // Its interrupt handlers go.
     gate.irq_open.store(false, Ordering::SeqCst);
-    for (h, ctx) in core::mem::take(&mut *gate.intx.lock()) {
-        crate::msi::remove_intx(h, ctx);
-    }
+    crate::ddk::free_irqs(&gate);
     if !Gate::wait(UNLOAD_WAIT_MS, || gate.inflight.load(Ordering::SeqCst) == 0) {
         return fail("an interrupt handler does not return; left loaded but closed");
     }
