@@ -60,7 +60,9 @@ from files instead.
   project whose payoff is drivers for mostly obsolete hardware. See
   [the last section](#ibm-drivers).
 - **Isolation.** A module runs in ring 0 with the kernel's privileges; a bug
-  in it is a kernel crash, exactly as for a built-in driver.
+  in it is a kernel crash, exactly as for a built-in driver. A design for
+  running modules in processes of their own instead is in
+  [DRIVER-PROCESSES.md](DRIVER-PROCESSES.md).
 - **Unloading**, at first. Taking back IRQ handlers, kernel threads, DMA in
   flight and every `Arc` a module handed out is where the bugs are, and
   nothing needs it yet. The format leaves room for an `exit` entry later.

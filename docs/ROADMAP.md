@@ -157,6 +157,10 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 - 3D graphics (OpenGL, Vulkan and WebGPU on Mesa, rendered by the CPU,
   are done): virgl on virtio-gpu finished, Venus run for the first time,
   VMware SVGA3D, then native GPUs (Intel Gen9 first); see [GPU.md](GPU.md)
+- drivers in processes of their own (ring 3), so that one that crashes is
+  started again while the system goes on: designed, not started; first
+  VIORNG.KMD, then E1000.KMD and a decision from its figures; see
+  [DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)
 - other architectures (AArch64 on QEMU `virt` and the Raspberry Pi 4,
   then RISC-V): an architecture layer in the kernel, a native kernel,
   OS/2 programs on an x86 runner built from x86emu, native system DLLs
