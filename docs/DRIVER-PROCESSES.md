@@ -435,7 +435,8 @@ and, but for INTx, `/HANG` and the repeated loads, in the checked one:
   `/HANG` in `init` make KMOD say so.
 - A program waiting in the device's IOCtl gets 95 when the module is
   unloaded and 6 when its process crashes.
-- Twenty loads, uses and unloads in a row leave the free memory level. Each
+- Twenty loads, uses and unloads in a row leave the free memory level, and
+  so do fourteen crashes with a program waiting in the device. Each load
   still uses up an interrupt vector with MSI, as unloading a module from
   the kernel does.
 - Four threads that fight for a spin lock on two processors finish.
