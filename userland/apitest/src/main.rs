@@ -91,6 +91,12 @@ fn main(s: &Startup) -> u32 {
     if s.args().trim_ascii().get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"drvend")) {
         return drv_end(core::str::from_utf8(s.args().trim_ascii()[6..].trim_ascii()).unwrap_or(""));
     }
+    if s.args().trim_ascii().get(..8).is_some_and(|w| w.eq_ignore_ascii_case(b"lptfill ")) {
+        return lpt_fill(core::str::from_utf8(s.args().trim_ascii()[8..].trim_ascii()).unwrap_or(""));
+    }
+    if s.args().trim_ascii().eq_ignore_ascii_case(b"lptstop") {
+        return lpt_stop();
+    }
     if s.args().trim_ascii().get(..8).is_some_and(|w| w.eq_ignore_ascii_case(b"drvkill ")) {
         return drv_kill(core::str::from_utf8(s.args().trim_ascii()[8..].trim_ascii()).unwrap_or(""));
     }
@@ -2266,6 +2272,65 @@ fn drv_end(args: &str) -> u32 {
     let n = FAILS.load(Ordering::Relaxed);
     println!("drvend done: {n} failure(s)");
     n
+}
+
+/// `APITEST LPTFILL PORT KB [RETRY]`: numbered lines of 16 bytes to the port
+/// (LPT1), in writes of 1000. After an error it goes on where it stopped,
+/// which prints twice what the driver had done of its last piece. RETRY:
+/// infinite retry. The host's file then has every line.
+fn lpt_fill(args: &str) -> u32 {
+    let mut words = args.split_whitespace();
+    let mut port: alloc::vec::Vec<u8> = words.next().unwrap_or("LPT1").bytes().collect();
+    port.push(0);
+    let kb: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(64);
+    let retry = [words.next().is_some() as u8];
+    let (mut h, mut act) = (0, 0);
+    let rc = unsafe { DosOpen(port.as_ptr(), &mut h, &mut act, 0, 0, 1, 0x41, null_mut()) };
+    if rc != 0 {
+        println!("lptfill: DosOpen {rc}");
+        return 1;
+    }
+    unsafe { DosError(0) };
+    let (mut pl, mut dl) = (0, 1);
+    let mut b = retry;
+    unsafe { DosDevIOCtl(h, 5, 0x44, null_mut(), 0, &mut pl, b.as_mut_ptr(), 1, &mut dl) };
+    let data: alloc::vec::Vec<u8> = (0..kb * 64).flat_map(|i| alloc::format!("line {i:09}\r\n").into_bytes()).chain(*b"\x0c").collect();
+    let (mut at, mut errors) = (0usize, 0);
+    while at < data.len() {
+        let mut w = 0;
+        let piece = &data[at..(at + 1000).min(data.len())];
+        let rc = unsafe { DosWrite(h, piece.as_ptr(), piece.len() as u32, &mut w) };
+        at += w as usize;
+        if rc != 0 {
+            errors += 1;
+            println!("lptfill: error {rc} at {at}");
+            if errors == 20 {
+                break;
+            }
+        }
+    }
+    unsafe { DosClose(h) };
+    println!("lptfill: {at} of {} bytes, {errors} errors", data.len());
+    (at != data.len()) as u32
+}
+
+/// `APITEST LPTSTOP`, with `lptstall=5000,6000` on the kernel command line:
+/// a program that waits for the printer is ended. Nothing more of its may be
+/// printed, and what comes after it is.
+fn lpt_stop() -> u32 {
+    let (path, args) = self_args(b"LPTFILL LPT1 64 RETRY");
+    let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+    let rc = unsafe { DosExecPgm(null_mut(), 0, 1, args.as_ptr(), null(), &mut res, path.as_ptr()) };
+    unsafe { DosSleep(2500) };
+    let krc = unsafe { DosKillProcess(1, res.code_terminate) };
+    println!("lptstop: exec {rc}, kill {krc}");
+    unsafe { DosSleep(500) };
+    let (mut h, mut act, mut w) = (0, 0, 0);
+    let rc = unsafe { DosOpen(b"LPT1\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x41, null_mut()) };
+    let rc2 = unsafe { DosWrite(h, b"THE END".as_ptr(), 7, &mut w) };
+    unsafe { DosClose(h) };
+    println!("lptstop: open {rc}, write {rc2}, {w} bytes");
+    0
 }
 
 /// `APITEST DRVKILL FILE [N [MS]]`: end the process the driver runs in, N

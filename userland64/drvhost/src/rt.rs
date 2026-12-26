@@ -177,6 +177,39 @@ pub fn stopping() -> bool {
     STOPPING.load(Ordering::SeqCst) && MODULES[tid()].load(Ordering::Relaxed)
 }
 
+// ---- Requests ----
+
+/// The request each thread is at.
+static SERVING: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
+/// Requests nobody waits for any more, and how many.
+static CANCELS: Lock<Vec<u64>> = Lock::new(Vec::new());
+static CANCEL: AtomicU32 = AtomicU32::new(0);
+/// (One that was done already stays in the list until others push it out.)
+const CANCELS_MAX: usize = 64;
+
+/// The calling thread is at request `id`, or (0) done with it.
+pub fn serving(id: u64) {
+    SERVING[tid()].store(id, Ordering::Relaxed);
+}
+
+/// Nobody waits for request `id` any more. (The thread may not even have
+/// begun with it.)
+pub fn cancel(id: u64) {
+    CANCELS.with(|v| {
+        if v.len() == CANCELS_MAX {
+            v.remove(0);
+        }
+        v.push(id);
+        CANCEL.store(v.len() as u32, Ordering::SeqCst);
+    });
+}
+
+/// Whether nobody waits for what the calling thread does.
+pub fn cancelled() -> bool {
+    let id = SERVING[tid()].load(Ordering::Relaxed);
+    id != 0 && CANCEL.load(Ordering::SeqCst) != 0 && CANCELS.with(|v| v.contains(&id))
+}
+
 // ---- Time ----
 
 pub fn query() -> [u64; 2] {
@@ -289,11 +322,10 @@ pub fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
 
 unsafe extern "C" fn interrupt_thread(p: usize) {
     let h = unsafe { Box::from_raw(p as *mut Handler) };
-    let me = &KICKED[tid()];
     let mut kick = false;
     loop {
         match unsafe { sys::irq_wait(h.id, kick as u32) } {
-            0 => kick = false,
+            0 => {}
             rs2_ddk::process::IRQ_SEND => {
                 kick = false;
                 guarded(crate::net::send_all);
@@ -302,16 +334,22 @@ unsafe extern "C" fn interrupt_thread(p: usize) {
             crate::ERROR_INTERRUPT => continue,
             _ => return,
         }
-        guarded(|| {
-            me.store(1, Ordering::Relaxed);
-            enter();
-            unsafe { (h.f)(h.ctx) };
-            exit();
-            if me.swap(0, Ordering::Relaxed) == 2 {
-                kick = crate::net::after_interrupt();
-            }
-        });
+        kick = handler(|| unsafe { (h.f)(h.ctx) });
     }
+}
+
+/// Run a handler of the module's: it may not sleep. True: it kicked the
+/// network, which has frames for the kernel now.
+pub fn handler(f: impl FnOnce()) -> bool {
+    let me = &KICKED[tid()];
+    guarded(|| {
+        me.store(1, Ordering::Relaxed);
+        enter();
+        f();
+        exit();
+        me.swap(0, Ordering::Relaxed) == 2 && crate::net::after_interrupt()
+    })
+    .unwrap_or(false)
 }
 
 /// Pass interrupt `id` on to the module's handler.

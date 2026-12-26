@@ -4,7 +4,7 @@ Status (December 2026): stages 1 to 3 are done, 4 and 5 in part. `KMOD LOAD
 /P` and `rs2drvproc=` run these in ring 3, and one that ends is started
 again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
 ([stage 2](#stage-2-as-built)), E1000 ([stage 3](#stage-3-as-built)),
-VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT and VMWARE
+VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT and USBNET
 ([stage 4](#stage-4-so-far)). Behind an Intel IOMMU their devices reach
 nothing but their own DMA memory ([stage 5](#stage-5-so-far)).
 
@@ -239,7 +239,9 @@ channel. It would save no copy, and frames get their own rings.)
 - `init` and a probe have 30 seconds, `exit` 15, a cancel 5. When that
   passes, the driver counts as hung and is ended. A character device's
   IOCtl, read and write have no limit, since waiting may be their purpose,
-  but the calling thread can be interrupted or ended.
+  but the calling thread can be interrupted or ended. So can a write to a
+  printer. The driver is told that nobody waits any more (`OP_CANCEL`):
+  `ddk_thread_interrupted` is then true for the thread that serves the call.
 - The process's death ends every wait at once with an error.
 - **Nothing from the process is trusted.** The kernel copies a value once,
   then checks the copy. In shared rings that matters most: lengths, offsets and indices can change under it.
@@ -575,7 +577,7 @@ Each ends with something that works and is committed.
    **Then decide whether to go on.**
 4. **The other modules** ([so far](#stage-4-so-far)), roughly in this order: VIONET, VMXNET3 and PCNET;
    the character devices and input (VIOCON, VBOX, VIOINPUT, VMWARE) with
-   the I/O bitmap; USBNET; PARPORT; MWIFIEX; BGA; sound. Each keeps the
+   the I/O bitmap; USBNET; PARPORT (done up to here); MWIFIEX; BGA; sound. Each keeps the
    kernel as a way back.
 5. **The IOMMU** ([so far](#stage-5-so-far); Intel VT-d first). The DMAR table, translation for driver
    processes' functions with only their own pages mapped, at their physical
@@ -647,6 +649,24 @@ levels, 70 ends in a row with the free memory level.
   goes, in a process or not, the keys and buttons it had held are let go.
 - **VIOCON** needed nothing new. The guest agent QEMUGA now opens its port
   again after the driver was replaced.
+- **Parallel ports**, for PARPORT. The driver finds its ports itself and has
+  no PCI function that says which are its own, so the kernel has a list by
+  file name (`Fixed`): 378h, 278h and 3BCh with their ECP registers, what
+  ACPI's PNP0400 and PNP0401 devices name, and interrupt levels 5, 7 and
+  theirs. RS2API 829 sets up an ISA interrupt, 830 is `ddk_acpi_device`. An
+  ISA interrupt is an edge and is not masked while the driver handles it.
+  Writes go over in pieces of 4096 bytes. If the driver ends during one, the
+  write fails with ERROR_WRITE_FAULT and says nothing of that piece as
+  written: a program that repeats it prints the start of the piece twice.
+  Later writes wait up to 10 seconds for the driver to be started again.
+- **USB drivers**, for USBNET. The driver gets no registers and no DMA
+  memory: the xHCI driver in the kernel does its transfers (RS2API 831-835),
+  for the devices it has and no others, and SET_ADDRESS is refused. Whether
+  it wants a device cannot be asked under the xHCI lock. The device waits
+  without a driver, a thread asks, and the configuration is read again with
+  the answer known. A device whose driver ended is offered again.
+- **Adapters that go away** (836): one that is unplugged gives its slot and
+  frame rings back.
 
 Tested in QEMU, release and checked: NETTEST in a process, after its end and
 back in the kernel; keyboard, tablet and QEMU's vmmouse through a driver
@@ -654,11 +674,25 @@ that is ended in between (`APITEST MOUSE` shows the events); VIOCON, VIONET,
 VIOINPUT, VMWARE and VIORNG in processes at once, the agent's commands going
 through VIOCON.
 
+PARPORT: `PRNTEST LPT` on two ports, by interrupt and polled, and `STALL`;
+`APITEST LPTFILL` with the driver ended twice while it prints (the host's
+file has every byte, and the pieces at the cuts twice in part); `APITEST
+LPTSTOP`, a program ended while it waits for the printer. USBNET: NETTEST in
+a process, after its end, after 20 replugs, with a hub, keyboard and tablet
+beside it, and back in the kernel. Both ended 60 times (30 checked) with
+`APITEST DRVEND`, which leaves the free memory level. This found a fault of
+the xHCI driver that was there before: a device that got another driver had
+its transfer rings in the same pages, not cleared, and connections hung
+after a reload of USBNET in the kernel too.
+
 VBOX has all it needs too, but was not tried: QEMU has no such device. The
 VMWARE driver was not tried on VMware.
 
-Left: USBNET, PARPORT, MWIFIEX, BGA and sound, whose classes a driver process
-cannot serve yet, with ISA interrupts and ACPI devices (PARPORT). VMAGENT and
+No real printer, parallel port or USB adapter was tried. A port at 3BCh has
+no EPP registers granted (they would be the VGA's).
+
+Left: MWIFIEX, BGA and sound, whose classes a driver process cannot serve
+yet (MWIFIEX needs WiFi's). VMAGENT and
 the other clipboard agents do not open their ports again as QEMUGA does.
 
 ### Stage 3 as built
@@ -756,7 +790,7 @@ and, but for INTx, `/HANG` and the repeated loads, in the checked one:
   so do fourteen crashes with a program waiting in the device.
 - Four threads that fight for a spin lock on two processors finish.
 
-Left for stage 4: ports (done), ISA interrupts, ACPI devices.
+Left for stage 4, and done there: ports, ISA interrupts, ACPI devices.
 
 ## What stays in ring 0
 

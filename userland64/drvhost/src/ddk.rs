@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use os2::*;
 use rs2_ddk::process as proto;
@@ -177,12 +178,20 @@ unsafe extern "C" fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: Ir
     ok
 }
 
-unsafe extern "C" fn ddk_isa_irq_setup(_level: u8, _handler: IrqHandler, _ctx: usize) -> bool {
-    missing("ISA interrupts")
+unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usize) -> bool {
+    let mut id = 0;
+    unsafe { sys::isa_irq(level as u32, &mut id) == 0 && rt::handle(id, handler, ctx) }
 }
 
-unsafe extern "C" fn ddk_acpi_device(_hid: *const u8, _len: usize, _index: u32, _out: *mut AcpiDevice) -> bool {
-    missing("ACPI devices")
+unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out: *mut AcpiDevice) -> bool {
+    let mut d = AcpiDevice::default();
+    if unsafe { sys::acpi_device(hid, len, index, &mut d) } != 0 {
+        return false;
+    }
+    if !out.is_null() {
+        unsafe { *out = d };
+    }
+    true
 }
 
 // ---- Locks, time, threads, events ----
@@ -237,7 +246,7 @@ extern "C" fn ddk_thread_stopping() -> bool {
 }
 
 extern "C" fn ddk_thread_interrupted() -> bool {
-    rt::stopping()
+    rt::stopping() || rt::cancelled()
 }
 
 extern "C" fn ddk_event_new() -> *mut c_void {
@@ -453,21 +462,61 @@ unsafe extern "C" fn ddk_gpu3d_register(_: *const Gpu3dOps, _: *mut c_void) -> b
 }
 extern "C" fn ddk_gpu3d_signal() {}
 extern "C" fn ddk_display_host_size_changed() {}
-unsafe extern "C" fn ddk_usb_register(_: *const UsbDriverOps, _: *mut c_void) -> bool {
-    missing("USB drivers")
+unsafe extern "C" fn ddk_usb_register(ops: *const UsbDriverOps, ctx: *mut c_void) -> bool {
+    !ops.is_null() && unsafe { (*ops).size } >= size_of::<UsbDriverOps>() && crate::usb::register(unsafe { &*ops }, ctx)
 }
-unsafe extern "C" fn ddk_usb_control(_: u64, _: *const u8, _: *mut u8, _: u64) -> i32 {
-    USB_GONE
+unsafe extern "C" fn ddk_usb_control(dev: u64, setup: *const u8, data: *mut u8, ms: u64) -> i32 {
+    let mut r = USB_GONE;
+    if unsafe { sys::usb_control(dev, setup, data, ms, &mut r) } == 0 { r } else { USB_GONE }
 }
-extern "C" fn ddk_usb_start(_: u64, _: usize) -> bool {
-    false
+extern "C" fn ddk_usb_start(dev: u64, rx_size: usize) -> bool {
+    unsafe { sys::usb_start(dev, rx_size) == 0 }
 }
-unsafe extern "C" fn ddk_usb_send(_: u64, _: *const u8, _: usize) -> bool {
-    false
+unsafe extern "C" fn ddk_usb_send(dev: u64, data: *const u8, len: usize) -> bool {
+    unsafe { sys::usb_send(dev, data, len) == 0 }
 }
-unsafe extern "C" fn ddk_usb_recv(_: u64, _: *mut u8, _: usize) -> isize {
-    -1
+unsafe extern "C" fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize {
+    let mut n = 0;
+    if unsafe { sys::usb_recv(dev, buf, cap, &mut n) } == 0 { n as isize } else { -1 }
 }
-unsafe extern "C" fn ddk_parport_register(_: *const ParportOps, _: *mut c_void) -> bool {
-    missing("parallel ports")
+
+/// The module's parallel port driver.
+pub struct ParportObject {
+    pub ops: ParportOps,
+    pub ctx: usize,
+    turns: [AtomicBool; PORTS],
+}
+
+/// LPT1-LPT3.
+const PORTS: usize = 3;
+
+/// A port's turn ([`ParportObject::turn`]), until it is dropped.
+pub struct Turn<'a>(&'a AtomicBool);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl ParportObject {
+    pub fn turn(&self, n: u32) -> Turn<'_> {
+        let t = &self.turns[n as usize % PORTS];
+        while t.swap(true, Ordering::Acquire) {
+            unsafe { DosSleep(1) };
+        }
+        Turn(t)
+    }
+}
+
+unsafe extern "C" fn ddk_parport_register(ops: *const ParportOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < size_of::<ParportOps>() {
+        return false;
+    }
+    let o = Box::into_raw(Box::new(ParportObject { ops: unsafe { *ops }, ctx: ctx as usize, turns: [const { AtomicBool::new(false) }; PORTS] }));
+    let ok = unsafe { sys::register(proto::CLASS_PARPORT, o as u64, core::ptr::null(), 0) } == 0;
+    if !ok {
+        drop(unsafe { Box::from_raw(o) });
+    }
+    ok
 }

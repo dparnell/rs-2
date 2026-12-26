@@ -1555,10 +1555,16 @@ unsafe extern "C" fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize {
 // ACPI.
 
 unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out: *mut rs2_ddk::AcpiDevice) -> bool {
-    let hid = unsafe { text(hid, len) };
-    let Some(a) = crate::acpi::devices().into_iter().filter(|a| !a.absent && a.hid.eq_ignore_ascii_case(hid)).nth(index as usize) else {
-        return false;
-    };
+    let Some(d) = acpi_device(unsafe { text(hid, len) }, index) else { return false };
+    if !out.is_null() {
+        unsafe { *out = d };
+    }
+    true
+}
+
+/// The `index`-th present ACPI device `hid`: its ports and interrupt.
+pub fn acpi_device(hid: &str, index: u32) -> Option<rs2_ddk::AcpiDevice> {
+    let a = crate::acpi::devices().into_iter().filter(|a| !a.absent && a.hid.eq_ignore_ascii_case(hid)).nth(index as usize)?;
     let res = a.crs.as_deref().map(crate::resmgr::crs_resources).unwrap_or_default();
     let mut d = rs2_ddk::AcpiDevice { irq: rs2_ddk::PARPORT_NO_IRQ, ..Default::default() };
     for r in &res {
@@ -1572,10 +1578,7 @@ unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out
             _ => {}
         }
     }
-    if !out.is_null() {
-        unsafe { *out = d };
-    }
-    true
+    Some(d)
 }
 
 // ISA interrupt levels for modules: each level's module handlers (boxed
@@ -1616,13 +1619,19 @@ const ISA_ENTRY: [fn(&mut crate::arch::idt::TrapFrame); 16] = [
 ];
 
 unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usize) -> bool {
-    if level == 0 || level == 2 || level >= 16 {
-        return false;
-    }
     let Some(gate) = gate_of(handler as usize) else {
         crate::println!("ddk: isa_irq_setup: the handler is not in a module");
         return false;
     };
+    isa_irq_add(level, handler, ctx, gate)
+}
+
+/// Have `handler` called on ISA interrupt `level`, as long as `gate` lets
+/// interrupts in.
+pub fn isa_irq_add(level: u8, handler: IrqHandler, ctx: usize, gate: Arc<Gate>) -> bool {
+    if level == 0 || level == 2 || level >= 16 {
+        return false;
+    }
     let l = level as usize;
     let mut hs = ISA[l].lock();
     // A level the kernel uses itself (COM ports, the keyboard...) is not
@@ -1639,6 +1648,22 @@ unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usiz
         crate::irq::register(level, ISA_ENTRY[l]);
     }
     true
+}
+
+/// Take back what [`isa_irq_add`] put there with `ctx`. No handler uses it
+/// afterwards. Thread context.
+pub fn isa_irq_remove(level: u8, ctx: usize) {
+    let mine: Vec<usize> = {
+        let mut l = ISA[level as usize & 15].lock();
+        let is = |h: usize| unsafe { &*(h as *const ModuleIrq) }.ctx == ctx;
+        let v = l.iter().copied().filter(|&h| is(h)).collect();
+        l.retain(|&h| !is(h));
+        v
+    };
+    crate::msi::quiesce();
+    for h in mine {
+        drop(unsafe { Box::from_raw(h as *mut ModuleIrq) });
+    }
 }
 
 /// A module is gone: its ISA handlers stop being called (the boxes stay:
