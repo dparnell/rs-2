@@ -36,6 +36,9 @@ pub const FEATURES_OK: u8 = 8;
 pub const FAILED: u8 = 0x80;
 /// Feature bit every modern device offers.
 pub const F_VERSION_1: u64 = 1 << 32;
+/// The device's DMA goes through the IOMMU. Drivers give it the addresses of
+/// [`crate::dma::Dma`] in any case.
+pub const F_ACCESS_PLATFORM: u64 = 1 << 33;
 
 // Capability types (cfg_type).
 const CAP_COMMON: u8 = 1;
@@ -229,7 +232,7 @@ impl Device {
         let lo = self.c32(DEVICE_FEATURE) as u64;
         self.w32(DEVICE_FEATURE_SELECT, 1);
         let offered = lo | (self.c32(DEVICE_FEATURE) as u64) << 32;
-        let want = offered & (supported | F_VERSION_1);
+        let want = offered & (supported | F_VERSION_1 | F_ACCESS_PLATFORM);
         if want & F_VERSION_1 == 0 {
             log!("virtio {}: no VIRTIO_F_VERSION_1", self.name());
             self.fail();

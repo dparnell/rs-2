@@ -59,6 +59,7 @@
 //! CD-ROMs on one virtio-scsi controller, `--virtio-input` a keyboard, a
 //! mouse and a tablet (or one of them with `--virtio-kbd`,
 //! `--virtio-mouse`, `--virtio-tablet`), `--virtio-rng` an entropy source,
+//! `--iommu` an Intel IOMMU (virtio devices go around it),
 //! `--virtio-console PATH` a console whose output goes to file PATH, or,
 //! if the FIFOs PATH.in and PATH.out exist, connected to them.
 //! `--virtfs DIR[,TAG]` shares host folder DIR with virtio-9p (9P2000.L,
@@ -221,6 +222,8 @@ struct Opts {
     /// A touch screen: QEMU's virtio-multitouch-pci (`{touch x y}`).
     touch: bool,
     virtio_rng: bool,
+    /// `run`: an Intel IOMMU (VT-d).
+    iommu: bool,
     virtio_console: Option<PathBuf>,
     /// `run`: the guest agent's virtio-serial port (qemu-vdagent).
     agent: bool,
@@ -303,6 +306,7 @@ fn parse(args: &[String]) -> Opts {
         virtio_tablet: false,
         touch: false,
         virtio_rng: false,
+        iommu: false,
         virtio_console: None,
         agent: false,
         virtio_legacy: false,
@@ -416,6 +420,7 @@ fn parse(args: &[String]) -> Opts {
             "--virtio-tablet" => o.virtio_tablet = true,
             "--touch" => o.touch = true,
             "--virtio-rng" => o.virtio_rng = true,
+            "--iommu" => o.iommu = true,
             "--virtio-console" => {
                 i += 1;
                 o.virtio_console = Some(PathBuf::from(&args[i]));
@@ -2578,8 +2583,11 @@ fn run(o: &Opts) -> bool {
     let qmp_sock = socket_path(&work, "qemu-qmp.sock");
     let _ = std::fs::remove_file(&qmp_sock);
     let mut c = Command::new(qemu_binary(o));
+    // (Before the devices that are to be behind it.)
+    let iommu: &[&str] = if o.iommu { &["-device", "intel-iommu"] } else { &[] };
     let machine = if o.bare { "q35,i8042=off,hpet=off" } else { "q35" };
     c.args(["-machine", machine, "-cpu", "max", "-m", &o.mem, "-no-reboot", "-smp", &o.smp.to_string()]);
+    c.args(iommu);
     // vhost-user devices (virtio-fs) need guest memory virtiofsd can map.
     if !o.virtiofs.is_empty() {
         c.arg("-object").arg(format!("memory-backend-memfd,id=mem,size={},share=on", o.mem));

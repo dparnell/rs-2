@@ -314,6 +314,8 @@ pub struct Driver {
     /// What its pointer on the PS/2 mouse port answered last, and when
     /// (`input_aux_interrupt`).
     aux: AtomicU32,
+    /// What its devices reach, if an IOMMU sees to that (iommu.rs).
+    domain: Mutex<Option<crate::iommu::Domain>>,
     aux_events: AtomicU64,
     functions: SpinLock<Vec<Function>>,
     mapped: SpinLock<Vec<Mapped>>,
@@ -445,6 +447,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             calls: SpinLock::new(Calls::default()),
             work: WaitQueue::new(),
             aux: AtomicU32::new(0),
+            domain: Mutex::new(None),
             aux_events: AtomicU64::new(0),
             functions: SpinLock::new(Vec::new()),
             mapped: SpinLock::new(Vec::new()),
@@ -714,6 +717,12 @@ pub fn process_ended(p: &Arc<Process>) {
             armed.push(proto::bdf(f.dev.bus, f.dev.dev, f.dev.func));
         }
     }
+    // They have stopped, or their memory is kept: the IOMMU need not hold
+    // them any longer.
+    functions.iter().for_each(|f| d.set_free(&f.dev));
+    if let Some(m) = d.domain.lock().take() {
+        m.free();
+    }
     if !stopped {
         // It may still write to that memory: kept for good.
         let dma = core::mem::take(&mut *d.dma.lock());
@@ -742,6 +751,17 @@ pub fn process_ended(p: &Arc<Process>) {
     d.changed.wake_all();
     if let Some(ms) = again {
         restart(d.spec.clone(), ms);
+    }
+}
+
+/// The IOMMU kept the function `bdf` from memory that is not its driver's.
+pub fn dma_fault(bdf: u32, at: u64, read: bool, reason: u8) {
+    let d = DRIVERS.lock().iter().find(|d| d.owns(bdf).is_some()).cloned();
+    let name = alloc::format!("{:02x}:{:02x}.{}", bdf >> 16, bdf >> 8 & 0xff, bdf & 0xff);
+    let what = if read { "read" } else { "write" };
+    match d {
+        Some(d) => d.end(&alloc::format!("DMA {what} of {name} at {at:#x}, which is not its memory (reason {reason})")),
+        None => crate::println!("iommu: DMA {what} of {name} at {at:#x} refused (reason {reason})"),
     }
 }
 
@@ -941,6 +961,7 @@ impl Driver {
     pub fn probe(&self, f: &pci::Device, pd: &PciDevice) -> bool {
         self.functions.lock().push(Function::new(f));
         self.grant_ports();
+        self.confine(f);
         let raw = unsafe { core::slice::from_raw_parts(pd as *const PciDevice as *const u8, size_of::<PciDevice>()) };
         let taken = self.call(proto::OP_PROBE, 0, [0; 4], raw, 0, Some(PROBE_MS)).is_some_and(|a| a.status == rs2_ddk::PROBE_TAKEN as u32);
         if !taken {
@@ -954,6 +975,7 @@ impl Driver {
                 g
             };
             irqs.iter().for_each(|i| i.close());
+            self.set_free(f);
             let gone: Vec<u64> = {
                 let mut m = self.mapped.lock();
                 let g = m.iter().filter(|m| m.bdf == bdf).map(|m| m.base).collect();
@@ -969,6 +991,25 @@ impl Driver {
             taken_over(proto::bdf(f.bus, f.dev, f.func));
         }
         taken
+    }
+
+    /// Have the IOMMU, if there is one, keep the function to this driver's
+    /// DMA memory.
+    fn confine(&self, f: &pci::Device) {
+        let mut d = self.domain.lock();
+        let dma: Vec<(u64, u64)> = self.dma.lock().iter().map(|x| (x.0, x.1)).collect();
+        match crate::iommu::confine(&mut d, f, &dma) {
+            Ok(true) => crate::println!("drvproc: {}: {} reaches its DMA memory only", self.file, f.bdf()),
+            Ok(false) => {}
+            Err(why) => crate::println!("drvproc: {}: the IOMMU does not confine {}: {why}", self.file, f.bdf()),
+        }
+    }
+
+    /// The function passes the IOMMU as if there were none.
+    fn set_free(&self, f: &pci::Device) {
+        if self.domain.lock().is_some() {
+            crate::iommu::release(f);
+        }
     }
 
     /// Its process may use its functions' I/O ports, and only those.
@@ -1243,7 +1284,16 @@ fn dma_alloc(c: &mut Ctx) -> u32 {
             return err::NOT_ENOUGH_MEMORY;
         }
     }
-    d.dma.lock().push((phys, size, at));
+    {
+        let mut m = d.domain.lock();
+        if let Some(m) = m.as_mut()
+            && !m.map(phys, size)
+        {
+            let _ = c.space().release64(at);
+            return err::NOT_ENOUGH_MEMORY;
+        }
+        d.dma.lock().push((phys, size, at));
+    }
     let mut b = [0u8; 16];
     b[..8].copy_from_slice(&phys.to_le_bytes());
     b[8..].copy_from_slice(&at.to_le_bytes());
@@ -1254,9 +1304,15 @@ fn dma_free(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let at = c.arg64(0);
     {
-        let mut l = d.dma.lock();
-        let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
-        l.swap_remove(i);
+        let mut m = d.domain.lock();
+        let (phys, size, _) = {
+            let mut l = d.dma.lock();
+            let Some(i) = l.iter().position(|x| x.2 == at) else { return err::INVALID_ADDRESS };
+            l.swap_remove(i)
+        };
+        if let Some(m) = m.as_mut() {
+            m.unmap(phys, size);
+        }
     }
     let r = c.space().release64(at);
     r.map_or_else(|e| e.code(), |()| 0)

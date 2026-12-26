@@ -40,6 +40,8 @@ pub struct Info {
     /// AML definition blocks (DSDT first, then SSDTs): physical address
     /// of the AML (after the header) and its length.
     pub aml: Vec<(u64, usize)>,
+    /// The DMAR table (iommu.rs): physical address and length.
+    pub dmar: Option<(u64, usize)>,
     /// The DSDT's revision (below 2: AML integers are 32-bit).
     pub dsdt_revision: u8,
     /// The embedded controller the ECDT describes, if any.
@@ -257,6 +259,7 @@ pub fn init(rsdp: u64) {
                     info.ecdt = Some(Ecdt { command: u64_at(t + 40) as u16, data: u64_at(t + 52) as u16, gpe: u8_at(t + 64), id });
                 }
             },
+            b"DMAR" => info.dmar = Some((t, unsafe { u32_at(t + 4) } as usize)).filter(|x| x.1 >= 48),
             b"MCFG" => unsafe {
                 if u32_at(t + 4) >= 44 + 16 {
                     info.ecam = Some((u64_at(t + 44), u8_at(t + 54), u8_at(t + 55)));
