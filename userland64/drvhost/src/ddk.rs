@@ -58,7 +58,7 @@ extern "C" fn ddk_version() -> u32 {
 
 unsafe extern "C" fn ddk_log(p: *const u8, len: usize) {
     for piece in unsafe { bytes(p, len) }.chunks(4096) {
-        unsafe { sys::log(piece.as_ptr(), piece.len()) };
+        unsafe { sys::log(piece.as_ptr(), piece.len(), 0) };
     }
 }
 
@@ -457,13 +457,14 @@ unsafe extern "C" fn ddk_framebuffer(_: *mut Framebuffer) -> bool {
 extern "C" fn ddk_display_set_mode(_: u32, _: u32) -> bool {
     false
 }
-unsafe extern "C" fn ddk_wlan_register(_: *const WlanOps, _: *mut c_void) -> bool {
-    missing("WiFi chips")
+unsafe extern "C" fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) -> bool {
+    !ops.is_null() && unsafe { (*ops).size } >= size_of::<WlanOps>() && crate::wlan::register(unsafe { &*ops }, ctx)
 }
-extern "C" fn ddk_wlan_kick() {}
+extern "C" fn ddk_wlan_kick() {
+    unsafe { sys::net_kick(proto::KICK_WLAN) };
+}
 unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
-    unsafe { ddk_log(p, len) };
-    rt::log("\n");
+    unsafe { sys::log(p, len, proto::LOG_WLAN) };
 }
 unsafe extern "C" fn ddk_display_framebuffer(_: *const Framebuffer) -> bool {
     false

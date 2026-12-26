@@ -394,7 +394,8 @@ fn find_gtk(data: &[u8]) -> Option<(u8, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{aes_key_wrap, psk};
+    use crate::ap::Authenticator as Auth;
+    use crate::crypto::psk;
 
     const AA: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
     const SPA: [u8; 6] = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
@@ -403,90 +404,10 @@ mod tests {
         48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0,
     ];
 
-    /// Just enough of an authenticator (the AP side) to drive the
-    /// supplicant, built from the same primitives.
-    struct Auth {
-        pmk: [u8; 32],
-        anonce: [u8; 32],
-        replay: u64,
-        ptk: Option<Ptk>,
-        gtk: Vec<u8>,
-        gtk_index: u8,
-        rsn_ie: Vec<u8>,
-    }
-
-    impl Auth {
-        fn new(pmk: [u8; 32]) -> Auth {
-            Auth {
-                pmk,
-                anonce: core::array::from_fn(|i| 0xa0 ^ i as u8),
-                replay: 1,
-                ptk: None,
-                gtk: (0x40..0x50).collect(),
-                gtk_index: 1,
-                rsn_ie: RSN_IE.to_vec(),
-            }
-        }
-
-        fn msg1(&mut self) -> Vec<u8> {
-            self.replay += 1;
-            build_key_frame(2, KI_VERSION_AES | KI_PAIRWISE | KI_ACK, 16, self.replay, &self.anonce, 0, &[], None)
-        }
-
-        /// Checks message 2 and derives the PTK from its SNonce.
-        fn rx_msg2(&mut self, p: &[u8]) {
-            let k = KeyFrame::parse(p).unwrap();
-            assert_eq!(k.info, KI_VERSION_AES | KI_PAIRWISE | KI_MIC);
-            assert_eq!(k.replay, self.replay);
-            assert_eq!(k.version, 2);
-            assert_eq!(k.data, &RSN_IE);
-            let ptk = Ptk::derive(&self.pmk, &AA, &SPA, &self.anonce, &k.nonce);
-            assert_eq!(key_mic(&ptk.kck, k.raw), k.mic);
-            self.ptk = Some(ptk);
-        }
-
-        fn wrapped(&self, ies: &[u8]) -> Vec<u8> {
-            let mut d = ies.to_vec();
-            d.extend_from_slice(&[0xdd, 6 + self.gtk.len() as u8, 0x00, 0x0f, 0xac, 1, self.gtk_index, 0]);
-            d.extend_from_slice(&self.gtk);
-            // Padding (12.7.2): 0xdd then zeros up to a multiple of 8,
-            // at least 16 bytes.
-            if d.len() % 8 != 0 || d.len() < 16 {
-                d.push(0xdd);
-                while d.len() % 8 != 0 || d.len() < 16 {
-                    d.push(0);
-                }
-            }
-            aes_key_wrap(&self.ptk.unwrap().kek, &d)
-        }
-
-        fn msg3(&mut self) -> Vec<u8> {
-            self.replay += 1;
-            let data = self.wrapped(&self.rsn_ie);
-            let info = KI_VERSION_AES | KI_PAIRWISE | KI_INSTALL | KI_ACK | KI_MIC | KI_SECURE | KI_ENC_KEY_DATA;
-            build_key_frame(2, info, 16, self.replay, &self.anonce, 0x1234, &data, Some(&self.ptk.unwrap().kck))
-        }
-
-        fn rx_msg4(&self, p: &[u8], info: u16) {
-            let k = KeyFrame::parse(p).unwrap();
-            assert_eq!(k.info, info);
-            assert_eq!(k.replay, self.replay);
-            assert!(k.data.is_empty());
-            assert_eq!(key_mic(&self.ptk.unwrap().kck, k.raw), k.mic);
-        }
-
-        fn group1(&mut self) -> Vec<u8> {
-            self.replay += 1;
-            let data = self.wrapped(&[]);
-            let info = KI_VERSION_AES | KI_ACK | KI_MIC | KI_SECURE | KI_ENC_KEY_DATA;
-            build_key_frame(2, info, 0, self.replay, &[0; 32], 0x99, &data, Some(&self.ptk.unwrap().kck))
-        }
-    }
-
     fn setup() -> (Auth, Supplicant) {
         let pmk = psk(b"correct horse", b"rs2-test");
         let s = Supplicant::new(pmk, AA, SPA, RSN_IE.to_vec(), [0x5a; 32]);
-        (Auth::new(pmk), s)
+        (Auth::new(pmk, AA, SPA, RSN_IE.to_vec()), s)
     }
 
     fn sent(a: &Action) -> &[u8] {
@@ -500,7 +421,7 @@ mod tests {
     fn to_msg3(a: &mut Auth, s: &mut Supplicant) -> Vec<u8> {
         let r = s.rx_eapol(&a.msg1());
         assert_eq!(r.len(), 1);
-        a.rx_msg2(sent(&r[0]));
+        assert!(a.rx_msg2(sent(&r[0]), &RSN_IE));
         assert_eq!(s.state(), State::PtkNegotiating);
         a.msg3()
     }
@@ -513,7 +434,7 @@ mod tests {
         let m3 = to_msg3(&mut a, &mut s);
         let r = s.rx_eapol(&m3);
         assert_eq!(r.len(), 4);
-        a.rx_msg4(sent(&r[0]), KI_VERSION_AES | KI_PAIRWISE | KI_MIC | KI_SECURE);
+        assert!(a.rx_msg4(sent(&r[0])));
         assert_eq!(r[1], Action::InstallPtk { tk: a.ptk.unwrap().tk });
         assert_eq!(r[2], Action::InstallGtk { key: a.gtk.clone(), index: 1, rsc: 0x1234 });
         assert_eq!(r[3], Action::Complete);
@@ -525,7 +446,7 @@ mod tests {
         a.gtk_index = 2;
         let r = s.rx_eapol(&a.group1());
         assert_eq!(r.len(), 2);
-        a.rx_msg4(sent(&r[0]), KI_VERSION_AES | KI_MIC | KI_SECURE);
+        assert!(a.rx_group2(sent(&r[0])));
         assert_eq!(r[1], Action::InstallGtk { key: a.gtk.clone(), index: 2, rsc: 0x99 });
 
         // The same group message again is a replay; a new one with the
@@ -540,14 +461,14 @@ mod tests {
         let (mut a, mut s) = setup();
         // The AP repeats message 1 (message 2 lost): both are answered.
         let r = s.rx_eapol(&a.msg1());
-        a.rx_msg2(sent(&r[0]));
+        assert!(a.rx_msg2(sent(&r[0]), &RSN_IE));
         let m3 = to_msg3(&mut a, &mut s);
         assert_eq!(s.rx_eapol(&m3).len(), 4);
         // Message 4 lost: the AP sends message 3 again with a higher
         // counter; message 4 is repeated, no keys are reinstalled.
         let r = s.rx_eapol(&a.msg3());
         assert_eq!(r.len(), 1);
-        a.rx_msg4(sent(&r[0]), KI_VERSION_AES | KI_PAIRWISE | KI_MIC | KI_SECURE);
+        assert!(a.rx_msg4(sent(&r[0])));
     }
 
     #[test]

@@ -1360,7 +1360,7 @@ impl ModuleWlan {
     }
 }
 
-fn wlan_error(r: &WlanResult) -> Result<(), crate::net::wlan::WlanError> {
+pub fn wlan_error(r: &WlanResult) -> Result<(), crate::net::wlan::WlanError> {
     use crate::net::wlan::WlanError as E;
     let t = String::from(r.text());
     Err(match r.code {

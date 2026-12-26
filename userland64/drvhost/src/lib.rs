@@ -15,6 +15,7 @@ mod net;
 mod rt;
 mod sound;
 mod usb;
+mod wlan;
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -27,7 +28,7 @@ os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, SoundInfo, SoundReport, SoundWanted, UsbEvent};
+    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, SoundInfo, SoundReport, SoundWanted, UsbEvent, WlanInfo};
     use rs2_ddk::AcpiDevice;
 
     unsafe extern "C" {
@@ -38,7 +39,7 @@ pub(crate) mod sys {
         #[link_name = "RS2API.812"]
         pub fn serve(reply: *const Reply, data: *const u8, req: *mut Request, buf: *mut u8, cap: usize) -> u32;
         #[link_name = "RS2API.813"]
-        pub fn log(text: *const u8, len: usize) -> u32;
+        pub fn log(text: *const u8, len: usize, whose: u32) -> u32;
         #[link_name = "RS2API.814"]
         pub fn panic(text: *const u8, len: usize) -> u32;
         #[link_name = "RS2API.815"]
@@ -89,6 +90,10 @@ pub(crate) mod sys {
         pub fn sound_register(info: *const SoundInfo) -> u32;
         #[link_name = "RS2API.838"]
         pub fn sound_wait(report: *const SoundReport, wanted: *mut SoundWanted, ms: u32) -> u32;
+        #[link_name = "RS2API.839"]
+        pub fn wlan_register(object: u64, info: *const WlanInfo) -> u32;
+        #[link_name = "RS2API.840"]
+        pub fn wlan_wait(object: u64, buf: *mut u8, cap: usize, out: *mut u32) -> u32;
     }
 }
 
@@ -211,6 +216,7 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
         proto::OP_CANCEL => rt::cancel(req.args[0]),
         proto::OP_PARPORT_INFO..=proto::OP_PARPORT_COUNTERS => parallel(req, input, out, &mut r),
         proto::OP_DISPLAY_MODES..=proto::OP_DISPLAY_PREFERRED => display(req, out, &mut r),
+        proto::OP_WLAN_START..=proto::OP_WLAN_POLL => wlan::asked(req, input, out, &mut r),
         proto::OP_USB_PROBE | proto::OP_USB_ATTACH => usb::offered(req, input, out, &mut r),
         proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
             let o = unsafe { &*(req.object as *const ddk::CharObject) };

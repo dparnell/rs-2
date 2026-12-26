@@ -95,7 +95,7 @@ pub fn init(info: &Info) {
 
 pub fn log(s: &str) {
     for piece in s.as_bytes().chunks(4096) {
-        unsafe { sys::log(piece.as_ptr(), piece.len()) };
+        unsafe { sys::log(piece.as_ptr(), piece.len(), 0) };
     }
 }
 

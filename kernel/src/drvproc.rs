@@ -371,6 +371,8 @@ pub struct Driver {
     sound: SpinLock<Option<Arc<sound::Sound>>>,
     /// It has registered a display driver, and nobody was told yet.
     display: AtomicBool,
+    /// What its WiFi chips are to send.
+    wlans: SpinLock<Vec<Arc<wlan::Sending>>>,
 }
 
 /// DMA memory of a driver that ended without stopping its devices, some of
@@ -506,6 +508,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             usb: SpinLock::new(Vec::new()),
             sound: SpinLock::new(None),
             display: AtomicBool::new(false),
+            wlans: SpinLock::new(Vec::new()),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
             path: HOST_PATH,
@@ -734,6 +737,7 @@ pub fn unload(file: &str) -> Result<(), String> {
     crate::audio::detach_owner(d.gate.id);
     crate::ddk::detach_owner(d.gate.id);
     d.gate.close();
+    d.close_wlans();
     if !d.gate.drain() {
         crate::println!("drvproc: {file}: calls into it do not finish");
     }
@@ -819,6 +823,7 @@ pub fn process_ended(p: &Arc<Process>) {
         }
     }
     d.drop_nics(p);
+    d.close_wlans();
     crate::ddk::detach_owner(d.gate.id);
     crate::drivers::registry::release_owner(d.gate.id);
     let was = core::mem::replace(&mut *d.state.lock(), State::Ended);
@@ -1193,6 +1198,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_NET_DROP => net::drop_nic,
         proto::ORD_SOUND_REGISTER => sound::register,
         proto::ORD_SOUND_WAIT => sound::wait,
+        proto::ORD_WLAN_REGISTER => wlan::register,
+        proto::ORD_WLAN_WAIT => wlan::wait,
         _ => return None,
     })
 }
@@ -1220,6 +1227,7 @@ mod net;
 mod parport;
 mod sound;
 pub mod usb;
+mod wlan;
 
 fn attach(c: &mut Ctx) -> u32 {
     // The process may be here before it is in the list.
@@ -1394,7 +1402,11 @@ fn text(c: &Ctx) -> Option<String> {
 fn log(c: &mut Ctx) -> u32 {
     let _ = driver!(c);
     let Some(t) = text(c) else { return err::INVALID_ADDRESS };
-    crate::print!("{t}");
+    if c.arg(2) == proto::LOG_WLAN {
+        crate::net::wlan::log(t);
+    } else {
+        crate::print!("{t}");
+    }
     0
 }
 
@@ -1520,6 +1532,12 @@ fn pci_write(c: &mut Ctx) -> u32 {
     let Some(f) = d.owns(b) else { return refused("not its function") };
     if (0x10..0x28).contains(&off) || off == 0x30 {
         if f.read(off) == v {
+            return 0;
+        }
+        // It was there before the driver (one that wakes its device, or
+        // resets it, puts it back).
+        if d.functions.lock().iter().any(|x| same(&x.dev, b) && x.saved.header[off as usize / 4] == v) {
+            f.write(off, v);
             return 0;
         }
         return refused("a base address");

@@ -297,7 +297,18 @@ pub fn register(drv: Arc<dyn WlanDriver>) {
         let mut all = ADAPTERS.lock();
         let name = a.drv.name();
         match all.iter().position(|o| o.drv.gone() && o.drv.name() == name) {
-            Some(i) => all[i] = a,
+            Some(i) => {
+                // The network a program chose is still wanted.
+                let (target, off) = {
+                    let c = all[i].conn.lock();
+                    (c.target.clone(), c.off)
+                };
+                {
+                    let mut c = a.conn.lock();
+                    (c.target, c.off) = (target, off);
+                }
+                all[i] = a;
+            }
             None => all.push(a),
         }
     }
@@ -546,10 +557,13 @@ fn event(i: usize, a: &Arc<Adapter>, e: WlanEvent) {
             }
         }
         WlanEvent::Disconnected { why, reason } => {
+            // (No lock is held while the driver is asked: it may be in a
+            // process.)
+            let diag = if a.conn.lock().link != Link::Idle { a.drv.diagnostics() } else { Vec::new() };
             let mut c = a.conn.lock();
             if c.link != Link::Idle {
                 crate::wlog!("wlan{i}: {why} (reason {reason})");
-                let d: Vec<String> = a.drv.diagnostics().into_iter().filter(|(k, _)| k != "firmware" && k != "revision").map(|(k, v)| alloc::format!("{k}={v}")).collect();
+                let d: Vec<String> = diag.into_iter().filter(|(k, _)| k != "firmware" && k != "revision").map(|(k, v)| alloc::format!("{k}={v}")).collect();
                 crate::wlog!("wlan{i}: {}", d.join(" "));
                 lost(a, &mut c, alloc::format!("{why} (reason {reason})"), 2000);
             }
