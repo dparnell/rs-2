@@ -760,6 +760,15 @@ pub fn poll(ms: u64, mut pace: impl FnMut(), mut cond: impl FnMut() -> bool) -> 
         }
         if polls > 100 {
             crate::task::sched::yield_now();
+            // A program's call (KMOD LOAD) comes here with interrupts off.
+            // With no other thread ready the clock would stand still, and
+            // this loop with it, for good. Where the CPU may be given away
+            // an interrupt may come as well.
+            if !crate::arch::interrupts_enabled() && crate::sync::held_spin_locks() == 0 {
+                crate::arch::enable_interrupts();
+                core::hint::spin_loop();
+                crate::arch::disable_interrupts();
+            }
         }
         core::hint::spin_loop();
     }
