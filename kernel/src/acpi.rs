@@ -71,8 +71,14 @@ pub fn pci_routing() -> Option<&'static crate::aml::Routing> {
         return None;
     }
     let blocks: Vec<&[u8]> = i.aml.iter().map(|&(a, n)| unsafe { core::slice::from_raw_parts(phys_to_virt(a) as *const u8, n) }).collect();
-    let r = crate::aml::Routing::from_aml(&blocks);
-    crate::println!("acpi: PCI routing: {} table(s), {} entries", r.table_count(), r.entries());
+    let word = |w: &str| crate::boot_info().cmdline().split_whitespace().any(|x| x == w);
+    let mut r = crate::aml::Routing::from_aml(&blocks);
+    let mut how = "";
+    if (r.entries() == 0 || word("rs2prt=run")) && !word("noaml") {
+        r = crate::acpipm::routing(i);
+        how = " (interpreted)";
+    }
+    crate::println!("acpi: PCI routing: {} table(s), {} entries{how}", r.table_count(), r.entries());
     ROUTING.set(r);
     ROUTING.get()
 }

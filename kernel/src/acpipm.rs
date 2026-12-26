@@ -15,6 +15,9 @@
 //! 0x60) and the Power object: nothing on those paths runs AML.
 //!
 //! `noaml` on the kernel command line leaves the thread out.
+//!
+//! [`routing`] uses an interpreter of its own, at PCI set-up, for the
+//! interrupt routing of firmware whose tables `aml.rs` cannot read.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -25,6 +28,7 @@ use alloc::vec::Vec;
 
 use aml::{Interp, Obj};
 
+use crate::aml::{Entry, Gsi, Routing};
 use crate::sync::SpinLock;
 
 /// One battery as its AML reports it. Capacities are in `unit`s
@@ -116,6 +120,8 @@ struct KHost {
     /// Uncached mappings of the physical pages SystemMemory regions use.
     pages: BTreeMap<u64, u64>,
     messages: u32,
+    /// Before threads run: `Sleep` waits without the scheduler.
+    early: bool,
 }
 
 impl KHost {
@@ -229,10 +235,20 @@ impl aml::Host for KHost {
     }
 
     fn sleep_ms(&mut self, ms: u64) {
+        if self.early {
+            return self.stall_us(ms.min(100) * 1000);
+        }
         crate::task::sched::sleep_ms(ms);
     }
 
     fn stall_us(&mut self, us: u64) {
+        if self.early {
+            // The clock may stand still yet: about 1 us for each access.
+            for _ in 0..us {
+                unsafe { crate::arch::inb(0x80) };
+            }
+            return;
+        }
         let end = crate::rtc::mono_scaled(1_000_000) + us;
         while crate::rtc::mono_scaled(1_000_000) < end {
             core::hint::spin_loop();
@@ -320,6 +336,93 @@ fn setup_ec(it: &mut Aml) -> Option<String> {
         return Some(d);
     }
     None
+}
+
+/// The PCI interrupt routing, by running each PCI root's and bridge's
+/// `_PRT` for APIC mode. At PCI set-up: no thread and no `_INI` has run.
+pub fn routing(info: &crate::acpi::Info) -> Routing {
+    let mut it: Box<Aml> = Box::new(Interp::new(KHost { early: true, ..Default::default() }, info.dsdt_revision));
+    for &(a, n) in &info.aml {
+        let block = unsafe { core::slice::from_raw_parts(crate::mm::phys::phys_to_virt(a) as *const u8, n) };
+        it.load(block);
+    }
+    if it.exists("_PIC") {
+        let _ = it.eval("_PIC", vec![Obj::Int(1)]);
+    }
+    let mut buses = BTreeMap::new();
+    let mut tables: Vec<(u8, Vec<Entry>)> = Vec::new();
+    for dev in it.devices() {
+        let prt = format!("{dev}._PRT");
+        if !it.exists(&prt) {
+            continue;
+        }
+        let rows = match it.eval(&prt, vec![]) {
+            Ok(o) => o.elements().unwrap_or_default(),
+            Err(e) => {
+                crate::println!("acpi: {prt}: {e:?}");
+                continue;
+            }
+        };
+        let Some(bus) = bus_below(&mut it, &dev, &mut buses) else { continue };
+        let mut v = Vec::new();
+        for row in rows {
+            let Some(f) = row.elements() else { continue };
+            let (Some(adr), Some(pin)) = (f.first().and_then(Obj::int), f.get(1).and_then(Obj::int)) else { continue };
+            let to = match (f.get(2), f.get(3).and_then(Obj::int)) {
+                (Some(Obj::Int(0)), Some(gsi)) => Some(Gsi { gsi: gsi as u32, level: true, active_low: true }),
+                (Some(Obj::NameRef(link)), _) => link_interrupt(&mut it, link),
+                _ => None,
+            };
+            v.push(Entry { dev: (adr >> 16) as u8, pin: pin as u8, to });
+        }
+        if !v.is_empty() && !tables.iter().any(|(b, _)| *b == bus) {
+            tables.push((bus, v));
+        }
+    }
+    Routing::of(tables)
+}
+
+/// The bus below the PCI root or bridge `dev`; None when it is neither or
+/// not there.
+fn bus_below(it: &mut Aml, dev: &str, known: &mut BTreeMap<String, Option<u8>>) -> Option<u8> {
+    if let Some(b) = known.get(dev) {
+        return *b;
+    }
+    let bus = if it.ids(dev).iter().any(|i| i == "PNP0A03" || i == "PNP0A08") {
+        Some(it.eval_int(&format!("{dev}._BBN"), vec![]).unwrap_or(0) as u8)
+    } else {
+        dev.rsplit_once('.').and_then(|(up, _)| {
+            let adr = it.eval_int(&format!("{dev}._ADR"), vec![]).ok()?;
+            let bus = bus_below(it, up, known)?;
+            let read = |r| crate::drivers::pci::read32(bus, (adr >> 16) as u8 & 31, adr as u8 & 7, r);
+            if read(0) & 0xffff == 0xffff || read(0x0c) >> 16 & 0x7f != 1 {
+                return None;
+            }
+            Some((read(0x18) >> 8) as u8).filter(|b| *b != 0)
+        })
+    };
+    known.insert(String::from(dev), bus);
+    bus
+}
+
+/// The interrupt a link device has now (`_CRS`), else the only one it may
+/// have (`_PRS`).
+fn link_interrupt(it: &mut Aml, link: &str) -> Option<Gsi> {
+    // A package may name a device defined after it: the path is then the
+    // package's scope, and the device in one of those above.
+    let (scope, name) = link.rsplit_once('.').unwrap_or(("", link));
+    let mut scope = Some(scope);
+    let link = loop {
+        let up = scope?;
+        let path = if up.is_empty() { String::from(name) } else { format!("{up}.{name}") };
+        if it.exists(&path) {
+            break path;
+        }
+        scope = if up.is_empty() { None } else { Some(up.rsplit_once('.').map_or("", |(u, _)| u)) };
+    };
+    let mut res = |n: &str| it.eval(&format!("{link}.{n}"), vec![]).ok().and_then(|o| o.bytes());
+    let now = res("_CRS").and_then(|b| crate::aml::interrupt_of(&b)).filter(|g| g.gsi != 0);
+    now.or_else(|| res("_PRS").filter(|b| crate::aml::count_interrupts(b) == 1).and_then(|b| crate::aml::interrupt_of(&b)))
 }
 
 fn int_at(v: &[Obj], i: usize) -> u32 {

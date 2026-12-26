@@ -18,6 +18,9 @@
 //! firmware programmed, which on those chipsets is the ISA interrupt the
 //! PIRQ is wired to. Objects the walker does not understand end the scope
 //! they are in; the rest of the namespace is still seen.
+//!
+//! Where that finds no table at all (VMware's), the interpreter runs the
+//! `_PRT`s after all: `acpipm::routing`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -322,10 +325,10 @@ pub struct Gsi {
 /// One `_PRT` entry: device, pin (0 = INTA) and where it goes; None:
 /// a link device with computed resources (use the interrupt line).
 #[derive(Clone, Debug)]
-struct Entry {
-    dev: u8,
-    pin: u8,
-    to: Option<Gsi>,
+pub struct Entry {
+    pub dev: u8,
+    pub pin: u8,
+    pub to: Option<Gsi>,
 }
 
 /// The routing tables: (bus number, entries).
@@ -335,7 +338,7 @@ pub struct Routing {
 
 /// The first interrupt of a resource template: IRQ or Extended Interrupt
 /// descriptor.
-fn interrupt_of(res: &[u8]) -> Option<Gsi> {
+pub fn interrupt_of(res: &[u8]) -> Option<Gsi> {
     let mut i = 0;
     while i < res.len() {
         let t = res[i];
@@ -452,7 +455,7 @@ impl Walker {
     }
 }
 
-fn count_interrupts(res: &[u8]) -> u32 {
+pub fn count_interrupts(res: &[u8]) -> u32 {
     let mut i = 0;
     let mut n = 0;
     while i < res.len() {
@@ -525,6 +528,11 @@ impl Routing {
                 }
             }
         }
+        Routing { tables }
+    }
+
+    /// Tables the interpreter evaluated.
+    pub fn of(tables: Vec<(u8, Vec<Entry>)>) -> Routing {
         Routing { tables }
     }
 
