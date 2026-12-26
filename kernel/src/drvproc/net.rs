@@ -59,6 +59,9 @@ pub(super) struct ProcessNic {
     /// has been woken for.
     sent: AtomicU32,
     announced: AtomicU32,
+    /// Threads of the driver's that see to sending when they are done here:
+    /// nobody else need be woken for it.
+    here: AtomicU32,
     /// Held while a frame is taken from the ring: frames taken.
     taken: SpinLock<u32>,
     /// The driver's thread that sends is to look at the adapter.
@@ -127,6 +130,11 @@ impl Nic for ProcessNic {
     }
 
     fn flush(&self) {
+        // (After `sent` was raised: `pass` looks at it once more after it
+        // took itself out here.)
+        if self.here.load(Ordering::SeqCst) != 0 {
+            return;
+        }
         let head = self.sent.load(Ordering::SeqCst);
         if self.announced.swap(head, Ordering::SeqCst) != head {
             // (Nobody waits while the driver is still at it: it looks at
@@ -230,6 +238,7 @@ pub(super) fn register(c: &mut Ctx) -> u32 {
         sending: SpinLock::new(()),
         sent: AtomicU32::new(0),
         announced: AtomicU32::new(0),
+        here: AtomicU32::new(0),
         taken: SpinLock::new(0),
         poked: AtomicBool::new(false),
         wait: WaitQueue::new(),
@@ -248,9 +257,24 @@ pub(super) fn register(c: &mut Ctx) -> u32 {
     0
 }
 
+/// A driver's thread has brought frames: it runs the network stack itself.
+/// True: there are frames to send, and nobody has been woken for them.
+pub(super) fn pass(d: &Driver) -> bool {
+    let nics: Vec<_> = d.nics.lock().iter().map(|n| n.0.clone()).collect();
+    nics.iter().for_each(|n| {
+        n.here.fetch_add(1, Ordering::SeqCst);
+    });
+    net::pass();
+    nics.iter().fold(false, |send, n| {
+        n.here.fetch_sub(1, Ordering::SeqCst);
+        let head = n.sent.load(Ordering::SeqCst);
+        (n.announced.swap(head, Ordering::SeqCst) != head) | send
+    })
+}
+
 pub(super) fn wait(c: &mut Ctx) -> u32 {
     let d = driver!(c);
-    let (id, tail, ms) = (c.arg(0), c.arg(1), c.arg(2));
+    let (id, seen, ms) = (c.arg(0), c.arg(1), c.arg(2));
     let Some(n) = d.nics.lock().iter().find(|n| n.0.id == id).map(|n| n.0.clone()) else { return err::INVALID_PARAMETER };
     let deadline = crate::irq::ticks() + (ms.max(1) as u64 * crate::irq::HZ).div_ceil(1000);
     let (mut open, mut frames) = (true, false);
@@ -258,7 +282,7 @@ pub(super) fn wait(c: &mut Ctx) -> u32 {
     n.wait.wait_until(Some(deadline), || {
         looks += 1;
         open = n.gate.is_open();
-        frames = n.sent.load(Ordering::SeqCst) != tail;
+        frames = n.sent.load(Ordering::SeqCst) != seen;
         !open || frames || n.poked.load(Ordering::SeqCst)
     });
     if frames && looks > 1 {

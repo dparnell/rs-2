@@ -313,43 +313,57 @@ pub fn kick() {
     THREAD_WAIT.wake_all();
 }
 
+/// The links as they were at the last [`pass`]. Locked inside the stack.
+static LINKS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
 fn thread_main() {
-    let mut links: Vec<bool> = Vec::new();
     loop {
         let deadline = crate::irq::ticks() + POLL_MS * crate::irq::HZ / 1000;
         THREAD_WAIT.wait_until(Some(deadline), || KICK.load(Ordering::Acquire));
         KICK.store(false, Ordering::Release);
-        let nics = NICS.lock().clone();
-        let now = crate::irq::uptime_ms();
-        {
-            let mut g = STACK.lock();
-            let st = g.as_mut().unwrap();
-            // NICs that came after start (interface 0 is the loopback).
-            if nics.len() + 1 > st.ifaces.len() {
-                let cfg = CONFIG.lock().clone().unwrap_or(Config::Dhcp);
-                for n in st.ifaces.len() - 1..nics.len() {
-                    add_iface(st, n, &nics[n], &cfg, now);
-                    links.push(nics[n].link_up());
-                }
-            }
-            links.resize(nics.len(), false);
-            for (n, nic) in nics.iter().enumerate() {
-                let up = nic.link_up();
-                if up != links[n] {
-                    links[n] = up;
-                    st.set_link(n + 1, up);
-                }
-                // Bounded, so one busy NIC cannot starve the timers.
-                for _ in 0..8 {
-                    if nic.receive(&mut |f| st.receive(n + 1, f, now)) == 0 {
-                        break;
-                    }
-                }
-            }
-            st.poll(now);
-        }
-        flush_and_log();
+        pass();
     }
+}
+
+/// Take what the adapters received into the stack, run its timers and send
+/// what comes of it. The network thread's work; the thread of a driver
+/// process that brought frames does it itself, which saves waking this one.
+/// Thread context, no spin lock held.
+pub fn pass() {
+    if !running() {
+        return;
+    }
+    let nics = NICS.lock().clone();
+    let now = crate::irq::uptime_ms();
+    {
+        let mut g = STACK.lock();
+        let Some(st) = g.as_mut() else { return };
+        let mut links = LINKS.lock();
+        // NICs that came after start (interface 0 is the loopback).
+        if nics.len() + 1 > st.ifaces.len() {
+            let cfg = CONFIG.lock().clone().unwrap_or(Config::Dhcp);
+            for n in st.ifaces.len() - 1..nics.len() {
+                add_iface(st, n, &nics[n], &cfg, now);
+                links.push(nics[n].link_up());
+            }
+        }
+        links.resize(nics.len(), false);
+        for (n, nic) in nics.iter().enumerate() {
+            let up = nic.link_up();
+            if up != links[n] {
+                links[n] = up;
+                st.set_link(n + 1, up);
+            }
+            // Bounded, so one busy NIC cannot starve the timers.
+            for _ in 0..8 {
+                if nic.receive(&mut |f| st.receive(n + 1, f, now)) == 0 {
+                    break;
+                }
+            }
+        }
+        st.poll(now);
+    }
+    flush_and_log();
 }
 
 /// Transmit the stack's frames, print its messages, wake socket waiters.

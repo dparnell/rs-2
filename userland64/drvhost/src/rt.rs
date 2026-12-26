@@ -294,6 +294,11 @@ unsafe extern "C" fn interrupt_thread(p: usize) {
     loop {
         match unsafe { sys::irq_wait(h.id, kick as u32) } {
             0 => kick = false,
+            rs2_ddk::process::IRQ_SEND => {
+                kick = false;
+                guarded(crate::net::send_all);
+                continue;
+            }
             crate::ERROR_INTERRUPT => continue,
             _ => return,
         }

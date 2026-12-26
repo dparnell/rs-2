@@ -11,7 +11,7 @@
 
 use crate::PciMatch;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// (version, exports, count, info, sizeof info): the first call. `exports`
 /// are the addresses of DRVHOST's `ddk_*` functions in the order of
@@ -43,7 +43,9 @@ pub const ORD_PCI_WRITE: u16 = 819;
 /// its kind and its number ([`crate::IrqInfo`]).
 pub const ORD_IRQ_SETUP: u16 = 820;
 /// (id, kick): the interrupt before has been handled; wait for the next.
-/// `kick` not 0: it brought frames, wake the network thread too.
+/// `kick` not 0: it brought frames. The calling thread takes them into the
+/// network stack first, and if there is something to send then it returns
+/// [`IRQ_SEND`] at once: send it and call again with `kick` 0.
 pub const ORD_IRQ_WAIT: u16 = 821;
 /// (class, object, name, name length): an object of the module's.
 pub const ORD_REGISTER: u16 = 822;
@@ -53,7 +55,7 @@ pub const ORD_QUERY: u16 = 823;
 /// (object, [`NetInfo`]): a network adapter. The kernel fills in `id` and
 /// `rings`.
 pub const ORD_NET_REGISTER: u16 = 824;
-/// (id, tail, ms): the frames up to `tail` are sent; wait for more, for
+/// (id, head, ms): the frames up to `head` are seen to; wait for more, for
 /// [`ORD_NET_KICK`], or `ms` milliseconds. [`NET_FRAMES`] or [`NET_KICKED`]
 /// (the time being up is that too), or an error: it is not registered any
 /// more.
@@ -64,6 +66,7 @@ pub const ORD_NET_KICK: u16 = 826;
 
 pub const ORD_LAST: u16 = ORD_NET_KICK;
 
+pub const IRQ_SEND: u32 = 1;
 pub const NET_FRAMES: u32 = 0;
 pub const NET_KICKED: u32 = 1;
 pub const KICK_KERNEL: u32 = 0;

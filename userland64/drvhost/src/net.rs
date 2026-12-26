@@ -3,8 +3,9 @@
 //!
 //! Sending is a thread's work, one per adapter ([`sender`]). What arrived is
 //! taken by the thread whose interrupt told of it, before it waits for the
-//! next one: so an interrupt costs one wake-up, however many frames it
-//! brought.
+//! next one, and with that wait it takes them into the kernel's network
+//! stack and comes back to send the answers: so an interrupt costs one
+//! wake-up, however many frames it brought and set off.
 
 use alloc::boxed::Box;
 use core::ffi::c_void;
@@ -34,6 +35,12 @@ struct Nic {
     /// Frames are to be taken from it, and a thread is at it.
     want: AtomicBool,
     busy: AtomicBool,
+    /// Frames sent. Changed only while `sending`.
+    tail: AtomicU32,
+    sending: AtomicBool,
+    /// The adapter takes nothing: what is there to send is dropped, as it
+    /// is in the kernel when an adapter's own ring is full.
+    stuck: AtomicBool,
 }
 
 unsafe impl Send for Nic {}
@@ -113,6 +120,41 @@ impl Nic {
         owed
     }
 
+    fn unsent(&self) -> bool {
+        self.word(ring::TX_HEAD).load(Ordering::SeqCst) != self.tail.load(Ordering::SeqCst)
+    }
+
+    /// Send what is there. One thread at a time: it looks again when it is
+    /// done, so another's frames are not left behind.
+    fn transmit(&self) {
+        while self.unsent() && !self.sending.swap(true, Ordering::SeqCst) {
+            while self.unsent() {
+                let tail = self.tail.load(Ordering::Relaxed);
+                self.send(tail);
+                let tail = tail.wrapping_add(1);
+                self.tail.store(tail, Ordering::SeqCst);
+                self.word(ring::TX_TAIL).store(tail, Ordering::Release);
+            }
+            self.sending.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn send(&self, n: u32) {
+        let slot = unsafe { self.rings.add(ring::tx(n)) };
+        let len = unsafe { (slot as *const u32).read() } as usize;
+        for tries in 1..=30 {
+            if unsafe { (self.ops.send)(self.ctx(), slot.add(ring::DATA), len) } {
+                self.stuck.store(false, Ordering::Relaxed);
+                return;
+            }
+            if self.stuck.load(Ordering::Relaxed) {
+                return;
+            }
+            unsafe { DosSleep((tries > 8) as u32) };
+        }
+        self.stuck.store(true, Ordering::Relaxed);
+    }
+
     fn look(&self) {
         unsafe {
             self.word(ring::LINK).store((self.ops.link_up)(self.ctx()) as u32, Ordering::Relaxed);
@@ -132,33 +174,14 @@ fn all() -> impl Iterator<Item = &'static Nic> {
 /// The thread that sends.
 unsafe extern "C" fn sender(p: usize) {
     let n = unsafe { &*(p as *const Nic) };
-    let mut tail = 0u32;
-    // The adapter takes nothing: what is there to send is dropped, as it is
-    // in the kernel when an adapter's own ring is full.
-    let mut stuck = false;
     loop {
-        while tail != n.word(ring::TX_HEAD).load(Ordering::Acquire) {
-            let slot = unsafe { n.rings.add(ring::tx(tail)) };
-            let len = unsafe { (slot as *const u32).read() } as usize;
-            let mut tries = 0;
-            loop {
-                match rt::guarded(|| unsafe { (n.ops.send)(n.ctx(), slot.add(ring::DATA), len) }) {
-                    None => return,
-                    Some(true) => {
-                        stuck = false;
-                        break;
-                    }
-                    Some(false) if stuck => break,
-                    _ => {}
-                }
-                tries += 1;
-                stuck = tries == 30;
-                unsafe { DosSleep((tries > 8) as u32) };
-            }
-            tail = tail.wrapping_add(1);
-            n.word(ring::TX_TAIL).store(tail, Ordering::Release);
+        // (Before sending: what comes after this wakes the thread, also when
+        // another one is sending now.)
+        let seen = n.word(ring::TX_HEAD).load(Ordering::SeqCst);
+        if rt::guarded(|| n.transmit()).is_none() {
+            return;
         }
-        match unsafe { sys::net_wait(n.id, tail, if n.driven { LOOK_MS } else { POLL_MS }) } {
+        match unsafe { sys::net_wait(n.id, seen, if n.driven { LOOK_MS } else { POLL_MS }) } {
             proto::NET_FRAMES if n.driven => {}
             proto::NET_FRAMES | proto::NET_KICKED => match rt::guarded(|| n.pump()) {
                 None => return,
@@ -171,6 +194,11 @@ unsafe extern "C" fn sender(p: usize) {
             _ => return,
         }
     }
+}
+
+/// Send what the adapters' rings have (a thread that ran the network stack).
+pub fn send_all() {
+    all().for_each(|n| n.transmit());
 }
 
 /// An interrupt handler of the module's kicked the network: take the
@@ -203,6 +231,9 @@ pub fn register(ops: &NicOps, ctx: *mut c_void) -> bool {
         head: AtomicU32::new(0),
         want: AtomicBool::new(false),
         busy: AtomicBool::new(false),
+        tail: AtomicU32::new(0),
+        sending: AtomicBool::new(false),
+        stuck: AtomicBool::new(false),
     }));
     // (Probes come one at a time, so registrations do too.)
     NICS[i].store(n, Ordering::Release);

@@ -1323,11 +1323,11 @@ fn irq_setup(c: &mut Ctx) -> u32 {
 fn irq_wait(c: &mut Ctx) -> u32 {
     let d = driver!(c);
     let (id, kick) = (c.arg(0), c.arg(1));
-    if kick != 0 {
-        crate::net::kick();
-    }
     let Some(i) = d.irqs.lock().iter().find(|i| i.id == id).cloned() else { return err::INVALID_PARAMETER };
     i.unmask();
+    if kick != 0 && net::pass(&d) {
+        return proto::IRQ_SEND;
+    }
     let mut open = true;
     let woke = i.wait.wait_until(None, || {
         open = i.open.load(Ordering::SeqCst);
