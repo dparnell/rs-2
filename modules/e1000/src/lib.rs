@@ -15,6 +15,11 @@
 //! acknowledges ICR and wakes the network thread. The others stay masked
 //! and the timer tick polls the descriptors' DD bits (see `net`).
 //!
+//! When many frames come one by one the adapter is told to leave time
+//! between its interrupts ([`Pace`]), so that each brings several. `/ITR:N` (in CONFIG.SYS
+//! or for KMOD LOAD) sets N interrupts a second at most whatever the load,
+//! 0 as many as there are.
+//!
 //! A loadable kernel module (docs/MODULES.md): it was the kernel's
 //! `drivers/e1000.rs` and now reaches the kernel only through the DDK
 //! (`crates/rs2-ddk`). The kernel offers it the Intel functions of
@@ -28,7 +33,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use rs2_ddk::dma::Dma;
 use rs2_ddk::net::Nic;
@@ -37,6 +42,7 @@ use rs2_ddk::{log, pci, PciMatch};
 
 rs2_ddk::module! {
     name: "Intel PRO/1000 Ethernet",
+    init: init,
     pci: [
         PciMatch::id(0x8086, 0x1000), PciMatch::id(0x8086, 0x1001), PciMatch::id(0x8086, 0x1004),
         PciMatch::id(0x8086, 0x1008), PciMatch::id(0x8086, 0x100c), PciMatch::id(0x8086, 0x100e),
@@ -51,6 +57,24 @@ rs2_ddk::module! {
     exit: exit,
 }
 
+/// `/ITR:N`; [`BY_LOAD`] without it.
+static FIXED: AtomicU32 = AtomicU32::new(BY_LOAD);
+const BY_LOAD: u32 = u32::MAX;
+/// Interrupts that were an adapter's (for the log), and changes of a link.
+static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+static LINK_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+fn init(args: &str) -> bool {
+    for w in args.split_whitespace() {
+        let n = w.get(..5).filter(|k| k.eq_ignore_ascii_case("/ITR:")).and_then(|_| w[5..].parse().ok());
+        match n {
+            Some(n) => FIXED.store(n, Ordering::Relaxed),
+            None => log!("e1000: {w}: not known"),
+        }
+    }
+    true
+}
+
 /// The adapters this module runs, for [`exit`].
 static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<E1000>)>> = SpinLock::new(Vec::new());
 
@@ -59,7 +83,8 @@ static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<E1000>)>> = SpinLock::new(
 fn exit() {
     for (d, nic) in core::mem::take(&mut *RUNNING.lock()) {
         shut_down(&pci::Device(d), &nic.regs);
-        log!("{}: stopped", nic.name);
+        let r = nic.rings.lock();
+        log!("{}: stopped; {} interrupts, {} frames received, {} sent", nic.name, INTERRUPTS.load(Ordering::Relaxed), r.received, r.sent);
     }
 }
 
@@ -79,6 +104,8 @@ const STATUS: usize = 0x0008;
 const EECD: usize = 0x0010;
 const EERD: usize = 0x0014;
 const ICR: usize = 0x00c0;
+/// Least time between interrupts, in units of 256 ns (82540 and later).
+const ITR: usize = 0x00c4;
 const IMS: usize = 0x00d0;
 const IMC: usize = 0x00d8;
 const RCTL: usize = 0x0100;
@@ -125,7 +152,8 @@ const EECD_GNT: u32 = 1 << 7;
 const EECD_SIZE: u32 = 1 << 9;
 /// Interrupt causes: link status change, receive descriptor minimum
 /// threshold, receiver overrun, receive timer (frame received).
-const INT_CAUSES: u32 = 1 << 2 | 1 << 4 | 1 << 6 | 1 << 7;
+const INT_LINK: u32 = 1 << 2;
+const INT_CAUSES: u32 = INT_LINK | 1 << 4 | 1 << 6 | 1 << 7;
 
 // Descriptor bits.
 const TX_EOP: u8 = 1;
@@ -190,7 +218,58 @@ impl Regs {
     }
 }
 
+/// How often the adapter may interrupt, by how many frames come.
+///
+/// Whenever there is something, unless many frames come and each interrupt
+/// brings only one or two: then 8000 times a second, and with very many
+/// frames 16000 times. Where they come in larger lots by themselves (QEMU:
+/// twenty) a limit gains nothing, and the wait costs throughput. The first
+/// frame after a pause is never delayed: the time runs from the interrupt
+/// before.
+struct Pace {
+    since: u64,
+    frames: u64,
+    lots: u64,
+    itr: u32,
+}
+
+impl Pace {
+    fn new() -> Pace {
+        Pace { since: rs2_ddk::kernel::rdtsc(), frames: 0, lots: 0, itr: 0 }
+    }
+
+    /// `n` frames were received; the new value for [`ITR`] when it changes.
+    fn received(&mut self, n: usize) -> Option<u32> {
+        self.frames += n as u64;
+        self.lots += 1;
+        let (now, ms) = (rs2_ddk::kernel::rdtsc(), rs2_ddk::kernel::tsc_per_ms());
+        let span = now.wrapping_sub(self.since);
+        if ms == 0 || span < 2 * ms {
+            return None;
+        }
+        let rate = self.frames * ms / span;
+        // Once there is a limit the lots grow: that is no reason to lift it.
+        let small = self.frames <= self.lots * if self.itr == 0 { 2 } else { 12 };
+        let itr = match rate {
+            8..=99 if small => itr_of(8000),
+            100.. if small => itr_of(16000),
+            _ => 0,
+        };
+        self.since = now;
+        (self.frames, self.lots) = (0, 0);
+        (core::mem::replace(&mut self.itr, itr) != itr).then_some(itr)
+    }
+}
+
+fn itr_of(per_second: u32) -> u32 {
+    if per_second == 0 { 0 } else { (1_000_000_000 / 256 / per_second).clamp(1, 0xffff) }
+}
+
 struct Rings {
+    received: u64,
+    sent: u64,
+    /// None: the adapter has no [`ITR`], no interrupt, or a fixed one.
+    pace: Option<Pace>,
     rx: Dma,
     rxbuf: Dma,
     rx_next: usize,
@@ -212,6 +291,12 @@ pub struct E1000 {
     rings: SpinLock<Rings>,
     /// Receive interrupts through MSI.
     irq: bool,
+    /// The link as it was read last, when (time-stamp counter, 0: never)
+    /// and at which of [`LINK_CHANGES`]: each read of a register takes a
+    /// virtual machine's processor out to its host.
+    link: AtomicBool,
+    link_read: AtomicU64,
+    link_change: AtomicU32,
 }
 
 /// MSI or INTx handler: acknowledge the causes and wake the network
@@ -224,6 +309,10 @@ unsafe extern "C" fn interrupt(regs: usize) {
         return;
     }
     r.w(ICR, icr);
+    INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    if icr & INT_LINK != 0 {
+        LINK_CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
     rs2_ddk::net::kick();
 }
 
@@ -415,7 +504,27 @@ fn probe(d: &pci::Device) -> bool {
         }
         None => false,
     };
-    let nic = Arc::new(E1000 { name, mac, regs, irq, rings: SpinLock::new(Rings { rx, rxbuf, rx_next: 0, tx, txbuf, tx_next: 0 }) });
+    // (The 82542 to 82544 have no ITR.)
+    let mut pace = None;
+    if irq && !matches!(d.0.device, 0x1000 | 0x1001 | 0x1004 | 0x1008 | 0x100c) {
+        match FIXED.load(Ordering::Relaxed) {
+            BY_LOAD => {
+                regs.w(ITR, 0);
+                pace = Some(Pace::new());
+            }
+            n => regs.w(ITR, itr_of(n)),
+        }
+    }
+    let nic = Arc::new(E1000 {
+        name,
+        mac,
+        regs,
+        irq,
+        link: AtomicBool::new(false),
+        link_read: AtomicU64::new(0),
+        link_change: AtomicU32::new(0),
+        rings: SpinLock::new(Rings { received: 0, sent: 0, pace, rx, rxbuf, rx_next: 0, tx, txbuf, tx_next: 0 }),
+    });
     RUNNING.lock().push((d.0, nic.clone()));
     if rs2_ddk::net::register(nic) {
         true
@@ -436,7 +545,18 @@ impl Nic for E1000 {
     }
 
     fn link_up(&self) -> bool {
-        self.regs.r(STATUS) & STATUS_LU != 0
+        // An interrupt tells of a change; look every half second even so.
+        let (now, changes) = (rs2_ddk::kernel::rdtsc(), LINK_CHANGES.load(Ordering::Relaxed));
+        let read = self.link_read.load(Ordering::Relaxed);
+        let fresh = read != 0 && now.wrapping_sub(read) < 500 * rs2_ddk::kernel::tsc_per_ms();
+        if self.irq && fresh && self.link_change.load(Ordering::Relaxed) == changes {
+            return self.link.load(Ordering::Relaxed);
+        }
+        let up = self.regs.r(STATUS) & STATUS_LU != 0;
+        self.link.store(up, Ordering::Relaxed);
+        self.link_change.store(changes, Ordering::Relaxed);
+        self.link_read.store(now, Ordering::Relaxed);
+        up
     }
 
     fn send(&self, frame: &[u8]) -> bool {
@@ -457,6 +577,7 @@ impl Nic for E1000 {
             write_volatile(d.add(11), TX_EOP | TX_IFCS | TX_RS);
         }
         r.tx_next = (i + 1) % TX_DESCS;
+        r.sent += 1;
         fence(Ordering::SeqCst);
         self.regs.w(TDT, r.tx_next as u32);
         true
@@ -467,7 +588,8 @@ impl Nic for E1000 {
         let mut frames: Vec<Vec<u8>> = Vec::new();
         {
             let mut r = self.rings.lock();
-            while frames.len() < RX_DESCS / 2 {
+            let (first, mut taken) = (r.rx_next, 0);
+            while taken < RX_DESCS / 2 {
                 let i = r.rx_next;
                 let status = r.rx_status(i);
                 if status & DD == 0 {
@@ -487,9 +609,25 @@ impl Nic for E1000 {
                     write_volatile(d.add(12), 0);
                     write_volatile(d.add(13), 0);
                 }
-                fence(Ordering::SeqCst);
-                self.regs.w(RDT, i as u32);
                 r.rx_next = (i + 1) % RX_DESCS;
+                taken += 1;
+                // Given back eight at a time: each write takes a virtual
+                // machine out to its host, but all at the end kept the
+                // adapter waiting (an eighth of the receiving speed).
+                if taken % 8 == 0 {
+                    fence(Ordering::SeqCst);
+                    self.regs.w(RDT, i as u32);
+                }
+            }
+            if taken != 0 {
+                if taken % 8 != 0 {
+                    fence(Ordering::SeqCst);
+                    self.regs.w(RDT, ((first + taken - 1) % RX_DESCS) as u32);
+                }
+                r.received += taken as u64;
+                if let Some(itr) = r.pace.as_mut().and_then(|p| p.received(taken)) {
+                    self.regs.w(ITR, itr);
+                }
             }
         }
         for fr in &frames {
