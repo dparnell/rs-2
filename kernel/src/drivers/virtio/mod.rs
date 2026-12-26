@@ -97,6 +97,12 @@ pub struct Found {
     pub shares: Vec<(Arc<dyn crate::fs::FileSystem>, alloc::string::String)>,
 }
 
+/// Whether this driver runs `d`: the other types are for modules, also for
+/// ones loaded later.
+pub fn drives(d: &bus::Device) -> bool {
+    matches!(device_type(d), Some(TYPE_BLOCK | TYPE_SCSI | TYPE_9P | TYPE_FS))
+}
+
 /// Set up every virtio function among `devs`. Disks and optical drives are
 /// returned for the drive letter assignment. Network adapters, input
 /// devices, entropy sources and consoles are left to VIONET.KMD,

@@ -13,9 +13,15 @@ use crate::kmod::{gate_of, Gate};
 use crate::sync::SpinLock;
 
 #[derive(Clone)]
+enum Server {
+    Module(EntropyOps, usize),
+    /// Object of a driver process.
+    Process(Arc<crate::drvproc::Driver>, u64),
+}
+
+#[derive(Clone)]
 struct Source {
-    ops: EntropyOps,
-    ctx: usize,
+    server: Server,
     gate: Arc<Gate>,
 }
 
@@ -31,7 +37,15 @@ pub(super) unsafe fn register(ops: *const EntropyOps, ctx: *mut c_void) -> bool 
         crate::println!("ddk: entropy_register: the table is not a module's");
         return false;
     };
-    SOURCES.lock().push(Source { ops, ctx: ctx as usize, gate });
+    SOURCES.lock().push(Source { server: Server::Module(ops, ctx as usize), gate });
+    crate::println!("ddk: module entropy source");
+    true
+}
+
+/// A driver process's source: `object` is its name for it.
+pub fn register_process(object: u64, d: Arc<crate::drvproc::Driver>) -> bool {
+    let gate = d.gate.clone();
+    SOURCES.lock().push(Source { server: Server::Process(d, object), gate });
     crate::println!("ddk: module entropy source");
     true
 }
@@ -60,7 +74,10 @@ pub fn fill(buf: &mut [u8]) -> usize {
         while done < buf.len() && empty < 4 {
             let Some(_p) = x.gate.enter() else { break };
             let rest = &mut buf[done..];
-            let n = unsafe { (x.ops.fill)(x.ctx as *mut c_void, rest.as_mut_ptr(), rest.len()) }.min(rest.len());
+            let n = match &x.server {
+                Server::Module(ops, ctx) => unsafe { (ops.fill)(*ctx as *mut c_void, rest.as_mut_ptr(), rest.len()) }.min(rest.len()),
+                Server::Process(d, object) => d.entropy_fill(*object, rest),
+            };
             if n == 0 {
                 empty += 1;
             }

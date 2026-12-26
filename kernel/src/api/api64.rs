@@ -104,6 +104,24 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (724, 0),          // Rs2VmProtect(pv, cb, prot)
     (725, 0),          // Rs2VmDiscard(pv, cb)
     (726, 0),          // Rs2InterruptThread(tid)
+    // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
+    (810, 0),
+    (811, 0),
+    (812, 0),
+    (813, 0),
+    (814, 0),
+    (815, 0),
+    (816, 0),
+    (817, 0),
+    (818, 0),
+    (819, 0),
+    (820, 0),
+    (821, 0),
+    (822, 0),
+    (823, 0),
+    (824, 0),
+    (825, 0),
+    (826, 0),
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit

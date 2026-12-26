@@ -1651,6 +1651,8 @@ const PROGRAMS64: &[(&str, &str)] = &[
     ("hello64", "RS2\\HELLO64.EXE"),
     ("pmwin", "RS2\\DLL64\\PMWIN.DLL"),
     ("pmdemo64", "RS2\\PMDEMO64.EXE"),
+    // Runs a kernel module in a process of its own (docs/DRIVER-PROCESSES.md).
+    ("drvhost", "RS2\\DRVHOST.EXE"),
 ];
 
 /// 64-bit programs written in C (userland64/c): sources, cc64 flags

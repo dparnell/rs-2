@@ -1,0 +1,247 @@
+//! DRVHOST.EXE: runs one loadable kernel module (`.KMD`) in ring 3
+//! (docs/DRIVER-PROCESSES.md). The kernel starts it (`KMOD LOAD /P`); it is
+//! of no use started by hand.
+//!
+//! [`ddk`] has the `ddk_*` functions the module imports. The kernel puts the
+//! module into this process with those as its imports ([`main`]'s first
+//! call), and then asks things of it, which [`serve`]'s threads do.
+
+#![no_std]
+
+extern crate alloc;
+
+mod ddk;
+mod net;
+mod rt;
+
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use os2::*;
+use rs2_ddk::process::{self as proto, Facts, Info, Reply, Request};
+use rs2_ddk::{CharOps, ModuleInfo, PciDevice};
+
+os2::entry!(main);
+
+/// The kernel's calls (`rs2_ddk::process`).
+pub(crate) mod sys {
+    use rs2_ddk::process::{Facts, Info, NetInfo, Reply, Request};
+
+    unsafe extern "C" {
+        #[link_name = "RS2API.810"]
+        pub fn attach(version: u32, exports: *const usize, count: u32, info: *mut Info, cb: u32) -> u32;
+        #[link_name = "RS2API.811"]
+        pub fn ready(code: u32, facts: *const Facts) -> u32;
+        #[link_name = "RS2API.812"]
+        pub fn serve(reply: *const Reply, data: *const u8, req: *mut Request, buf: *mut u8, cap: usize) -> u32;
+        #[link_name = "RS2API.813"]
+        pub fn log(text: *const u8, len: usize) -> u32;
+        #[link_name = "RS2API.814"]
+        pub fn panic(text: *const u8, len: usize) -> u32;
+        #[link_name = "RS2API.815"]
+        pub fn dma_alloc(bytes: usize, limit: u64, out: *mut [u64; 2]) -> u32;
+        #[link_name = "RS2API.816"]
+        pub fn dma_free(at: u64) -> u32;
+        #[link_name = "RS2API.817"]
+        pub fn mmio_map(phys: u64, size: u64, out: *mut u64) -> u32;
+        #[link_name = "RS2API.818"]
+        pub fn pci_read(bdf: u32, off: u32, out: *mut u32) -> u32;
+        #[link_name = "RS2API.819"]
+        pub fn pci_write(bdf: u32, off: u32, v: u32) -> u32;
+        #[link_name = "RS2API.820"]
+        pub fn irq_setup(bdf: u32, want: u32, out: *mut [u32; 3]) -> u32;
+        #[link_name = "RS2API.821"]
+        pub fn irq_wait(id: u32, kick: u32) -> u32;
+        #[link_name = "RS2API.822"]
+        pub fn register(class: u32, object: u64, name: *const u8, len: usize) -> u32;
+        #[link_name = "RS2API.823"]
+        pub fn query(out: *mut [u64; 2]) -> u32;
+        #[link_name = "RS2API.824"]
+        pub fn net_register(object: u64, info: *mut NetInfo) -> u32;
+        #[link_name = "RS2API.825"]
+        pub fn net_wait(id: u32, tail: u32, ms: u32) -> u32;
+        #[link_name = "RS2API.826"]
+        pub fn net_kick(whom: u32) -> u32;
+    }
+}
+
+const ERROR_INTERRUPT: u32 = 95;
+
+/// The module's descriptor (set before any thread asks for it).
+static MODULE: rt::Set<ModuleInfo> = rt::Set::new();
+
+/// A `ModuleInfo` of the size the module gives it (an older one is
+/// shorter).
+unsafe fn descriptor(at: *const ModuleInfo) -> ModuleInfo {
+    unsafe {
+        let mut m = core::mem::MaybeUninit::<ModuleInfo>::zeroed();
+        let n = ((*at).size as usize).min(size_of::<ModuleInfo>());
+        core::ptr::copy_nonoverlapping(at as *const u8, m.as_mut_ptr() as *mut u8, n);
+        m.assume_init()
+    }
+}
+
+fn main(_: &os2::Startup) -> u32 {
+    let table = ddk::table();
+    let mut info: Info = proto::zeroed();
+    let rc = unsafe { sys::attach(proto::VERSION, table.as_ptr(), table.len() as u32, &mut info, size_of::<Info>() as u32) };
+    if rc != 0 {
+        println!("DRVHOST runs a driver for the kernel (KMOD LOAD /P); it cannot be started by itself.");
+        return rc;
+    }
+    rt::set_priority();
+    rt::init(&info);
+    MODULE.set(unsafe { descriptor(info.module as *const ModuleInfo) });
+    let m = MODULE.get().unwrap();
+
+    let mut f: Facts = proto::zeroed();
+    let name = unsafe { core::slice::from_raw_parts(m.name, m.name_len.min(f.name.len())) };
+    f.name[..name.len()].copy_from_slice(name);
+    f.name_len = name.len() as u32;
+    f.can_exit = (m.exit.is_some() && m.cleanup.is_some()) as u32;
+    if m.probe.is_some() {
+        let n = m.pci_count.min(proto::PCI_MAX);
+        f.pci[..n].copy_from_slice(unsafe { core::slice::from_raw_parts(m.pci_ids, n) });
+        f.pci_count = n as u32;
+    }
+    // What init registers may be used before it returns.
+    spawn_server();
+    let args = &info.args[..info.args_len as usize];
+    let code = m.init.map_or(0, |init| unsafe { init(args.as_ptr(), args.len()) });
+    unsafe { sys::ready(code as u32, &f) };
+    serve()
+}
+
+/// Threads that wait for a request, and all of [`serve`]'s.
+static IDLE: AtomicU32 = AtomicU32::new(0);
+static SERVERS: AtomicU32 = AtomicU32::new(0);
+/// Requests that can wait at once (a program's DosRead of a device that
+/// has nothing).
+const SERVERS_MAX: u32 = 64;
+
+unsafe extern "C" fn server(_: usize) {
+    serve();
+}
+
+fn spawn_server() {
+    if SERVERS.fetch_add(1, Ordering::Relaxed) >= SERVERS_MAX || !rt::start_thread(server, 0) {
+        SERVERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Do what the kernel asks, one request after the other.
+fn serve() -> ! {
+    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut out: Vec<u8> = Vec::new();
+    let mut reply: Option<Reply> = None;
+    let mut req = Request::default();
+    IDLE.fetch_add(1, Ordering::SeqCst);
+    loop {
+        let r = reply.as_ref().map_or(core::ptr::null(), |r| r as *const Reply);
+        let rc = unsafe { sys::serve(r, out.as_ptr(), &mut req, buf.as_mut_ptr(), buf.capacity()) };
+        reply = None;
+        match rc {
+            0 => {}
+            ERROR_INTERRUPT => continue,
+            proto::MORE_DATA => {
+                buf.clear();
+                buf.reserve(req.input as usize);
+                continue;
+            }
+            _ => {
+                rt::log("drvhost: the kernel refuses to serve\n");
+                unsafe { DosExit(1, rc) };
+                loop {}
+            }
+        }
+        unsafe { buf.set_len(req.input as usize) };
+        // Always one left to wait: this one may be a while.
+        if IDLE.fetch_sub(1, Ordering::SeqCst) == 1 {
+            spawn_server();
+        }
+        out.clear();
+        let mut a = answer(&req, &mut buf, &mut out);
+        a.id = req.id;
+        a.output = out.len() as u32;
+        reply = Some(a);
+        IDLE.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
+    let mut r = Reply::default();
+    match req.op {
+        proto::OP_PROBE => {
+            let d = unsafe { core::ptr::read_unaligned(input.as_ptr() as *const PciDevice) };
+            r.status = MODULE.get().and_then(|m| m.probe).map_or(rs2_ddk::PROBE_DECLINED, |p| unsafe { p(&d) }) as u32;
+        }
+        proto::OP_EXIT => {
+            let m = MODULE.get();
+            r.status = !rt::unload(m.and_then(|m| m.exit), m.and_then(|m| m.cleanup)) as u32;
+        }
+        proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
+            let o = unsafe { &*(req.object as *const ddk::CharObject) };
+            character(req, &o.ops, o.ctx as *mut _, input, out, &mut r);
+        }
+        proto::OP_ENTROPY_FILL => {
+            let o = unsafe { &*(req.object as *const ddk::EntropyObject) };
+            let cap = req.output as usize;
+            out.resize(cap, 0);
+            let n = unsafe { (o.ops.fill)(o.ctx as *mut _, out.as_mut_ptr(), cap) };
+            out.truncate(n);
+        }
+        op => {
+            rt::log(&alloc::format!("drvhost: request {op} is not known\n"));
+            r.status = 1;
+        }
+    }
+    r
+}
+
+fn character(req: &Request, o: &CharOps, ctx: *mut core::ffi::c_void, input: &mut [u8], out: &mut Vec<u8>, r: &mut Reply) {
+    unsafe {
+        match req.op {
+            proto::OP_CHAR_OPEN => r.status = (o.open)(ctx),
+            proto::OP_CHAR_IOCTL => {
+                let n = (req.args[2] as usize).min(input.len());
+                let (params, data) = input.split_at_mut(n);
+                // On a boundary of its own, as the kernel's buffers are.
+                let mut data = data.to_vec();
+                let (mut po, mut dn) = (0usize, 0usize);
+                r.status = (o.ioctl)(
+                    ctx,
+                    req.args[0] as u32,
+                    req.args[1] as u32,
+                    params.as_mut_ptr(),
+                    params.len(),
+                    &mut po,
+                    data.as_mut_ptr(),
+                    data.len(),
+                    &mut dn,
+                );
+                let (po, dn) = (po.min(params.len()), dn.min(data.len()));
+                out.extend_from_slice(&params[..po]);
+                out.extend_from_slice(&data[..dn]);
+                r.vals = [po as u64, dn as u64];
+            }
+            proto::OP_CHAR_READ => {
+                if let Some(f) = o.read {
+                    let cap = req.output as usize;
+                    out.resize(cap, 0);
+                    let mut n = 0usize;
+                    r.status = f(ctx, out.as_mut_ptr(), cap, &mut n);
+                    out.truncate(n);
+                }
+            }
+            proto::OP_CHAR_WRITE => match o.write {
+                Some(f) => {
+                    let mut n = 0usize;
+                    r.status = f(ctx, input.as_ptr(), input.len(), &mut n);
+                    r.vals[0] = n as u64;
+                }
+                None => r.vals[0] = input.len() as u64,
+            },
+            _ => (o.cancel)(ctx),
+        }
+    }
+}

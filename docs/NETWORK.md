@@ -46,6 +46,8 @@ through the DDK's `NicOps`; USB adapters are built in.
   cleared, legacy descriptors: 128 receive buffers of 2 KB kept owned by
   the hardware, 64 transmit buffers frames are copied into. CRC stripped,
   short frames padded by the hardware.
+  `/ITR:N` (KMOD LOAD, CONFIG.SYS) limits it to N interrupts a second; without
+  it a limit is set only while many frames come one by one.
 * **VMware vmxnet3** (`VMXNET3.KMD`, `modules/vmxnet3`, 15ad:07b0; QEMU's
   `vmxnet3`): device and UPT revision 1 selected through BAR 1's
   VRRS/UVRS, MAC address from MACL/MACH (or the GET_PERM_MAC commands),
@@ -340,6 +342,10 @@ USB CDC ECM adapter (`--usb-net`), and
 pcnet (also behind a PCI bridge, and with its registers in 32-bit mode;
 IBM FTP's `get`/`put` of 300 KB byte-identical on each model too): all checks pass, about 5-7 MB/s each way under
 TCG; apitest and stress still pass with a NIC present.
+
+`NETTEST bench` (only when named; `-size` MB, `-rounds`) measures throughput
+and processor time each way and the round trip, for comparing drivers. It
+needs `nettesthost.py` too.
 
 Further NETTEST sections: `race` (select() on a UDP socket that
 another thread closes and at once replaces with a readable one, which

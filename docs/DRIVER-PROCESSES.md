@@ -1,6 +1,13 @@
-# Drivers in processes of their own (design)
+# Drivers in processes of their own
 
-Status: a design, nothing of it is built. December 2026.
+Status: stages 1 to 3 are done on the branch `driver-processes` (December
+2026). `KMOD LOAD /P` and `rs2drvproc=` run DDKTEST.KMD
+([stage 1](#stage-1-as-built)), VIORNG.KMD
+([stage 2](#stage-2-as-built)) and the network driver E1000.KMD
+([stage 3](#stage-3-as-built)) in ring 3, and a driver that ends is started
+again. By default every driver still runs in the kernel. Whether to go on is
+to be decided with [stage 3's figures](#stage-3s-figures). The rest is a
+design.
 
 Loadable modules ([MODULES.md](MODULES.md)) run in ring 0 with the kernel's
 privileges: a bug in one is a kernel crash. This document describes how a
@@ -8,13 +15,20 @@ privileges: a bug in one is a kernel crash. This document describes how a
 driver that crashes ends, its device is stopped, and it is started again
 while the system goes on.
 
-The plan covers the modules. Storage and USB may follow, depending on what
-the first stages measure ([Later](#later)). The file systems, the network
+The aim is to move the drivers out of ring 0 one at a time, until only
+those are left that have to be there ([What stays in ring
+0](#what-stays-in-ring-0)). The stages below cover the modules. Storage and
+USB may follow, depending on what the first stages measure
+([Later](#later)). The file systems, the network
 stack and the OS/2 API stay in the kernel: this makes rs2 a kernel with
 isolated drivers, not a microkernel.
 
 ## Goals
 
+- Ring 3 is where a driver belongs. One that stays in ring 0 needs a reason,
+  written down in [What stays in ring 0](#what-stays-in-ring-0).
+- Drivers move one by one, and each can go back into the kernel by a switch
+  while it proves itself.
 - A driver's crash, endless loop or wild pointer does not stop the system.
 - The same signed `.KMD` file runs in the kernel or in a process: where is
   decided when it is loaded, not when it is built.
@@ -91,12 +105,12 @@ What the code looks like today, and what follows from it.
           +-----------------------------------------------+
           | E1000.KMD (unchanged)                         |
           |    | ddk_* imports         ^ NicOps, handlers |
-          | the DDK runtime (rs2-ddk-user)                |
+          | the DDK runtime (userland64/drvhost)           |
           +----|-----------------------|------------------+
-               | RS2API 810-829        | requests, interrupts,
-               | (int 0x99)            | shared rings
+               | RS2API 810-829        | requests, interrupts
+               | (int 0x99)            | (later: shared rings)
  ring 0   +----v-----------------------|------------------+
-          | drvproc.rs: grants, channels, death, restart  |
+          | drvproc.rs: grants, requests, death, restart  |
           | proxies: ProxyNic, ProxyEntropy, ...          |
           +-----------------------------------------------+
             net, chardev, audio, input (unchanged)
@@ -128,7 +142,8 @@ where CONFIG.SYS's modules load now. A chosen module the boot loader
 brought is held back until then, and so are the PCI functions it matches
 (else a built-in driver would take them). No chosen module may be needed to
 reach C:. That holds for all of today's modules on supported machines,
-since the boot disks' drivers are built in.
+since the boot disks' drivers are built in. If DRVHOST.EXE cannot be started
+at all, the module is loaded into the kernel instead, and the log says so.
 
 **The image.** The kernel, not DRVHOST, loads the `.KMD`:
 
@@ -148,7 +163,7 @@ the function for the probe, and loses it again if it declines.
 
 | Exports | In a driver process |
 |---|---|
-| `ddk_alloc`, `_free`, `_realloc`, `_alloc_zeroed` | The runtime's own heap, in pages that are never swapped |
+| `ddk_alloc`, `_free`, `_realloc`, `_alloc_zeroed` | The runtime's own heap (nothing in the process is ever swapped) |
 | `ddk_dma_alloc`, `_free` | Kernel call: contiguous pages, mapped into the process. The runtime keeps a list of (physical, address, size) |
 | `ddk_phys_to_virt`, `ddk_virt_to_phys` | Looked up in that list. Anything else is null or 0, and logged |
 | `ddk_mmio_map` | Kernel call, checked against the function's BARs |
@@ -156,8 +171,9 @@ the function for the probe, and loses it again if it declines.
 | `ddk_irq_setup`, `ddk_isa_irq_setup` | Kernel call, and a thread that runs the handler |
 | `ddk_spin_enter`, `_exit`, `_relax` | A count per thread. See [Locks](#locks-and-priorities) |
 | `ddk_event_*`, `ddk_sleep_ms`, `ddk_yield`, `ddk_thread_spawn` | Semaphores and threads of the process |
-| `ddk_uptime_ms`, `ddk_tsc_per_ms`, `ddk_version`, `ddk_cmdline` | A read-only page the kernel keeps |
-| `ddk_log`, `ddk_file_read`, `ddk_acpi_device` | Kernel calls |
+| `ddk_tsc_per_ms`, `ddk_version`, `ddk_cmdline` | Handed over when the process starts |
+| `ddk_uptime_ms`, `ddk_free_pages`, `ddk_log`, `ddk_acpi_device` | Kernel calls (the last one from stage 4) |
+| `ddk_file_read` | DosOpen and DosRead |
 | `ddk_panic` | Logs, then ends the process |
 | `ddk_*_register` | The runtime keeps the table and tells the kernel the class and its facts |
 | `ddk_net_kick`, `ddk_input_*`, `ddk_gpu3d_signal`... | A kernel call, or an entry in a shared ring |
@@ -173,12 +189,14 @@ ERROR_ACCESS_DENIED for every process the kernel did not start as a driver.
 
 The kernel keeps, for each driver process, what it may touch.
 
-- **PCI configuration space:** only its own functions. Reads are free.
-  Writes to the BARs are refused unless they put back the value that was
+- **PCI configuration space:** reads of any function, writes only to its
+  own. Writes to the BARs are refused unless they put back the value that was
   there (MWIFIEX does so after a chip reset), and writes to the MSI and
   MSI-X capabilities are refused: the kernel owns interrupt routing.
-- **Device memory:** only inside its functions' memory BARs, uncached. A
-  page that holds nothing but the MSI-X table is not mapped.
+- **Device memory:** only inside its functions' memory BARs, uncached. The
+  pages the MSI-X table touches are left out, since who writes it can send
+  any interrupt. PCI has devices keep nothing else there. A driver that
+  touches them is ended.
 - **Ports:** its functions' I/O BARs, what `ddk_acpi_device` returned to it,
   and ports the module declares. The last need a new optional field at the
   end of `ModuleInfo` (it has a size field), for example 0x1CE-0x1CF for
@@ -190,28 +208,35 @@ The I/O bitmap is 8 KB per CPU behind the TSS. The switch to a driver
 process with ports copies its bitmap in if this CPU last held another one.
 All other processes keep an `iomap` offset past the end, as now.
 
-Two kinds of region are added to the 64-bit arena: *foreign* memory (device
-registers, DMA pages, shared rings), whose frames do not belong to the
-address space and are never swapped or freed with it, and *pinned* private
-memory. Everything in a driver process is one or the other. A page fault in
-a driver that waited for the disk could otherwise wait for itself.
+Two kinds of region are added to the 64-bit arena (`vm64::Kind64`), which
+the process can neither free nor change: *fixed* memory (the module's image,
+DMA pages), whose frames go when the process does, after its device has
+stopped, and *foreign* memory (device registers), whose frames belong to
+nobody. And the whole address space is *pinned*: the swapper takes nothing
+from it. A page fault in a driver that waited for the disk could otherwise
+wait for itself.
 
 ## Talking to a driver
 
 ### Requests
 
-Each driver process has a channel: a shared page range with request slots
-and a data area. The kernel fills a slot (class, operation, arguments, data
-copied in), wakes one of the runtime's request threads and waits. The
-thread calls the table entry, and answers with a kernel call.
+The runtime's request threads wait in one kernel call (`ORD_SERVE`). The
+kernel copies a request (operation, arguments, data) into the buffer such a
+thread gave, wakes it and waits. The thread calls the table entry and makes
+the same call again, with the answer. There is always a thread left waiting:
+the one that takes the last place starts another. No memory is shared, so
+nothing can change after it was checked. (The first design had a shared
+channel. It would save no copy, and frames get their own rings.)
 
 - A kernel thread that waits holds no spin lock. It may hold a sleeping
   lock of the layer above (the network stack's, a keychain's).
-- Every wait has a time limit that belongs to the operation, longer than
-  the driver's own. When it passes, the driver counts as hung and is ended.
+- `init` and a probe have 30 seconds, `exit` 15, a cancel 5. When that
+  passes, the driver counts as hung and is ended. A character device's
+  IOCtl, read and write have no limit, since waiting may be their purpose,
+  but the calling thread can be interrupted or ended.
 - The process's death ends every wait at once with an error.
-- **Nothing in shared memory is trusted.** The kernel copies a value once,
-  then checks the copy: lengths, offsets and indices can change under it.
+- **Nothing from the process is trusted.** The kernel copies a value once,
+  then checks the copy. In shared rings that matters most: lengths, offsets and indices can change under it.
 
 ### Calls that cannot wait
 
@@ -252,6 +277,15 @@ Two rings in shared memory, frames copied into slots of 2 KB:
 One wake-up serves as many frames as are there. That is what makes the cost
 bearable under load.
 
+As built: the driver is woken once per batch the stack sends (`Nic::flush`),
+by one thread per adapter. Received frames are taken by the interrupt's own
+thread before it waits for the next interrupt. With that wait it runs the
+network stack too, and comes back to send what that produced, so that no
+other thread is woken for it. The shared memory belongs to the kernel and is only mapped
+into the process. Each side keeps its own count of frames to itself and only
+publishes it, so a driver that writes nonsense there loses frames and
+nothing else.
+
 ### Sound
 
 The mixer calls `position` and writes the ring from the timer tick, with
@@ -280,8 +314,8 @@ the process.
 
 ## When a driver ends
 
-A crash, a panic, a missed time limit, KMOD UNLOAD and DosKillProcess all
-take the same path:
+A crash, a panic, a missed time limit and KMOD UNLOAD all take the same
+path:
 
 1. The gate closes. Requests under way fail and new ones are refused.
 2. The device stops: bus mastering off, interrupts off, then a wait until
@@ -292,9 +326,13 @@ take the same path:
 4. **Only then** is its DMA memory freed. Step 2 therefore runs before the
    process's `release_memory`, first thing in `Process::finish`. If the
    device cannot be stopped, the pages are kept for good and the log says
-   so.
+   so. If it stopped but was not reset (many cannot be), it still knows the
+   addresses, and the next driver turns bus mastering on before it sets the
+   device up: the pages are kept until a driver process has taken it over.
 5. The function is reset if it can be (function level reset), and is free
-   again in the registry.
+   again in the registry. This comes before step 4, since a reset also stops
+   a device that did not stop otherwise. After a clean unload there is none.
+6. Its interrupt vectors are given back once no handler runs any more.
 
 An unload runs the module's `exit` first, as now.
 
@@ -314,20 +352,28 @@ address as `E1000.KMD+0x2d9d` and what was done.
 
 ## Seeing it
 
-- `KMOD` shows where a module runs (`kernel` or `process 23`), and how often
-  it was restarted. RMVIEW and the Hardware Manager go on naming the driver
+- `KMOD` shows a module that runs in a process as `process 23`, and later
+  how often it was restarted. RMVIEW and the Hardware Manager go on naming the driver
   by its file.
 - Task Manager shows DRVHOST.EXE with the module's name, processor time and
   memory.
-- DDKTEST gets `/CRASH`, `/HANG` and `/WILD` (a write to a kernel address).
+- DDKTEST has `/CRASH`, `/HANG` and `/WILD` (a write to a kernel address).
 
 ## Cost
 
 A request is two thread switches with two changes of address space and two
 or more gate calls. A frame in a ring is one more copy, plus a share of a
-wake-up. No figure is given here because none has been measured.
-`STRESS bench` has the parts already (`null call`, `sem ping-pong round
-trip`), and stage 1 adds a request to DDKTEST's driver.
+wake-up. `APITEST DDKCHAR BENCH` times requests to DDKTEST's device, best of
+ten rounds of 500, here on QEMU with two processors:
+
+| | In the kernel | In a process |
+|---|---|---|
+| `DosQueryCurrentDisk`, for comparison | 3.5-4.8 us | 3.9-4.5 us |
+| IOCtl with 13 bytes | 9.1-9.4 us | 69-71 us |
+| Write and read of 4 KB (two requests) | 14-15 us | 139-143 us |
+
+So a request costs about 60 us more there, and the size of the data hardly
+matters. One request per frame would be far too slow: hence the rings.
 
 QEMU on the development Mac interprets the processor, so its times only
 compare one build with another. The verdict comes from VMware and from the
@@ -345,22 +391,180 @@ kernel on the same machine:
 PCIDs are worth trying if the limits are missed. They would help every
 process switch, and are a change of their own.
 
+### Stage 3's figures
+
+`NETTEST bench` (medians; three turns of three times 16 MB each way and 1000
+pings, kernel and process in turn), release kernel, QEMU, the same build.
+MSI is the 82574L, INTx the 82540EM.
+
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| Sending, 2 processors, INTx | 37.5 MB/s | 41.3 MB/s | 10 % more | 15 % less |
+| Sending, 2 processors, MSI | 37.4 MB/s | 36.4 MB/s | 3 % less | |
+| Sending, 1 processor, MSI | 37.7 MB/s | 36.3 MB/s | 4 % less | |
+| **Receiving, 2 processors, INTx** | 76.1 MB/s | 63.8 MB/s | **16 % less** | 15 % less |
+| Receiving, 2 processors, MSI | 76.2 MB/s | 64.8 MB/s | 15 % less | |
+| **Receiving, 1 processor, MSI** | 72.9 MB/s | 60.1 MB/s | **18 % less** | |
+| Processor time, sending | 17.2-18.0 ms/MB | 19.5-22.5 ms/MB | 13-29 % more | 50 % more |
+| Processor time, receiving | 13.6-13.9 ms/MB | 16.7-17.5 ms/MB | 21-27 % more | |
+| Ping, 2 processors, MSI, median | 0.60 ms | 0.69 ms | 0.09 ms more | 0.1 ms more |
+| **Ping, 1 processor, MSI**, fastest tenth | 0.27 ms | 0.39 ms | **0.12 ms more** | |
+| **Ping, 1 processor, MSI**, median | 0.28 ms | 0.82 ms | **0.53 ms more** | |
+
+(MB/s are thousands of KB/s.) So processor time is within its limit,
+receiving is at its limit or just past it, and ping is past it on one
+processor. The pings have a step of about 1 ms in most setups, in the kernel
+too, which moves the medians; it looks like QEMU's timers on macOS, but that
+is not proven. INTx pings are all but equal (1.52 and 1.53 ms) for the same
+reason and say nothing.
+
+Where the time goes: about 21 frames come per batch and 10 go per wake-up,
+some 80 wake-ups for a megabyte. 82 % of the driver's own time is one
+register write, in which QEMU does the adapter's work. What is left is the
+switches between address spaces. QEMU interprets the processor and has to
+translate addresses anew after each, so it makes them dearer than a
+processor does. **These figures do not settle it: VMware and the Surface
+do**. VMware's are below, and worse. The Surface has no E1000, so there it
+takes MWIFIEX or a USB adapter, which are stage 4's.
+
+To measure on VMware, with an E1000E adapter: on the host
+
+    python3 -I tools/scripts/nettesthost.py --port 5586 --client 0
+
+and in rs2 (HOST is the host's address)
+
+    NETTEST bench -host HOST -port 5586
+    KMOD UNLOAD E1000.KMD
+    KMOD LOAD /P C:\RS2\BOOT\MODULES\E1000.KMD
+    NETTEST bench -host HOST -port 5586
+
+**VMware, first run** (Workstation, 82545EM, two processors, the other end
+another machine on the LAN, 128 MB each way, build 2439):
+
+| | In the kernel | In a process |
+|---|---|---|
+| Sending | 40.0 MB/s, 25.0 ms/MB | 19.6 MB/s, 25.9 ms/MB |
+| Receiving | 25.7 MB/s, 18.9 ms/MB | 21.0 MB/s, 19.9 ms/MB |
+| Ping, median | 1.00 ms | 2.01 ms |
+
+This does not measure the rings. The adapter had **no interrupt** (the
+82545EM offers no MSI that rs2 found, and rs2 finds no `_PRT` in VMware's
+ACPI tables: `acpi: PCI routing: 0 table(s)`), so it was polled: by the
+kernel every millisecond, by DRVHOST every two. The pings show just that.
+Processor time per megabyte, 4 to 6 % more, does count, but polling also
+makes for few wake-ups.
+
+DRVHOST polls every millisecond now. In QEMU with `nointx` that brings the
+ping from 2.57 to 1.30 ms (1.28 in the kernel). Sending is 34 MB/s there
+against 47 in the kernel, receiving 37 to 38 against 36. (At two
+milliseconds QEMU was faster, 73 and 89: throughput while polling depends on
+the other end, and compares badly.) VMware has not been run with it.
+
+**VMware, second run** (the same with `ethernet0.virtualDev = "e1000e"`: an
+82574L with MSI):
+
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| **Sending** | 37.4 MB/s (one transfer) | 24.8 MB/s | **34 % less** | 15 % less |
+| **Processor time, sending** | 27.6 ms/MB (one transfer) | 72.8 ms/MB | **164 % more** | 50 % more |
+| Receiving | not measured | 45.0 MB/s, 23.7 ms/MB | | |
+| Ping, median | not measured | 0.33 ms | | |
+
+The run in the kernel ended after the first transfer: the second connection
+failed, for an unknown reason (NETTEST says which error it was from now on).
+Sending is so far off that more turns will hardly change the verdict: **as it
+is, E1000 in a process misses the limits on VMware.**
+
+The counters in the kernel's run show one frame received for each one sent
+(93463 and 93230 for 128 MB): VMware's NAT acknowledges every segment, where
+QEMU's does not. If each brings its own interrupt, nothing gathers in the
+rings, and each frame costs a wake-up of the interrupt's thread, of the
+network thread and of the sender. The process costs 62 us more per frame sent
+(the kernel takes 38 in all), and keeps 1.8 of the 2 processors busy. That is
+the likely explanation, not a measured one: the driver's wake-up counts are
+in the log only once it is unloaded.
+
+**What was changed because of it:**
+
+1. **One wake-up in place of three.** The interrupt's thread is in the
+   kernel anyway when it reports frames (`ORD_IRQ_WAIT` with `kick`): it runs
+   the network stack there itself (`net::pass`), and if that made frames to
+   send, the call returns `IRQ_SEND` at once and the thread sends them. The
+   network thread and the sender are woken only for what programs send and
+   for timers.
+2. **Interrupt moderation** (E1000.KMD, in the kernel too). When 8 frames or
+   more come in a millisecond and an interrupt brings only one or two, the
+   adapter may interrupt 8000 times a second, from 100 frames 16000 times.
+   `KMOD LOAD ... /ITR:N` fixes the limit, 0 is none. QEMU brings twenty
+   frames at a time by itself, so the choice by load does nothing there; only
+   fixed limits were tried (4000 cost a seventh of the receiving speed, 8000
+   and 16000 nothing that shows).
+3. **Fewer register accesses,** each of which leaves the virtual machine:
+   receive buffers are given back eight at a time, and the link is read when
+   an interrupt tells of a change, or every half second.
+
+QEMU with these (82574L, MSI, medians of 3, two turns):
+
+| | In the kernel | In a process |
+|---|---|---|
+| Sending, 2 processors | 39.5 MB/s, 16.7 ms/MB | 39.3 MB/s, 20.3 ms/MB |
+| Receiving, 2 processors | 83.0 MB/s, 12.1 ms/MB | 67.6 MB/s, 14.6 ms/MB |
+| Sending, 1 processor | 39.7 MB/s, 15.9 ms/MB | 39.6 MB/s, 17.0 ms/MB |
+| Receiving, 1 processor | 83.2 MB/s, 12.0 ms/MB | 61.3 MB/s, 14.3 ms/MB |
+
+So in QEMU sending is even, and receiving still misses its limit (19 % less
+with two processors, 26 % with one). VMware decides.
+
+**VMware, third run** (build 2445 with these changes, the rest as in the
+second; medians of 5, receiving in the process of 4):
+
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| **Sending** | 49.8 MB/s | 30.3 MB/s | **39 % less** | 15 % less |
+| **Processor time, sending** | 20.7 ms/MB | 55.2 ms/MB | **167 % more** | 50 % more |
+| **Receiving** | 75.6 MB/s | 62.3 MB/s | **18 % less** | 15 % less |
+| Processor time, receiving | 10.8 ms/MB | 15.3 ms/MB | 42 % more | 50 % more |
+| Ping, median | 0.25 ms | 0.29 ms | 0.04 ms more | 0.1 ms more |
+
+**E1000 in a process misses the limits on VMware:** sending by far, receiving
+by a little. The changes helped both sides (sending 33 % more in the kernel,
+22 % in the process, against single and median figures of the second run), so
+the distance stayed.
+
+The counts also refute the explanation above. Frames do gather: 5.9 to an
+interrupt, 8.9 to a batch, 36 to a wake-up of the sender (11.6 to an interrupt
+in the kernel). There were 112500 batches and wake-ups in the whole run. Had
+all of them been for sending, each would have to cost 196 us to make up the
+difference, far more than a switch does. Something else costs the 47 us more
+per frame sent. It is not known what; it takes measuring on VMware itself, as
+QEMU does not show it. PCIDs and keeping page tables loaded make switches
+cheaper, so they are unlikely to be enough.
+
+One of the ten connections of the process's run timed out (port 5593), as one
+did in the kernel's second run: not the driver process's doing, cause unknown.
+
+**A fault found on the way,** in the kernel before this branch too: loading a
+driver from a program could hang the machine for good. `msi::poll`, the wait
+under `ddk_delay_ms`, ran with interrupts off and waited for a clock that
+stands still then when no other thread is ready. Repeated `KMOD UNLOAD` and
+`KMOD LOAD` of E1000.KMD hung within five turns; now 25 pass.
+
 ## Stages
 
 Each ends with something that works and is committed.
 
-1. **Groundwork.** `rs2-ddk-user` and DRVHOST.EXE, `drvproc.rs` with grants
-   and the channel, foreign and pinned regions, the ELF code shared,
+1. **Groundwork** (done). DRVHOST.EXE with the runtime, `drvproc.rs` with
+   grants and requests, foreign and pinned memory, the ELF code shared,
    `KMOD LOAD /P`. *Done when* DDKTEST passes its checks in a process (less
    those for physical addresses of its statics and heap), `/WILD` and
    `/CRASH` end only the process, and a request's time is measured.
-2. **VIORNG.KMD, the pilot.** The entropy proxy, MSI-X and INTx, stopping
+2. **VIORNG.KMD, the pilot** (done). The entropy proxy, MSI-X and INTx, stopping
    the device, restarting. *Done when* `\DEV\RANDOM$` reads through the
    process, ending it during reads costs no more than a change to RDRAND,
    and a hundred ends in a row leave no memory, vector or thread behind.
    VIORNG is the right first one: 153 lines, one queue, one call that may
    wait, and a system that does without it.
-3. **E1000.KMD.** The frame rings. *Done when* the limits above are
+3. **E1000.KMD** (done, the decision is open). The frame rings. *Done when* the limits above are
    measured, and a file copy over the LAN survives its driver being ended.
    **Then decide whether to go on.**
 4. **The other modules**, roughly in this order: VIONET, VMXNET3 and PCNET;
@@ -385,6 +589,122 @@ lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
 own, after the IOMMU.
 
+### Stage 3 as built
+
+| Where | What |
+|---|---|
+| `crates/rs2-ddk/src/process.rs` (`ring`) | The rings, and ordinals 824-826 |
+| `kernel/src/drvproc/net.rs` | The adapter as the network layer sees it |
+| `userland64/drvhost/src/net.rs` | The driver's side |
+
+E1000.KMD is the same file in both places. An adapter without an interrupt
+is looked at every millisecond (tested with `nointx`).
+
+Tested under QEMU with two processors, on an 82540EM (INTx) and an 82574L
+(MSI), in the release and the checked kernel:
+
+- NETTEST's `config`, `ping`, `connect` and `bulk`, and `urgent` with INTx
+  in the release kernel.
+- **A copy of 250 MB from a share to the same share** (SMB, so both ways at
+  once) while the driver is ended three times (`APITEST DRVKILL E1000.KMD 3
+  2500`): the copy finishes and is identical. It takes 20 to 22 s, of which
+  6 are the waits before the restarts, and 11 s undisturbed.
+- Forty ends in a row (twenty in the checked kernel) leave free memory and
+  the number of threads level, and no second interface appears.
+- Process, kernel, process: each takes over the interface of the one
+  before.
+- A DRVHOST changed to write impossible lengths and counts into the ring:
+  its network stops, the log says so, and the system goes on.
+
+The log says at the end how many frames there were per wake-up.
+
+Not tested: real hardware, several adapters, IPv4 forwarding
+between them, frames arriving just as a new driver turns bus mastering on
+(the case the pages are kept for). If a driver in the kernel takes the
+device over instead, those pages stay kept.
+
+### Stage 2 as built
+
+- **Entropy:** `ddk/entropy.rs` asks a driver process like a module, up to
+  4 KB a request, for at most 10 s.
+- **Vectors:** `msi::free` gives a vector back, for driver processes and for
+  modules unloaded from the kernel.
+- **Restarting:** `drvproc.rs`, `restart`. `KMOD` shows `restarted 2 times`,
+  `restarting` or `stopped`. Unloading a driver calls off its restart. An
+  end while it starts again counts like any other. One that fails the first
+  time it is loaded is not tried again.
+- **The virtio driver** in the kernel claimed every virtio function no module
+  had taken, also of types it does not run. VIORNG and its like could not be
+  loaded later. It claims only its own now.
+
+`APITEST DRVEND PATH [N]` loads a driver, ends it N times and reads
+`\DEV\RANDOM$` all the while; `APITEST DRVEND PATH STOP` ends it until the
+kernel gives up. Tested under QEMU with two processors, release and checked
+kernel:
+
+- A hundred ends in a row, spread over its start and its work. In the
+  release kernel it had its device 97 times, always on vector 0x33, and was
+  reset each time. Free memory and the number of threads stay level. None of
+  46499 reads of 16 KB failed, and the slowest took 12 ms. (Where the
+  driver was gone, RDRAND gave the bytes.)
+- It runs again about 20 ms after the first end, then after 1 and 5 seconds,
+  and the fourth end stops it. This with INTx, on a device that cannot be
+  reset.
+- `rs2drvproc=VIORNG.KMD` runs it from boot.
+- Unloaded from the kernel and loaded again, it gets its old vector.
+
+Not tested: a machine without DRVHOST.EXE, `rs2drvproc=` with a module
+CONFIG.SYS loads, a device that does not stop, real hardware.
+
+### Stage 1 as built
+
+| Where | What |
+|---|---|
+| `crates/rs2-ddk/src/process.rs` | The protocol: ordinals 810-823, requests, structures |
+| `kernel/src/drvproc.rs` | The kernel's side |
+| `kernel/src/kmod.rs` (`build`) | The image, for both ways |
+| `kernel/src/vm64.rs` (`Kind64`), `vm.rs` (`pinned`) | Memory |
+| `userland64/drvhost` | DRVHOST.EXE: `ddk.rs` the exports, `rt.rs` locks, threads, events, unloading |
+
+RS2API 803 is KMOD's `/P`. Character devices are the only class so far.
+Registering any other is refused and logged.
+
+Tested under QEMU (`-- -device edu`, two processors), in the release kernel
+and, but for INTx, `/HANG` and the repeated loads, in the checked one:
+
+- DDKTEST's 19 checks pass in ring 3 with `/CHAR`. Two of them expect
+  `virt_to_phys` of a static and of the heap to fail there.
+- Its interrupt arrives by MSI and by INTx (`nomsi`).
+- `/CRASH` and `/WILD` end the process, the log names
+  `DDKTEST.KMD+0x3924`, and the module can be loaded again. `/PANIC` and
+  `/HANG` in `init` make KMOD say so.
+- A program waiting in the device's IOCtl gets 95 when the module is
+  unloaded and 6 when its process crashes.
+- Twenty loads, uses and unloads in a row leave the free memory level, and
+  so do fourteen crashes with a program waiting in the device.
+- Four threads that fight for a spin lock on two processors finish.
+
+Left for stage 4: ports (`in` and `out`
+trap), ISA interrupts, ACPI devices.
+
+## What stays in ring 0
+
+Every driver is in one of three groups. A driver moves up a group when its
+reason no longer holds, and the table is changed with it.
+
+| Drivers | Where | Reason |
+|---|---|---|
+| Interrupt controllers, timers, PCI configuration, the IOMMU, processor power states | Ring 0 for good | They are what keeps driver processes apart. Whoever controls them controls the system |
+| IGFX, SVGA, VIOGPU | Ring 0 for now | Lists of other programs' physical pages, fences shared with the display path. Needs the IOMMU and a design of its own |
+| AHCI, NVMe and the other disk controllers | Ring 0 for now | DRVHOST and the swap file lie behind them, and a restart must not lose writes |
+| xHCI and the USB class drivers in the kernel | Ring 0 for now | They can carry the boot disk and the only keyboard |
+| Serial port and PS/2 controller | Ring 0 for now | The log, the crash screen and the kernel debugger use them when nothing else runs |
+| HDA, AC97, ES137X | To be moved | Undecided until the timing is measured in stage 4 |
+| All other modules | To be moved | Stages 2 to 4 |
+
+A missed limit in stage 3 or 4 is a reason too, but only with its figures
+next to it.
+
 ## Later
 
 - **Storage and USB** (AHCI, NVMe, xHCI...) would have to run before there
@@ -402,8 +722,9 @@ own, after the IOMMU.
 
 ## Open questions
 
-- Is a driver process visible to DosKillProcess from any program? OS/2 has
-  no privileges to go by. Proposed: refused, and `KMOD UNLOAD` is the way.
+- DosKillProcess on a driver process is refused (ERROR_ACCESS_DENIED), since
+  OS/2 has no privileges to go by. Task Manager can still end one. Should
+  it?
 - Should a stopped driver fall back into the kernel after its fourth end?
   Proposed: no. A driver that crashes in a process would crash the system
   there.

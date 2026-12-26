@@ -25,6 +25,9 @@
 //! * `urgent`: urgent data from and to the host (`-port`+3, +4) and
 //!   keepalives on an idle connection (`-port`+5); the host side of
 //!   these and of `connect`/`bulk`/`listen` is tools/scripts/nettesthost.py.
+//! * `bench` (only when named): `-rounds` (5) times `-size` (16) MB to the
+//!   host (`-port`+6) and from it (`-port`+7) with the processor time that
+//!   took, then 1000 pings, for comparing drivers.
 
 #![no_std]
 #![no_main]
@@ -58,6 +61,8 @@ struct Opts {
     listen: u16,
     name: String,
     wait: u32,
+    size: u32,
+    rounds: u32,
 }
 
 fn socket(typ: u32, proto: u32) -> Result<u32, u32> {
@@ -445,6 +450,107 @@ fn bulk(host: [u8; 4], port: u16) {
     close(s);
 }
 
+/// Microseconds since boot, and the time all processors were busy.
+fn busy() -> (u64, u64) {
+    unsafe extern "C" {
+        #[link_name = "RS2API.30"]
+        fn query(buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
+    }
+    let mut b = alloc::vec![0u8; 256 * 1024];
+    let mut n = 0;
+    if unsafe { query(b.as_mut_ptr(), b.len() as u32, &mut n) } != 0 {
+        return (0, 0);
+    }
+    let word = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let cpus = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    (word(16), (0..cpus).map(|i| word(64 + 8 * i)).sum())
+}
+
+fn median(v: &mut [u32]) -> u32 {
+    v.sort_unstable();
+    v[v.len() / 2]
+}
+
+fn bench(host: [u8; 4], o: &Opts) {
+    let bytes = o.size as usize * (1 << 20);
+    let mut buf = alloc::vec![0x5au8; 65536];
+    // Per direction: KB/s and processor microseconds per MB.
+    let mut got: [(Vec<u32>, Vec<u32>); 2] = Default::default();
+    for round in 0..o.rounds * 2 {
+        let out = round % 2 == 0;
+        let s = socket(SOCK_STREAM, 0).unwrap_or(0);
+        let rc = unsafe { Rs2SockConnect(s, &SockAddrIn::new(host, o.port + if out { 6 } else { 7 }), 16) };
+        if !check("bench: connect", rc == 0) {
+            println!("  port {}: {}", o.port + if out { 6 } else { 7 }, strerror(rc));
+            close(s);
+            continue;
+        }
+        set_timeout(s, 30_000);
+        let (t0, b0) = busy();
+        let mut n = 0;
+        if out {
+            while n < bytes {
+                match send(s, &buf) {
+                    Ok(k) => n += k,
+                    Err(_) => break,
+                }
+            }
+            unsafe { Rs2SockShutdown(s, 1) };
+            // The host closes when it has everything.
+            let mut b = [0u8; 16];
+            recv(s, &mut b).ok();
+        } else {
+            send(s, alloc::format!("{bytes}\n").as_bytes()).ok();
+            while let Ok(k) = recv(s, &mut buf) {
+                if k == 0 {
+                    break;
+                }
+                n += k;
+            }
+        }
+        let (t1, b1) = busy();
+        close(s);
+        check("bench: all bytes", n == bytes);
+        let (dt, db) = ((t1 - t0).max(1), b1 - b0);
+        let (rate, cpu) = ((bytes as u64 * 1_000_000 / 1024 / dt) as u32, (db / o.size as u64) as u32);
+        println!("  {} {} MB: {rate} KB/s, {cpu} us of processor time per MB", if out { "out" } else { "in " }, o.size);
+        got[!out as usize].0.push(rate);
+        got[!out as usize].1.push(cpu);
+    }
+    let Ok(s) = socket(SOCK_RAW, IPPROTO_ICMP) else { return };
+    let mut hz = 0;
+    unsafe { os2::DosTmrQueryFreq(&mut hz) };
+    let mut rtt: Vec<u32> = Vec::new();
+    for seq in 1..=1000u16 {
+        let (mut a, mut b) = (0u64, 0u64);
+        unsafe { os2::DosTmrQueryTime(&mut a) };
+        let ok = ping_once(s, host, 0x4e55, seq, 56, 1000).is_ok();
+        unsafe { os2::DosTmrQueryTime(&mut b) };
+        if ok {
+            rtt.push(((b - a) * 1_000_000 / hz.max(1) as u64) as u32);
+        }
+    }
+    close(s);
+    let [(or, oc), (ir, ic)] = &mut got;
+    if or.is_empty() || ir.is_empty() {
+        println!("BENCH incomplete: one direction never connected");
+        return;
+    }
+    if check("bench: pings answered", rtt.len() > 900) {
+        let m = median(&mut rtt);
+        println!(
+            "BENCH out {} KB/s {} us/MB  in {} KB/s {} us/MB  ping {m} us (10%: {} us, 90%: {} us, lost {})",
+            median(or),
+            median(oc),
+            median(ir),
+            median(ic),
+            rtt[rtt.len() / 10],
+            rtt[rtt.len() * 9 / 10],
+            1000 - rtt.len()
+        );
+    }
+}
+
 fn listen(port: u16, wait_s: u32) {
     let l = socket(SOCK_STREAM, 0).unwrap_or(0);
     set_int(l, SO_REUSEADDR, 1);
@@ -482,7 +588,7 @@ fn listen(port: u16, wait_s: u32) {
 fn main(st: &os2::Startup) -> u32 {
     let args: String = st.args().iter().map(|&b| b as char).collect();
     let words: Vec<&str> = args.split_whitespace().collect();
-    let mut o = Opts { host: None, port: 5556, listen: 23, name: String::from("www.ibm.com"), wait: 60 };
+    let mut o = Opts { host: None, port: 5556, listen: 23, name: String::from("www.ibm.com"), wait: 60, size: 16, rounds: 5 };
     let mut sections: Vec<String> = Vec::new();
     let mut i = 0;
     while i < words.len() {
@@ -506,6 +612,14 @@ fn main(st: &os2::Startup) -> u32 {
             }
             "-wait" => {
                 o.wait = next.parse().unwrap_or(o.wait);
+                i += 1;
+            }
+            "-size" => {
+                o.size = next.parse().unwrap_or(o.size).clamp(1, 1024);
+                i += 1;
+            }
+            "-rounds" => {
+                o.rounds = next.parse().unwrap_or(o.rounds).clamp(1, 100);
                 i += 1;
             }
             w => sections.push(String::from(w)),
@@ -541,6 +655,12 @@ fn main(st: &os2::Startup) -> u32 {
         match o.host.or(gw) {
             Some(h) => bulk(h, o.port),
             None => println!("  (no host for the bulk transfer)"),
+        }
+    }
+    if sections.iter().any(|s| s == "bench") {
+        match o.host.or(gw) {
+            Some(h) => bench(h, &o),
+            None => println!("  (no host for the benchmark)"),
         }
     }
     if run("tcp") {

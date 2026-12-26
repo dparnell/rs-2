@@ -456,6 +456,11 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
             }
         }
     }
+    if crate::drvproc::is_driver(p.pid) {
+        // Nobody's program: the log is enough.
+        crate::drvproc::crashed(p, f.rip, what);
+        return;
+    }
     let msg = alloc::format!("\r\n{sys}: A program generated an {what}.\r\n{} at {:#x}\r\n", p.exe().name, f.rip);
     crate::console::write(msg.as_bytes());
 }

@@ -903,6 +903,8 @@ impl Process {
 
     /// The last thread is gone: everything else the process had.
     fn finish(self: &Arc<Self>) {
+        // First: a driver's device must stop before its memory is freed.
+        crate::drvproc::process_ended(self);
         crate::prof::process_ended(self);
         crate::api::sem::process_ended(self.pid);
         crate::api::timer::process_ended(self.pid);
@@ -974,7 +976,7 @@ impl Process {
             if let Some(b) = sp.regions.keys().next().copied() {
                 let _ = sp.free(b);
             } else if let Some(b) = sp.high64.keys().next().copied() {
-                let _ = sp.free64(b);
+                let _ = sp.release64(b);
             } else {
                 break;
             }

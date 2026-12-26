@@ -1,0 +1,252 @@
+//! What the kernel (`kernel/src/drvproc.rs`) and DRVHOST.EXE
+//! (`userland64/drvhost`) say to each other: a module that runs in a
+//! process of its own (docs/DRIVER-PROCESSES.md). Modules never see this.
+//!
+//! The two are built together, so there is one [`VERSION`] and no
+//! compatibility: a DRVHOST of another version is refused.
+//!
+//! The kernel's calls are RS2API ordinals [`ORD_ATTACH`] and following.
+//! They fail with ERROR_ACCESS_DENIED (5) in any process the kernel did not
+//! start as a driver.
+
+use crate::PciMatch;
+
+pub const VERSION: u32 = 3;
+
+/// (version, exports, count, info, sizeof info): the first call. `exports`
+/// are the addresses of DRVHOST's `ddk_*` functions in the order of
+/// [`crate::EXPORT_NAMES`]. The kernel puts the module into the process
+/// and fills in [`Info`].
+pub const ORD_ATTACH: u16 = 810;
+/// (code, facts): the module's init returned `code`; [`Facts`] about it.
+pub const ORD_READY: u16 = 811;
+/// (reply, data, request, buf, cap): answer the request served last
+/// (`reply` null: none) with [`Reply`] and its data, then wait for the next
+/// [`Request`], whose data goes to `buf`. [`MORE_DATA`]: it has more than
+/// `cap` bytes (`request.input` says how many) and still waits.
+pub const ORD_SERVE: u16 = 812;
+/// (text, len)
+pub const ORD_LOG: u16 = 813;
+/// (text, len): log it and end the process.
+pub const ORD_PANIC: u16 = 814;
+/// (bytes, limit, out): `out[0]` the physical address, `out[1]` where.
+pub const ORD_DMA_ALLOC: u16 = 815;
+/// (address in the process)
+pub const ORD_DMA_FREE: u16 = 816;
+/// (phys, size, out): `out[0]` the address of `phys`.
+pub const ORD_MMIO_MAP: u16 = 817;
+/// ([`bdf`], offset, out u32)
+pub const ORD_PCI_READ: u16 = 818;
+/// ([`bdf`], offset, value)
+pub const ORD_PCI_WRITE: u16 = 819;
+/// ([`bdf`], want, out `[u32; 3]`): the interrupt's id for [`ORD_IRQ_WAIT`],
+/// its kind and its number ([`crate::IrqInfo`]).
+pub const ORD_IRQ_SETUP: u16 = 820;
+/// (id, kick): the interrupt before has been handled; wait for the next.
+/// `kick` not 0: it brought frames. The calling thread takes them into the
+/// network stack first, and if there is something to send then it returns
+/// [`IRQ_SEND`] at once: send it and call again with `kick` 0.
+pub const ORD_IRQ_WAIT: u16 = 821;
+/// (class, object, name, name length): an object of the module's.
+pub const ORD_REGISTER: u16 = 822;
+/// (out `[u64; 2]`): milliseconds since boot, free pages.
+pub const ORD_QUERY: u16 = 823;
+
+/// (object, [`NetInfo`]): a network adapter. The kernel fills in `id` and
+/// `rings`.
+pub const ORD_NET_REGISTER: u16 = 824;
+/// (id, head, ms): the frames up to `head` are seen to; wait for more, for
+/// [`ORD_NET_KICK`], or `ms` milliseconds. [`NET_FRAMES`] or [`NET_KICKED`]
+/// (the time being up is that too), or an error: it is not registered any
+/// more.
+pub const ORD_NET_WAIT: u16 = 825;
+/// (whom): wake the kernel's network thread ([`KICK_KERNEL`]) or those that
+/// wait in [`ORD_NET_WAIT`] ([`KICK_DRIVER`]).
+pub const ORD_NET_KICK: u16 = 826;
+
+pub const ORD_LAST: u16 = ORD_NET_KICK;
+
+pub const IRQ_SEND: u32 = 1;
+pub const NET_FRAMES: u32 = 0;
+pub const NET_KICKED: u32 = 1;
+pub const KICK_KERNEL: u32 = 0;
+pub const KICK_DRIVER: u32 = 1;
+
+/// ERROR_MORE_DATA.
+pub const MORE_DATA: u32 = 234;
+
+/// Bus, device and function in one word.
+pub const fn bdf(bus: u8, dev: u8, func: u8) -> u32 {
+    (bus as u32) << 16 | (dev as u32) << 8 | func as u32
+}
+
+/// [`ORD_REGISTER`]: a character device.
+pub const CLASS_CHAR: u32 = 1;
+/// [`ORD_REGISTER`]: an entropy source.
+pub const CLASS_ENTROPY: u32 = 2;
+
+pub const ARGS_MAX: usize = 1024;
+pub const CMDLINE_MAX: usize = 2048;
+
+/// What [`ORD_ATTACH`] tells DRVHOST.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Info {
+    /// The module's `rs2_module`, in the process.
+    pub module: u64,
+    pub image: u64,
+    pub image_size: u64,
+    pub tsc_per_ms: u64,
+    pub args_len: u32,
+    /// The whole length (`cmdline` may hold less of it).
+    pub cmdline_len: u32,
+    pub args: [u8; ARGS_MAX],
+    pub cmdline: [u8; CMDLINE_MAX],
+}
+
+pub const PCI_MAX: usize = 64;
+
+/// What DRVHOST tells the kernel about the module ([`ORD_READY`]).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub name: [u8; 64],
+    pub name_len: u32,
+    pub pci_count: u32,
+    /// It has an `exit` entry.
+    pub can_exit: u32,
+    pub _reserved: u32,
+    pub pci: [PciMatch; PCI_MAX],
+}
+
+/// Something the kernel asks of the module.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Request {
+    pub id: u64,
+    /// The object it is for ([`ORD_REGISTER`]).
+    pub object: u64,
+    pub args: [u64; 4],
+    /// `OP_*`.
+    pub op: u32,
+    /// Bytes of data that come with it.
+    pub input: u32,
+    /// Bytes of data the reply may have.
+    pub output: u32,
+    pub _reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reply {
+    pub id: u64,
+    pub vals: [u64; 2],
+    pub status: u32,
+    /// Bytes of data that come with it.
+    pub output: u32,
+}
+
+/// Data: a [`crate::PciDevice`]. Status: what `probe` returned.
+pub const OP_PROBE: u32 = 1;
+/// The module is being unloaded: `exit`, end its threads, `cleanup`.
+pub const OP_EXIT: u32 = 2;
+pub const OP_CHAR_OPEN: u32 = 16;
+/// Arguments: category, function, bytes of parameters, bytes of data (the
+/// request's data is both). Reply: how many of each come back, and those.
+pub const OP_CHAR_IOCTL: u32 = 17;
+/// Argument: how many bytes.
+pub const OP_CHAR_READ: u32 = 18;
+/// Reply: how many bytes it took.
+pub const OP_CHAR_WRITE: u32 = 19;
+pub const OP_CHAR_CANCEL: u32 = 20;
+/// Data: random bytes, at most the request's `output`.
+pub const OP_ENTROPY_FILL: u32 = 32;
+
+/// A network adapter, as [`ORD_NET_REGISTER`] tells of it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NetInfo {
+    pub name: [u8; 64],
+    pub name_len: u32,
+    pub mtu: u32,
+    pub mac: [u8; 6],
+    pub link: u8,
+    pub _reserved: u8,
+    /// Its number for [`ORD_NET_WAIT`].
+    pub id: u32,
+    pub _reserved2: u32,
+    /// Where its rings are in the process ([`ring`]).
+    pub rings: u64,
+}
+
+/// The memory a driver process and the kernel share for an adapter's
+/// frames: a page of words, then the slots of the two rings. Each ring has
+/// one writer of frames and one reader; the writer counts them in its head,
+/// the reader those it is done with in its tail (both wrap at 2^32). Each
+/// keeps its own count to itself and only publishes it, so what the other
+/// side writes here can lose frames and nothing else.
+pub mod ring {
+    /// Frames a ring holds.
+    pub const SLOTS: u32 = 256;
+    pub const SLOT: usize = 2048;
+    /// A slot starts with the frame's length (a u32).
+    pub const DATA: usize = 8;
+    pub const FRAME_MAX: usize = SLOT - DATA;
+
+    // The words, each in a cache line of its own.
+    /// To send: the kernel's.
+    pub const TX_HEAD: usize = 0;
+    /// The driver's.
+    pub const TX_TAIL: usize = 64;
+    /// Received: the driver's.
+    pub const RX_HEAD: usize = 128;
+    /// The kernel's.
+    pub const RX_TAIL: usize = 192;
+    /// The driver found the ring full: whoever empties it clears this and
+    /// wakes the driver.
+    pub const RX_FULL: usize = 256;
+    /// The driver's: whether there is a link, and whether the adapter was
+    /// removed.
+    pub const LINK: usize = 320;
+    pub const GONE: usize = 324;
+
+    pub const PAGE: usize = 4096;
+    pub const BYTES: usize = PAGE + 2 * SLOTS as usize * SLOT;
+
+    /// Where the slot of frame number `n` is.
+    pub const fn tx(n: u32) -> usize {
+        PAGE + (n % SLOTS) as usize * SLOT
+    }
+    pub const fn rx(n: u32) -> usize {
+        PAGE + (SLOTS + n % SLOTS) as usize * SLOT
+    }
+    // (No slot crosses a page: the kernel's pages are not in a row.)
+    const _: () = assert!(PAGE % SLOT == 0 && SLOTS.is_power_of_two());
+}
+
+/// For copying these structures across the boundary.
+///
+/// # Safety
+/// Plain integers without padding, valid for any bytes.
+pub unsafe trait Plain: Copy {}
+unsafe impl Plain for Info {}
+unsafe impl Plain for Facts {}
+unsafe impl Plain for Request {}
+unsafe impl Plain for Reply {}
+unsafe impl Plain for NetInfo {}
+
+pub fn bytes_of<T: Plain>(v: &T) -> &[u8] {
+    unsafe { core::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
+}
+
+pub fn bytes_of_mut<T: Plain>(v: &mut T) -> &mut [u8] {
+    unsafe { core::slice::from_raw_parts_mut(v as *mut T as *mut u8, size_of::<T>()) }
+}
+
+pub fn zeroed<T: Plain>() -> T {
+    unsafe { core::mem::zeroed() }
+}
+
+const _: () = assert!(size_of::<NetInfo>() == 96);
+const _: () = assert!(size_of::<Request>() == 64 && size_of::<Reply>() == 32);
+const _: () = assert!(size_of::<Facts>() == 80 + 8 * PCI_MAX && size_of::<Info>() == 40 + ARGS_MAX + CMDLINE_MAX);

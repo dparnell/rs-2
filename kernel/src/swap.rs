@@ -354,6 +354,9 @@ impl AddressSpace {
     /// The first private object, not fixed, with pages at or after `from`:
     /// where they start and end.
     fn swappable_from(&self, from: u64) -> Option<(u64, u64)> {
+        if self.pinned {
+            return None;
+        }
         if from <= u32::MAX as u64 {
             let before = self.regions.range(..=from as u32).next_back();
             let after = self.regions.range(from as u32..);

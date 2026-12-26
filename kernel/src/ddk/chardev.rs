@@ -18,12 +18,20 @@ use rs2_ddk::{CharOps, CHAR_BUFFER_MAX};
 
 use crate::api::err;
 use crate::fs::CharDev;
+use crate::drvproc::Driver;
 use crate::kmod::{gate_of, Gate};
 use crate::sync::SpinLock;
 
+/// Who serves a device: a module in the kernel, or one in a process
+/// (object `u64` there).
+#[derive(Clone)]
+enum Server {
+    Module(CharOps, usize),
+    Process(Arc<Driver>, u64),
+}
+
 struct Live {
-    ops: CharOps,
-    ctx: usize,
+    server: Server,
     gate: Arc<Gate>,
 }
 
@@ -57,6 +65,16 @@ pub(super) unsafe fn register(name: &str, ops: *const CharOps, ctx: *mut c_void)
         crate::println!("ddk: chardev_register: the table is not a module's");
         return false;
     };
+    add(name, Server::Module(ops, ctx as usize), gate)
+}
+
+/// A driver process serves `\DEV\name`.
+pub fn register_process(name: &str, object: u64, d: Arc<Driver>) -> bool {
+    let gate = d.gate.clone();
+    add(name, Server::Process(d, object), gate)
+}
+
+fn add(name: &str, server: Server, gate: Arc<Gate>) -> bool {
     let name = name.to_ascii_uppercase();
     if !valid(&name) {
         crate::println!("ddk: chardev_register: \"{name}\" is not a device name");
@@ -76,7 +94,7 @@ pub(super) unsafe fn register(name: &str, ops: *const CharOps, ctx: *mut c_void)
         return false;
     }
     let epoch = GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let live = Some(Live { ops, ctx: ctx as usize, gate });
+    let live = Some(Live { server, gate });
     match at {
         Some(i) => {
             s[i].epoch = epoch;
@@ -100,7 +118,10 @@ pub(super) fn detach_owner(id: u32) {
     for (name, l) in mine {
         // Its gate is still open here: calls in flight run to the end.
         if let Some(_p) = l.gate.enter() {
-            unsafe { (l.ops.cancel)(l.ctx as *mut c_void) };
+            match &l.server {
+                Server::Module(ops, ctx) => unsafe { (ops.cancel)(*ctx as *mut c_void) },
+                Server::Process(d, object) => d.char_cancel(*object),
+            }
         }
         crate::println!("ddk: module character device \\DEV\\{name} removed");
     }
@@ -119,20 +140,23 @@ pub fn name(slot: u8) -> String {
 }
 
 /// Call `f` inside the module's gate if registration `epoch` is current.
-fn with<T>(slot: u8, epoch: u32, f: impl FnOnce(&CharOps, *mut c_void) -> T) -> Option<T> {
-    let (ops, ctx, gate) = {
+fn with<T>(slot: u8, epoch: u32, f: impl FnOnce(Server) -> T) -> Option<T> {
+    let (server, gate) = {
         let s = SLOTS.lock();
         let d = s.get(slot as usize).filter(|d| d.epoch == epoch)?;
         let l = d.live.as_ref()?;
-        (l.ops, l.ctx, l.gate.clone())
+        (l.server.clone(), l.gate.clone())
     };
     let _p = gate.enter()?;
-    Some(f(&ops, ctx as *mut c_void))
+    Some(f(server))
 }
 
 /// DosOpen.
 pub fn open(slot: u8, epoch: u32) -> Result<(), u32> {
-    match with(slot, epoch, |o, c| unsafe { (o.open)(c) }) {
+    match with(slot, epoch, |s| match s {
+        Server::Module(o, c) => unsafe { (o.open)(c as *mut c_void) },
+        Server::Process(d, object) => d.char_open(object),
+    }) {
         None => Err(err::FILE_NOT_FOUND),
         Some(0) => Ok(()),
         Some(e) => Err(e),
@@ -146,8 +170,15 @@ pub fn ioctl(slot: u8, epoch: u32, category: u32, function: u32, params: &mut [u
         return (err::INVALID_PARAMETER, 0, 0);
     }
     let (mut po, mut dout) = (0usize, 0usize);
-    let rc = with(slot, epoch, |o, c| unsafe {
-        (o.ioctl)(c, category, function, params.as_mut_ptr(), params.len(), &mut po, data.as_mut_ptr(), data.len(), &mut dout)
+    let rc = with(slot, epoch, |s| match s {
+        Server::Module(o, c) => unsafe {
+            (o.ioctl)(c as *mut c_void, category, function, params.as_mut_ptr(), params.len(), &mut po, data.as_mut_ptr(), data.len(), &mut dout)
+        },
+        Server::Process(d, object) => {
+            let rc;
+            (rc, po, dout) = d.char_ioctl(object, category, function, params, data);
+            rc
+        }
     });
     match rc {
         None => (err::INVALID_HANDLE, 0, 0),
@@ -160,9 +191,17 @@ pub fn ioctl(slot: u8, epoch: u32, category: u32, function: u32, params: &mut [u
 pub fn read(slot: u8, epoch: u32, len: usize) -> (u32, Vec<u8>) {
     let mut v = alloc::vec![0u8; len.min(CHAR_BUFFER_MAX)];
     let mut n = 0usize;
-    let rc = with(slot, epoch, |o, c| match o.read {
-        Some(f) => unsafe { f(c, v.as_mut_ptr(), v.len(), &mut n) },
-        None => 0,
+    let rc = with(slot, epoch, |s| match s {
+        Server::Module(o, c) => match o.read {
+            Some(f) => unsafe { f(c as *mut c_void, v.as_mut_ptr(), v.len(), &mut n) },
+            None => 0,
+        },
+        Server::Process(d, object) => {
+            let (rc, got) = d.char_read(object, v.len());
+            n = got.len();
+            v = got;
+            rc
+        }
     });
     match rc {
         None => (err::INVALID_HANDLE, Vec::new()),
@@ -178,11 +217,18 @@ pub fn read(slot: u8, epoch: u32, len: usize) -> (u32, Vec<u8>) {
 pub fn write(slot: u8, epoch: u32, data: &[u8]) -> (u32, usize) {
     let data = &data[..data.len().min(CHAR_BUFFER_MAX)];
     let mut n = 0usize;
-    let rc = with(slot, epoch, |o, c| match o.write {
-        Some(f) => unsafe { f(c, data.as_ptr(), data.len(), &mut n) },
-        None => {
-            n = data.len();
-            0
+    let rc = with(slot, epoch, |s| match s {
+        Server::Module(o, c) => match o.write {
+            Some(f) => unsafe { f(c as *mut c_void, data.as_ptr(), data.len(), &mut n) },
+            None => {
+                n = data.len();
+                0
+            }
+        },
+        Server::Process(d, object) => {
+            let rc;
+            (rc, n) = d.char_write(object, data);
+            rc
         }
     });
     match rc {

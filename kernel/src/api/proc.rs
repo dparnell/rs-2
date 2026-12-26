@@ -254,6 +254,10 @@ pub fn dos_kill_process(c: &mut Ctx) -> u32 {
     if p.exit_info().is_some() {
         return err::INVALID_PROCID;
     }
+    // A driver is ended with KMOD UNLOAD.
+    if crate::drvproc::is_driver(pid) {
+        return err::ACCESS_DENIED;
+    }
     // Any process may be the target, not only descendants: libcx (Qt
     // WebEngine, Firefox) interrupts its parent this way to pass it
     // shared memory and sockets, as it does on OS/2.

@@ -157,6 +157,11 @@ pub fn offer_to_modules(new: &[alloc::string::String]) {
     registry::offer_free(&mods);
 }
 
+/// Offer the PCI functions without a driver to a driver process.
+pub fn offer_to_process(m: crate::kmod::PciModule) {
+    registry::offer_free(core::slice::from_ref(&m));
+}
+
 /// Take `devs` (a module's disks) out of the disk list; returns them, for
 /// [`restore_disks`].
 pub fn forget_disks(devs: &[Arc<dyn BlockDev>]) -> Vec<Arc<dyn BlockDev>> {
@@ -205,7 +210,7 @@ pub fn init() {
     let registry::Storage { mut disks, mut optical, mut usb_disks, mut usb_optical } = found;
     // Paravirtual (virtio) storage counts as built in. The virtio driver
     // sets up every virtio function no module took.
-    let free: Vec<pci::Device> = devs.iter().filter(|d| d.vendor == 0x1af4 && registry::claim_of(d).is_none()).copied().collect();
+    let free: Vec<pci::Device> = devs.iter().filter(|d| d.vendor == 0x1af4 && registry::claim_of(d).is_none() && registry::held(d).is_none()).copied().collect();
     registry::claim_virtio(&free);
     let mut vio = virtio::probe(&free);
     // The resource manager shows virtio disks on the first virtio block

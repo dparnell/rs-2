@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "drvhost"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "rs2-ddk",
+]
+
+[[package]]
 name = "hello64"
 version = "0.1.0"
 dependencies = [
@@ -38,3 +46,7 @@ version = "0.1.0"
 dependencies = [
  "os2",
 ]
+
+[[package]]
+name = "rs2-ddk"
+version = "0.1.0"

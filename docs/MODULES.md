@@ -313,7 +313,11 @@ Done (DDK 1.2, December 2026). A module that names an `exit` function in
 `cleanup`. Modules built for DDK 1.0 and 1.1 load as before but cannot be
 unloaded. `KMOD` (`OS2\KMOD.EXE`, RS2API 800-802) lists the loaded
 modules, loads one (`KMOD LOAD C:\RS2\BOOT\MODULES\PCNET.KMD [args]`)
-and unloads one (`KMOD UNLOAD PCNET.KMD`).
+and unloads one (`KMOD UNLOAD PCNET.KMD`). `KMOD LOAD /P` loads one into a
+process of its own in ring 3, so far only character devices, entropy
+sources and network adapters. `rs2drvproc=VIORNG.KMD` on the kernel's command line does it from
+boot
+([DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)).
 
 Every call the kernel makes into a module goes through the module's
 `kmod::Gate`: its NIC, sound and disk tables, and its interrupt handlers.
@@ -330,8 +334,8 @@ function in the table it was given (`kmod::gate_of`). `kmod::unload`:
 3. Its threads are told to end (their waits return,
    `rs2_ddk::thread::stopping()` is true) and its `exit` runs: it stops
    its hardware. Unloading waits for its threads to return.
-4. Its interrupt handlers are taken away (INTx handlers off their lines;
-   an MSI vector stays assigned, its handler doing nothing).
+4. Its interrupt handlers are taken away: INTx handlers off their lines,
+   and MSI vectors given back for others (`msi::free`).
 5. `cleanup` frees the objects it registered (the `rs2_ddk` wrappers
    record them) and with them their DMA memory.
 6. Its PCI functions are free again (a module loaded later is offered

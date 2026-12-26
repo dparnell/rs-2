@@ -1417,6 +1417,9 @@ api! {
     fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32);
 }
 
+/// A module in a process of its own: the kernel's and DRVHOST's side.
+pub mod process;
+
 #[cfg(all(feature = "module", target_os = "none"))]
 mod module;
 #[cfg(all(feature = "module", target_os = "none"))]

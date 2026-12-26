@@ -51,6 +51,11 @@ static TARGETS: SpinLock<Vec<Target>> = SpinLock::new(Vec::new());
 /// MSI-X functions (device, capability) to unmask in [`start`].
 static FUNCTIONS: SpinLock<Vec<(pci::Device, u8)>> = SpinLock::new(Vec::new());
 static NEXT: SpinLock<u8> = SpinLock::new(FIRST);
+/// Vectors given back ([`free`]), used again first.
+static FREE: SpinLock<Vec<u8>> = SpinLock::new(Vec::new());
+/// MSI-X tables mapped so far: (physical address, entries, where). A
+/// driver loaded again finds its device's here.
+static TABLES: SpinLock<Vec<(u64, u16, usize)>> = SpinLock::new(Vec::new());
 static LIVE: AtomicBool = AtomicBool::new(false);
 /// Lost-interrupt safety net: completions found by a timed re-check.
 static MISSED: AtomicU64 = AtomicU64::new(0);
@@ -64,8 +69,9 @@ static BOOT_APIC: AtomicU32 = AtomicU32::new(u32::MAX);
 enum Slot {
     /// MSI capability at `cap` (one vector).
     Msi { dev: pci::Device, cap: u8 },
-    /// MSI-X table entry (virtual address of its first dword).
-    MsiX { entry: usize },
+    /// MSI-X table entry (virtual address of its first dword), of the
+    /// function's capability at `cap`.
+    MsiX { entry: usize, dev: pci::Device, cap: u8 },
 }
 
 struct Target {
@@ -106,6 +112,12 @@ pub fn alloc(handler: fn(usize), ctx: usize) -> Option<u8> {
 }
 
 fn alloc_vector(handler: fn(usize), ctx: usize) -> Option<u8> {
+    let again = FREE.lock().pop();
+    if let Some(v) = again {
+        CONTEXT[v as usize].store(ctx, Ordering::Relaxed);
+        HANDLERS[v as usize].store(handler as usize, Ordering::Release);
+        return Some(v);
+    }
     let mut next = NEXT.lock();
     while *next <= LAST {
         let v = *next;
@@ -119,6 +131,57 @@ fn alloc_vector(handler: fn(usize), ctx: usize) -> Option<u8> {
     }
     crate::println!("msi: out of interrupt vectors");
     None
+}
+
+/// Give the message vector `v` ([`setup`]) back: its device's message is
+/// turned off, and no handler of it runs any more when this returns, so
+/// what its context points to can be freed. The device should be stopped
+/// already: a message still under way finds no handler, or the next
+/// owner's. Thread context.
+pub fn free(v: u8) {
+    HANDLERS[v as usize].store(0, Ordering::SeqCst);
+    {
+        let mut ts = TARGETS.lock();
+        let mut gone = Vec::new();
+        ts.retain(|t| {
+            if t.vector == v {
+                gone.push(t.slot);
+            }
+            t.vector != v
+        });
+        for s in gone {
+            match s {
+                Slot::Msi { dev, cap } => dev.write16(cap + 2, dev.read16(cap + 2) & !1),
+                Slot::MsiX { entry, dev, cap } => {
+                    entry_mask(entry as *mut u32, true);
+                    let same = |d: &pci::Device| (d.bus, d.dev, d.func) == (dev.bus, dev.dev, dev.func);
+                    if !ts.iter().any(|t| matches!(&t.slot, Slot::MsiX { dev, .. } if same(dev))) {
+                        dev.write16(cap + 2, dev.read16(cap + 2) & !(1 << 15));
+                        FUNCTIONS.lock().retain(|(d, _)| !same(d));
+                    }
+                }
+            }
+        }
+    }
+    quiesce();
+    COUNT[v as usize].store(0, Ordering::Relaxed);
+    FREE.lock().push(v);
+}
+
+/// Wait until every interrupt handler running now has returned: what was
+/// taken from the handlers before is not used after. Thread context.
+pub fn quiesce() {
+    for c in crate::smp::online() {
+        let mut n = 0u32;
+        while c.irq_depth.load(Ordering::SeqCst) != 0 {
+            crate::smp::service_tlb();
+            core::hint::spin_loop();
+            n += 1;
+            if n % 1000 == 0 {
+                crate::task::sched::yield_now();
+            }
+        }
+    }
 }
 
 /// The message for `vector` to the LAPIC `apic`: (address, data).
@@ -181,18 +244,27 @@ pub fn intx_enabled() -> bool {
     !crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("nointx"))
 }
 
-/// Deliver `dev`'s INTx pin to `handler(ctx)`: the pin is routed through
-/// the ACPI namespace's `_PRT` to an IOAPIC input, which gets a vector
-/// (shared with the other devices on that input). The input is unmasked
-/// in [`start`]. Returns the GSI, or None when the pin cannot be routed
-/// (no IOAPIC, no `_PRT` entry, `nointx`): the driver polls then.
-pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u32> {
+fn intx_route(dev: &pci::Device) -> Option<crate::aml::Gsi> {
     if !intx_enabled() || crate::acpi::info().is_none_or(|i| i.ioapics.is_empty()) {
         return None;
     }
     let pin = (dev.read(0x3c) >> 8) as u8;
     let line = dev.read(0x3c) as u8;
-    let g = crate::acpi::pci_routing()?.route(dev.bus, dev.dev, pin, line)?;
+    crate::acpi::pci_routing()?.route(dev.bus, dev.dev, pin, line)
+}
+
+/// The GSI [`setup_intx`] would use for `dev`.
+pub fn route_intx(dev: &pci::Device) -> Option<u32> {
+    intx_route(dev).map(|g| g.gsi)
+}
+
+/// Deliver `dev`'s INTx pin to `handler(ctx)`: the pin is routed through
+/// the ACPI namespace's `_PRT` to an IOAPIC input, which gets a vector
+/// (shared with the other devices on that input). The input is unmasked
+/// in [`start`], or at once after it. Returns the GSI, or None when the pin cannot be routed
+/// (no IOAPIC, no `_PRT` entry, `nointx`): the driver polls then.
+pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u32> {
+    let g = intx_route(dev)?;
     let mut lines = LINES.lock();
     if let Some(l) = lines.iter_mut().find(|l| l.gsi == g.gsi) {
         l.handlers.push((handler, ctx));
@@ -201,9 +273,23 @@ pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u
         CONTEXT[v as usize].store(v as usize, Ordering::Relaxed);
         LEVEL[v as usize].store(g.level, Ordering::Relaxed);
         lines.push(Line { gsi: g.gsi, level: g.level, active_low: g.active_low, vector: v, handlers: alloc::vec![(handler, ctx)] });
+        // [`start`] has been already (a module loaded later).
+        if live() {
+            crate::apic::route_gsi(g.gsi, v, g.level, g.active_low, false);
+        }
     }
     dev.set_intx_disabled(false);
     Some(g.gsi)
+}
+
+/// Mask or unmask the interrupt input `gsi` ([`setup_intx`]) at the
+/// IOAPIC: a level that a driver process has yet to quieten would come
+/// again at once. Also from the handler of that input.
+pub fn mask_intx(gsi: u32, masked: bool) {
+    let lines = LINES.lock();
+    if let Some(l) = lines.iter().find(|l| l.gsi == gsi) {
+        crate::apic::route_gsi(l.gsi, l.vector, l.level, l.active_low, masked);
+    }
 }
 
 /// Take a handler [`setup_intx`] added off its line (an unloaded
@@ -347,7 +433,18 @@ impl MsiX {
         if base == 0 {
             return None;
         }
-        let table = crate::mm::mmio::map(base + (t & !7) as u64, size as u64 * 16) as *mut u32;
+        let phys = base + (t & !7) as u64;
+        let table = {
+            let mut l = TABLES.lock();
+            match l.iter().find(|x| (x.0, x.1) == (phys, size)) {
+                Some(x) => x.2 as *mut u32,
+                None => {
+                    let p = crate::mm::mmio::map(phys, size as u64 * 16) as *mut u32;
+                    l.push((phys, size, p as usize));
+                    p
+                }
+            }
+        };
         let m = MsiX { dev: *dev, cap, table, size };
         for i in 0..size {
             m.mask(i, true);
@@ -371,7 +468,7 @@ impl MsiX {
         }
         let apic = boot_apic();
         write_entry(self.entry(i), vector, apic);
-        TARGETS.lock().push(Target { vector, slot: Slot::MsiX { entry: self.entry(i) as usize }, apic });
+        TARGETS.lock().push(Target { vector, slot: Slot::MsiX { entry: self.entry(i) as usize, dev: self.dev, cap: self.cap }, apic });
     }
 
     pub fn mask(&self, i: u16, masked: bool) {
@@ -429,7 +526,11 @@ pub fn setup(dev: &pci::Device, msix: bool, handler: fn(usize), ctx: usize) -> O
     }
     dev.find_cap(CAP_MSI)?;
     let v = alloc(handler, ctx)?;
-    enable_msi(dev, v).then_some((v, "MSI"))
+    if !enable_msi(dev, v) {
+        free(v);
+        return None;
+    }
+    Some((v, "MSI"))
 }
 
 /// Mask or unmask the message of `vector` (MSI only with per-vector
@@ -439,7 +540,7 @@ pub fn mask(vector: u8, masked: bool) {
     for t in ts.iter().filter(|t| t.vector == vector) {
         match t.slot {
             Slot::Msi { dev, cap } => msi_mask(&dev, cap, masked),
-            Slot::MsiX { entry } => entry_mask(entry as *mut u32, masked),
+            Slot::MsiX { entry, .. } => entry_mask(entry as *mut u32, masked),
         }
     }
 }
@@ -458,7 +559,7 @@ pub fn start() {
         t.apic = apic;
         match t.slot {
             Slot::Msi { dev, cap } => write_msi(&dev, cap, t.vector, apic),
-            Slot::MsiX { entry } => write_entry(entry as *mut u32, t.vector, apic),
+            Slot::MsiX { entry, .. } => write_entry(entry as *mut u32, t.vector, apic),
         }
     }
     // Messages on: MSI enable, MSI-X function mask off.
@@ -659,6 +760,15 @@ pub fn poll(ms: u64, mut pace: impl FnMut(), mut cond: impl FnMut() -> bool) -> 
         }
         if polls > 100 {
             crate::task::sched::yield_now();
+            // A program's call (KMOD LOAD) comes here with interrupts off.
+            // With no other thread ready the clock would stand still, and
+            // this loop with it, for good. Where the CPU may be given away
+            // an interrupt may come as well.
+            if !crate::arch::interrupts_enabled() && crate::sync::held_spin_locks() == 0 {
+                crate::arch::enable_interrupts();
+                core::hint::spin_loop();
+                crate::arch::disable_interrupts();
+            }
         }
         core::hint::spin_loop();
     }

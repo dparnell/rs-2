@@ -1,0 +1,13 @@
+[package]
+name = "drvhost"
+description = "Runs one loadable kernel module in a process of its own (docs/DRIVER-PROCESSES.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../os2" }
+rs2-ddk = { path = "../../crates/rs2-ddk" }
