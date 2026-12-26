@@ -484,7 +484,7 @@ network thread and of the sender. The process costs 62 us more per frame sent
 the likely explanation, not a measured one: the driver's wake-up counts are
 in the log only once it is unloaded.
 
-**What was changed because of it** (not run on VMware yet):
+**What was changed because of it:**
 
 1. **One wake-up in place of three.** The interrupt's thread is in the
    kernel anyway when it reports frames (`ORD_IRQ_WAIT` with `kick`): it runs
@@ -513,9 +513,35 @@ QEMU with these (82574L, MSI, medians of 3, two turns):
 | Receiving, 1 processor | 83.2 MB/s, 12.0 ms/MB | 61.3 MB/s, 14.3 ms/MB |
 
 So in QEMU sending is even, and receiving still misses its limit (19 % less
-with two processors, 26 % with one). VMware decides. Left to try: PCIDs, and
-leaving a process's page tables loaded while a kernel thread runs (the
-scheduler does that for the idle thread only).
+with two processors, 26 % with one). VMware decides.
+
+**VMware, third run** (build 2445 with these changes, the rest as in the
+second; medians of 5, receiving in the process of 4):
+
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| **Sending** | 49.8 MB/s | 30.3 MB/s | **39 % less** | 15 % less |
+| **Processor time, sending** | 20.7 ms/MB | 55.2 ms/MB | **167 % more** | 50 % more |
+| **Receiving** | 75.6 MB/s | 62.3 MB/s | **18 % less** | 15 % less |
+| Processor time, receiving | 10.8 ms/MB | 15.3 ms/MB | 42 % more | 50 % more |
+| Ping, median | 0.25 ms | 0.29 ms | 0.04 ms more | 0.1 ms more |
+
+**E1000 in a process misses the limits on VMware:** sending by far, receiving
+by a little. The changes helped both sides (sending 33 % more in the kernel,
+22 % in the process, against single and median figures of the second run), so
+the distance stayed.
+
+The counts also refute the explanation above. Frames do gather: 5.9 to an
+interrupt, 8.9 to a batch, 36 to a wake-up of the sender (11.6 to an interrupt
+in the kernel). There were 112500 batches and wake-ups in the whole run. Had
+all of them been for sending, each would have to cost 196 us to make up the
+difference, far more than a switch does. Something else costs the 47 us more
+per frame sent. It is not known what; it takes measuring on VMware itself, as
+QEMU does not show it. PCIDs and keeping page tables loaded make switches
+cheaper, so they are unlikely to be enough.
+
+One of the ten connections of the process's run timed out (port 5593), as one
+did in the kernel's second run: not the driver process's doing, cause unknown.
 
 **A fault found on the way,** in the kernel before this branch too: loading a
 driver from a program could hang the machine for good. `msi::poll`, the wait
@@ -592,7 +618,7 @@ Tested under QEMU with two processors, on an 82540EM (INTx) and an 82574L
 
 The log says at the end how many frames there were per wake-up.
 
-Not tested: VMware and real hardware, several adapters, IPv4 forwarding
+Not tested: real hardware, several adapters, IPv4 forwarding
 between them, frames arriving just as a new driver turns bus mastering on
 (the case the pages are kept for). If a driver in the kernel takes the
 device over instead, those pages stay kept.
