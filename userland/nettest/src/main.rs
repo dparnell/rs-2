@@ -481,8 +481,9 @@ fn bench(host: [u8; 4], o: &Opts) {
         let s = socket(SOCK_STREAM, 0).unwrap_or(0);
         let rc = unsafe { Rs2SockConnect(s, &SockAddrIn::new(host, o.port + if out { 6 } else { 7 }), 16) };
         if !check("bench: connect", rc == 0) {
+            println!("  port {}: {}", o.port + if out { 6 } else { 7 }, strerror(rc));
             close(s);
-            return;
+            continue;
         }
         set_timeout(s, 30_000);
         let (t0, b0) = busy();
@@ -531,6 +532,10 @@ fn bench(host: [u8; 4], o: &Opts) {
     }
     close(s);
     let [(or, oc), (ir, ic)] = &mut got;
+    if or.is_empty() || ir.is_empty() {
+        println!("BENCH incomplete: one direction never connected");
+        return;
+    }
     if check("bench: pings answered", rtt.len() > 900) {
         let m = median(&mut rtt);
         println!(

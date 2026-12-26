@@ -423,7 +423,7 @@ register write, in which QEMU does the adapter's work. What is left is the
 switches between address spaces. QEMU interprets the processor and has to
 translate addresses anew after each, so it makes them dearer than a
 processor does. **These figures do not settle it: VMware and the Surface
-do**, and neither has given figures that count yet. The Surface has no E1000, so there it
+do**. VMware's are below, and worse. The Surface has no E1000, so there it
 takes MWIFIEX or a USB adapter, which are stage 4's.
 
 To measure on VMware, with an E1000E adapter: on the host
@@ -459,12 +459,40 @@ against 47 in the kernel, receiving 37 to 38 against 36. (At two
 milliseconds QEMU was faster, 73 and 89: throughput while polling depends on
 the other end, and compares badly.) VMware has not been run with it.
 
-What is needed is a run with interrupts: `ethernet0.virtualDev = "e1000e"`,
-and the log must say `MSI vector` for the adapter.
+**VMware, second run** (the same with `ethernet0.virtualDev = "e1000e"`: an
+82574L with MSI):
 
-If receiving misses there too, there are two things to try before giving up:
-PCIDs, and leaving a process's page tables loaded while a kernel thread runs
-(the scheduler does that for the idle thread only).
+| | In the kernel | In a process | Difference | Limit |
+|---|---|---|---|---|
+| **Sending** | 37.4 MB/s (one transfer) | 24.8 MB/s | **34 % less** | 15 % less |
+| **Processor time, sending** | 27.6 ms/MB (one transfer) | 72.8 ms/MB | **164 % more** | 50 % more |
+| Receiving | not measured | 45.0 MB/s, 23.7 ms/MB | | |
+| Ping, median | not measured | 0.33 ms | | |
+
+The run in the kernel ended after the first transfer: the second connection
+failed, for an unknown reason (NETTEST says which error it was from now on).
+Sending is so far off that more turns will hardly change the verdict: **as it
+is, E1000 in a process misses the limits on VMware.**
+
+The counters in the kernel's run show one frame received for each one sent
+(93463 and 93230 for 128 MB): VMware's NAT acknowledges every segment, where
+QEMU's does not. If each brings its own interrupt, nothing gathers in the
+rings, and each frame costs a wake-up of the interrupt's thread, of the
+network thread and of the sender. The process costs 62 us more per frame sent
+(the kernel takes 38 in all), and keeps 1.8 of the 2 processors busy. That is
+the likely explanation, not a measured one: the driver's wake-up counts are
+in the log only once it is unloaded.
+
+To try before giving up, in this order:
+
+1. **Interrupt moderation.** E1000.KMD never sets the adapter's ITR register,
+   so there may be an interrupt for every frame. A limit (Linux allows 4000
+   to 20000 a second) gathers frames for each wake-up, for the driver in the
+   kernel too. It costs latency, unless it adapts to the load.
+2. **Fewer wake-ups:** the interrupt's thread looks at the adapter again for
+   a short while before it sleeps, and sends what is in the ring itself.
+3. PCIDs, and leaving a process's page tables loaded while a kernel thread
+   runs (the scheduler does that for the idle thread only).
 
 ## Stages
 
