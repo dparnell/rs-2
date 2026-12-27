@@ -7,7 +7,8 @@ again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
 VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT, USBNET, BGA, HDA,
 AC97, ES137X, MWIFIEX and, without 3D, VIOGPU and SVGA ([stage 4](#stage-4-so-far)). Device Drivers in
 System Setup chooses them ([Loading](#loading)). Behind an Intel IOMMU their devices reach
-nothing but their own DMA memory ([stage 5](#stage-5-so-far)).
+nothing but their own DMA memory and send no interrupts but their own
+([stage 5](#stage-5-so-far)).
 
 By default every driver still runs in the kernel. After [stage 3's
 figures](#stage-3s-figures) network drivers stay there: processes are meant
@@ -653,10 +654,44 @@ driver has freed: refused, the page unchanged; without the IOMMU the bytes
 arrive), E1000 with NETTEST, VIORNG with `iommu_platform=on` and three
 levels, 70 ends in a row with the free memory level.
 
+**Interrupts are remapped** (`kernel/src/iommu/interrupts.rs`). A message is
+a memory write, so without this a device could write one that looks like any
+interrupt. It is switched on with the unit's translation:
+
+- One table of 256 entries serves all units; an entry's index is its vector.
+  It says the vector, the processor and whose request it must be (behind a
+  conventional bridge: the bridge's).
+- The unit then refuses the old format, so every device behind it changes
+  over, the kernel's and the I/O APIC's inputs too. Only the address of a
+  message differs between the formats, so each changes in one write and no
+  interrupt is lost.
+- The unit's caches are then emptied through its queue: with remapping the
+  registers for that may not be used.
+- Refused interrupts are reported like DMA faults and end the driver:
+
+      drvproc: DDKTEST.KMD: 00:05.0 sent an interrupt that is not its own (index 0x21, reason 0x26); the driver is ended
+
+- It stays off, and the log says why, when the firmware's table or the unit
+  does not allow it, when the firmware uses it, or when the table does not
+  say where an I/O APIC is. DMA is confined all the same. `nointremap` keeps
+  it off. Interrupts still go to 8 bit APIC ids.
+
+Tested in QEMU, release and checked: interrupts of MSI, MSI-X and level
+triggered lines, of devices behind a PCI Express to PCI and a conventional
+bridge, in xAPIC and x2APIC mode; DDKTEST's device with its message changed
+to the keyboard's from QEMU's monitor (refused, the driver ended); HDA,
+AC97, ES137X, PCNET, VMXNET3, E1000 and VIORNG ended while they work.
+
+**Not tested: that a message of the old format is refused.** QEMU lets those
+pass always, so DDKTEST `/BADIRQ`, whose device forges one by DMA, says
+ARRIVED there. On hardware it must say "did not arrive".
+
+The tests found that PCNET and HDA switched bus mastering on before they
+reset the chip, which then went on with the memory of the driver that had
+ended. They reset it first now.
+
 **Not tested on hardware or on VMware.** Left:
 
-- Interrupt remapping. A device can still write a message that looks like
-  any interrupt.
 - AMD's IOMMU.
 - Drivers in the kernel are not confined.
 - Two functions of one card, or behind one switch, may reach each other

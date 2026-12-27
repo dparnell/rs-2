@@ -10,8 +10,10 @@
 //! Left alone, and the driver then runs as without an IOMMU: units the
 //! firmware left on, units that cannot pass requests through, and functions
 //! behind a conventional PCI bridge (they share its requester id). Not done:
-//! interrupt remapping (a device can still write to the interrupt
-//! controllers' addresses), AMD's IOMMU. `noiommu` keeps it all off.
+//! AMD's IOMMU. `noiommu` keeps it all off.
+//!
+//! The unit's interrupts are remapped as well ([`interrupts`]), or a device
+//! could still write a message that looks like any interrupt.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,6 +23,8 @@ use crate::drivers::pci;
 use crate::mm::phys::{self, phys_to_virt};
 use crate::sync::SpinLock;
 use crate::task::WaitQueue;
+
+pub mod interrupts;
 
 const PAGE: u64 = 4096;
 
@@ -64,6 +68,8 @@ struct Unit {
     phys: u64,
     all: bool,
     scopes: Vec<Scope>,
+    /// The I/O APICs behind it: ACPI's id, requester id.
+    pins: Vec<(u8, u16)>,
     cap: u64,
     ecap: u64,
     /// The root table; 0: not on.
@@ -84,11 +90,13 @@ struct Reserved {
 struct State {
     /// The DMAR table was read.
     known: bool,
+    /// Its flags allow remapping interrupts.
+    remap: bool,
     units: Vec<Unit>,
     reserved: Vec<Reserved>,
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { known: false, units: Vec::new(), reserved: Vec::new() });
+static STATE: SpinLock<State> = SpinLock::new(State { known: false, remap: false, units: Vec::new(), reserved: Vec::new() });
 static NEXT_ID: AtomicU32 = AtomicU32::new(PASS_ID as u32 + 1);
 static FAULTS: AtomicU64 = AtomicU64::new(0);
 static WAKE: WaitQueue = WaitQueue::new();
@@ -163,10 +171,19 @@ impl Unit {
         self.until(what, || self.r32(GSTS) & bit == acked)
     }
 
+    /// Clear bits of GCMD.
+    fn stop(&self, bits: u32, what: &str) -> bool {
+        self.w32(GCMD, self.r32(GSTS) & KEEP & !bits);
+        self.until(what, || self.r32(GSTS) & bits == 0)
+    }
+
     /// Forget all it has cached of the tables.
     fn forget(&self) -> bool {
         if self.cap >> 4 & 1 != 0 && !self.command(FLUSH_WRITES, "flushing writes") {
             return false;
+        }
+        if let Some(ok) = interrupts::submit(self.phys, &[interrupts::FORGET_CONTEXTS, interrupts::forget_pages(None)]) {
+            return ok;
         }
         self.w64(CCMD, 1 << 63 | 1 << 61);
         self.until("forgetting contexts", || self.r64(CCMD) >> 63 == 0) && self.forget_pages(None)
@@ -174,6 +191,9 @@ impl Unit {
 
     /// Forget the translations of a domain, or of all.
     fn forget_pages(&self, domain: Option<u64>) -> bool {
+        if let Some(ok) = interrupts::submit(self.phys, &[interrupts::forget_pages(domain)]) {
+            return ok;
+        }
         let at = (self.ecap >> 8 & 0x3ff) as usize * 16 + 8;
         // Drain reads and writes under way.
         let how = domain.map_or(1 << 60, |id| 2 << 60 | id << 32);
@@ -261,14 +281,16 @@ impl Unit {
     }
 
     /// Take the fault records: (requester, address, whether it was a read,
-    /// reason).
+    /// reason). From reason 20h on it was an interrupt, and the address is
+    /// the index of its entry.
     fn clear_faults(&self, mut f: impl FnMut(u16, u64, bool, u8)) {
         let at = (self.cap >> 24 & 0x3ff) as usize * 16;
         for i in 0..(self.cap >> 40 & 0xff) as usize + 1 {
             let (lo, hi) = (self.r64(at + i * 16), self.r64(at + i * 16 + 8));
             if hi >> 63 != 0 {
                 self.w64(at + i * 16 + 8, 1 << 63);
-                f(hi as u16, lo & !0xfff, hi >> 62 & 1 != 0, (hi >> 32) as u8);
+                let why = (hi >> 32) as u8;
+                f(hi as u16, if why < 0x20 { lo & !0xfff } else { lo >> 48 }, hi >> 62 & 1 != 0, why);
             }
         }
         // Overflow and the like.
@@ -294,6 +316,18 @@ fn own_id(f: &pci::Device) -> bool {
     })
 }
 
+/// The I/O APICs among the device scopes from `o` to `end`.
+fn pins(t: &[u8], mut o: usize, end: usize) -> Vec<(u8, u16)> {
+    let mut v = Vec::new();
+    while o + 8 <= end && t[o + 1] >= 8 && o + t[o + 1] as usize <= end {
+        if t[o] == 3 {
+            v.push((t[o + 4], (t[o + 5] as u16) << 8 | (t[o + 6] as u16) << 3 | t[o + 7] as u16));
+        }
+        o += t[o + 1] as usize;
+    }
+    v
+}
+
 /// Device scopes from `o` to `end` of the DMAR table.
 fn scopes(t: &[u8], mut o: usize, end: usize) -> Vec<Scope> {
     let mut v = Vec::new();
@@ -315,7 +349,7 @@ fn scopes(t: &[u8], mut o: usize, end: usize) -> Vec<Scope> {
 }
 
 fn read_table() -> State {
-    let mut s = State { known: true, units: Vec::new(), reserved: Vec::new() };
+    let mut s = State { known: true, remap: false, units: Vec::new(), reserved: Vec::new() };
     let Some(t) = crate::acpi::info().and_then(|i| i.dmar) else { return s };
     if crate::boot_info().cmdline().split_whitespace().any(|w| w == "noiommu") {
         return s;
@@ -323,6 +357,7 @@ fn read_table() -> State {
     let t: &[u8] = unsafe { core::slice::from_raw_parts(phys_to_virt(t.0), t.1) };
     let u16_at = |o: usize| u16::from_le_bytes([t[o], t[o + 1]]);
     let u64_at = |o: usize| u64::from_le_bytes(t[o..o + 8].try_into().unwrap());
+    s.remap = t[37] & 1 != 0;
     let mut o = 48;
     while o + 4 <= t.len() {
         let (kind, len) = (u16_at(o), u16_at(o + 2) as usize);
@@ -332,7 +367,7 @@ fn read_table() -> State {
         // (Segment 0 only.)
         if kind == 0 && len >= 16 && u16_at(o + 6) == 0 {
             let phys = u64_at(o + 8);
-            let mut u = Unit { regs: crate::mm::mmio::map(phys, PAGE) as usize, phys, all: t[o + 4] & 1 != 0, scopes: scopes(t, o + 16, o + len), cap: 0, ecap: 0, root: 0, pass: 0, own: Vec::new() };
+            let mut u = Unit { regs: crate::mm::mmio::map(phys, PAGE) as usize, phys, all: t[o + 4] & 1 != 0, scopes: scopes(t, o + 16, o + len), pins: pins(t, o + 16, o + len), cap: 0, ecap: 0, root: 0, pass: 0, own: Vec::new() };
             (u.cap, u.ecap) = (u.r64(CAP), u.r64(ECAP));
             if u.cap != u64::MAX && u.cap != 0 {
                 // Its fault records and translation registers lie behind.
@@ -379,7 +414,7 @@ pub fn confine(domain: &mut Option<Domain>, f: &pci::Device, dma: &[(u64, u64)])
         if s.units.is_empty() {
             return Ok(false);
         }
-        let i = s.units.iter().position(|u| u.scopes.iter().any(|c| covers(c, f))).or_else(|| s.units.iter().position(|u| u.all));
+        let i = interrupts::unit_of(s.units.iter().map(|u| (u.all, &u.scopes[..])), f);
         let Some(i) = i else { return Err(String::from("no unit covers it")) };
         let u = &mut s.units[i];
         if let Some(why) = u.unfit() {
@@ -409,7 +444,19 @@ pub fn confine(domain: &mut Option<Domain>, f: &pci::Device, dma: &[(u64, u64)])
                 return Err(String::from("no memory"));
             }
         }
-        if !u.start() || !u.set((f.bus, f.dev, f.func), (d.root | PRESENT, d.id << 8 | (levels - 2) as u64)) {
+        let first = u.root == 0;
+        if !u.start() {
+            return Err(String::from("it does not answer"));
+        }
+        if first {
+            let phys = u.phys;
+            match interrupts::start(&s.units, i, s.remap) {
+                Ok(()) => crate::println!("iommu {phys:#x}: on, interrupts are remapped"),
+                Err(why) => crate::println!("iommu {phys:#x}: on, interrupts are not remapped: {why}"),
+            }
+        }
+        let u = &mut s.units[i];
+        if !u.set((f.bus, f.dev, f.func), (d.root | PRESENT, d.id << 8 | (levels - 2) as u64)) {
             return Err(String::from("it does not answer"));
         }
         if !d.units.contains(&i) {

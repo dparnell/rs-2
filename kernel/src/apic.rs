@@ -80,6 +80,29 @@ fn enter_x2(choose: bool) {
     }
 }
 
+/// Its registers are reached through an index: one at a time.
+static PIN_LOCK: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
+
+/// Write an input's entry (its lower half `lo`), for this processor.
+fn write_pin(pin: u32, lo: u32) {
+    let _g = PIN_LOCK.lock();
+    let hi = crate::iommu::interrupts::pin(lo as u8, id() as u32, lo & 1 << 15 != 0);
+    ioapic_write(0x10 + pin * 2 + 1, hi);
+    ioapic_write(0x10 + pin * 2, lo);
+}
+
+/// Interrupts are remapped from now on: have the inputs in use say so. Only
+/// the upper halves change, so none is lost.
+pub fn rewrite_pins() {
+    for pin in 0..PINS.load(Ordering::Relaxed) {
+        let _g = PIN_LOCK.lock();
+        let (lo, hi) = (ioapic_read(0x10 + pin * 2), ioapic_read(0x10 + pin * 2 + 1));
+        if lo as u8 != 0 && hi & 1 << 16 == 0 {
+            ioapic_write(0x10 + pin * 2 + 1, crate::iommu::interrupts::pin(lo as u8, hi >> 24, lo & 1 << 15 != 0));
+        }
+    }
+}
+
 fn ioapic_write(reg: u32, v: u32) {
     let base = IOAPIC.load(Ordering::Relaxed) as *mut u32;
     unsafe {
@@ -131,9 +154,7 @@ pub fn route_irq(irq: u8) {
     if (flags >> 2) & 3 == 3 {
         lo |= 1 << 15;
     }
-    let dest = (id() as u32) << 24;
-    ioapic_write(0x10 + pin * 2 + 1, dest);
-    ioapic_write(0x10 + pin * 2, lo);
+    write_pin(pin, lo);
 }
 
 /// Enable this application processor's LAPIC with the same periodic
@@ -203,6 +224,7 @@ pub fn mask_irq(irq: u8) {
     let gsi = info.overrides.iter().find(|o| o.irq == irq).map_or(irq as u32, |o| o.gsi);
     let Some(io) = info.ioapics.iter().find(|i| gsi >= i.gsi_base) else { return };
     let pin = gsi - io.gsi_base;
+    let _g = PIN_LOCK.lock();
     let lo = ioapic_read(0x10 + pin * 2);
     ioapic_write(0x10 + pin * 2, lo | (1 << 16));
 }
@@ -230,9 +252,7 @@ pub fn route_gsi(gsi: u32, vector: u8, level: bool, active_low: bool, masked: bo
     if masked {
         lo |= 1 << 16;
     }
-    let dest = (id() as u32) << 24;
-    ioapic_write(0x10 + pin * 2 + 1, dest);
-    ioapic_write(0x10 + pin * 2, lo);
+    write_pin(pin, lo);
     true
 }
 
