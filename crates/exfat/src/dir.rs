@@ -2,6 +2,7 @@
 //! the name entries, then any other secondary entries), read whole into
 //! a cache and written back entry by entry.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -127,7 +128,7 @@ impl<D: BlockDevice> Volume<D> {
             self.dir_bytes = 0;
         }
         self.dir_bytes += data.len();
-        self.dirs.insert(d.cluster, DirData { data, clusters: cl });
+        self.dirs.insert(d.cluster, DirData { data, clusters: cl, index: None });
         Ok(())
     }
 
@@ -191,18 +192,39 @@ impl<D: BlockDevice> Volume<D> {
     fn find_scan(&mut self, d: Chain, name: &[u16]) -> Result<Option<Entry>> {
         self.load_dir(d)?;
         let hash = self.up.hash(name);
-        let data = &self.dirs[&d.cluster].data;
+        let dd = self.dirs.get_mut(&d.cluster).unwrap();
+        let data = &dd.data;
+        let index = dd.index.get_or_insert_with(|| {
+            let mut x = BTreeSet::new();
+            parse_sets(
+                data,
+                |s, _| {
+                    x.insert((s.hash, s.at as u32));
+                },
+                |_, _| {},
+            );
+            x
+        });
         let up = &self.up;
         let mut found = None;
-        parse_sets(
-            data,
-            |s, set| {
-                if found.is_none() && s.hash == hash && up.eq(&s.name, name) {
-                    found = Some(entry_of(set, &s.name, d, (s.at * DENTRY) as u64));
-                }
-            },
-            |_, _| {},
-        );
+        for &(_, at) in index.range((hash, 0)..=(hash, u32::MAX)) {
+            // (What is at `at` now may be another set, or none.)
+            let from = at as usize * DENTRY;
+            let Some(set) = data.get(from..from + 2 * DENTRY).filter(|b| b[0] == etype::FILE) else { continue };
+            let end = (from + (set[1] as usize + 1) * DENTRY).min(data.len());
+            parse_sets(
+                &data[from..end],
+                |s, set| {
+                    if found.is_none() && s.at == 0 && s.hash == hash && up.eq(&s.name, name) {
+                        found = Some(entry_of(set, &s.name, d, from as u64));
+                    }
+                },
+                |_, _| {},
+            );
+            if found.is_some() {
+                break;
+            }
+        }
         Ok(found)
     }
 
@@ -311,6 +333,9 @@ impl<D: BlockDevice> Volume<D> {
         let pos = self.free_slots(&mut dir, set.len() / DENTRY)?;
         let d = self.current(Self::dir_chain(&dir));
         self.dir_write(&d, pos as u64, &set)?;
+        if let Some(x) = self.dirs.get_mut(&d.cluster).and_then(|dd| dd.index.as_mut()) {
+            x.insert((rd16(&set[DENTRY..], stream::NAME_HASH), (pos / DENTRY) as u32));
+        }
         e.slot = Some(Slot { dir: d, pos: pos as u64, entries: (set.len() / DENTRY) as u8 });
         if e.is_dir() {
             self.dir_chains.insert(e.data.cluster, e.data);
@@ -348,6 +373,9 @@ impl<D: BlockDevice> Volume<D> {
             set[k * DENTRY] &= !etype::IN_USE;
         }
         self.dir_write(&slot.dir, slot.pos, &set)?;
+        if let Some(x) = self.dirs.get_mut(&slot.dir.cluster).and_then(|dd| dd.index.as_mut()) {
+            x.remove(&(rd16(&set[DENTRY..], stream::NAME_HASH), (slot.pos / DENTRY as u64) as u32));
+        }
         if free_data && e.data.cluster != 0 {
             let mut ch = if e.is_dir() { self.current(e.data) } else { e.data };
             self.resize(&mut ch, 0, true)?;

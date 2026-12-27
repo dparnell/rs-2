@@ -213,6 +213,9 @@ pub struct Info {
 pub(crate) struct DirData {
     pub data: Vec<u8>,
     pub clusters: Vec<u32>,
+    /// Name hash and slot index of every set, once a name was looked for:
+    /// a lookup then looks at the sets with its hash only.
+    pub index: Option<alloc::collections::BTreeSet<(u16, u32)>>,
 }
 
 /// Directories kept in memory (bytes) before the cache starts again.

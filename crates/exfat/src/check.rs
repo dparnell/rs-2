@@ -235,6 +235,10 @@ impl<D: BlockDevice> Volume<D> {
             }
             self.check_writable()?;
             self.dir_write(&d, p as u64, &set)?;
+            // (A set that could not be found before can be now.)
+            if let Some(dd) = self.dirs.get_mut(&d.cluster) {
+                dd.index = None;
+            }
             n += 1;
         }
         Ok(n)

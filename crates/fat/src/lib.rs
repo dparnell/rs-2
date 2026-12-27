@@ -197,9 +197,13 @@ pub struct Volume<D: BlockDevice> {
     fat_cache: core::cell::RefCell<Vec<(u64, Vec<u8>)>>,
     /// Names found by `find_in`, by directory (0: the fixed root) and the
     /// name as asked for: a program's files are looked up again and again
-    /// (DosOpen asks for the file's information, then opens it). Forgotten
-    /// on every write through the volume, so an entry is never stale.
-    found: core::cell::RefCell<alloc::collections::BTreeMap<(u32, String), Entry>>,
+    /// (DosOpen asks for the file's information, then opens it). None: no
+    /// such name (a file about to be made is looked for several times).
+    /// Forgotten on every write through the volume, so an entry is never
+    /// stale.
+    found: core::cell::RefCell<alloc::collections::BTreeMap<(u32, String), Option<Entry>>>,
+    /// By directory (as `found`): no entry before this index is free.
+    free_from: alloc::collections::BTreeMap<u32, u32>,
     dirty: core::cell::Cell<DirtyState>,
 }
 
@@ -225,6 +229,15 @@ fn rd16(b: &[u8], o: usize) -> u16 {
 
 fn rd32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+/// What [`Volume`]'s memory of a directory goes by (0: the fixed root).
+fn dir_key(dir: Dir) -> Option<u32> {
+    match dir {
+        Dir::FixedRoot => Some(0),
+        Dir::Cluster(c) => Some(c),
+        Dir::Nowhere => None,
+    }
 }
 
 fn split(path: &str) -> impl Iterator<Item = &str> {
@@ -323,6 +336,7 @@ impl<D: BlockDevice> Volume<D> {
             raw: false,
             fat_cache: core::cell::RefCell::new(Vec::new()),
             found: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
+            free_from: alloc::collections::BTreeMap::new(),
             dirty: core::cell::Cell::new(DirtyState::Untracked),
         };
         // The label proper is the root directory entry; the boot sector
@@ -851,14 +865,16 @@ impl<D: BlockDevice> Volume<D> {
         // (sequence number, checksum, characters)
         let mut lfn_parts: Vec<(u8, u8, [u16; 13])> = Vec::new();
         let mut sec = vec![0u8; self.bps as usize];
-        let mut cur_lba = u64::MAX;
+        let mut off = usize::MAX - 32;
         let mut index = 0;
         let mut at = None;
         loop {
-            let Some((lba, off)) = self.entry_pos_from(dir, index, &mut at)? else { break };
-            if lba != cur_lba {
+            // (Where the entry is needs asking once a sector.)
+            off += 32;
+            if off >= sec.len() {
+                let Some((lba, o)) = self.entry_pos_from(dir, index, &mut at)? else { break };
                 self.read_sector(lba, &mut sec)?;
-                cur_lba = lba;
+                off = o;
             }
             let d = &sec[off..off + 32];
             index += 1;
@@ -886,6 +902,12 @@ impl<D: BlockDevice> Volume<D> {
                 continue;
             }
             lfn.clear();
+            if lfn_parts.is_empty() {
+                if f(d, &lfn, index - 1) {
+                    break;
+                }
+                continue;
+            }
             // Long-name parts left over from an entry rewritten in place
             // (or by a system without long names) do not match.
             let mut n83 = [0u8; 11];
@@ -933,31 +955,35 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn find_in(&self, dir: Dir, component: &str) -> Result<Option<Entry>> {
-        let key = match dir {
-            Dir::FixedRoot => Some(0),
-            Dir::Cluster(c) => Some(c),
-            Dir::Nowhere => None,
-        };
-        if let Some(k) = key {
-            if let Some(e) = self.found.borrow().get(&(k, String::from(component))) {
-                return Ok(Some(e.clone()));
-            }
+        let Some(k) = dir_key(dir) else { return Ok(None) };
+        let key = (k, String::from(component));
+        if let Some(e) = self.found.borrow().get(&key) {
+            return Ok(e.clone());
         }
         let found = self.find_in_dir(dir, component)?;
-        if let (Some(k), Some(e)) = (key, &found) {
-            let mut m = self.found.borrow_mut();
-            if m.len() >= 512 {
-                m.clear();
-            }
-            m.insert((k, String::from(component)), e.clone());
+        let mut m = self.found.borrow_mut();
+        if m.len() >= 512 {
+            m.clear();
         }
+        m.insert(key, found.clone());
         Ok(found)
     }
 
     fn find_in_dir(&self, dir: Dir, component: &str) -> Result<Option<Entry>> {
         let want83 = to_83(component);
+        // Most short names differ in their first character already.
+        let starts = |s: &str| s.bytes().next().filter(|&b| b.is_ascii_graphic() && b != b'.').map(|b| b.to_ascii_uppercase());
+        let firsts = match (starts(component), want83.as_deref().map(starts)) {
+            (Some(a), None) => Some((a, a)),
+            (Some(a), Some(Some(b))) => Some((a, b)),
+            _ => None,
+        };
         let mut found = None;
         self.scan_dir(dir, |d, lfn, index| {
+            let c = d[0].to_ascii_uppercase();
+            if lfn.is_empty() && firsts.is_some_and(|(a, b)| c != a && c != b) {
+                return false;
+            }
             // As comparing the entry's name (long, else short) and its
             // short name, without case.
             let hit = (!lfn.is_empty() && name::wide_eq(lfn, component))
@@ -1080,21 +1106,51 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Find a free slot in a directory, growing it if needed.
     fn free_slot(&mut self, dir: Dir) -> Result<Slot> {
+        let key = dir_key(dir).ok_or(Error::Corrupt)?;
         let mut sec = vec![0u8; self.bps as usize];
-        let mut index = 0;
+        let mut cur_lba = u64::MAX;
+        let mut at = None;
         let mut last_cluster = match dir {
             Dir::Cluster(c) => Some(c),
-            Dir::FixedRoot => None,
-            Dir::Nowhere => return Err(Error::Corrupt),
+            _ => None,
         };
-        loop {
-            match self.entry_pos(dir, index)? {
+        let mut first = self.free_from.get(&key).copied().unwrap_or(0);
+        if first != 0 {
+            // Nothing may ever be put behind the end mark: look whether
+            // the entry before is still in use.
+            let used = match self.entry_pos_from(dir, first - 1, &mut at)? {
                 Some((lba, off)) => {
                     self.read_sector(lba, &mut sec)?;
+                    cur_lba = lba;
+                    sec[off] != 0 && sec[off] != 0xe5
+                }
+                None => false,
+            };
+            if !used {
+                first = 0;
+            }
+        }
+        let mut index = first;
+        loop {
+            match self.entry_pos_from(dir, index, &mut at)? {
+                Some((lba, off)) => {
+                    if lba != cur_lba {
+                        self.read_sector(lba, &mut sec)?;
+                        cur_lba = lba;
+                    }
                     if sec[off] == 0 || sec[off] == 0xe5 {
+                        if self.free_from.len() >= 512 {
+                            self.free_from.clear();
+                        }
+                        self.free_from.insert(key, index);
                         return Ok(Slot { dir, index });
                     }
                     index += 1;
+                }
+                // (The directory may have been changed by others.)
+                None if first != 0 => {
+                    self.free_from.remove(&key);
+                    return self.free_slot(dir);
                 }
                 None => {
                     let Dir::Cluster(start) = dir else { return Err(Error::DiskFull) };
@@ -1133,6 +1189,10 @@ impl<D: BlockDevice> Volume<D> {
             slot: Some(slot),
         };
         self.write_entry(&e)?;
+        // (Who made it opens it, writes and closes it next.)
+        if let Some(k) = dir_key(pdir) {
+            self.found.borrow_mut().insert((k, name), Some(e.clone()));
+        }
         Ok(e)
     }
 
@@ -1183,6 +1243,9 @@ impl<D: BlockDevice> Volume<D> {
         let mut sec = vec![0u8; self.bps as usize];
         let mut index = slot.index;
         let mut first = true;
+        if let Some(k) = dir_key(slot.dir) {
+            self.free_from.remove(&k);
+        }
         // The entry, then the long-name entries before it.
         loop {
             let (lba, off) = self.entry_pos(slot.dir, index)?.ok_or(Error::Corrupt)?;
@@ -1807,6 +1870,59 @@ mod tests {
 
     /// On a full disk MD must leave nothing: a directory without a cluster
     /// was the root, and RD /S on it emptied the drive.
+    /// Files and directories come and go at random: nothing the volume
+    /// remembers (free entries, names found and not found) may be wrong,
+    /// also when a removed directory's cluster becomes another's.
+    #[test]
+    fn many_names_come_and_go() {
+        for (ty, bytes) in [(FatType::Fat12, 4 << 20), (FatType::Fat16, 20 << 20), (FatType::Fat32, 40 << 20)] {
+            let mut v = sample(ty, bytes);
+            let now = Timestamp::new(2026, 12, 27, 1, 2, 4);
+            let mut have: alloc::collections::BTreeSet<String> = Default::default();
+            let mut seed = 7u32;
+            let mut rnd = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 8) % n
+            };
+            for d in ["D0", "D1", "D2"] {
+                v.mkdir(d, now).unwrap();
+            }
+            for step in 0..6000 {
+                let d = alloc::format!("D{}", rnd(3));
+                let f = alloc::format!("{d}\\F{}.X", rnd(150));
+                assert_eq!(v.lookup(&f).is_ok(), have.contains(&f), "{f} at {step}");
+                match rnd(40) {
+                    // The directory goes, another takes its place.
+                    0 => {
+                        have.retain(|x| if x.starts_with(&d) { v.delete(x).unwrap(); false } else { true });
+                        v.rmdir(&d).unwrap();
+                        v.mkdir("OTHER", now).unwrap();
+                        v.mkdir(&d, now).unwrap();
+                        v.rmdir("OTHER").unwrap();
+                    }
+                    1..=22 => assert_eq!(v.create_file(&f, 0, now).is_ok(), have.insert(f)),
+                    23..=26 => {
+                        let to = alloc::format!("D{}\\F{}.X", rnd(3), rnd(150));
+                        if to != f && v.rename(&f, &to).is_ok() {
+                            assert!(have.remove(&f) && have.insert(to));
+                        }
+                    }
+                    _ => assert_eq!(v.delete(&f).is_ok(), have.remove(&f)),
+                }
+                if step % 500 == 499 {
+                    v = Volume::mount(v.dev).unwrap();
+                    let mut seen: alloc::collections::BTreeSet<String> = Default::default();
+                    for d in ["D0", "D1", "D2"] {
+                        let e = v.lookup(d).unwrap();
+                        seen.extend(v.read_dir(v.dir_of(&e)).unwrap().iter().map(|x| alloc::format!("{d}\\{}", x.name)));
+                    }
+                    assert_eq!(seen, have, "at {step}");
+                }
+            }
+            clean(&mut v);
+        }
+    }
+
     #[test]
     fn no_directory_on_a_full_disk() {
         for (ty, size) in [(FatType::Fat16, 32 << 20), (FatType::Fat32, 80 << 20)] {

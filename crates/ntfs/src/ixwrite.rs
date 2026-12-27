@@ -314,6 +314,12 @@ impl<D: BlockDevice> Volume<D> {
         let (leaf, pos) = *path.last().unwrap();
         self.ix_node(ix, leaf)?.insert(pos, e);
         Self::ix_mark(ix, leaf);
+        self.ix_fit(ix, &path)
+    }
+
+    /// The nodes of `path` may have grown: split those that are too large,
+    /// from the last up.
+    fn ix_fit(&mut self, ix: &mut Ix, path: &[(Option<u64>, usize)]) -> Result<()> {
         for lvl in (0..path.len()).rev() {
             match path[lvl].0 {
                 Some(vcn) => {
@@ -446,24 +452,127 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Remove the entry with `key`.
     pub(crate) fn ix_remove(&mut self, ix: &mut Ix, key: &[u8]) -> Result<()> {
-        let (path, found) = self.ix_path(ix, key)?;
+        let (mut path, found) = self.ix_path(ix, key)?;
         if !found {
             return Err(Error::NotFound);
         }
         let (id, pos) = *path.last().unwrap();
-        let node = self.ix_node(ix, id)?;
-        if node[pos].sub.is_none() {
-            node.remove(pos);
-            if id.is_none() || node.iter().any(|x| !x.last) {
-                Self::ix_mark(ix, id);
-                return Ok(());
+        let Some(mut cur) = self.ix_node(ix, id)?[pos].sub else {
+            return self.ix_take(ix, &path).map(|_| ());
+        };
+        // In an inner node the entry before it, which is in a leaf, takes
+        // its place.
+        loop {
+            let node = self.ix_node(ix, Some(cur))?;
+            let last = node.len() - 1;
+            let sub = node[last].sub;
+            if path.len() > 64 {
+                return Err(corrupt!());
+            }
+            match sub {
+                Some(v) => {
+                    path.push((Some(cur), last));
+                    cur = v;
+                }
+                // (Others may leave empty leaves.)
+                None if last == 0 => return self.ix_rebuild(ix, Some(key)),
+                None => {
+                    path.push((Some(cur), last - 1));
+                    break;
+                }
             }
         }
-        // Build the tree again without it.
+        let before = self.ix_take(ix, &path)?;
+        // That may have moved it.
+        let (path, found) = self.ix_path(ix, key)?;
+        if !found {
+            return Err(corrupt!());
+        }
+        let (id, pos) = *path.last().unwrap();
+        let node = self.ix_node(ix, id)?;
+        if node[pos].sub.is_none() {
+            self.ix_take(ix, &path)?;
+            return self.ix_insert(ix, before);
+        }
+        node[pos] = IEnt { sub: node[pos].sub, ..before };
+        Self::ix_mark(ix, id);
+        self.ix_fit(ix, &path)
+    }
+
+    /// Take the entry at the end of `path`, in a leaf, out of the tree. A
+    /// node left without entries goes: what separates it from its
+    /// neighbour moves down into that.
+    fn ix_take(&mut self, ix: &mut Ix, path: &[(Option<u64>, usize)]) -> Result<IEnt> {
+        let (id, pos) = *path.last().unwrap();
+        let out = self.ix_node(ix, id)?.remove(pos);
+        Self::ix_mark(ix, id);
+        for lvl in (1..path.len()).rev() {
+            let id = path[lvl].0.ok_or_else(|| corrupt!())?;
+            let node = self.ix_node(ix, Some(id))?;
+            if node.len() > 1 {
+                break;
+            }
+            let below = node[0].sub;
+            let (pid, ppos) = path[lvl - 1];
+            let p = self.ix_node(ix, pid)?;
+            if p.len() == 1 {
+                if pid.is_some() {
+                    // (Not a tree this code makes.)
+                    self.ix_rebuild(ix, None)?;
+                    break;
+                }
+                // The only node below the root: the tree gets lower.
+                p[0].sub = below;
+                ix.root_dirty = true;
+                Self::ix_free_block(ix, id);
+                break;
+            }
+            let (to, tpos) = if p[ppos].last {
+                let mut x = p.remove(ppos - 1);
+                let left = x.sub.ok_or_else(|| corrupt!())?;
+                p[ppos - 1].sub = Some(left);
+                let l = self.ix_node(ix, Some(left))?;
+                let end = l.last_mut().ok_or_else(|| corrupt!())?;
+                x.sub = end.sub;
+                end.sub = below;
+                let at = l.len() - 1;
+                l.insert(at, x);
+                (left, ppos - 1)
+            } else {
+                let mut x = p.remove(ppos);
+                let right = p[ppos].sub.ok_or_else(|| corrupt!())?;
+                x.sub = below;
+                self.ix_node(ix, Some(right))?.insert(0, x);
+                (right, ppos)
+            };
+            Self::ix_mark(ix, pid);
+            Self::ix_mark(ix, Some(to));
+            Self::ix_free_block(ix, id);
+            if node_size(&ix.blocks[&to]) > ix.block_room {
+                self.ix_split(ix, to, pid, tpos)?;
+                self.ix_fit(ix, &path[..lvl])?;
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn ix_free_block(ix: &mut Ix, vcn: u64) {
+        let k = vcn / ix.vpb;
+        if let Some(b) = ix.bitmap.get_mut((k / 8) as usize) {
+            *b &= !(1 << (k % 8));
+        }
+        ix.bitmap_dirty = true;
+        ix.blocks.remove(&vcn);
+        ix.dirty.remove(&vcn);
+    }
+
+    /// Build the tree again, without the entry `key`.
+    fn ix_rebuild(&mut self, ix: &mut Ix, key: Option<&[u8]>) -> Result<()> {
         let mut all = Vec::new();
         self.ix_collect(ix, None, &mut all, 0)?;
         let (up, coll) = (&self.up, ix.coll);
-        all.retain(|x| coll_cmp(up, coll, x.key(), key) != Ordering::Equal);
+        all.retain(|x| key.is_none_or(|k| coll_cmp(up, coll, x.key(), k) != Ordering::Equal));
         ix.blocks.clear();
         ix.dirty.clear();
         ix.bitmap.fill(0);

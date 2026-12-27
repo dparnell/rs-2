@@ -692,10 +692,14 @@ impl<D: BlockDevice> Volume<D> {
         let mut run_start = 0;
         let mut run = 0;
         let mut index = 0;
+        let (mut at, mut cur_lba) = (None, u64::MAX);
         loop {
-            match self.entry_pos(dir, index)? {
+            match self.entry_pos_from(dir, index, &mut at)? {
                 Some((lba, off)) => {
-                    self.read_sector(lba, &mut sec)?;
+                    if lba != cur_lba {
+                        self.read_sector(lba, &mut sec)?;
+                        cur_lba = lba;
+                    }
                     if sec[off] == 0 || sec[off] == 0xe5 {
                         if run == 0 {
                             run_start = index;

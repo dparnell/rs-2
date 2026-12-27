@@ -295,6 +295,54 @@ fn many_files() {
     keep(&v, "many");
 }
 
+/// Names of very different lengths come and go in one directory, in every
+/// order: the B-tree stays one.
+#[test]
+fn directory_grows_and_shrinks() {
+    let mut v = mounted();
+    v.mkdir("big", T).unwrap();
+    let name = |i: u32| format!("big\\{:05}{}", i * 7919 % 100_000, "x".repeat((i * i % 13 * (i % 17)) as usize));
+    let mut seed = 5u32;
+    let mut rnd = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 8) % n
+    };
+    let mut have: Vec<u32> = Vec::new();
+    // (Up, down in one of four orders; 900 names are three levels.)
+    for round in 0..4 {
+        for i in 0..900 {
+            let i = i + round * 1000;
+            v.create_file(&name(i), 0, T).unwrap();
+            have.push(i);
+            if rnd(4) == 0 {
+                let i = have.swap_remove(rnd(have.len() as u32) as usize);
+                v.delete(&name(i)).unwrap();
+            }
+        }
+        check(&mut v);
+        have.sort_by_key(|&i| name(i));
+        while !have.is_empty() {
+            let n = have.len() as u32;
+            let i = match round {
+                0 => 0,
+                1 => n - 1,
+                2 => n / 2,
+                _ => rnd(n),
+            };
+            v.delete(&name(have.remove(i as usize))).unwrap();
+            if n % 90 == 0 {
+                check(&mut v);
+                let d = v.lookup("big").unwrap();
+                assert_eq!(v.read_dir(&d).unwrap().len(), have.len());
+                assert!(have.iter().all(|&i| v.lookup(&name(i)).is_ok()));
+            }
+        }
+    }
+    keep(&v, "shrunk");
+    v.rmdir("big").unwrap();
+    check(&mut remount(v));
+}
+
 #[test]
 fn rename_attributes_eas_label() {
     let mut v = mounted();
