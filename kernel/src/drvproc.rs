@@ -839,11 +839,22 @@ pub fn process_ended(p: &Arc<Process>) {
     }
 }
 
-/// The IOMMU kept the function `bdf` from memory that is not its driver's.
+/// The IOMMU kept the function `bdf` from memory that is not its driver's,
+/// or (reasons from 20h on) from an interrupt: `at` is the index it named.
 pub fn dma_fault(bdf: u32, at: u64, read: bool, reason: u8) {
     let d = DRIVERS.lock().iter().find(|d| d.owns(bdf).is_some()).cloned();
     let name = alloc::format!("{:02x}:{:02x}.{}", bdf >> 16, bdf >> 8 & 0xff, bdf & 0xff);
     let what = if read { "read" } else { "write" };
+    if reason >= 0x20 {
+        static TOLD: AtomicU32 = AtomicU32::new(0);
+        match d {
+            Some(d) => d.end(&alloc::format!("{name} sent an interrupt that is not its own (index {at:#x}, reason {reason:#x})")),
+            // (A device of the kernel's that keeps doing so is not worth more.)
+            None if TOLD.fetch_add(1, Ordering::Relaxed) < 16 => crate::println!("iommu: interrupt of {name} refused (index {at:#x}, reason {reason:#x})"),
+            None => {}
+        }
+        return;
+    }
     match d {
         Some(d) => d.end(&alloc::format!("DMA {what} of {name} at {at:#x}, which is not its memory (reason {reason})")),
         None => crate::println!("iommu: DMA {what} of {name} at {at:#x} refused (reason {reason})"),

@@ -38,6 +38,10 @@
 //! `/BADDMA` has it write to a page the module has freed. **Only for a
 //! process behind an IOMMU** (`xtask run --iommu`), where nothing is written
 //! and the driver is ended: anywhere else it overwrites that page.
+//! `/BADIRQ` has it write a message that looks like its interrupt to the
+//! local APIC's address (QEMU: `-device edu,dma_mask=0xffffffff`): with
+//! interrupt remapping it does not arrive. `/IRQS` has it interrupt twice a
+//! second for 30 seconds, for changing its messages from outside.
 
 #![no_std]
 
@@ -70,12 +74,16 @@ fn exit() {
 
 static DMA: AtomicBool = AtomicBool::new(false);
 static BAD_DMA: AtomicBool = AtomicBool::new(false);
+static BAD_IRQ: AtomicBool = AtomicBool::new(false);
+static IRQS: AtomicBool = AtomicBool::new(false);
 
 /// QEMU's edu device: its registers and an event for its interrupt.
 struct Edu {
     regs: *mut u32,
     event: Event,
     interrupts: AtomicU32,
+    /// Calls of the handler, with something to do or not.
+    calls: AtomicU32,
 }
 
 unsafe impl Send for Edu {}
@@ -94,6 +102,7 @@ impl Edu {
 /// The edu device's interrupt (context: the `Edu`).
 unsafe extern "C" fn edu_interrupt(ctx: usize) {
     let edu = unsafe { &*(ctx as *const Edu) };
+    edu.calls.fetch_add(1, Ordering::Relaxed);
     let status = edu.read(0x24);
     if status == 0 {
         return; // shared INTx line, not ours
@@ -121,6 +130,16 @@ impl Edu {
             }
         }
         false
+    }
+
+    fn forge(&self, vector: u32) {
+        let Some(a) = Dma::below(4096, 0x0fff_ffff) else { return };
+        (0..4).for_each(|i| unsafe { a.ptr(i).write_volatile((vector >> (i * 8)) as u8) });
+        let before = self.calls.load(Ordering::Relaxed);
+        let done = self.copy(a.addr(0), 4, false) && self.copy(0xfee0_0000, 4, true);
+        time::sleep_ms(200);
+        let n = self.calls.load(Ordering::Relaxed) - before;
+        log!("ddktest: /BADIRQ: a forged interrupt {vector:#x}: {}", if !done { "not sent" } else if n == 0 { "did not arrive" } else { "ARRIVED" });
     }
 
     fn dma(&self, bad: bool) {
@@ -165,7 +184,7 @@ fn probe(d: &pci::Device) -> bool {
     let bar = d.bar(0);
     let regs = rs2_ddk::mmio_map(bar, 4096) as *mut u32;
     let Some(event) = Event::new() else { return false };
-    let edu: &'static Edu = alloc::boxed::Box::leak(Box::new(Edu { regs, event, interrupts: AtomicU32::new(0) }));
+    let edu: &'static Edu = alloc::boxed::Box::leak(Box::new(Edu { regs, event, interrupts: AtomicU32::new(0), calls: AtomicU32::new(0) }));
     let id = edu.read(0);
     edu.write(4, 0x1234_5678);
     let alive = edu.read(4) == !0x1234_5678u32;
@@ -194,6 +213,16 @@ fn probe(d: &pci::Device) -> bool {
             "ddktest: edu interrupt ({kind}): {}",
             if got { alloc::format!("received ({} so far)", edu.interrupts.load(Ordering::Relaxed)) } else { String::from("FAILED: none within 3 s") }
         );
+        if BAD_IRQ.load(Ordering::Relaxed) {
+            edu.forge(info.number);
+        }
+        if IRQS.load(Ordering::Relaxed) {
+            for _ in 0..60 {
+                time::sleep_ms(500);
+                edu.write(0x60, 1);
+            }
+            log!("ddktest: /IRQS: {} of 61 interrupts", edu.interrupts.load(Ordering::Relaxed));
+        }
         let bad = BAD_DMA.load(Ordering::Relaxed);
         if bad || DMA.load(Ordering::Relaxed) {
             edu.dma(bad);
@@ -239,6 +268,8 @@ fn init(args: &str) -> bool {
     }
     DMA.store(has(args, "/DMA"), Ordering::Relaxed);
     BAD_DMA.store(has(args, "/BADDMA"), Ordering::Relaxed);
+    BAD_IRQ.store(has(args, "/BADIRQ"), Ordering::Relaxed);
+    IRQS.store(has(args, "/IRQS"), Ordering::Relaxed);
     if has(args, "/PORT") {
         thread::spawn("ddktest port", || {
             time::sleep_ms(500);

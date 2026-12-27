@@ -151,9 +151,14 @@ pub fn free(v: u8) {
         });
         for s in gone {
             match s {
-                Slot::Msi { dev, cap } => dev.write16(cap + 2, dev.read16(cap + 2) & !1),
+                Slot::Msi { dev, cap } => {
+                    dev.write16(cap + 2, dev.read16(cap + 2) & !1);
+                    // (An answer comes after the messages sent before it.)
+                    dev.read(cap);
+                }
                 Slot::MsiX { entry, dev, cap } => {
                     entry_mask(entry as *mut u32, true);
+                    unsafe { read_volatile((entry as *const u32).add(3)) };
                     let same = |d: &pci::Device| (d.bus, d.dev, d.func) == (dev.bus, dev.dev, dev.func);
                     if !ts.iter().any(|t| matches!(&t.slot, Slot::MsiX { dev, .. } if same(dev))) {
                         dev.write16(cap + 2, dev.read16(cap + 2) & !(1 << 15));
@@ -164,6 +169,7 @@ pub fn free(v: u8) {
         }
     }
     quiesce();
+    crate::iommu::interrupts::forget_vector(v);
     COUNT[v as usize].store(0, Ordering::Relaxed);
     FREE.lock().push(v);
 }
@@ -184,9 +190,21 @@ pub fn quiesce() {
     }
 }
 
-/// The message for `vector` to the LAPIC `apic`: (address, data).
-fn message(vector: u8, apic: u32) -> (u64, u32) {
-    (0xfee0_0000 | (apic as u64 & 0xff) << 12, vector as u32)
+/// The message of `dev` for `vector` to the LAPIC `apic`: (address, data).
+/// With remapping the address names an entry of the IOMMU's.
+fn message(dev: &pci::Device, vector: u8, apic: u32) -> (u64, u32) {
+    (crate::iommu::interrupts::message(dev, vector, apic), vector as u32)
+}
+
+/// The IOMMU remaps interrupts from now on: give every device its new
+/// address. Nothing else of a message changes, so none is lost.
+pub fn rewrite() {
+    for t in TARGETS.lock().iter() {
+        match t.slot {
+            Slot::Msi { dev, cap } => dev.write(cap + 4, message(&dev, t.vector, t.apic).0 as u32),
+            Slot::MsiX { entry, dev, .. } => unsafe { write_volatile(entry as *mut u32, message(&dev, t.vector, t.apic).0 as u32) },
+        }
+    }
 }
 
 /// Interrupt on a device vector (from the trap dispatcher).
@@ -364,6 +382,7 @@ pub fn enable_msi(dev: &pci::Device, vector: u8) -> bool {
     let Some(cap) = dev.find_cap(CAP_MSI) else { return false };
     let apic = boot_apic();
     let ctl = dev.read16(cap + 2);
+    let mut ts = TARGETS.lock();
     // Disabled while programming; one message (MME 0).
     dev.write16(cap + 2, ctl & !(1 | 7 << 4));
     write_msi(dev, cap, vector, apic);
@@ -376,12 +395,12 @@ pub fn enable_msi(dev: &pci::Device, vector: u8) -> bool {
     if live() {
         dev.write16(cap + 2, (ctl & !(7 << 4)) | 1);
     }
-    TARGETS.lock().push(Target { vector, slot: Slot::Msi { dev: *dev, cap }, apic });
+    ts.push(Target { vector, slot: Slot::Msi { dev: *dev, cap }, apic });
     true
 }
 
 fn write_msi(dev: &pci::Device, cap: u8, vector: u8, apic: u32) {
-    let (addr, data) = message(vector, apic);
+    let (addr, data) = message(dev, vector, apic);
     let ctl = dev.read16(cap + 2);
     dev.write(cap + 4, addr as u32);
     if ctl & 1 << 7 != 0 {
@@ -467,8 +486,9 @@ impl MsiX {
             return;
         }
         let apic = boot_apic();
-        write_entry(self.entry(i), vector, apic);
-        TARGETS.lock().push(Target { vector, slot: Slot::MsiX { entry: self.entry(i) as usize, dev: self.dev, cap: self.cap }, apic });
+        let mut ts = TARGETS.lock();
+        write_entry(&self.dev, self.entry(i), vector, apic);
+        ts.push(Target { vector, slot: Slot::MsiX { entry: self.entry(i) as usize, dev: self.dev, cap: self.cap }, apic });
     }
 
     pub fn mask(&self, i: u16, masked: bool) {
@@ -499,8 +519,8 @@ fn entry_mask(e: *mut u32, masked: bool) {
 }
 
 /// Program an MSI-X entry (masked while it changes) and unmask it.
-fn write_entry(e: *mut u32, vector: u8, apic: u32) {
-    let (addr, data) = message(vector, apic);
+fn write_entry(dev: &pci::Device, e: *mut u32, vector: u8, apic: u32) {
+    let (addr, data) = message(dev, vector, apic);
     entry_mask(e, true);
     unsafe {
         write_volatile(e, addr as u32);
@@ -559,7 +579,7 @@ pub fn start() {
         t.apic = apic;
         match t.slot {
             Slot::Msi { dev, cap } => write_msi(&dev, cap, t.vector, apic),
-            Slot::MsiX { entry, .. } => write_entry(entry as *mut u32, t.vector, apic),
+            Slot::MsiX { entry, dev, .. } => write_entry(&dev, entry as *mut u32, t.vector, apic),
         }
     }
     // Messages on: MSI enable, MSI-X function mask off.

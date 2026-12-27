@@ -767,8 +767,9 @@ fn probe(dev: &pci::Device) -> bool {
 /// Bring up an HDA controller: the output stream if a codec has an
 /// output path, and the input stream if one has an input path.
 fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
-    dev.enable();
-    dev.set_intx_disabled(true);
+    // Registers only, no bus mastering yet: a controller whose driver ended
+    // without stopping it would go on playing from that driver's memory.
+    dev.write(0x04, dev.read(0x04) & 0xffff & !(1 << 2) | 2 | 1 << 10);
     let bar = dev.bar(0);
     if bar == 0 {
         return None;
@@ -802,6 +803,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         log!("{name}: does not enter reset");
         return None;
     }
+    dev.enable();
     time::delay_ms(1);
     wr32(regs, GCTL, rd32(regs, GCTL) | 1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 != 0) {

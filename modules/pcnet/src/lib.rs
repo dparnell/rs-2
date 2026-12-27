@@ -288,8 +288,9 @@ fn probe(d: &pci::Device) -> bool {
         log!("pcnet {}: BAR 0 is not I/O", d.bdf());
         return false;
     }
-    d.enable();
-    d.write(0x04, (d.read(0x04) & 0xffff) | 1 << 10);
+    // Ports only, no bus mastering yet: a chip whose driver ended without
+    // stopping it would go on with that driver's rings.
+    d.write(0x04, (d.read(0x04) & 0xffff & !(1 << 2)) | 1 | 1 << 10);
     let base = (b0 & 0xfffc) as u16;
     // 16-bit, else 32-bit, else 16-bit again: a 32-bit reset leaves
     // 32-bit mode on some implementations (QEMU's), not on the chip.
@@ -302,6 +303,8 @@ fn probe(d: &pci::Device) -> bool {
         shut_down(d, &io);
         return false;
     }
+    // (`check` has reset it.)
+    d.enable();
     let id = io.csr(88) | io.csr(89) << 16;
     let chip = chip_name(id);
     let name = alloc::format!("pcnet {chip} {}", d.bdf());
