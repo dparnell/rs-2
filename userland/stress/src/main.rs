@@ -243,7 +243,7 @@ const SECTIONS: &[(&str, fn())] = &[
 ];
 
 /// Sections that run only when named.
-const EXTRA: &[(&str, fn())] = &[("bench", bench::run), ("fuzz", fuzz::run)];
+const EXTRA: &[(&str, fn())] = &[("bench", bench::run), ("fuzz", fuzz::run), ("fuzz64", fuzz::run_wide)];
 
 fn words(s: &[u8]) -> Vec<String> {
     core::str::from_utf8(s).unwrap_or("").split_ascii_whitespace().map(String::from).collect()
@@ -272,7 +272,7 @@ fn main(s: &Startup) -> u32 {
     if args.first().map(String::as_str) == Some("ctrlc") {
         return signals::ctrlc();
     }
-    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("fuzz")) {
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("fuzz") || a.eq_ignore_ascii_case("fuzz64")) {
         let n = |i: usize| args.get(i).and_then(|a| a.parse().ok());
         fuzz::set(n(1), n(2));
     }

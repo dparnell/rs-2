@@ -1656,6 +1656,7 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
 /// package, file on the boot volume. They are ELF64 images as linked.
 const PROGRAMS64: &[(&str, &str)] = &[
     ("hello64", "RS2\\HELLO64.EXE"),
+    ("fuzz64", "RS2\\FUZZ64.EXE"),
     ("pmwin", "RS2\\DLL64\\PMWIN.DLL"),
     ("pmdemo64", "RS2\\PMDEMO64.EXE"),
     // Runs a kernel module in a process of its own (docs/DRIVER-PROCESSES.md).

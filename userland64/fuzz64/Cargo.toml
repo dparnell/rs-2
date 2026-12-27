@@ -1,0 +1,12 @@
+[package]
+name = "fuzz64"
+description = "The 64-bit child of STRESS fuzz64: random kernel calls from long mode"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../os2" }

@@ -6,10 +6,11 @@
 //! does not matter, nor how a child dies: the kernel must survive, a child
 //! must die when it is killed, and nothing may be left behind.
 //! A child is `STRESS -child fuzz SEED`; the same seed makes the same
-//! calls.
+//! calls. `STRESS fuzz64 [SECONDS [SEED]]` does the same from 64-bit code
+//! (FUZZ64.EXE, userland64/fuzz64).
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use os2::*;
 
@@ -30,7 +31,7 @@ const NOT: &[(u32, u32)] = &[
     (0, 380),
     // Signals to a process by its number: the parent's, for one.
     (0, 14), (0, 21), (0, 379),
-    (8, 4), (8, 7), (8, 23), (8, 26), (8, 27), (8, 28), (8, 29), (8, 436), (8, 440), (8, 441), (8, 445), (8, 801), (8, 802),
+    (8, 4), (8, 7), (8, 23), (8, 26), (8, 27), (8, 28), (8, 29), (8, 436), (8, 440), (8, 441), (8, 445), (8, 801), (8, 802), (8, 803), (8, 805),
 ];
 
 /// Ordinals worth calling, by module: (module, first, last, weight).
@@ -50,6 +51,7 @@ const RANGES: &[(u32, u32, u32, u32)] = &[
     (8, 100, 312, 12),
     (8, 400, 501, 6),
     (8, 600, 726, 6),
+    (8, 804, 842, 3),
     (9, 1, 20, 2),
 ];
 
@@ -138,6 +140,21 @@ pub fn child(seed: u32) -> u32 {
     0
 }
 
+/// The children are FUZZ64.EXE.
+static WIDE: AtomicBool = AtomicBool::new(false);
+
+fn start_wide(seed: u32) -> u32 {
+    let args = alloc::format!("FUZZ64\0{seed}\0\0");
+    let mut fail = [0u8; 64];
+    let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), 64, EXEC_ASYNCRESULT, args.as_ptr(), core::ptr::null(), &mut res, b"C:\\RS2\\FUZZ64.EXE\0".as_ptr()) };
+    if rc != 0 {
+        println!("  FUZZ64: rc {rc}");
+        return 0;
+    }
+    res.code_terminate
+}
+
 static SEED: AtomicU32 = AtomicU32::new(1);
 static END: AtomicU32 = AtomicU32::new(0);
 static RAN: AtomicU32 = AtomicU32::new(0);
@@ -162,7 +179,7 @@ fn ended(pid: u32, limit: u32) -> bool {
 unsafe extern "C" fn runner(_: u32) {
     while (END.load(Ordering::Relaxed).wrapping_sub(ms()) as i32) > 0 {
         let seed = SEED.fetch_add(1, Ordering::Relaxed);
-        let pid = start_child(&alloc::format!("fuzz {seed}"));
+        let pid = if WIDE.load(Ordering::Relaxed) { start_wide(seed) } else { start_child(&alloc::format!("fuzz {seed}")) };
         if pid == 0 {
             unsafe { DosSleep(50) };
             continue;
@@ -193,6 +210,11 @@ pub fn set(seconds: Option<u32>, seed: Option<u32>) {
     if let Some(s) = seed {
         SEED.store(s, Ordering::Relaxed);
     }
+}
+
+pub fn run_wide() {
+    WIDE.store(true, Ordering::Relaxed);
+    run();
 }
 
 pub fn run() {
