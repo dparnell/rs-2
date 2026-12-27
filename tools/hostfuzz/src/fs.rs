@@ -223,7 +223,7 @@ fn use_exfat(d: &Disk, r: Option<&mut Rng>) {
     let _ = v.was_dirty();
     let Ok(root) = v.root_entry() else { return };
     let files = walk!(&mut v, r, root, |w, e| w.read_dir(&e));
-    files.iter().for_each(|f| drop(v.allocated(f)));
+    files.iter().for_each(|f| { let _ = v.allocated(f); });
     let Some(r) = r else { return };
     if r.one_in(3) {
         let _ = if r.one_in(2) { v.check() } else { v.repair() };

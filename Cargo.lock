@@ -122,15 +122,21 @@ dependencies = [
 name = "hostfuzz"
 version = "0.1.0"
 dependencies = [
+ "aml",
  "exfat",
  "ext4",
  "fat",
+ "fuse",
  "hpfs",
  "inflate",
  "jfs",
+ "ninep",
  "ntfs",
+ "smb",
+ "smbsrv",
  "tcpip",
  "udf",
+ "wlan",
 ]
 
 [[package]]

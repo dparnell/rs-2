@@ -15,3 +15,9 @@ ext4 = { path = "../../crates/ext4" }
 udf = { path = "../../crates/udf" }
 inflate = { path = "../../crates/inflate" }
 tcpip = { path = "../../crates/tcpip" }
+smb = { path = "../../crates/smb" }
+smbsrv = { path = "../../crates/smbsrv" }
+wlan = { path = "../../crates/wlan" }
+aml = { path = "../../crates/aml" }
+ninep = { path = "../../crates/ninep" }
+fuse = { path = "../../crates/fuse" }

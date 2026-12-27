@@ -13,6 +13,7 @@
 mod disk;
 mod fs;
 mod net;
+mod peer;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -151,8 +152,9 @@ fn main() {
     let case: fn(u64, &str) = match kind {
         "fs" => fs::case,
         "net" => net::case,
+        "peer" => peer::case,
         _ => {
-            eprintln!("usage: hostfuzz fs|net [SECONDS [SEED [FILTER]]] | fs|net one SEED [FILTER]");
+            eprintln!("usage: hostfuzz fs|net|peer [SECONDS [SEED [FILTER]]] | fs|net|peer one SEED [FILTER]");
             std::process::exit(2);
         }
     };

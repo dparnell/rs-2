@@ -199,5 +199,5 @@ pub fn case(seed: u64, _: &str) {
         let _ = a.next_timer();
     }
     let ids: Vec<usize> = a.sockets_with_ids().iter().map(|x| x.0).collect();
-    ids.into_iter().for_each(|i| drop(a.abort(i, now)));
+    ids.into_iter().for_each(|i| { let _ = a.abort(i, now); });
 }
