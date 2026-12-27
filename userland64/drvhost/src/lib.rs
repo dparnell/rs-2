@@ -13,6 +13,7 @@ extern crate alloc;
 mod ddk;
 mod net;
 mod rt;
+mod screen;
 mod sound;
 mod usb;
 mod wlan;
@@ -28,8 +29,8 @@ os2::entry!(main);
 
 /// The kernel's calls (`rs2_ddk::process`).
 pub(crate) mod sys {
-    use rs2_ddk::process::{Facts, Info, InputEvent, NetInfo, Reply, Request, SoundInfo, SoundReport, SoundWanted, UsbEvent, WlanInfo};
-    use rs2_ddk::AcpiDevice;
+    use rs2_ddk::process::{DisplayWork, Facts, Info, InputEvent, NetInfo, Reply, Request, SoundInfo, SoundReport, SoundWanted, UsbEvent, WlanInfo};
+    use rs2_ddk::{AcpiDevice, Framebuffer};
 
     unsafe extern "C" {
         #[link_name = "RS2API.810"]
@@ -94,6 +95,10 @@ pub(crate) mod sys {
         pub fn wlan_register(object: u64, info: *const WlanInfo) -> u32;
         #[link_name = "RS2API.840"]
         pub fn wlan_wait(object: u64, buf: *mut u8, cap: usize, out: *mut u32) -> u32;
+        #[link_name = "RS2API.841"]
+        pub fn display_wait(left: *const DisplayWork, work: *mut DisplayWork, ms: u32) -> u32;
+        #[link_name = "RS2API.842"]
+        pub fn display_call(what: u32, fb: *mut Framebuffer, w: u32, h: u32) -> u32;
     }
 }
 
@@ -215,7 +220,7 @@ fn answer(req: &Request, input: &mut [u8], out: &mut Vec<u8>) -> Reply {
         }
         proto::OP_CANCEL => rt::cancel(req.args[0]),
         proto::OP_PARPORT_INFO..=proto::OP_PARPORT_COUNTERS => parallel(req, input, out, &mut r),
-        proto::OP_DISPLAY_MODES..=proto::OP_DISPLAY_PREFERRED => display(req, out, &mut r),
+        proto::OP_DISPLAY_MODES..=proto::OP_DISPLAY_CURSOR => display(req, input, out, &mut r),
         proto::OP_WLAN_START..=proto::OP_WLAN_POLL => wlan::asked(req, input, out, &mut r),
         proto::OP_USB_PROBE | proto::OP_USB_ATTACH => usb::offered(req, input, out, &mut r),
         proto::OP_CHAR_OPEN..=proto::OP_CHAR_CANCEL => {
@@ -291,7 +296,7 @@ fn parallel(req: &Request, input: &[u8], out: &mut Vec<u8>, r: &mut Reply) {
 }
 
 /// (The kernel asks for one mode change at a time.)
-fn display(req: &Request, out: &mut Vec<u8>, r: &mut Reply) {
+fn display(req: &Request, input: &[u8], out: &mut Vec<u8>, r: &mut Reply) {
     let o = unsafe { &*(req.object as *const ddk::DisplayObject) };
     let ctx = o.ctx as *mut core::ffi::c_void;
     unsafe {
@@ -313,6 +318,11 @@ fn display(req: &Request, out: &mut Vec<u8>, r: &mut Reply) {
                 let (mut at, mut size) = (0, 0);
                 r.status = (o.ops.pm_area)(ctx, &mut at, &mut size) as u32;
                 r.vals = [at, size];
+            }
+            proto::OP_DISPLAY_CURSOR => {
+                let pixels: Vec<u32> = input.chunks_exact(4).map(|p| u32::from_le_bytes(p.try_into().unwrap())).collect();
+                let [w, h, hx, hy] = req.args.map(|a| a as u32);
+                r.status = o.ops.define_cursor.is_some_and(|f| pixels.len() as u64 >= w as u64 * h as u64 && f(ctx, w, h, hx, hy, pixels.as_ptr())) as u32;
             }
             _ => {
                 let (mut w, mut h) = (0, 0);

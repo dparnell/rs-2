@@ -580,7 +580,9 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     };
     let firmware = kernel::framebuffer();
-    if dev.negotiate(F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT).is_none() {
+    // (A driver in a process of its own has no 3D class.)
+    let wanted = if kernel::in_process() { 0 } else { F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT };
+    if dev.negotiate(wanted).is_none() {
         return false;
     }
     let f = dev.features;

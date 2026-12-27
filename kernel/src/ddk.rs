@@ -861,9 +861,9 @@ pub mod display {
 
     /// The display driver of the process `d`. (Whoever has it registered
     /// calls `display::driver_added`.)
-    pub fn register_process(object: u64, d: Arc<crate::drvproc::Driver>) -> bool {
+    pub fn register_process(object: u64, d: Arc<crate::drvproc::Driver>, updates: bool) -> bool {
         let gate = d.gate.clone();
-        display_add(DisplayServer::Process(d, object), gate, false)
+        display_add(DisplayServer::Process(d, object), gate, updates)
     }
 
     /// Call `f` with the driver, inside its gate (not holding the lock: the
@@ -904,15 +904,23 @@ pub mod display {
     /// Switch modes and move the screens to the new framebuffer, which
     /// must lie in the kernel's physical memory map.
     pub fn set_mode(w: u32, h: u32) -> bool {
-        let Some(Some(fb)) = with(|s| match s {
+        with(|s| match s {
             DisplayServer::Module(o, c) => {
                 let mut fb = rs2_ddk::Framebuffer::default();
-                unsafe { (o.set_mode)(*c as *mut c_void, w, h, &mut fb) }.then_some(fb)
+                let set = unsafe { (o.set_mode)(*c as *mut c_void, w, h, &mut fb) };
+                set && move_to(w, h, fb)
             }
-            DisplayServer::Process(d, o) => d.display_set_mode(*o, w, h),
-        }) else {
-            return false;
-        };
+            DisplayServer::Process(d, o) => d.display_set_mode(*o, w, h).is_some_and(|fb| {
+                // (It may have ended since.)
+                let held = d.hold_memory(&fb);
+                held.is_some() && move_to(w, h, fb)
+            }),
+        })
+        .unwrap_or(false)
+    }
+
+    /// The screens draw into `fb`, `w` x `h`, from now on.
+    fn move_to(w: u32, h: u32, fb: rs2_ddk::Framebuffer) -> bool {
         let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
         let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
         if (fb.width, fb.height) != (w, h) || fb.stride < w || end > top || end > fb.base + fb.size || fb.format > 1 {
@@ -947,9 +955,9 @@ pub mod display {
         if pixels.len() < (w * h) as usize {
             return false;
         }
-        with(|s| {
-            let DisplayServer::Module(o, c) = s else { return false };
-            o.define_cursor.is_some_and(|f| unsafe { f(*c as *mut c_void, w, h, hx, hy, pixels.as_ptr()) })
+        with(|s| match s {
+            DisplayServer::Module(o, c) => o.define_cursor.is_some_and(|f| unsafe { f(*c as *mut c_void, w, h, hx, hy, pixels.as_ptr()) }),
+            DisplayServer::Process(d, o) => d.display_define_cursor(*o, w, h, hx, hy, pixels),
         })
         .unwrap_or(false)
     }
@@ -958,7 +966,10 @@ pub mod display {
     pub fn move_cursor(x: u32, y: u32, visible: bool) {
         let Some(g) = DISPLAY.try_lock() else { return };
         let Some(d) = g.as_ref() else { return };
-        let DisplayServer::Module(ops, ctx) = &d.server else { return };
+        let (ops, ctx) = match &d.server {
+            DisplayServer::Module(ops, ctx) => (ops, ctx),
+            DisplayServer::Process(d, _) => return d.screen().cursor(x, y, visible),
+        };
         let Some(f) = ops.move_cursor else { return };
         let Some(_p) = d.gate.enter() else { return };
         unsafe { f(*ctx as *mut c_void, x, y, visible) }
@@ -973,7 +984,15 @@ pub mod display {
         let Some(fb) = crate::screen::framebuffer() else { return };
         let Some(g) = DISPLAY.try_lock() else { return };
         let Some(d) = g.as_ref() else { return };
-        let DisplayServer::Module(ops, ctx) = &d.server else { return };
+        let (ops, ctx) = match &d.server {
+            DisplayServer::Module(ops, ctx) => (ops, ctx),
+            DisplayServer::Process(d, _) => {
+                if crate::display::damaged() {
+                    d.screen().changed();
+                }
+                return;
+            }
+        };
         let Some(f) = ops.update else { return };
         let Some(_p) = d.gate.enter() else { return };
         let dm = crate::display::take_damage(fb.width, fb.height);
@@ -984,6 +1003,22 @@ pub mod display {
             }
             crate::display::count_update(x1 - x0, y1 - y0);
         }
+    }
+
+    /// `ddk_display_framebuffer`. The screens move there while they hold what
+    /// `hold` returns, if anything.
+    pub fn shows<G>(fb: &rs2_ddk::Framebuffer, hold: impl FnOnce() -> Option<G>) -> bool {
+        if DISPLAY.lock().is_some() {
+            return false;
+        }
+        let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
+        let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
+        if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || end > top || end > fb.base + fb.size || fb.format > 1 {
+            crate::println!("ddk: display_framebuffer: not usable ({fb:?})");
+            return false;
+        }
+        let fb = bootinfo::Framebuffer { base: fb.base, size: fb.size, width: fb.width, height: fb.height, stride: fb.stride, format: fb.format };
+        crate::display::framebuffer_replaced(fb, hold)
     }
 }
 
@@ -1545,24 +1580,7 @@ extern "C" fn ddk_wlan_kick() {
 }
 
 unsafe extern "C" fn ddk_display_framebuffer(fb: *const rs2_ddk::Framebuffer) -> bool {
-    if fb.is_null() || DISPLAY.lock().is_some() {
-        return false;
-    }
-    let fb = unsafe { *fb };
-    let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
-    let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
-    if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || end > top || end > fb.base + fb.size || fb.format > 1 {
-        crate::println!("ddk: display_framebuffer: not usable ({fb:?})");
-        return false;
-    }
-    crate::display::framebuffer_replaced(bootinfo::Framebuffer {
-        base: fb.base,
-        size: fb.size,
-        width: fb.width,
-        height: fb.height,
-        stride: fb.stride,
-        format: fb.format,
-    })
+    !fb.is_null() && display::shows(unsafe { &*fb }, || Some(()))
 }
 
 unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *const rs2_ddk::CharOps, ctx: *mut c_void) -> bool {

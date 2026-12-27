@@ -394,15 +394,14 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
         core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, (*ops).size.min(size_of::<DisplayOps>()));
         o.assume_init()
     };
-    if ops.update.is_some() {
-        // The timer hands it what changed on the screen.
-        return missing("display adapters that are told what changed");
-    }
-    // (A hardware pointer is not used: PM draws its own.)
+    let update = if ops.update.is_some() { proto::DISPLAY_HAS_UPDATE } else { 0 };
+    let cursor = if ops.define_cursor.is_some() && ops.move_cursor.is_some() { proto::DISPLAY_HAS_CURSOR } else { 0 };
     let o = Box::into_raw(Box::new(DisplayObject { ops, ctx: ctx as usize }));
-    let ok = unsafe { sys::register(proto::CLASS_DISPLAY, o as u64, core::ptr::null(), 0) } == 0;
+    let ok = unsafe { sys::register(proto::CLASS_DISPLAY, o as u64, core::ptr::null(), update | cursor) } == 0;
     if !ok {
         drop(unsafe { Box::from_raw(o) });
+    } else if update | cursor != 0 {
+        crate::screen::start(o);
     }
     ok
 }
@@ -451,11 +450,16 @@ extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
 extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
     input_event(handle, proto::EVENT_TOUCH, [contact, x, y, max_x, max_y, z]);
 }
-unsafe extern "C" fn ddk_framebuffer(_: *mut Framebuffer) -> bool {
-    false
+unsafe extern "C" fn ddk_framebuffer(out: *mut Framebuffer) -> bool {
+    let mut fb = Framebuffer::default();
+    let ok = unsafe { sys::display_call(proto::DISPLAY_QUERY, &mut fb, 0, 0) } == 0;
+    if ok && !out.is_null() {
+        unsafe { *out = fb };
+    }
+    ok
 }
-extern "C" fn ddk_display_set_mode(_: u32, _: u32) -> bool {
-    false
+extern "C" fn ddk_display_set_mode(w: u32, h: u32) -> bool {
+    unsafe { sys::display_call(proto::DISPLAY_MODE, core::ptr::null_mut(), w, h) == 0 }
 }
 unsafe extern "C" fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) -> bool {
     !ops.is_null() && unsafe { (*ops).size } >= size_of::<WlanOps>() && crate::wlan::register(unsafe { &*ops }, ctx)
@@ -466,8 +470,8 @@ extern "C" fn ddk_wlan_kick() {
 unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
     unsafe { sys::log(p, len, proto::LOG_WLAN) };
 }
-unsafe extern "C" fn ddk_display_framebuffer(_: *const Framebuffer) -> bool {
-    false
+unsafe extern "C" fn ddk_display_framebuffer(fb: *const Framebuffer) -> bool {
+    !fb.is_null() && unsafe { sys::display_call(proto::DISPLAY_SHOWS, fb as *mut Framebuffer, 0, 0) == 0 }
 }
 /// An entropy source of the module's.
 pub struct EntropyObject {
@@ -490,7 +494,9 @@ unsafe extern "C" fn ddk_gpu3d_register(_: *const Gpu3dOps, _: *mut c_void) -> b
     missing("3D acceleration")
 }
 extern "C" fn ddk_gpu3d_signal() {}
-extern "C" fn ddk_display_host_size_changed() {}
+extern "C" fn ddk_display_host_size_changed() {
+    unsafe { sys::display_call(proto::DISPLAY_HOST_SIZE, core::ptr::null_mut(), 0, 0) };
+}
 unsafe extern "C" fn ddk_usb_register(ops: *const UsbDriverOps, ctx: *mut c_void) -> bool {
     !ops.is_null() && unsafe { (*ops).size } >= size_of::<UsbDriverOps>() && crate::usb::register(unsafe { &*ops }, ctx)
 }
