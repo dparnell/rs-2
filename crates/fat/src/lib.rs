@@ -205,6 +205,11 @@ pub struct Volume<D: BlockDevice> {
     /// By directory (as `found`): no entry before this index is free.
     free_from: alloc::collections::BTreeMap<u32, u32>,
     dirty: core::cell::Cell<DirtyState>,
+    /// Where the last writes got to in their files' chains (the first
+    /// cluster, a cluster's number in the chain, the cluster), latest
+    /// last: a file written in order is not followed from its start each
+    /// time. Forgotten whenever a chain changes other than by growing.
+    places: core::cell::RefCell<Vec<(u32, u32, u32)>>,
 }
 
 /// The boot sector's dirty flag, for a mounted volume that keeps it.
@@ -222,6 +227,19 @@ enum DirtyState {
 
 /// FAT sectors kept in [`Volume::fat_cache`].
 const FAT_CACHE: usize = 16;
+
+/// Files whose place in the chain is remembered between writes.
+const PLACES: usize = 4;
+
+/// Bytes read or written in one request at most.
+const TRANSFER: usize = 64 * 1024;
+
+/// Changes of FAT entries, collected while they are in the same sector.
+struct FatBatch {
+    /// The sector, counted from the start of a FAT, once there is one.
+    at: Option<u32>,
+    sec: Vec<u8>,
+}
 
 fn rd16(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
@@ -338,6 +356,7 @@ impl<D: BlockDevice> Volume<D> {
             found: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
             free_from: alloc::collections::BTreeMap::new(),
             dirty: core::cell::Cell::new(DirtyState::Untracked),
+            places: core::cell::RefCell::new(Vec::new()),
         };
         // The label proper is the root directory entry; the boot sector
         // holds a copy.
@@ -465,9 +484,14 @@ impl<D: BlockDevice> Volume<D> {
         self.write_dirty(false)
     }
 
-    /// Forget the names `find_in` remembers (the disk changed, or may have
-    /// behind the volume's back).
+    /// Forget the names `find_in` remembers and the places in chains (the
+    /// disk changed, or may have, behind the volume's back).
     pub fn forget_lookups(&self) {
+        self.forget_names();
+        self.places.borrow_mut().clear();
+    }
+
+    fn forget_names(&self) {
         self.found.borrow_mut().clear();
     }
 
@@ -475,7 +499,7 @@ impl<D: BlockDevice> Volume<D> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
-        self.forget_lookups();
+        self.forget_names();
         if self.dirty.get() == DirtyState::Clean {
             self.mark_dirty()?;
         }
@@ -541,14 +565,60 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    fn set_fat_entry(&mut self, c: u32, v: u32) -> Result<()> {
-        self.valid(c)?;
-        // A count that is wrong is worse than none: a disk taken out, or a
-        // power failure, leaves one that others count again.
+    /// Before a change of the FAT: FSInfo's count is no longer right. One
+    /// that is wrong is worse than none: a disk taken out, or a power
+    /// failure, leaves one that others count again.
+    fn fat_changes(&mut self) -> Result<()> {
         if self.fsinfo != 0 && !self.fsinfo_unknown {
             self.write_fsinfo(u32::MAX, u32::MAX)?;
             self.fsinfo_unknown = true;
         }
+        Ok(())
+    }
+
+    fn batch(&self) -> FatBatch {
+        FatBatch { at: None, sec: vec![0u8; self.bps as usize] }
+    }
+
+    /// `set_fat_entry` for many entries: a sector is written (to every copy
+    /// of the FAT) once the next change is in another one, the last with
+    /// [`flush_fat`](Self::flush_fat). Until then reading an entry gives
+    /// what it was. The caller forgets `places` if they go stale.
+    fn batch_fat_entry(&mut self, b: &mut FatBatch, c: u32, v: u32) -> Result<()> {
+        // (Entries cross sectors, and there are few.)
+        if self.fat_type == FatType::Fat12 {
+            return self.set_fat_entry(c, v);
+        }
+        self.valid(c)?;
+        let off = c * if self.fat_type == FatType::Fat32 { 4 } else { 2 };
+        let (at, i) = (off / self.bps, (off % self.bps) as usize);
+        if b.at != Some(at) {
+            self.flush_fat(b)?;
+            self.read_sector((self.reserved + at) as u64, &mut b.sec)?;
+            b.at = Some(at);
+        }
+        if self.fat_type == FatType::Fat32 {
+            let v = rd32(&b.sec, i) & 0xf000_0000 | v & 0x0fff_ffff;
+            b.sec[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        } else {
+            b.sec[i..i + 2].copy_from_slice(&(v as u16).to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn flush_fat(&mut self, b: &mut FatBatch) -> Result<()> {
+        let Some(at) = b.at.take() else { return Ok(()) };
+        self.fat_changes()?;
+        for copy in 0..self.fats {
+            self.write_sector((self.reserved + copy * self.fat_size + at) as u64, &b.sec)?;
+        }
+        Ok(())
+    }
+
+    fn set_fat_entry(&mut self, c: u32, v: u32) -> Result<()> {
+        self.valid(c)?;
+        self.places.borrow_mut().clear();
+        self.fat_changes()?;
         let bps = self.bps;
         let mut sec = vec![0u8; bps as usize];
         for copy in 0..self.fats {
@@ -664,6 +734,25 @@ impl<D: BlockDevice> Volume<D> {
         Ok((n, last))
     }
 
+    /// The furthest place known in the chain from `start` that is not past
+    /// cluster number `want`: (number, cluster).
+    fn place(&self, start: u32, want: u32) -> (u32, u32) {
+        match self.places.borrow().iter().find(|p| p.0 == start && p.1 <= want) {
+            Some(&(_, ci, c)) => (ci, c),
+            None => (0, start),
+        }
+    }
+
+    fn keep_place(&self, start: u32, ci: u32, c: u32) {
+        let mut p = self.places.borrow_mut();
+        match p.iter().position(|p| p.0 == start) {
+            Some(i) => _ = p.remove(i),
+            None if p.len() >= PLACES => _ = p.remove(0),
+            None => {}
+        }
+        p.push((start, ci, c));
+    }
+
     /// Allocate a zeroed cluster and link it after `prev` (if any).
     fn alloc_cluster(&mut self, prev: Option<u32>) -> Result<u32> {
         let c = self.take_cluster(prev)?;
@@ -673,15 +762,18 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Zeros in `n` clusters from `c` on.
     fn zero_clusters(&mut self, c: u32, n: u32) -> Result<()> {
-        if n == 0 || self.raw {
+        self.zero_sectors(self.cluster_lba(c)?, n as u64 * self.spc as u64)
+    }
+
+    fn zero_sectors(&mut self, mut lba: u64, mut left: u64) -> Result<()> {
+        if left == 0 || self.raw {
             return Ok(());
         }
-        self.forget_lookups();
-        let (mut lba, mut left) = (self.cluster_lba(c)?, n as u64 * self.spc as u64);
-        let zero = vec![0u8; left.min(128) as usize * self.bps as usize];
+        let most = (TRANSFER / self.bps as usize) as u64;
+        let zero = vec![0u8; left.min(most) as usize * self.bps as usize];
         while left != 0 {
-            let k = left.min(128);
-            self.dev.write(lba, &zero[..k as usize * self.bps as usize])?;
+            let k = left.min(most);
+            self.write_sector(lba, &zero[..k as usize * self.bps as usize])?;
             (lba, left) = (lba + k, left - k);
         }
         Ok(())
@@ -689,35 +781,68 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Allocate a cluster, with whatever is in it, and link it after `prev`.
     fn take_cluster(&mut self, prev: Option<u32>) -> Result<u32> {
-        let n = self.clusters;
+        Ok(self.take_clusters(prev, 1)?[0].0)
+    }
+
+    /// Allocate `count` clusters, with whatever is in them, and link them
+    /// after `prev`, the end of a chain (if any). Returns them in order,
+    /// neighbours joined: (first, how many). With too few free ones
+    /// nothing changes.
+    fn take_clusters(&mut self, prev: Option<u32>, count: u32) -> Result<Vec<(u32, u32)>> {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let (n, mut left) = (self.clusters, count);
         for i in 0..n {
+            if left == 0 {
+                break;
+            }
             let c = 2 + (self.hint - 2 + i) % n;
             if self.fat_entry(c)? == 0 {
-                self.set_fat_entry(c, self.eoc())?;
-                if let Some(p) = prev {
-                    self.set_fat_entry(p, c)?;
+                match runs.last_mut() {
+                    Some(r) if r.0 + r.1 == c => r.1 += 1,
+                    _ => runs.push((c, 1)),
                 }
-                self.hint = c + 1;
-                if let Some(f) = self.free_count.as_mut() {
-                    *f = f.saturating_sub(1);
-                }
-                return Ok(c);
+                left -= 1;
             }
         }
-        Err(Error::DiskFull)
+        if left != 0 {
+            return Err(Error::DiskFull);
+        }
+        // The new part first, then the link to it.
+        let mut b = self.batch();
+        for (i, &(first, len)) in runs.iter().enumerate() {
+            for c in first..first + len - 1 {
+                self.batch_fat_entry(&mut b, c, c + 1)?;
+            }
+            let next = runs.get(i + 1).map_or(self.eoc(), |r| r.0);
+            self.batch_fat_entry(&mut b, first + len - 1, next)?;
+        }
+        if let (Some(p), Some(r)) = (prev, runs.first()) {
+            self.batch_fat_entry(&mut b, p, r.0)?;
+        }
+        self.flush_fat(&mut b)?;
+        if let Some(r) = runs.last() {
+            self.hint = r.0 + r.1;
+        }
+        if let Some(f) = self.free_count.as_mut() {
+            *f = f.saturating_sub(count);
+        }
+        Ok(runs)
     }
 
     fn free_chain(&mut self, start: u32) -> Result<()> {
         // (The chain's end is found first: a damaged one stays as it is.)
         let (n, _) = self.chain_end(start)?;
+        self.places.borrow_mut().clear();
         let mut c = start;
+        let mut b = self.batch();
         for _ in 0..n {
             let next = self.next_cluster(c)?;
-            self.set_fat_entry(c, 0)?;
-            if let Some(f) = self.free_count.as_mut() {
-                *f += 1;
-            }
+            self.batch_fat_entry(&mut b, c, 0)?;
             c = next.unwrap_or(0);
+        }
+        self.flush_fat(&mut b)?;
+        if let Some(f) = self.free_count.as_mut() {
+            *f += n;
         }
         Ok(())
     }
@@ -1369,23 +1494,45 @@ impl<D: BlockDevice> Volume<D> {
         *at = Some((e.cluster, ci, c));
         let mut done = 0usize;
         let mut pos = offset;
-        let mut sec = vec![0u8; self.bps as usize];
+        let bps = self.bps as usize;
         while done < len {
             let in_cluster = pos % cs;
-            let s = in_cluster / self.bps as u64;
-            let o = (in_cluster % self.bps as u64) as usize;
-            let n = (self.bps as usize - o).min(len - done);
-            self.read_sector(self.cluster_lba(c)? + s, &mut sec)?;
-            buf[done..done + n].copy_from_slice(&sec[o..o + n]);
+            let s = (in_cluster / bps as u64) as u32;
+            let o = (in_cluster % bps as u64) as usize;
+            let lba = self.cluster_lba(c)? + s as u64;
+            let n = if o != 0 || len - done < bps {
+                let n = (bps - o).min(len - done);
+                let mut sec = vec![0u8; bps];
+                self.read_sector(lba, &mut sec)?;
+                buf[done..done + n].copy_from_slice(&sec[o..o + n]);
+                n
+            } else {
+                let n = self.run(&mut ci, &mut c, s, (len - done) / bps) * bps;
+                self.dev.read(lba, &mut buf[done..done + n])?;
+                n
+            };
             done += n;
             pos += n as u64;
             if pos % cs == 0 && done < len {
                 c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
                 ci += 1;
-                *at = Some((e.cluster, ci, c));
             }
+            *at = Some((e.cluster, ci, c));
         }
         Ok(done)
+    }
+
+    /// How many of `want` sectors, from sector `s` of cluster `c` on, one
+    /// request can transfer: those in clusters that follow one another.
+    /// `c`, number `ci` in its chain, becomes the cluster with the last.
+    fn run(&self, ci: &mut u32, c: &mut u32, s: u32, want: usize) -> usize {
+        let want = want.min(TRANSFER / self.bps as usize);
+        let mut n = (self.spc - s) as usize;
+        while n < want && matches!(self.next_cluster(*c), Ok(Some(x)) if x == *c + 1) {
+            (*ci, *c) = (*ci + 1, *c + 1);
+            n += self.spc as usize;
+        }
+        n.min(want)
     }
 
     /// Write file data at `offset`, extending the file. Updates `e`.
@@ -1400,32 +1547,45 @@ impl<D: BlockDevice> Volume<D> {
         if end > u32::MAX as u64 {
             return Err(Error::DiskFull);
         }
-        self.ensure_clusters(e, end)?;
+        self.ensure_clusters(e, end, offset)?;
+        if offset > e.size as u64 {
+            self.zero_tail(e, offset as u32, now)?;
+        }
         let cs = self.cluster_size() as u64;
-        let mut c = e.cluster;
-        for _ in 0..offset / cs {
+        let bps = self.bps as usize;
+        let want = (offset / cs) as u32;
+        let (mut ci, mut c) = self.place(e.cluster, want);
+        while ci < want {
             c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+            ci += 1;
         }
         let mut done = 0usize;
         let mut pos = offset;
-        let mut sec = vec![0u8; self.bps as usize];
         while done < data.len() {
             let in_cluster = pos % cs;
-            let s = in_cluster / self.bps as u64;
-            let o = (in_cluster % self.bps as u64) as usize;
-            let n = (self.bps as usize - o).min(data.len() - done);
-            let lba = self.cluster_lba(c)? + s;
-            if n != self.bps as usize {
+            let s = (in_cluster / bps as u64) as u32;
+            let o = (in_cluster % bps as u64) as usize;
+            let lba = self.cluster_lba(c)? + s as u64;
+            let n = if o != 0 || data.len() - done < bps {
+                let n = (bps - o).min(data.len() - done);
+                let mut sec = vec![0u8; bps];
                 self.read_sector(lba, &mut sec)?;
-            }
-            sec[o..o + n].copy_from_slice(&data[done..done + n]);
-            self.write_sector(lba, &sec)?;
+                sec[o..o + n].copy_from_slice(&data[done..done + n]);
+                self.write_sector(lba, &sec)?;
+                n
+            } else {
+                let n = self.run(&mut ci, &mut c, s, (data.len() - done) / bps) * bps;
+                self.write_sector(lba, &data[done..done + n])?;
+                n
+            };
             done += n;
             pos += n as u64;
             if pos % cs == 0 && done < data.len() {
                 c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+                ci += 1;
             }
         }
+        self.keep_place(e.cluster, ci, c);
         if end > e.size as u64 {
             e.size = end as u32;
         }
@@ -1459,35 +1619,49 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    /// Make sure the chain covers `len` bytes.
-    fn ensure_clusters(&mut self, e: &mut Entry, len: u64) -> Result<()> {
+    /// Make sure the chain covers `len` bytes. New clusters get zeros, but
+    /// for the whole sectors from byte `from` on: the caller writes there
+    /// up to `len`.
+    fn ensure_clusters(&mut self, e: &mut Entry, len: u64, from: u64) -> Result<()> {
         let cs = self.cluster_size() as u64;
         let need = len.div_ceil(cs) as u32;
-        let (have, mut last) = self.chain_end(e.cluster)?;
-        // Clusters that follow one another get their zeros together.
-        let (mut first, mut n) = (0, 0);
-        for _ in have..need {
-            let c = match self.take_cluster(last) {
-                Ok(c) => c,
-                Err(x) => {
-                    self.zero_clusters(first, n)?;
-                    return Err(x);
+        let (mut have, mut last) = (0, None);
+        if e.cluster >= 2 && need != 0 {
+            let (mut ci, mut c) = self.place(e.cluster, need - 1);
+            while ci + 1 < need {
+                if ci >= self.clusters {
+                    return Err(Error::Corrupt);
                 }
-            };
-            if e.cluster == 0 {
-                e.cluster = c;
+                match self.next_cluster(c)? {
+                    Some(n) => (ci, c) = (ci + 1, n),
+                    None => break,
+                }
             }
-            last = Some(c);
-            if n != 0 && c != first + n {
-                self.zero_clusters(first, n)?;
-                n = 0;
-            }
-            if n == 0 {
-                first = c;
-            }
-            n += 1;
+            (have, last) = (ci + 1, Some(c));
         }
-        self.zero_clusters(first, n)
+        if have >= need {
+            return Ok(());
+        }
+        let runs = self.take_clusters(last, need - have)?;
+        if last.is_none() {
+            e.cluster = runs[0].0;
+        }
+        // In sectors of the file: what the caller writes, and each run.
+        let bps = self.bps as u64;
+        let (a, z) = (from.div_ceil(bps), len / bps);
+        let mut at = have as u64 * self.spc as u64;
+        for (c, n) in runs {
+            let (lba, end) = (self.cluster_lba(c)?, at + n as u64 * self.spc as u64);
+            if a < z {
+                self.zero_sectors(lba, a.clamp(at, end) - at)?;
+                let z = z.clamp(at, end);
+                self.zero_sectors(lba + (z - at), end - z)?;
+            } else {
+                self.zero_sectors(lba, end - at)?;
+            }
+            at = end;
+        }
+        Ok(())
     }
 
     /// `set_size`, but a new part keeps what was on the disk there: for the
@@ -1499,6 +1673,20 @@ impl<D: BlockDevice> Volume<D> {
         r
     }
 
+    /// The file is about to grow to `len` or beyond: zeros in the rest of
+    /// its last cluster, up to there.
+    fn zero_tail(&mut self, e: &Entry, len: u32, now: Timestamp) -> Result<()> {
+        let (old, cs) = (e.size, self.cluster_size());
+        if old % cs == 0 || len <= old {
+            return Ok(());
+        }
+        let zeros = vec![0u8; (cs - old % cs).min(len - old) as usize];
+        let mut tmp = e.clone();
+        tmp.size = len;
+        self.write(&mut tmp, old as u64, &zeros, now)?;
+        Ok(())
+    }
+
     /// Change the file size (truncate or extend with zeros).
     pub fn set_size(&mut self, e: &mut Entry, len: u32, now: Timestamp) -> Result<()> {
         if self.readonly {
@@ -1506,16 +1694,8 @@ impl<D: BlockDevice> Volume<D> {
         }
         let cs = self.cluster_size();
         if len > e.size {
-            self.ensure_clusters(e, len as u64)?;
-            // Zero the tail of the old last cluster beyond the old size.
-            let old = e.size;
-            let zeros = vec![0u8; ((len - old) as usize).min(cs as usize)];
-            if !zeros.is_empty() && old % cs != 0 {
-                let n = ((cs - old % cs) as usize).min((len - old) as usize);
-                let mut tmp = e.clone();
-                tmp.size = len;
-                self.write(&mut tmp, old as u64, &zeros[..n], now)?;
-            }
+            self.ensure_clusters(e, len as u64, len as u64)?;
+            self.zero_tail(e, len, now)?;
         } else if e.cluster != 0 {
             let keep = len.div_ceil(cs);
             if keep == 0 {
@@ -1916,6 +2096,89 @@ mod tests {
                 }
             }
             clean(&mut v);
+        }
+    }
+
+    /// Files written, cut, grown and deleted in turn on a disk full of
+    /// rubbish read back as they should: nothing old shows in new
+    /// clusters, no place in a chain outlives a change of it, and the
+    /// checker finds nothing, also after the disk was full.
+    #[test]
+    fn random_writes_read_back() {
+        let now = Timestamp::new(2026, 12, 28, 12, 0, 0);
+        for (ty, mb) in [(FatType::Fat12, 2), (FatType::Fat16, 8), (FatType::Fat16, 80), (FatType::Fat32, 40)] {
+            let dev = Mem(RefCell::new(std::vec![0xeeu8; mb << 20]));
+            format(&dev, &FormatParams { label: "TEST", serial: 1, fat_type: Some(ty), hidden_sectors: 0 }).unwrap();
+            let mut v = Volume::mount(dev).unwrap();
+            let mut x = 88172645463325252u64;
+            let mut below = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 8) as usize % n
+            };
+            let mut files: Vec<(Entry, Vec<u8>)> = (0..6).map(|i| (v.create_file(&std::format!("F{i}"), 0, now).unwrap(), Vec::new())).collect();
+            let mut full = 0;
+            for turn in 0..1500 {
+                let i = below(files.len());
+                let (e, m) = &mut files[i];
+                let len = [1, 100, 512, 4096, 70_000, 300_000][below(6)];
+                let len = if below(2) == 0 { len } else { 1 + below(len) };
+                match below(10) {
+                    0 => {
+                        v.delete(&std::format!("F{i}")).unwrap();
+                        *e = v.create_file(&std::format!("F{i}"), 0, now).unwrap();
+                        m.clear();
+                    }
+                    1 | 2 => {
+                        let to = if below(2) == 0 { below(m.len() + 1) } else { m.len() + len };
+                        match v.set_size(e, to as u32, now) {
+                            Ok(()) => m.resize(to, 0),
+                            Err(x) => {
+                                assert_eq!(x, Error::DiskFull);
+                                full += 1;
+                            }
+                        }
+                    }
+                    k => {
+                        let at = match k {
+                            3..=6 => m.len(),
+                            7 => m.len() + below(20_000),
+                            _ => below(m.len() + 1),
+                        };
+                        let data: Vec<u8> = (0..len).map(|i| (turn + i * 7) as u8).collect();
+                        match v.write(e, at as u64, &data, now) {
+                            Ok(n) => assert_eq!(n, len),
+                            Err(x) => {
+                                assert_eq!(x, Error::DiskFull);
+                                full += 1;
+                                continue;
+                            }
+                        }
+                        // (What was skipped over is zeros.)
+                        if at + len > m.len() {
+                            m.resize(at + len, 0);
+                        }
+                        m[at..at + len].copy_from_slice(&data);
+                    }
+                }
+                assert_eq!(e.size as usize, m.len());
+                let from = below(m.len() + 1);
+                let mut b = std::vec![0u8; 1 + below(200_000)];
+                let n = v.read(e, from as u64, &mut b).unwrap();
+                assert_eq!(n, b.len().min(m.len() - from));
+                assert!(b[..n] == m[from..from + n], "{ty:?} turn {turn}: F{i} at {from}");
+            }
+            assert!(mb > 2 || full > 0, "never full");
+            for (i, (_, m)) in files.iter().enumerate() {
+                let e = v.lookup(&std::format!("F{i}")).unwrap();
+                let mut b = std::vec![0u8; m.len()];
+                assert_eq!(v.read(&e, 0, &mut b).unwrap(), m.len());
+                assert!(b == *m);
+            }
+            let free = v.info().unwrap().free_clusters;
+            clean(&mut v);
+            assert_eq!(v.count_free().unwrap(), free);
         }
     }
 
