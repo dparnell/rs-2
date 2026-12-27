@@ -520,7 +520,7 @@ pub fn time() {
     println!("      create 1..500 2001.. lookup   missing  wr 64KB  append   rd 64KB  rename   delete");
     let disk = |mb: usize| Disk::plenty(Arc::new(vec![0; mb << 20]));
     let now = fat::Timestamp { date: 0x5000, time: 0 };
-    for (n, mb, t) in [("fat16", 64, fat::FatType::Fat16), ("fat32", 64, fat::FatType::Fat32)] {
+    for (n, mb, t) in [("fat16", 64, fat::FatType::Fat16), ("fat32", 64, fat::FatType::Fat32), ("32/4K", 600, fat::FatType::Fat32)] {
         let d = disk(mb);
         fat::format(&d, &fat::FormatParams { label: "T", serial: 1, fat_type: Some(t), hidden_sectors: 0 }).unwrap();
         timed!(n, &mut fat::Volume::mount(Ref(&d)).unwrap(), now, false);
@@ -539,4 +539,28 @@ pub fn time() {
     let mut v = ntfs::Volume::mount(Ref(&d)).unwrap();
     v.enable_write().unwrap();
     timed!("ntfs", &mut v, 1 << 56, true, |v, e, o, b| v.write(e, o, b));
+    // One long file: what a write costs far from its start, over what is
+    // there, and to delete it.
+    println!("\nlong file, per 64 KB: 1st MB  97th MB  over it   delete");
+    for (n, mb, t) in [("fat16", 500, fat::FatType::Fat16), ("fat32", 600, fat::FatType::Fat32)] {
+        let d = disk(mb);
+        fat::format(&d, &fat::FormatParams { label: "T", serial: 1, fat_type: Some(t), hidden_sectors: 0 }).unwrap();
+        let mut v = fat::Volume::mount(Ref(&d)).unwrap();
+        let mut e = v.create_file("LONG", 0, now).unwrap();
+        let b = vec![7u8; 65536];
+        let mut out = Vec::new();
+        for from in [0, 16, 1536, 1536] {
+            if from == 16 {
+                (16..1536u64).for_each(|i| assert_eq!(v.write(&mut e, i * 65536, &b, now), Ok(65536)));
+                continue;
+            }
+            let t = Instant::now();
+            (from..from + 16u64).for_each(|i| assert_eq!(v.write(&mut e, i * 65536, &b, now), Ok(65536)));
+            out.push(t.elapsed().as_secs_f64() * 1e6 / 16.0);
+        }
+        let t = Instant::now();
+        v.delete("LONG").unwrap();
+        out.push(t.elapsed().as_secs_f64() * 1e6 / 1552.0);
+        println!("{n:18}{}", out.iter().map(|x| format!("{x:9.2}")).collect::<String>());
+    }
 }
