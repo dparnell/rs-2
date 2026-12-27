@@ -149,8 +149,17 @@ pub fn load(
         // loads _ISRES.DLL (relocatable) and then _SETUP.DLL (not), both
         // based at 0x10000000, where Windows moves the second.
         let window = preferred < vm::DLL_WINDOW.1 && preferred.saturating_add(size) > vm::DLL_WINDOW.0;
-        let fixed = preferred % TILE == 0 && !(movable && window);
-        let mut at = fixed.then(|| vm::reserve_shared(size, Some(preferred))).flatten();
+        // One that can move, asking for a base in the high arenas, goes to
+        // the top of the high shared arena: at its base (Borland's
+        // CC3260MT.DLL: 0x32600000) it would be the end of every process's
+        // high private arena, and Java's heap needs 256 MB of that in one
+        // piece.
+        let high = movable && (vm::HIGH_BASE..vm::limit()).contains(&preferred);
+        let fixed = preferred % TILE == 0 && !(movable && window) && !high;
+        let mut at = if high { vm::reserve_shared_high(size) } else { None };
+        if fixed {
+            at = vm::reserve_shared(size, Some(preferred));
+        }
         // One that cannot move: unused DLLs in its way go.
         if at.is_none() && fixed && !movable && super::evict_unused(preferred, preferred.saturating_add(size)) {
             at = vm::reserve_shared(size, Some(preferred));

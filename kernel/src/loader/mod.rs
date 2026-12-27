@@ -759,16 +759,38 @@ fn is_large_dll(m: &Module) -> bool {
 /// process let go of but still has mapped stays until that process ends.
 pub fn discard_unused() {
     let _l = lock();
+    discard(is_large_dll);
+}
+
+/// A program found no room for a large object: discard the Windows DLLs no
+/// process uses any more, whatever their size (Windows unloads them with
+/// their last user). A Win16 DLL at 128 MB splits the low arena, and a
+/// Win32 one that cannot move from its base above 512 MB the high one, and
+/// Java's heap needs 256 MB in one piece. True if any went. Does not wait
+/// for a module being loaded: its DllMain may be waiting for this thread.
+/// The caller must hold no address space's lock.
+pub fn discard_for_room() -> bool {
+    let Some(_l) = LOADER.try_lock() else { return false };
+    discard(|m| {
+        let win16 = |b: u32| (crate::vm::WIN16_DLL_BASE..crate::vm::WIN16_DLL_TOP).contains(&b);
+        m.is_dll && (m.format == Format::Pe || m.format == Format::Ne && m.objects.iter().any(|o| win16(o.base)))
+    })
+}
+
+/// Discard the DLLs `which` picks that nothing uses; true if any went.
+/// Called with the loader lock held.
+fn discard(which: impl Fn(&Module) -> bool) -> bool {
+    let mut any = false;
     loop {
         // Only the registry knows it: no process, no importing module, and
         // nobody about to use it (they would hold a reference).
-        let idle = |m: &Arc<Module>| is_large_dll(m) && Arc::strong_count(m) == 1;
+        let idle = |m: &Arc<Module>| which(m) && Arc::strong_count(m) == 1;
         let candidates: Vec<(u16, Vec<u32>)> = {
             let r = REGISTRY.lock();
             r.modules.iter().filter(|m| idle(m)).map(|m| (m.hmte, m.objects.iter().map(|o| o.base).collect())).collect()
         };
         if candidates.is_empty() {
-            return;
+            return any;
         }
         let processes = crate::task::process::all();
         let mapped = |bases: &[u32]| {
@@ -785,8 +807,9 @@ pub fn discard_unused() {
             gone
         };
         if gone.is_empty() {
-            return;
+            return any;
         }
+        any = true;
         for m in gone {
             crate::trace!("loader: {} ({}) discarded: nothing uses it", m.name, m.path);
             // Shared objects give their addresses back themselves.

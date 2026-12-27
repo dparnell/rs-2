@@ -320,6 +320,19 @@ impl RecursiveLock {
             self.waiters.wait_uninterruptible(|| self.owner.load(Ordering::Acquire) == 0);
         }
     }
+
+    /// The lock if nobody else holds it, without waiting.
+    pub fn try_lock(&self) -> Option<RecursiveGuard<'_>> {
+        let me = Self::me()?;
+        if self.owner.load(Ordering::Acquire) == me {
+            self.depth.fetch_add(1, Ordering::Relaxed);
+        } else if self.owner.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            self.depth.store(1, Ordering::Relaxed);
+        } else {
+            return None;
+        }
+        Some(RecursiveGuard { l: self, held: true })
+    }
 }
 
 impl Drop for RecursiveGuard<'_> {
