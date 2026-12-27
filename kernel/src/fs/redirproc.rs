@@ -1,5 +1,6 @@
-//! The SMB client in a process of its own (docs/LAN.md): with `process =
-//! yes` in IBMLAN.INI the redirector does not read servers' messages itself.
+//! The SMB client in a process of its own (docs/LAN.md): unless `process =
+//! no` stands in IBMLAN.INI, the redirector does not read servers' messages
+//! itself.
 //! `C:\RS2\SMBHOST.EXE` has the sessions, and the redirector (redir.rs) asks
 //! it for everything through `smb::remote`. A message that crashes the
 //! client ends that process, not the system: the redirector sees a lost

@@ -5,7 +5,7 @@
 # cache coherence, locks and sharing modes. The server's name is found
 # with mDNS, and WSDHOST with WS-Discovery (discohost.py). Each machine is stopped when
 # its summary line is there. Build first (cargo xtask build).
-# LANOPT=/PROCESS:yes: with the client in a process of its own.
+# LANOPT=/PROCESS:no: with the client in the kernel.
 # usage: tools/scripts/lansamba.sh [seconds at most, 150]
 secs=${1:-150}
 root=$(cd "$(dirname "$0")/../.." && pwd)

@@ -18,7 +18,7 @@ one() {
         --ip 10.0.2.2 --port "$port" --nbport 0 --nbns-port $((port + 1)) --delay "${DELAY:-0}" > "$run/smbhost.log" 2>&1 &
     srv=$!
     a="/PORT:$port" extra=
-    [ "$how" = kernel ] || a="$a /PROCESS:yes"
+    [ "$how" = kernel ] && a="$a /PROCESS:no"
     [ "$how" = crash ] && a="$a /CRASH:yes" extra="--cmdline rs2smbtest"
     RS2_BUILT=${RS2_BUILT:-$root/work} RS2_RUN_DIR=$run target/debug/xtask run --built --headless --timeout 400 --net $extra \
         --init "RS2\\LANTEST.EXE $a LMHSRV DATA LPT rs2 secret" > "$run/xtask.log" 2>&1 &

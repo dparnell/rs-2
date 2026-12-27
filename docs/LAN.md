@@ -112,10 +112,11 @@ The kernel's "LAN" file system, the role of IBM's NETWKSTA.200.
 
 ### The client in a process of its own (`kernel/src/fs/redirproc.rs`)
 
-With `process = yes` in IBMLAN.INI (or `NET START REQUESTER /PROCESS:yes`)
-the kernel reads none of what servers send. `RS2\SMBHOST.EXE`
+The kernel reads none of what servers send. `RS2\SMBHOST.EXE`
 (`userland64/smbhost`) has the sessions, and a message that crashes the
-client ends that process, not the system. It is off by default.
+client ends that process, not the system. This is the default since
+2026-12-28; `process = no` in IBMLAN.INI (or `NET START REQUESTER
+/PROCESS:no`) keeps the client in the kernel, which is faster (below).
 
 * **Where it is cut**: at the `smb::Session` trait. The redirector keeps
   drives, uses, caches, locks and connecting again; `smb::remote::Client`
@@ -203,7 +204,7 @@ found this way is also resolved this way.
 | `lmhosts` | rs2: default `%ETC%\LMHOSTS` |
 | `encrypt` | rs2: `yes` uses only encrypted sessions (SMB 3) |
 | `discovery` | rs2: `no` asks nobody with mDNS and WS-Discovery |
-| `process` | rs2: `yes` runs the SMB client in a process of its own ([above](#the-client-in-a-process-of-its-own-kernelsrcfsredirprocrs)) |
+| `process` | rs2: `no` runs the SMB client in the kernel, not in a process of its own ([above](#the-client-in-a-process-of-its-own-kernelsrcfsredirprocrs)) |
 
 | `[server]` | |
 |---|---|
@@ -396,7 +397,7 @@ cargo test -p smbsrv                    # host: the server, with crates/smb as i
 tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2
 tools/samba/matrix.sh up                # real Samba servers in containers (Apple's `container`)
 SAMBA=1 cargo test -p smb --test samba  # host: the client against them
-tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:yes)
+tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:no: client in the kernel)
 tools/scripts/lanproc.sh                # QEMU: LANTEST.EXE with the client in the kernel, in a process, and with that crashing
 ```
 
@@ -465,7 +466,7 @@ them, during a 5 MB read and write too, with a file open and locked.
 Results (2026-12-28), client in a process: LANTEST 57 of 57 against
 smbhost.py, 76 of 76 with the crashes, 73 of 73 against each of the three
 Samba configurations; `cargo test -p smb` runs its live tests through
-`smb::remote` too.
+`smb::remote` too. With `process = no`: 57 of 57 and 73 of 73 as well.
 
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;

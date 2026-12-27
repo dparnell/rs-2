@@ -85,7 +85,7 @@ pub struct Config {
     pub encrypt: bool,
     /// Do not ask with mDNS and WS-Discovery.
     pub no_discovery: bool,
-    /// The client runs in a process of its own (redirproc.rs).
+    /// The client runs in a process of its own (redirproc.rs): the default.
     pub process: bool,
     /// Extra workgroups to browse (OTHDOMAINS).
     pub other_domains: Vec<String>,
@@ -116,6 +116,7 @@ pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
         smb_port: 445,
         nb_port: 139,
         lmhosts: String::from("C:\\MPTN\\ETC\\LMHOSTS"),
+        process: true,
         ..Default::default()
     };
     if let Some(old) = CONFIG.lock().as_ref() {
@@ -138,7 +139,7 @@ pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
             "lmhosts" if !v.is_empty() => c.lmhosts = v.to_string(),
             "encrypt" => c.encrypt = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on" | "required"),
             "discovery" => c.no_discovery = matches!(v.to_ascii_lowercase().as_str(), "no" | "0" | "off"),
-            "process" => c.process = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on"),
+            "process" => c.process = !matches!(v.to_ascii_lowercase().as_str(), "no" | "0" | "off"),
             "othdomains" => c.other_domains = v.split(',').map(|s| smb::wire::upper(s.trim())).filter(|s| !s.is_empty()).collect(),
             _ => {}
         }

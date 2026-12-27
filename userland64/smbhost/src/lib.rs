@@ -1,6 +1,6 @@
 //! SMBHOST.EXE: the LAN requester's SMB client in a process of its own
-//! (docs/LAN.md). The kernel starts it when `process = yes` stands in
-//! IBMLAN.INI, and asks it for everything it wants of a server
+//! (docs/LAN.md). The kernel starts it (unless `process = no` stands in
+//! IBMLAN.INI) and asks it for everything it wants of a server
 //! (kernel/src/fs/redirproc.rs, `smb::remote`); it is of no use started by
 //! hand. It has no socket and no file: the bytes of its sessions come from
 //! the kernel and go there.
@@ -170,7 +170,7 @@ fn panicked(i: &core::panic::PanicInfo) {
 fn main(s: &Startup) -> u32 {
     // (Refused to anybody else.)
     if unsafe { sys::env([0u8; 8 + ord::RANDOM].as_mut_ptr()) } != 0 {
-        println!("SMBHOST is started by the LAN requester (process = yes in IBMLAN.INI); it cannot be started by itself.");
+        println!("SMBHOST is started by the LAN requester; it cannot be started by itself.");
         return 1;
     }
     os2::on_panic(panicked);

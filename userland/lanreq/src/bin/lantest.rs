@@ -276,7 +276,7 @@ fn two_clients(a: &str, b: &str) {
     check("delete after closing", rc == 0 && !files::exists(&fa), &alloc::format!("{rc}"));
 }
 
-/// The client runs in a process (`/PROCESS:yes`), which ends in every way
+/// The client runs in a process (not `/PROCESS:no`), which ends in every way
 /// it can (`rs2smbtest` on the kernel's command line makes these names do
 /// it): the system goes on, and so do files open meanwhile.
 fn crashes(drive: &str, big: &[u8]) {
