@@ -98,9 +98,8 @@ impl<D: BlockDevice> Volume<D> {
             if d.size > MAX_EA_DATA || (d.loc.len as u64) << self.l2bsize < d.size as u64 {
                 return Err(corrupt!());
             }
-            let mut b = self.read_blocks(d.loc.addr, d.loc.len)?;
-            b.truncate(d.size as usize);
-            return Ok(b);
+            // (The extent may claim to be much longer than the list.)
+            return self.meta_read(d.loc.addr << self.l2bsize, d.size as usize);
         }
         Ok(Vec::new())
     }

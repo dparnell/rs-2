@@ -5,7 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::layout::{le16, le32, Inode};
+use crate::layout::{iflag, le16, le32, Inode};
 use crate::{BlockDevice, Error, Result, Volume};
 
 const MAGIC: u32 = 0xea02_0000;
@@ -20,6 +20,8 @@ pub(crate) struct Xattr {
 
 /// Largest value read (the kernel's limit is 64 KB, larger with EA inodes).
 const MAX_VALUE: u32 = 1 << 20;
+/// Most value bytes kept of one inode's attributes.
+const MAX_TOTAL: usize = 4 << 20;
 
 impl<D: BlockDevice> Volume<D> {
     pub(crate) fn xattrs(&mut self, ino: &Inode) -> Result<Vec<Xattr>> {
@@ -52,11 +54,15 @@ impl<D: BlockDevice> Volume<D> {
             }
             let name = area[at + 16..at + 16 + nlen].to_vec();
             at = (at + 16 + nlen + 3) & !3;
-            if vsize > MAX_VALUE {
+            if vsize > MAX_VALUE || out.iter().map(|x| x.value.len()).sum::<usize>() + vsize as usize > MAX_TOTAL {
                 continue;
             }
             let value = if vino != 0 {
                 let vi = self.inode(vino)?;
+                // (Inline data is itself an attribute, perhaps this one.)
+                if vi.flags() & iflag::EA_INODE == 0 || vi.flags() & iflag::INLINE_DATA != 0 {
+                    return Err(Error::Corrupt);
+                }
                 let mut v = vec![0u8; vsize as usize];
                 let n = self.read_data(&vi, 0, &mut v)?;
                 v.truncate(n);

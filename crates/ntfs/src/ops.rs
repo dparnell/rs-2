@@ -115,7 +115,7 @@ impl<D: BlockDevice> Volume<D> {
             .into_iter()
             .filter(|a| a.ty == atype::FILE_NAME)
             .filter_map(|a| a.value)
-            .filter(|v| v.len() >= 66)
+            .filter(|v| v.len() >= 66 && v.len() >= 66 + 2 * v[64] as usize)
             .map(|v| Name { parent: rd64(&v, 0) & REF_MASK, ns: v[65], value: v })
             .collect())
     }

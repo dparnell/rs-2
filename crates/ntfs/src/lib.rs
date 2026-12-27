@@ -213,6 +213,10 @@ pub struct Run {
     pub len: u64,
 }
 
+/// No runlist goes past this cluster (NTFS has 2^32 at most): byte offsets
+/// in what it maps then fit 64 bits, with clusters of up to 2 MB.
+const MAX_CLUSTER: u64 = 1 << 42;
+
 /// Decode a runlist (mapping pairs) starting at virtual cluster `vcn`.
 pub(crate) fn decode_runs(b: &[u8], mut vcn: u64) -> Result<Vec<Run>> {
     let mut out = Vec::new();
@@ -239,11 +243,14 @@ pub(crate) fn decode_runs(b: &[u8], mut vcn: u64) -> Result<Vec<Run>> {
             let sh = 64 - 8 * on as u32;
             d = (d << sh) >> sh;
             lcn = lcn.checked_add(d).ok_or_else(|| corrupt!())?;
-            if lcn < 0 {
+            if lcn < 0 || lcn as u64 > MAX_CLUSTER {
                 return Err(corrupt!());
             }
             Some(lcn as u64)
         };
+        if vcn > MAX_CLUSTER || len > MAX_CLUSTER - vcn {
+            return Err(corrupt!());
+        }
         out.push(Run { vcn, lcn: run_lcn, len });
         vcn += len;
         p += 1 + ln + on;
