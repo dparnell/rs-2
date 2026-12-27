@@ -199,6 +199,15 @@ costs far more than a write): scrolling redraws the cells that differ
 from what was last drawn, and one TTY write draws once at its end
 however often it scrolls.
 
+`STRESS fuzz64 [SECONDS [SEED]]` does the same from 64-bit code (FUZZ64.EXE).
+What reads disks and packets is tested on the build machine, thousands of
+cases a second: `cargo run --profile fuzz -p hostfuzz -- fs` (damaged FAT,
+HPFS, JFS, exFAT, NTFS, ext4 and UDF volumes), `net` (the network stack) and
+`peer` (SMB servers and clients, discovery, access points, 9P, FUSE, ACPI);
+each fault is printed with its seed, `fs one SEED` runs it again. `cargo run
+--release -p hostfuzz -- time` times the file systems in a directory of 2500
+files.
+
 **Networking.** The TCP/IP stack is a host-tested `no_std` crate
 (`crates/tcpip`) that the kernel drives (`net`): NIC drivers implement a
 small `Nic` trait, a NIC's receive interrupt (or, for NICs without
