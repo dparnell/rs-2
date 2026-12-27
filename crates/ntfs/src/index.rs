@@ -104,7 +104,8 @@ impl<D: BlockDevice> Volume<D> {
     fn block(&mut self, alloc: &Stream, vcn: u64) -> Result<Vec<u8>> {
         let unit = if self.idx_size >= self.csize { self.csize } else { 512 } as u64;
         let mut b = vec![0u8; self.idx_size as usize];
-        if self.read_stream(alloc, vcn * unit, &mut b)? != b.len() {
+        let at = vcn.checked_mul(unit).ok_or_else(|| corrupt!())?;
+        if self.read_stream(alloc, at, &mut b)? != b.len() {
             return Err(corrupt!());
         }
         fixup(&mut b, b"INDX")?;

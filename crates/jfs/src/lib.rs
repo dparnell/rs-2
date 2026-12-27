@@ -235,7 +235,7 @@ impl<D: BlockDevice> Volume<D> {
                 && (1..=2).contains(&rd32(b, sb::VERSION))
                 && bs.is_power_of_two()
                 && (512..=4096).contains(&bs)
-                && 1 << rd16(b, sb::L2BSIZE) == bs
+                && rd16(b, sb::L2BSIZE) as u32 == bs.trailing_zeros()
                 && rd32(b, sb::PBSIZE) == ss
                 && rd32(b, sb::AGSIZE) != 0
         };

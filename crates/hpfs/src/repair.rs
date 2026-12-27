@@ -167,6 +167,11 @@ impl<D: BlockDevice> Volume<D> {
             if seen > self.total {
                 break;
             }
+            // (A damaged directory can contain itself.)
+            if own.get(fno) {
+                r.problems.push(format!("{path}: F-node {fno} used twice"));
+                continue;
+            }
             claim(self, &mut own, &mut r, fno, 1, &path);
             let f = match self.read_fnode(fno) {
                 Ok(f) => f,
@@ -212,7 +217,12 @@ impl<D: BlockDevice> Volume<D> {
                 };
                 // DNODEs, depth first.
                 let mut dn = vec![(top, 0u32)];
+                let mut been = alloc::collections::BTreeSet::new();
                 while let Some((d, depth)) = dn.pop() {
+                    if !been.insert(d) {
+                        r.problems.push(format!("{path}\\: DNODE {d} used twice"));
+                        continue;
+                    }
                     if depth > 32 {
                         r.problems.push(format!("{path}\\: directory tree too deep"));
                         break;

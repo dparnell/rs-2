@@ -68,6 +68,9 @@ fn merge(ext: &[Extent]) -> Vec<Extent> {
     v
 }
 
+/// The allocation sectors of one file: enough for millions of pieces.
+const MAX_ALSECS: usize = 100_000;
+
 impl<D: BlockDevice> Volume<D> {
     /// Extents and ALSEC sectors of the tree whose header is at `hdr` in
     /// `buf` (an F-node at `fnode::BTREE` or an ALSEC at `alsec::BTREE`).
@@ -91,7 +94,8 @@ impl<D: BlockDevice> Volume<D> {
             if in_fnode { (bt::FNODE_LEAVES, bt::FNODE_NODES) } else { (bt::ALSEC_LEAVES, bt::ALSEC_NODES) };
         let n = buf[hdr + bt::USED] as usize;
         let area = hdr + bt::ENTRIES;
-        if depth > 8 {
+        // (Sectors that point to each other would be read again and again.)
+        if depth > 8 || alsecs.len() > MAX_ALSECS {
             return Err(Error::Corrupt);
         }
         if buf[hdr + bt::FLAGS] & bt::INTERNAL != 0 {
@@ -113,7 +117,14 @@ impl<D: BlockDevice> Volume<D> {
             }
             for i in 0..n {
                 let o = area + i * bt::LEAF_SIZE;
-                ext.push(Extent { file: rd32(buf, o), len: rd32(buf, o + 4), disk: rd32(buf, o + 8) });
+                let x = Extent { file: rd32(buf, o), len: rd32(buf, o + 4), disk: rd32(buf, o + 8) };
+                // In order, not overlapping, and on the volume.
+                let from = ext.last().map_or(0, |l| l.file + l.len);
+                let on_disk = x.disk.checked_add(x.len).is_some_and(|e| e <= self.total);
+                if x.file < from || x.file.checked_add(x.len).is_none() || !on_disk {
+                    return Err(Error::Corrupt);
+                }
+                ext.push(x);
             }
         }
         Ok(())

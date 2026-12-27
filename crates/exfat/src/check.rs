@@ -110,7 +110,13 @@ impl<D: BlockDevice> Volume<D> {
         claim(self, &uc, "up-case table", &mut r);
         let mut fixes = Vec::new();
         let mut stack: Vec<(Chain, String)> = vec![(self.root_chain(), String::from("\\"))];
+        // (A damaged directory can contain itself.)
+        let mut seen = alloc::collections::BTreeSet::new();
         while let Some((d, path)) = stack.pop() {
+            if !seen.insert(d.cluster) {
+                r.problems.push(format!("{path}: the same directory as another"));
+                continue;
+            }
             let cl = match self.chain_clusters(d) {
                 Ok(c) => c,
                 Err(_) => {

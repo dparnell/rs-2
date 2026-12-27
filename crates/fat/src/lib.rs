@@ -231,6 +231,11 @@ fn split(path: &str) -> impl Iterator<Item = &str> {
     path.split(['\\', '/']).filter(|s| !s.is_empty() && *s != ".")
 }
 
+/// Volumes have two FATs, or one; a larger number is damage.
+const MAX_FATS: u32 = 4;
+/// No FAT directory is longer (2 MB).
+const MAX_DIR_ENTRIES: u32 = 65536;
+
 impl<D: BlockDevice> Volume<D> {
     pub fn mount(dev: D) -> Result<Self> {
         let mut bs = vec![0u8; dev.sector_size().max(512)];
@@ -249,14 +254,14 @@ impl<D: BlockDevice> Volume<D> {
         let total16 = rd16(&bs, 19) as u32;
         let fat16 = rd16(&bs, 22) as u32;
         let total32 = rd32(&bs, 32);
-        if !matches!(bps, 512 | 1024 | 2048 | 4096) || spc == 0 || !spc.is_power_of_two() || fats == 0 {
+        if !matches!(bps, 512 | 1024 | 2048 | 4096) || spc == 0 || !spc.is_power_of_two() || fats == 0 || fats > MAX_FATS {
             return Err(Error::Corrupt);
         }
         let fat_size = if fat16 != 0 { fat16 } else { rd32(&bs, 36) };
         let total = if total16 != 0 { total16 } else { total32 };
         let root_sectors = (root_entries * 32).div_ceil(bps);
-        let root_start = reserved + fats * fat_size;
-        let data_start = root_start + root_sectors;
+        let root_start = fats.checked_mul(fat_size).and_then(|n| n.checked_add(reserved)).ok_or(Error::Corrupt)?;
+        let data_start = root_start.checked_add(root_sectors).ok_or(Error::Corrupt)?;
         if total <= data_start {
             return Err(Error::Corrupt);
         }
@@ -268,6 +273,23 @@ impl<D: BlockDevice> Volume<D> {
         } else {
             FatType::Fat32
         };
+        // A damaged boot sector may claim any size: no more clusters than
+        // the FAT has entries for and the device has room for (which is
+        // also how long a chain can get before it is taken for a loop).
+        let bits = match fat_type {
+            FatType::Fat12 => 12,
+            FatType::Fat16 => 16,
+            FatType::Fat32 => 32,
+        };
+        let entries = fat_size as u64 * bps as u64 * 8 / bits;
+        let room = match dev.sector_count() {
+            0 => u64::MAX,
+            n => (n.saturating_mul(dev.sector_size() as u64) / bps as u64).saturating_sub(data_start as u64) / spc as u64,
+        };
+        let clusters = (clusters as u64).min(entries.saturating_sub(2)).min(room) as u32;
+        if clusters == 0 {
+            return Err(Error::Corrupt);
+        }
         let (root_cluster, serial, label) = if fat_type == FatType::Fat32 {
             let mut l = [0u8; 11];
             l.copy_from_slice(&bs[71..82]);
@@ -319,8 +341,14 @@ impl<D: BlockDevice> Volume<D> {
         self.bps * self.spc
     }
 
-    fn cluster_lba(&self, c: u32) -> u64 {
-        (self.data_start + (c - 2) * self.spc) as u64
+    fn cluster_lba(&self, c: u32) -> Result<u64> {
+        self.valid(c)?;
+        Ok((self.data_start + (c - 2) * self.spc) as u64)
+    }
+
+    /// Is `c` a cluster of the volume? (A directory entry can say anything.)
+    fn valid(&self, c: u32) -> Result<()> {
+        if c < 2 || c - 2 >= self.clusters { Err(Error::Corrupt) } else { Ok(()) }
     }
 
     fn in_fat(&self, lba: u64) -> bool {
@@ -458,6 +486,7 @@ impl<D: BlockDevice> Volume<D> {
     // ---- FAT access ----
 
     fn fat_entry(&self, c: u32) -> Result<u32> {
+        self.valid(c)?;
         let bps = self.bps;
         // Following a chain, the sector is mostly that of the last look.
         if self.fat_type != FatType::Fat12 {
@@ -499,6 +528,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn set_fat_entry(&mut self, c: u32, v: u32) -> Result<()> {
+        self.valid(c)?;
         // A count that is wrong is worse than none: a disk taken out, or a
         // power failure, leaves one that others count again.
         if self.fsinfo != 0 && !self.fsinfo_unknown {
@@ -633,7 +663,7 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(());
         }
         self.forget_lookups();
-        let (mut lba, mut left) = (self.cluster_lba(c), n as u64 * self.spc as u64);
+        let (mut lba, mut left) = (self.cluster_lba(c)?, n as u64 * self.spc as u64);
         let zero = vec![0u8; left.min(128) as usize * self.bps as usize];
         while left != 0 {
             let k = left.min(128);
@@ -769,45 +799,36 @@ impl<D: BlockDevice> Volume<D> {
     /// chain is not followed from its start for every entry.
     fn entry_pos_from(&self, dir: Dir, index: u32, at: &mut Option<(u32, u32)>) -> Result<Option<(u64, usize)>> {
         let per_sector = self.bps / 32;
-        if let Dir::Cluster(start) = dir {
-            let per_cluster = per_sector * self.spc;
-            let want = index / per_cluster;
-            let (mut n, mut c) = match *at {
-                Some((n, c)) if n <= want => (n, c),
-                _ => (0, start),
-            };
-            while n < want {
-                match self.next_cluster(c)? {
-                    Some(x) => c = x,
-                    None => return Ok(None),
-                }
-                n += 1;
-            }
-            *at = Some((n, c));
-            let within = index % per_cluster;
-            return Ok(Some((self.cluster_lba(c) + (within / per_sector) as u64, (within % per_sector * 32) as usize)));
-        }
-        match dir {
-            Dir::Nowhere => Ok(None),
+        let start = match dir {
+            Dir::Nowhere => return Ok(None),
             Dir::FixedRoot => {
                 if index >= self.root_entries {
                     return Ok(None);
                 }
-                Ok(Some(((self.root_start + index / per_sector) as u64, (index % per_sector * 32) as usize)))
+                return Ok(Some(((self.root_start + index / per_sector) as u64, (index % per_sector * 32) as usize)));
             }
-            Dir::Cluster(start) => {
-                let per_cluster = per_sector * self.spc;
-                let mut c = start;
-                for _ in 0..index / per_cluster {
-                    match self.next_cluster(c)? {
-                        Some(n) => c = n,
-                        None => return Ok(None),
-                    }
-                }
-                let within = index % per_cluster;
-                Ok(Some((self.cluster_lba(c) + (within / per_sector) as u64, (within % per_sector * 32) as usize)))
-            }
+            Dir::Cluster(c) => c,
+        };
+        if index >= MAX_DIR_ENTRIES {
+            // Its clusters are a loop.
+            return Err(Error::Corrupt);
         }
+        let per_cluster = per_sector * self.spc;
+        let want = index / per_cluster;
+        let (mut n, mut c) = match *at {
+            Some((n, c)) if n <= want => (n, c),
+            _ => (0, start),
+        };
+        while n < want {
+            match self.next_cluster(c)? {
+                Some(x) => c = x,
+                None => return Ok(None),
+            }
+            n += 1;
+        }
+        *at = Some((n, c));
+        let within = index % per_cluster;
+        Ok(Some((self.cluster_lba(c)? + (within / per_sector) as u64, (within % per_sector * 32) as usize)))
     }
 
     /// Read all live entries of a directory (excluding `.`, `..` and the
@@ -1295,7 +1316,7 @@ impl<D: BlockDevice> Volume<D> {
             let s = in_cluster / self.bps as u64;
             let o = (in_cluster % self.bps as u64) as usize;
             let n = (self.bps as usize - o).min(len - done);
-            self.read_sector(self.cluster_lba(c) + s, &mut sec)?;
+            self.read_sector(self.cluster_lba(c)? + s, &mut sec)?;
             buf[done..done + n].copy_from_slice(&sec[o..o + n]);
             done += n;
             pos += n as u64;
@@ -1334,7 +1355,7 @@ impl<D: BlockDevice> Volume<D> {
             let s = in_cluster / self.bps as u64;
             let o = (in_cluster % self.bps as u64) as usize;
             let n = (self.bps as usize - o).min(data.len() - done);
-            let lba = self.cluster_lba(c) + s;
+            let lba = self.cluster_lba(c)? + s;
             if n != self.bps as usize {
                 self.read_sector(lba, &mut sec)?;
             }
@@ -1365,7 +1386,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         let (mut c, mut at) = (e.cluster, 0);
         loop {
-            let disk = self.cluster_lba(c) * self.bps as u64;
+            let disk = self.cluster_lba(c)? * self.bps as u64;
             match runs.last_mut() {
                 Some(r) if r.2 + r.1 == disk => r.1 += cs,
                 _ => runs.push((at, cs, disk)),

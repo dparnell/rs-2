@@ -124,7 +124,8 @@ impl<D: BlockDevice> Volume<D> {
         } else {
             let m = b[20] as usize;
             let si = b[21] as usize;
-            if m == 0 || m * DTSLOTSIZE > b.len() || si == 0 || si >= m {
+            let slots = m.div_ceil(DTSLOTSIZE);
+            if m == 0 || m * DTSLOTSIZE > b.len() || si == 0 || si + slots > m || count > slots * DTSLOTSIZE {
                 return Err(corrupt!());
             }
             (m, si * DTSLOTSIZE)
@@ -168,7 +169,12 @@ impl<D: BlockDevice> Volume<D> {
             });
         }
         let (next, prev) = if root { (0, 0) } else { (rd64(b, 0), rd64(b, 8)) };
-        Ok(Node { pxd, leaf, next, prev, ents, maxslot, stblindex: if root { 0 } else { stbl / DTSLOTSIZE } })
+        let n = Node { pxd, leaf, next, prev, ents, maxslot, stblindex: if root { 0 } else { stbl / DTSLOTSIZE } };
+        // Damaged entries that share slots would not fit when written back.
+        if !self.fits(&n) {
+            return Err(corrupt!());
+        }
+        Ok(n)
     }
 
     /// Pack a node into `b` (the 288-byte root area, or a page). Returns

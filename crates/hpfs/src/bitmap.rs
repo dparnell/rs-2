@@ -23,7 +23,9 @@ impl<D: BlockDevice> Volume<D> {
         if self.band.count > 0 {
             let mut bits = vec![0u8; BITMAP_BYTES];
             self.read_secs(self.band.bitmap, &mut bits)?;
-            self.band.count = self.band.count.min(BITMAP_BYTES as u32 * 8);
+            // (No more of it than lies on the volume.)
+            let fits = self.total.saturating_sub(self.band.start) / DNODE_SECTORS;
+            self.band.count = self.band.count.min(BITMAP_BYTES as u32 * 8).min(fits);
             self.band.bits = bits;
         }
         Ok(())

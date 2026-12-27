@@ -60,10 +60,10 @@ pub fn read_name(m: &[u8], mut pos: usize) -> Option<(String, usize)> {
         let len = *m.get(pos)? as usize;
         match len & 0xc0 {
             0xc0 => {
-                let target = (be16(m, pos) & 0x3fff) as usize;
                 if m.len() < pos + 2 {
                     return None;
                 }
+                let target = (be16(m, pos) & 0x3fff) as usize;
                 end.get_or_insert(pos + 2);
                 jumps += 1;
                 if jumps > 32 || target >= m.len() {

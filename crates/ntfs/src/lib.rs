@@ -273,13 +273,16 @@ pub(crate) fn parse_attrs(r: &[u8]) -> Result<Vec<Attr>> {
     let mut out = Vec::new();
     let mut p = rd16(r, 20) as usize;
     let used = (rd32(r, 24) as usize).min(r.len());
+    if p > used {
+        return Err(corrupt!());
+    }
     while p + 8 <= used {
         let ty = rd32(r, p);
         if ty == atype::END {
             break;
         }
         let len = rd32(r, p + 4) as usize;
-        if len < 16 || p + len > used {
+        if len < 24 || p + len > used {
             return Err(corrupt!());
         }
         out.push(parse_attr(&r[p..p + len])?);
@@ -321,7 +324,9 @@ pub(crate) fn parse_attr(a: &[u8]) -> Result<Attr> {
     }
     let lowest = rd64(a, 16);
     let mp = rd16(a, 32) as usize;
-    if mp > len {
+    // (Compression units are 16 clusters; a shift by more than 63 is
+    // none at all.)
+    if mp > len || a[34] > 16 {
         return Err(corrupt!());
     }
     Ok(Attr {
@@ -592,6 +597,8 @@ impl<D: BlockDevice> Volume<D> {
         if rd16(&r, 22) & 1 == 0 {
             return Err(Error::NotFound);
         }
+        // Whoever changes the record relies on its attributes lying in it.
+        parse_attrs(&r)?;
         if self.records.len() >= RECORDS_KEPT {
             self.records.clear();
         }

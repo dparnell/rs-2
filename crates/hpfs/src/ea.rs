@@ -86,7 +86,7 @@ impl<D: BlockDevice> Volume<D> {
             }
             let (ext, _) = self.tree_of(&a, alsec::BTREE)?;
             for x in ext {
-                for k in 0..x.len {
+                for k in 0..x.len.min(sectors) {
                     let fs = x.file + k;
                     if fs < sectors {
                         let o = fs as usize * SECTOR;

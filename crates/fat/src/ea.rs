@@ -526,8 +526,15 @@ impl<D: BlockDevice> Volume<D> {
         let g = h as usize / PER_GROUP;
         let at = self.group_end(f, g);
         let mut e = f.entry.clone();
-        self.insert_clusters(&mut e, at, need)?;
         let base_g = f.base[g] as u32;
+        // A file cut short, or full (the tables hold 16-bit numbers).
+        if at < base_g || at - base_g > OFFSET_MASK as u32 {
+            return Err(Error::EaCorrupt);
+        }
+        if f.base.iter().any(|&b| b as u32 >= at && b as u32 + need > u16::MAX as u32) {
+            return Err(Error::EaTableFull);
+        }
+        self.insert_clusters(&mut e, at, need)?;
         for k in 0..GROUPS {
             if k != g && f.base[k] as u32 >= at && (k > g || f.base[k] as u32 > base_g) {
                 f.base[k] += need as u16;
@@ -550,7 +557,7 @@ impl<D: BlockDevice> Volume<D> {
         f.entry = e;
         for k in 0..GROUPS {
             if k != g && f.base[k] as u32 > loc {
-                f.base[k] -= n as u16;
+                f.base[k] = f.base[k].saturating_sub(n as u16);
             }
         }
         let first = g * PER_GROUP;
@@ -558,7 +565,7 @@ impl<D: BlockDevice> Volume<D> {
         for i in first..(first + PER_GROUP).min(f.offsets.len()) {
             let off = f.offsets[i];
             if off != UNUSED && base_g + (off & OFFSET_MASK) as u32 > loc {
-                f.offsets[i] = off - n as u16;
+                f.offsets[i] = off.saturating_sub(n as u16);
             }
         }
         f.offsets[h as usize] = UNUSED;

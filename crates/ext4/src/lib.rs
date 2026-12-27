@@ -143,6 +143,9 @@ pub struct Info {
 
 /// Bytes of metadata blocks cached.
 const CACHE_BYTES: usize = 4 << 20;
+/// The largest directory read (more than a million names).
+const MAX_DIR: u64 = 64 << 20;
+
 /// Directories whose entries are kept.
 const DIRS_KEPT: usize = 64;
 
@@ -321,7 +324,7 @@ impl<D: BlockDevice> Volume<D> {
         let idx = (ino - 1) % self.sb.inodes_per_group;
         let table = *self.itable.get(g as usize).ok_or(Error::Corrupt)?;
         let off = idx as u64 * self.sb.inode_size as u64;
-        let b = self.block(table + off / self.bs as u64)?;
+        let b = self.block(table.checked_add(off / self.bs as u64).ok_or(Error::Corrupt)?)?;
         let o = (off % self.bs as u64) as usize;
         Ok(Inode { ino, raw: b[o..o + self.sb.inode_size as usize].to_vec() })
     }
@@ -562,6 +565,10 @@ impl<D: BlockDevice> Volume<D> {
         } else {
             let size = dir.size();
             let bs = self.bs as u64;
+            // A damaged size must not keep the reader busy for ever.
+            if size > MAX_DIR.min(self.dev.sector_count().saturating_mul(self.dev.sector_size() as u64)) {
+                return Err(Error::Corrupt);
+            }
             let mut b = vec![0u8; bs as usize];
             let mut pos = 0;
             while pos < size {

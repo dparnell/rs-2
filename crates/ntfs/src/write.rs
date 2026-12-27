@@ -220,7 +220,7 @@ impl Rec {
                 break;
             }
             let len = rd32(&self.b, p + 4) as usize;
-            if len < 16 || p + len > used {
+            if len < 24 || p + len > used {
                 break;
             }
             out.push((p, len));
@@ -316,6 +316,10 @@ impl Rec {
         Ok(())
     }
 }
+
+/// Data kept in the file's record is changed in memory up to this size;
+/// what grows beyond goes to clusters first.
+const MAX_VALUE: u64 = 0x1_0000;
 
 impl<D: BlockDevice> Volume<D> {
     /// Why the volume cannot be written (None: it can).
@@ -891,6 +895,7 @@ impl<D: BlockDevice> Volume<D> {
         self.begin()?;
         let cs = self.csize as u64;
         let end = off.checked_add(data.len() as u64).ok_or(Error::DiskFull)?;
+        self.fits_volume(end)?;
         let attrs = self.all_attrs(e.mft)?;
         let s = Self::stream_of(&attrs, atype::DATA, &[]).ok_or_else(|| corrupt!())?;
         if s.is_encrypted() {
@@ -905,6 +910,10 @@ impl<D: BlockDevice> Volume<D> {
         let mut fr = self.fr_load(e.mft)?;
         let a = fr.attr(atype::DATA, &[])?.ok_or_else(|| corrupt!())?;
         if let Some(v) = &a.value {
+            if end > (v.len() + data.len()) as u64 + MAX_VALUE {
+                self.move_out(fr, &a, v, e)?;
+                return self.write(e, off, data);
+            }
             let mut nv = v.clone();
             if (nv.len() as u64) < end {
                 nv.resize(end as usize, 0);
@@ -946,8 +955,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Store a file's data `v` (it was resident): resident if it fits,
     /// else moved to clusters.
-    fn set_data_value(&mut self, mut fr: Fr, a: &Attr, v: &[u8], e: &mut Entry) -> Result<()> {
-        let cs = self.csize as u64;
+    fn set_data_value(&mut self, fr: Fr, a: &Attr, v: &[u8], e: &mut Entry) -> Result<()> {
         let mut t = fr.clone();
         match t.set_res(atype::DATA, &[], v, a.flags, false) {
             Ok(()) => {
@@ -956,9 +964,19 @@ impl<D: BlockDevice> Volume<D> {
                 e.alloc = e.size.next_multiple_of(8);
                 return Ok(());
             }
-            Err(Error::RecordFull) => {}
-            Err(x) => return Err(x),
+            Err(Error::RecordFull) => self.move_out(fr, a, v, e),
+            Err(x) => Err(x),
         }
+    }
+
+    /// No file reaches past the clusters a volume can have.
+    fn fits_volume(&self, end: u64) -> Result<()> {
+        if end > u32::MAX as u64 * self.csize as u64 { Err(Error::DiskFull) } else { Ok(()) }
+    }
+
+    /// Store the data `v` of a file (it was resident) in clusters.
+    fn move_out(&mut self, mut fr: Fr, a: &Attr, v: &[u8], e: &mut Entry) -> Result<()> {
+        let cs = self.csize as u64;
         if a.flags & aflag::COMPRESSED != 0 && cs <= MAX_COMPRESSED_CLUSTER {
             let empty = Attr {
                 ty: atype::DATA,
@@ -972,6 +990,12 @@ impl<D: BlockDevice> Volume<D> {
                 size: 0,
                 init: 0,
             };
+            if v.is_empty() {
+                fr.set_non(atype::DATA, &[], empty.flags, empty.cu, &[], 0, 0, 0)?;
+                self.fr_put(fr)?;
+                (e.size, e.alloc) = (0, 0);
+                return Ok(());
+            }
             return self.write_compressed(fr, &empty, 0, v, e);
         }
         let clusters = (v.len() as u64).div_ceil(cs);
@@ -1012,10 +1036,17 @@ impl<D: BlockDevice> Volume<D> {
         let mut freed = Vec::new();
         let mut fresh: Vec<Run> = Vec::new();
         let done = (|| {
-            for u in off.min(a.init) / cub..=(end - 1) / cub {
+            let mut next = off.min(a.init) / cub;
+            while next <= (end - 1) / cub {
+                let u = next;
+                next += 1;
                 let (v0, start) = (u * cuc, u * cub);
                 let stored = runs.iter().any(|x| x.lcn.is_some() && x.vcn < v0 + cuc && x.vcn + x.len > v0);
                 if !stored && (start >= end || start + cub <= off) {
+                    // On to the next unit with something in it, or the
+                    // first one written: far away in a sparse file.
+                    let some = runs.iter().filter(|x| x.lcn.is_some() && x.vcn + x.len > v0 + cuc).map(|x| x.vcn / cuc).min();
+                    next = some.map_or(off / cub, |s| s.min(off / cub)).max(next);
                     continue;
                 }
                 let mut buf = vec![0u8; cub as usize];
@@ -1144,6 +1175,7 @@ impl<D: BlockDevice> Volume<D> {
         if e.is_dir() {
             return Err(Error::IsADirectory);
         }
+        self.fits_volume(size)?;
         self.begin()?;
         let cs = self.csize as u64;
         let mut fr = self.fr_load(e.mft)?;
@@ -1152,6 +1184,10 @@ impl<D: BlockDevice> Volume<D> {
             return Err(Error::Encrypted);
         }
         if let Some(v) = &a.value {
+            if size > MAX_VALUE {
+                self.move_out(fr, &a, v, e)?;
+                return self.set_size(e, size);
+            }
             let mut nv = v.clone();
             nv.resize(size as usize, 0);
             return self.set_data_value(fr, &a, &nv, e);

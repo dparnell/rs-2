@@ -144,6 +144,9 @@ fn long_ad(b: &[u8], o: usize) -> Icb {
     Icb { block: u32_at(b, o + 4), part: u16_at(b, o + 8) }
 }
 
+/// The largest directory read: hundreds of thousands of names.
+const MAX_DIR: u64 = 32 << 20;
+
 impl<D: BlockDevice> Volume<D> {
     pub fn mount(dev: D) -> Result<Volume<D>> {
         let mut s = vec![0u8; BLOCK];
@@ -379,7 +382,8 @@ impl<D: BlockDevice> Volume<D> {
                     done += n;
                     continue;
                 };
-                let (lba, run) = self.locate(Icb { block: at.block + (into / BLOCK as u64) as u32, part: at.part })?;
+                let block = at.block.checked_add((into / BLOCK as u64) as u32).ok_or(Error::Corrupt)?;
+                let (lba, run) = self.locate(Icb { block, part: at.part })?;
                 let skip = (into % BLOCK as u64) as usize;
                 if skip == 0 && n >= BLOCK {
                     let whole = (n / BLOCK).min(run as usize) * BLOCK;
@@ -402,7 +406,12 @@ impl<D: BlockDevice> Volume<D> {
 
     /// A directory's names and where their file entries are.
     fn names(&self, dir: &Entry) -> Result<Vec<(String, Icb, bool)>> {
-        let mut b = vec![0u8; usize::try_from(dir.size).map_err(|_| Error::Corrupt)?];
+        // No directory is larger than the disc (nor, to be read in one
+        // piece, than makes sense).
+        if dir.size > MAX_DIR.min(self.dev.sector_count().saturating_mul(BLOCK as u64)) {
+            return Err(Error::Corrupt);
+        }
+        let mut b = vec![0u8; dir.size as usize];
         self.read(dir, 0, &mut b)?;
         let mut out = Vec::new();
         let mut o = 0;

@@ -196,7 +196,7 @@ impl<D: BlockDevice> Volume<D> {
                 let s = iag::INOSMAP + 4 * (e / 32);
                 { let v = rd32(&p, s); wr32(&mut p, s, v | 0x8000_0000 >> (e % 32)); }
             }
-            let nf = rd32(&p, iag::NFREEINOS) - 1;
+            let nf = rd32(&p, iag::NFREEINOS).checked_sub(1).ok_or_else(|| corrupt!())?;
             wr32(&mut p, iag::NFREEINOS, nf);
             if nf == 0 {
                 self.list_remove(n, &mut p, ag, 0, iag::INOFREEFWD, iag::INOFREEBACK)?;
@@ -248,8 +248,8 @@ impl<D: BlockDevice> Volume<D> {
         { let v = rd32(&p, iag::EXTSMAP + s); wr32(&mut p, iag::EXTSMAP + s, v | bit); }
         { let v = rd32(&p, iag::INOSMAP + s); wr32(&mut p, iag::INOSMAP + s, v & !bit); }
         let had_free = rd32(&p, iag::NFREEINOS) > 0;
-        { let v = rd32(&p, iag::NFREEINOS); wr32(&mut p, iag::NFREEINOS, v + INOSPEREXT); }
-        let fe = rd32(&p, iag::NFREEEXTS) - 1;
+        { let v = rd32(&p, iag::NFREEINOS); wr32(&mut p, iag::NFREEINOS, v.saturating_add(INOSPEREXT)); }
+        let fe = rd32(&p, iag::NFREEEXTS).checked_sub(1).ok_or_else(|| corrupt!())?;
         wr32(&mut p, iag::NFREEEXTS, fe);
         if !had_free {
             self.list_insert(n, &mut p, ag, 0, iag::INOFREEFWD, iag::INOFREEBACK)?;
@@ -348,6 +348,9 @@ impl<D: BlockDevice> Volume<D> {
         let s = iag::INOSMAP + 4 * (e / 32);
         { let v = rd32(&p, s); wr32(&mut p, s, v & !(0x8000_0000 >> (e % 32))); }
         let nf = rd32(&p, iag::NFREEINOS);
+        if nf >= EXTSPERIAG * 32 {
+            return Err(corrupt!());
+        }
         wr32(&mut p, iag::NFREEINOS, nf + 1);
         if nf == 0 {
             self.list_insert(n, &mut p, ag, 0, iag::INOFREEFWD, iag::INOFREEBACK)?;

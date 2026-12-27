@@ -231,7 +231,7 @@ impl<'a, D: BlockDevice> Checker<'a, D> {
             sectors.extend((0..self.vol.root_sectors).map(|s| (self.vol.root_start + s) as u64));
         } else {
             for &c in clusters {
-                let lba = self.vol.cluster_lba(c);
+                let lba = self.vol.cluster_lba(c)?;
                 sectors.extend((0..self.vol.spc as u64).map(|s| lba + s));
             }
         }
@@ -435,7 +435,14 @@ impl<'a, D: BlockDevice> Checker<'a, D> {
     /// and every EA file has its owner.
     fn check_fat32_eas(&mut self) -> Result<()> {
         let mut stack = alloc::vec![(self.vol.root_dir(), String::new())];
+        // (A damaged directory can contain itself.)
+        let mut seen = alloc::collections::BTreeSet::new();
         while let Some((dir, path)) = stack.pop() {
+            if let Dir::Cluster(c) = dir
+                && !seen.insert(c)
+            {
+                continue;
+            }
             let Ok(entries) = self.vol.read_dir(dir) else { continue };
             for e in &entries {
                 let full = alloc::format!("{path}\\{}", e.name);
