@@ -4,8 +4,9 @@ Status (December 2026): stages 1 to 3 are done, 4 and 5 in part. `KMOD LOAD
 /P` and `rs2drvproc=` run these in ring 3, and one that ends is started
 again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
 ([stage 2](#stage-2-as-built)), E1000 ([stage 3](#stage-3-as-built)),
-VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT and USBNET
-([stage 4](#stage-4-so-far)). Behind an Intel IOMMU their devices reach
+VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT, USBNET, BGA, HDA,
+AC97, ES137X and MWIFIEX ([stage 4](#stage-4-so-far)). Device Drivers in
+System Setup chooses them ([Loading](#loading)). Behind an Intel IOMMU their devices reach
 nothing but their own DMA memory ([stage 5](#stage-5-so-far)).
 
 By default every driver still runs in the kernel. After [stage 3's
@@ -134,11 +135,32 @@ are easy to state.
 
 ## Loading
 
-**Choosing.** At first by the kernel command line, as `rs2nomod` works:
-`rs2drvproc=VIORNG.KMD,E1000.KMD`. `KMOD LOAD /P FILE` does it for one
-module by hand. Once a driver has proved itself, a flag in its
-`ModuleInfo` makes the process its default, and `rs2drvproc=none` puts
-everything back into the kernel.
+**Choosing.** By the kernel command line, as `rs2nomod` works:
+`rs2drvproc=VIORNG.KMD,E1000.KMD`; `rs2drvproc=none` anywhere on it keeps
+everything in the kernel. `KMOD LOAD /P FILE` does it for one module by hand.
+Once a driver has proved itself, a flag in its `ModuleInfo` could make the
+process its default (not done).
+
+**Device Drivers** in System Setup (`OS2\DRVSETUP.EXE`,
+`userland/drvsetup`) sets that word, and `KMOD SET [file PROCESS|KERNEL]`
+does from a command prompt (also of a text-mode start, T at the loader, should
+a driver in a process be in the way). Each lists the modules with where they
+run now and from the next start on; a choice takes effect then. Those with no
+device in this computer are grey in the window. A driver that has to stay in
+the kernel offers no choice and says why.
+
+The kernel does the work (RS2API 804 and 805, `drvproc/choice.rs`): it knows
+which partition the computer started from and what suits which module. That is
+a table of rs2's own modules there, which must follow the one at the end of
+this document; any other module must stay in the kernel if it uses the disk or
+GPU class, and else counts as untested. The choice is in `\RS2\CMDLINE` on the
+start-up partition because modules load before C: is mounted. That file also
+holds `root=`, so it is written over in place, padded with blanks and never
+cut. Started from a CD nothing can be saved, and both say so.
+
+Tested in QEMU: installations on FAT32 (which has no `CMDLINE` at first), HPFS
+and JFS, each with a choice, a restart, the choice taken back and another
+restart; the window with the mouse; the start from the CD.
 
 **When.** DRVHOST is on C:, so driver processes start after C: is mounted,
 where CONFIG.SYS's modules load now. A chosen module the boot loader
@@ -718,7 +740,7 @@ the card goes on playing it until it is stopped.
 **Displays** (BGA; no new ordinal, the general register call serves). The
 driver only lists and sets modes; PM draws into the memory it names, which
 must lie in the driver's own BARs. A driver that must be told what changed
-(`update`: VIOGPU, VMWARE) or that has a hardware cursor is refused in a
+(`update`: VIOGPU, SVGA) or that has a hardware cursor is refused in a
 process. The picture stays when the driver ends. Tested with PM's desktop
 and `modetest=N` (another mode for 5 seconds and back), also after two ends.
 

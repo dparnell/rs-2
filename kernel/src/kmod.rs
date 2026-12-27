@@ -176,6 +176,8 @@ pub struct Loaded {
     /// Its `init` failed: kept for backtraces (threads or handlers it
     /// set up may still run), offered no devices.
     pub failed: bool,
+    /// It uses a class only modules in the kernel can serve ([`KERNEL_ONLY`]).
+    pub kernel_only: bool,
     pub gate: Arc<Gate>,
     /// Its signature was checked and good.
     pub signed: bool,
@@ -184,6 +186,9 @@ pub struct Loaded {
     exit: Option<unsafe extern "C" fn()>,
     cleanup: Option<unsafe extern "C" fn()>,
 }
+
+/// Exports a driver process does not have.
+const KERNEL_ONLY: [&str; 2] = ["ddk_block_register", "ddk_gpu_register"];
 
 /// A module's PCI driver, as the registry offers functions to it.
 pub struct PciModule {
@@ -608,7 +613,11 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
         *next += size + PAGE;
         Ok(b)
     };
-    let mut img = build(file, data, place, |name| crate::ddk::lookup(name).map(|a| a as u64))?;
+    let kernel_only = core::cell::Cell::new(false);
+    let mut img = build(file, data, place, |name| {
+        kernel_only.set(kernel_only.get() || KERNEL_ONLY.contains(&name));
+        crate::ddk::lookup(name).map(|a| a as u64)
+    })?;
     let (base, size, desc, dsize, (major, minor), signed) = (img.base, img.size, img.desc, img.dsize, img.version, img.signed);
 
     // Map it.
@@ -662,7 +671,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     // Listed before init runs, so a backtrace through init names it.
     let gate = Gate::new();
     let frames = core::mem::take(&mut img.frames);
-    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, gate, signed, frames, exit, cleanup });
+    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, kernel_only: kernel_only.get(), gate, signed, frames, exit, cleanup });
     if let Some(init) = info.init {
         let r = unsafe { init(args.as_ptr(), args.len()) };
         if r != 0 {
@@ -826,7 +835,7 @@ pub(crate) fn pci_ids(file: &str, data: &[u8]) -> Result<Vec<PciMatch>, String> 
 /// Whether the command line keeps the module `file` from loading:
 /// `rs2nomod` keeps all of them (`file` None asks only that),
 /// `rs2nomod=A.KMD,B.KMD` the ones named.
-fn skipped(file: Option<&str>) -> bool {
+pub(crate) fn skipped(file: Option<&str>) -> bool {
     crate::boot_info().cmdline().split_whitespace().any(|w| {
         if w.eq_ignore_ascii_case("rs2nomod") {
             return true;

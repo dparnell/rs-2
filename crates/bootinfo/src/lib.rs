@@ -154,6 +154,71 @@ pub fn video_colors(cmdline: &str) -> Option<u32> {
     }
 }
 
+/// The modules (`.KMD` files) that are to run in processes of their own:
+/// `rs2drvproc=A.KMD,B.KMD` (docs/DRIVER-PROCESSES.md).
+const DRVPROC: &str = "rs2drvproc=";
+
+/// The programs' arguments, which are no words of the kernel's, follow this.
+const ARGS: &str = " -- ";
+
+fn drvproc_word(w: &str) -> Option<&str> {
+    w.get(..DRVPROC.len()).filter(|k| k.eq_ignore_ascii_case(DRVPROC)).map(|_| &w[DRVPROC.len()..])
+}
+
+/// Whether the command line has the module `file` run in a process.
+/// `rs2drvproc=none`, wherever it is, keeps all of them in the kernel.
+pub fn in_process(cmdline: &str, file: &str) -> bool {
+    let head = cmdline.split_once(ARGS).map_or(cmdline, |x| x.0);
+    let names = || head.split_whitespace().filter_map(drvproc_word).flat_map(|v| v.split(','));
+    !names().any(|n| n.eq_ignore_ascii_case("none")) && names().any(|n| n.eq_ignore_ascii_case(file))
+}
+
+/// The command line `old` with the module `file` run in a process, or not
+/// (`rs2drvproc=none` goes when one is). The other words stay as they are.
+/// It is padded with blanks to the length of `old`, so that a file it is
+/// written over never has to be cut. Its length; None if it is longer than
+/// `room`.
+pub fn set_in_process(old: &str, file: &str, on: bool, out: &mut [u8; CMDLINE_MAX], room: usize) -> Option<usize> {
+    let (head, tail) = old.split_once(ARGS).map_or((old, None), |(h, t)| (h, Some(t)));
+    let room = room.min(CMDLINE_MAX);
+    let mut n = 0;
+    let mut put = |s: &str| {
+        let ok = n + s.len() <= room;
+        if ok {
+            out[n..n + s.len()].copy_from_slice(s.as_bytes());
+            n += s.len();
+        }
+        ok
+    };
+    let mut first = true;
+    for w in head.split_whitespace().filter(|w| drvproc_word(w).is_none()) {
+        if !(first || put(" ")) || !put(w) {
+            return None;
+        }
+        first = false;
+    }
+    let mut key = if first { "" } else { " " };
+    let mut sep = DRVPROC;
+    let others = head.split_whitespace().filter_map(drvproc_word).flat_map(|v| v.split(','));
+    let others = others.filter(|f| !f.is_empty() && !f.eq_ignore_ascii_case(file) && !(on && f.eq_ignore_ascii_case("none")));
+    for f in others.chain(on.then_some(file)) {
+        if !put(key) || !put(sep) || !put(f) {
+            return None;
+        }
+        (key, sep) = ("", ",");
+    }
+    if let Some(t) = tail
+        && !(put(ARGS) && put(t.trim_end()))
+    {
+        return None;
+    }
+    while n < old.len().min(CMDLINE_MAX) {
+        out[n] = b' ';
+        n += 1;
+    }
+    Some(n)
+}
+
 /// Whether the command line has `word` (any case).
 pub fn has_word(cmdline: &str, word: &str) -> bool {
     cmdline.split_whitespace().any(|w| w.eq_ignore_ascii_case(word))
@@ -197,5 +262,52 @@ pub fn diag_square(fb: &Framebuffer, map: u64, n: u32, rgb: u32) {
             let off = y as usize * fb.stride as usize + x as usize;
             unsafe { base.add(off).write_volatile(if edge { 0x00ff_ffff } else { px }) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::string::String;
+
+    fn set(old: &str, file: &str, on: bool) -> String {
+        let mut b = [0; CMDLINE_MAX];
+        let n = set_in_process(old, file, on, &mut b, 1000).unwrap();
+        String::from_utf8(b[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn choosing_processes() {
+        let a = set("root=0123 bootwait=1000\r\n", "HDA.KMD", true);
+        assert_eq!(a, "root=0123 bootwait=1000 rs2drvproc=HDA.KMD");
+        assert!(in_process(&a, "hda.kmd") && !in_process(&a, "AC97.KMD"));
+        let b = set(&a, "BGA.KMD", true);
+        assert_eq!(b, "root=0123 bootwait=1000 rs2drvproc=HDA.KMD,BGA.KMD");
+        assert_eq!(set(&b, "bga.kmd", true).trim_end(), "root=0123 bootwait=1000 rs2drvproc=HDA.KMD,bga.kmd");
+        // Never shorter than before.
+        let c = set(&b, "HDA.KMD", false);
+        assert_eq!(c.len(), b.len());
+        assert_eq!(c.trim_end(), "root=0123 bootwait=1000 rs2drvproc=BGA.KMD");
+        assert_eq!(set(&c, "BGA.KMD", false).trim_end(), "root=0123 bootwait=1000");
+        assert_eq!(set("", "A.KMD", true), "rs2drvproc=A.KMD");
+        assert_eq!(set("", "A.KMD", false), "");
+    }
+
+    #[test]
+    fn several_words_none_and_arguments() {
+        let l = "RS2DRVPROC=A.KMD x rs2drvproc=B.KMD,,C.KMD -- run rs2drvproc=D.KMD";
+        assert!(in_process(l, "A.KMD") && in_process(l, "C.KMD") && !in_process(l, "D.KMD"));
+        assert_eq!(set(l, "B.KMD", false).trim_end(), "x rs2drvproc=A.KMD,C.KMD -- run rs2drvproc=D.KMD");
+        let n = "rs2drvproc=A.KMD rs2drvproc=none";
+        assert!(!in_process(n, "A.KMD"));
+        assert_eq!(set(n, "B.KMD", true).trim_end(), "rs2drvproc=A.KMD,B.KMD");
+        assert!(!in_process(&set(n, "B.KMD", false), "A.KMD"));
+    }
+
+    #[test]
+    fn too_long() {
+        let mut b = [0; CMDLINE_MAX];
+        assert_eq!(set_in_process("abc", "HDA.KMD", true, &mut b, 20), None);
     }
 }

@@ -642,12 +642,7 @@ static HELD: SpinLock<Vec<Held>> = SpinLock::new(Vec::new());
 
 /// Whether the command line has the module `file` run in a process.
 pub fn chosen(file: &str) -> bool {
-    const KEY: &str = "rs2drvproc=";
-    crate::boot_info()
-        .cmdline()
-        .split_whitespace()
-        .filter(|w| w.get(..KEY.len()).is_some_and(|k| k.eq_ignore_ascii_case(KEY)))
-        .any(|w| w[KEY.len()..].split(',').any(|n| n.eq_ignore_ascii_case(file)))
+    bootinfo::in_process(crate::boot_info().cmdline(), file)
 }
 
 /// Keep the boot loader's module `file`, and the PCI functions it drives,
@@ -1225,6 +1220,7 @@ macro_rules! driver {
 mod display;
 mod net;
 mod parport;
+pub mod choice;
 mod sound;
 pub mod usb;
 mod wlan;
