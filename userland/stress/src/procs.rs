@@ -33,6 +33,7 @@ pub fn child(args: &[String]) -> u32 {
         "sig" => crate::signals::child_sig(rest),
         "sigsem" => crate::signals::child_sigsem(),
         "killcont" => crate::signals::child_killcont(),
+        "killheld" => crate::signals::child_killheld(),
         "crash" => crate::xcpt::child_crash(),
         "raise" => crate::xcpt::child_raise(),
         "hold" => hold(),

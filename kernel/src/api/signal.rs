@@ -58,6 +58,11 @@ fn target_thread(p: &Process) -> Option<Arc<Thread>> {
 pub fn post(p: &Arc<Process>, sig: u32) {
     *p.pending_signal.lock() = Some(sig);
     if let Some(t) = target_thread(p) {
+        // The process is to end: its thread has to run for that, its
+        // handlers too, and nobody else may be left to resume it.
+        if sig == SIG_KILLPROCESS && t.suspend.swap(0, Ordering::AcqRel) > 0 {
+            p.thread_waiters.wake_all();
+        }
         let held = !p.is_16bit() && p.sig_held.load(Ordering::Relaxed) & (1 << sig) != 0;
         if held || t.must_complete.load(Ordering::Relaxed) > 0 {
             return;

@@ -599,7 +599,7 @@ impl AddressSpace {
 
     /// Copy bytes out of user memory at any user address.
     pub fn read_bytes64(&mut self, addr: u64, out: &mut [u8]) -> bool {
-        if addr + (out.len() as u64) <= 1 << 32 {
+        if addr.saturating_add(out.len() as u64) <= 1 << 32 {
             return self.read_bytes(addr as u32, out);
         }
         if !self.check64(addr, out.len() as u64, false) {
@@ -612,7 +612,7 @@ impl AddressSpace {
 
     /// Copy bytes into user memory at any user address.
     pub fn write_bytes64(&mut self, addr: u64, data: &[u8]) -> bool {
-        if addr + (data.len() as u64) <= 1 << 32 {
+        if addr.saturating_add(data.len() as u64) <= 1 << 32 {
             return self.write_bytes(addr as u32, data);
         }
         if !self.check64(addr, data.len() as u64, true) {

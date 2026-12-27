@@ -111,6 +111,19 @@ unsafe extern "C" fn kill_continue(
     XCPT_CONTINUE_SEARCH
 }
 
+/// Child: suspends its only thread; a kill makes it run again, not
+/// only for its handler.
+pub fn child_killheld() -> u32 {
+    let mut rec = ExceptionRegistrationRecord { prev: null_mut(), handler: kill_continue };
+    unsafe {
+        DosSetExceptionHandler(&mut rec);
+        crate::api::DosSuspendThread(1);
+        DosSleep(1);
+        DosUnsetExceptionHandler(&mut rec);
+    }
+    40 + KILLS.load(Ordering::Relaxed)
+}
+
 /// Child: survive DosKillProcess twice (the handler continues), then end
 /// with the number of kills seen.
 pub fn child_killcont() -> u32 {
@@ -141,6 +154,12 @@ pub fn run() {
         let rc2 = DosKillProcess(1, pid);
         let (_, cause, code, _) = wait_child(pid);
         check("DosKillProcess continued by a handler, twice", rc1 == 0 && rc2 == 0 && cause == 0 && code == 2);
+
+        let pid = start_child("killheld");
+        DosSleep(300);
+        let rc = DosKillProcess(1, pid);
+        let (_, cause, code, _) = wait_child(pid);
+        check("DosKillProcess reaches a suspended thread", rc == 0 && cause == 0 && code == 41);
 
         let (mut r, mut w) = (0, 0);
         DosCreatePipe(&mut r, &mut w, 512);
