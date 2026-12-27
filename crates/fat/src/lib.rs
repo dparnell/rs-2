@@ -1189,10 +1189,6 @@ impl<D: BlockDevice> Volume<D> {
             slot: Some(slot),
         };
         self.write_entry(&e)?;
-        // (Who made it opens it, writes and closes it next.)
-        if let Some(k) = dir_key(pdir) {
-            self.found.borrow_mut().insert((k, name), Some(e.clone()));
-        }
         Ok(e)
     }
 
