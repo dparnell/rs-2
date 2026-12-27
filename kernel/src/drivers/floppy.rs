@@ -173,7 +173,9 @@ pub fn unit(d: u8) -> Option<Arc<Drive>> {
 
 /// Sleep once timer interrupts run; before (early boot) busy-wait.
 fn delay_ms(ms: u64) {
-    if crate::irq::ticks() > 0 && crate::task::sched::current_opt().is_some() {
+    // (Not while the system starts, which the idle thread does: a driver
+    // that was loaded before may have let the clock tick already.)
+    if crate::irq::ticks() > 0 && crate::task::sched::current_opt().is_some_and(|t| !t.is_idle()) {
         crate::task::sched::sleep_ms(ms);
     } else {
         wait_until(ms, || {}, || false);
