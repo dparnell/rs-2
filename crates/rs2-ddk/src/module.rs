@@ -1472,6 +1472,14 @@ pub mod kernel {
         String::from_utf8(buf).unwrap_or_default()
     }
 
+    /// Whether the module runs in a process of its own, in ring 3
+    /// (docs/DRIVER-PROCESSES.md): there is no 3D class there.
+    pub fn in_process() -> bool {
+        let cs: u16;
+        unsafe { core::arch::asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags)) };
+        cs & 3 != 0
+    }
+
     /// Whether the command line has `word` (any case).
     pub fn cmdline_has(word: &str) -> bool {
         cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case(word))

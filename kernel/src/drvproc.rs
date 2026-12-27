@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-840
+//! - what the driver asks of the kernel are RS2API calls 810-842
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -371,6 +371,8 @@ pub struct Driver {
     sound: SpinLock<Option<Arc<sound::Sound>>>,
     /// It has registered a display driver, and nobody was told yet.
     display: AtomicBool,
+    /// What its display driver is to show.
+    screen: display::Screen,
     /// What its WiFi chips are to send.
     wlans: SpinLock<Vec<Arc<wlan::Sending>>>,
 }
@@ -508,6 +510,7 @@ fn start(spec: &Arc<Spec>, again: bool) -> Result<String, String> {
             usb: SpinLock::new(Vec::new()),
             sound: SpinLock::new(None),
             display: AtomicBool::new(false),
+            screen: display::Screen::new(),
             wlans: SpinLock::new(Vec::new()),
         });
         let p = crate::task::process::exec(crate::task::process::ExecParams {
@@ -733,6 +736,7 @@ pub fn unload(file: &str) -> Result<(), String> {
     crate::ddk::detach_owner(d.gate.id);
     d.gate.close();
     d.close_wlans();
+    d.screen.close();
     if !d.gate.drain() {
         crate::println!("drvproc: {file}: calls into it do not finish");
     }
@@ -758,6 +762,7 @@ pub fn process_ended(p: &Arc<Process>) {
     // Nothing more is asked of it, and nobody waits for it. The mixer lets
     // go of the rings in its memory.
     d.gate.close();
+    d.screen.close();
     if *d.state.lock() == State::Running {
         let lost = crate::audio::device_lost(d.gate.id);
         d.spec.sound.store(lost, Ordering::Relaxed);
@@ -794,6 +799,8 @@ pub fn process_ended(p: &Arc<Process>) {
             armed.push(proto::bdf(f.dev.bus, f.dev.dev, f.dev.func));
         }
     }
+    // What the screens draw into stays, whatever becomes of the rest.
+    d.keep_screen(p);
     // They have stopped, or their memory is kept: the IOMMU need not hold
     // them any longer.
     functions.iter().for_each(|f| d.set_free(&f.dev));
@@ -1159,7 +1166,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-840: what DRVHOST calls.
+// RS2API 810-842: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -1195,6 +1202,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_SOUND_WAIT => sound::wait,
         proto::ORD_WLAN_REGISTER => wlan::register,
         proto::ORD_WLAN_WAIT => wlan::wait,
+        proto::ORD_DISPLAY_WAIT => display::wait,
+        proto::ORD_DISPLAY_CALL => display::call,
         _ => return None,
     })
 }
@@ -1217,7 +1226,7 @@ macro_rules! driver {
 }
 
 // (After the macro, which it uses.)
-mod display;
+pub mod display;
 mod net;
 mod parport;
 pub mod choice;
@@ -1420,17 +1429,39 @@ fn dma_alloc(c: &mut Ctx) -> u32 {
         crate::println!("drvproc: {}: {bytes} bytes of DMA memory refused (at most {} MB)", d.file, DMA_MAX >> 20);
         return err::NOT_ENOUGH_MEMORY;
     };
-    let pages = size / PAGE;
-    let Some(phys) = phys::alloc_contig(pages, limit) else { return err::NOT_ENOUGH_MEMORY };
-    let Ok(at) = c.space().place64(size, Kind64::Fixed) else {
-        (0..pages).for_each(|i| phys::free(phys + i * PAGE));
-        return err::NOT_ENOUGH_MEMORY;
+    // The framebuffer of the driver before it, if that is what it is for.
+    if let Some((phys, size)) = display::take_kept(&d.file, size, limit) {
+        return match dma_give(c, &d, phys, size, out) {
+            Ok(()) => 0,
+            Err(e) => {
+                display::put_kept(&d.file, phys, size);
+                e
+            }
+        };
+    }
+    let Some(phys) = phys::alloc_contig(size / PAGE, limit) else { return err::NOT_ENOUGH_MEMORY };
+    match dma_give(c, &d, phys, size, out) {
+        Ok(()) => 0,
+        Err(e) => {
+            (0..size / PAGE).for_each(|i| phys::free(phys + i * PAGE));
+            e
+        }
+    }
+}
+
+/// Map DMA memory into the driver's process, which has it from then on. An
+/// error: it is still the caller's.
+fn dma_give(c: &mut Ctx, d: &Driver, phys: u64, size: u64, out: u64) -> Result<(), u32> {
+    let at = c.space().place64(size, Kind64::Fixed).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+    let take_back = |c: &mut Ctx| {
+        let mut sp = c.space();
+        sp.disown64(at);
+        let _ = sp.release64(at);
+        Err(err::NOT_ENOUGH_MEMORY)
     };
-    for i in 0..pages {
+    for i in 0..size / PAGE {
         if !c.space().install64(at, i, phys + i * PAGE, pag::READ | pag::WRITE, 0) {
-            let _ = c.space().release64(at);
-            (i..pages).for_each(|i| phys::free(phys + i * PAGE));
-            return err::NOT_ENOUGH_MEMORY;
+            return take_back(c);
         }
     }
     {
@@ -1438,15 +1469,16 @@ fn dma_alloc(c: &mut Ctx) -> u32 {
         if let Some(m) = m.as_mut()
             && !m.map(phys, size)
         {
-            let _ = c.space().release64(at);
-            return err::NOT_ENOUGH_MEMORY;
+            return take_back(c);
         }
         d.dma.lock().push((phys, size, at));
     }
     let mut b = [0u8; 16];
     b[..8].copy_from_slice(&phys.to_le_bytes());
     b[8..].copy_from_slice(&at.to_le_bytes());
-    if c.uwrite(out, &b) { 0 } else { err::INVALID_ADDRESS }
+    // (A bad address is the driver's loss: the memory goes with it.)
+    c.uwrite(out, &b);
+    Ok(())
 }
 
 fn dma_free(c: &mut Ctx) -> u32 {
@@ -1465,6 +1497,10 @@ fn dma_free(c: &mut Ctx) -> u32 {
         };
         if let Some(m) = m.as_mut() {
             m.unmap(phys, size);
+        }
+        if display::shown(phys, size) {
+            c.space().disown64(at);
+            display::put_kept(&d.file, phys, size);
         }
     }
     let r = c.space().release64(at);
@@ -1648,7 +1684,9 @@ fn register(c: &mut Ctx) -> u32 {
         proto::CLASS_USB => usb::register(d, object),
         // ([`start`] tells of it: that asks the driver.)
         proto::CLASS_DISPLAY => {
-            if !d.gate.is_open() || !crate::ddk::display::register_process(object, d.clone()) {
+            d.screen.open(len as usize);
+            if !d.gate.is_open() || !crate::ddk::display::register_process(object, d.clone(), len as usize & proto::DISPLAY_HAS_UPDATE != 0) {
+                d.screen.close();
                 return err::ACCESS_DENIED;
             }
             d.display.store(true, Ordering::SeqCst);

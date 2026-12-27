@@ -5,7 +5,7 @@ Status (December 2026): stages 1 to 3 are done, 4 and 5 in part. `KMOD LOAD
 again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
 ([stage 2](#stage-2-as-built)), E1000 ([stage 3](#stage-3-as-built)),
 VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT, USBNET, BGA, HDA,
-AC97, ES137X and MWIFIEX ([stage 4](#stage-4-so-far)). Device Drivers in
+AC97, ES137X, MWIFIEX and, without 3D, VIOGPU and SVGA ([stage 4](#stage-4-so-far)). Device Drivers in
 System Setup chooses them ([Loading](#loading)). Behind an Intel IOMMU their devices reach
 nothing but their own DMA memory ([stage 5](#stage-5-so-far)).
 
@@ -111,7 +111,7 @@ What the code looks like today, and what follows from it.
           |    | ddk_* imports         ^ NicOps, handlers |
           | the DDK runtime (userland64/drvhost)           |
           +----|-----------------------|------------------+
-               | RS2API 810-829        | requests, interrupts
+               | RS2API 810-842        | requests, interrupts
                | (int 0x99)            | (later: shared rings)
  ring 0   +----v-----------------------|------------------+
           | drvproc.rs: grants, requests, death, restart  |
@@ -617,10 +617,11 @@ Each ends with something that works and is committed.
 
 Stage 5 does not depend on stage 4 and can come before it.
 
-The GPU drivers (IGFX, SVGA, VIOGPU) stay in the kernel. They are given
+The 3D class (IGFX, SVGA, VIOGPU) stays in the kernel. Its drivers are given
 lists of physical pages of other programs, share fences with the display
 path, and are where a copy costs most. They would need a design of their
-own, after the IOMMU.
+own, after the IOMMU. SVGA and VIOGPU can run in a process as plain
+displays.
 
 ### Stage 5 so far
 
@@ -737,12 +738,40 @@ position adds up. Only when the driver is stopped for good do its calls fail
 (error 6). When the driver ends, the ring is filled with silence, because
 the card goes on playing it until it is stopped.
 
-**Displays** (BGA; no new ordinal, the general register call serves). The
-driver only lists and sets modes; PM draws into the memory it names, which
-must lie in the driver's own BARs. A driver that must be told what changed
-(`update`: VIOGPU, SVGA) or that has a hardware cursor is refused in a
-process. The picture stays when the driver ends. Tested with PM's desktop
-and `modetest=N` (another mode for 5 seconds and back), also after two ends.
+**Displays** (BGA, VIOGPU, SVGA; RS2API 841 and 842). The driver lists and
+sets modes; PM draws into the memory it names, which must lie in the
+driver's own BARs or in its DMA memory.
+
+- *What changed* (`update`) and the *pointer* (`move_cursor`): in the kernel
+  the timer interrupt calls the driver. It cannot wait for a process, so
+  there it only notes that there is something, and a thread of DRVHOST's
+  fetches it (841): up to 16 rectangles and where the pointer is.
+  Rectangles the driver could not show go back with the next call. The
+  pointer's shape is a request (`OP_DISPLAY_CURSOR`).
+- *The framebuffer outlives the driver.* VIOGPU's is in its DMA memory, and
+  the screens go on drawing into it when the driver has ended. So that
+  memory does not go with the process: it is kept until the screens draw
+  elsewhere. The same driver, started again, gets it back when it asks for
+  memory of that size, and nothing has to move. Until then the display shows
+  the last picture; so it does for good if the driver is stopped after its
+  fourth end.
+- *No 3D.* The module asks `rs2_ddk::kernel::in_process()` and then leaves
+  the 3D class out; 3D programs draw with the processor.
+- A driver that is unloaded gives the display back as it found it. After a
+  restart that would be the memory kept from the driver before, which the
+  adapter no longer shows; the firmware's framebuffer is used then.
+
+Tested in QEMU, release and checked, on `--virtio-gpu`, `--virtio-gpu-pci`
+and `--vmware`: PM's desktop, a window opened after each of two ends,
+`modetest=N` (another mode for 5 seconds and back), unloading, the
+hardware pointer's position before and after an end (from QEMU's trace), and
+20 to 40 ends in a row with level memory. BGA the same without the pointer.
+Not tested: SVGA on VMware.
+
+**The clipboard agent** (VMAGENT) opens the host's port again when the
+driver behind it was replaced or started again, as QEMUGA does. Tested with
+VIOCON, ended twice, and text both ways after each. The same for VMWARE and
+VBOX could not be tried: QEMU has no clipboard for either.
 
 **WiFi** (MWIFIEX; RS2API 839 and 840). The WiFi layer in the kernel keeps
 the networks, keychain and WPA2 as before and asks the process for the rest.
@@ -764,8 +793,7 @@ Each driver of these classes was ended 40 to 60 times in a row
 
 Not tested: a real sound card, display or WiFi chip.
 
-Left: VMAGENT and the other clipboard agents do not open their ports again
-as QEMUGA does. Display drivers with `update` and hardware cursors.
+Nothing is left of stage 4 but trying these on real devices.
 
 ### Stage 3 as built
 
@@ -838,7 +866,7 @@ CONFIG.SYS loads, a device that does not stop, real hardware.
 
 | Where | What |
 |---|---|
-| `crates/rs2-ddk/src/process.rs` | The protocol: ordinals 810-823, requests, structures |
+| `crates/rs2-ddk/src/process.rs` | The protocol: ordinals 810-842, requests, structures |
 | `kernel/src/drvproc.rs` | The kernel's side |
 | `kernel/src/kmod.rs` (`build`) | The image, for both ways |
 | `kernel/src/vm64.rs` (`Kind64`), `vm.rs` (`pinned`) | Memory |
@@ -872,12 +900,13 @@ reason no longer holds, and the table is changed with it.
 | Drivers | Where | Reason |
 |---|---|---|
 | Interrupt controllers, timers, PCI configuration, the IOMMU, processor power states | Ring 0 for good | They are what keeps driver processes apart. Whoever controls them controls the system |
-| IGFX, SVGA, VIOGPU | Ring 0 for now | Lists of other programs' physical pages, fences shared with the display path. Needs the IOMMU and a design of its own |
+| IGFX, and the 3D of SVGA and VIOGPU | Ring 0 for now | Lists of other programs' physical pages, fences shared with the display path. Needs the IOMMU and a design of its own |
 | AHCI, NVMe and the other disk controllers | Ring 0 for now | DRVHOST and the swap file lie behind them, and a restart must not lose writes |
 | xHCI and the USB class drivers in the kernel | Ring 0 for now | They can carry the boot disk and the only keyboard |
 | Serial port and PS/2 controller | Ring 0 for now | The log, the crash screen and the kernel debugger use them when nothing else runs |
 | HDA, AC97, ES137X | Can be moved | The timing is steady enough with a time-critical thread (stage 4); not tried on a real card |
 | BGA | Can be moved | Works in a process in QEMU (stage 4) |
+| SVGA, VIOGPU | Can be moved, without 3D | Work in a process in QEMU as plain displays (stage 4); not tried on VMware |
 | MWIFIEX | Can be moved | Its class works with a simulated chip (stage 4); the chip itself not tried |
 | E1000, VIONET, VMXNET3, PCNET | Ring 0 by default | [Stage 3's figures](#stage-3s-figures) on VMware: sending 39 % slower, receiving 18 % |
 | All other modules | To be moved | Stages 2 to 4 |

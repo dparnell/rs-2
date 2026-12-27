@@ -11,7 +11,7 @@
 
 use crate::PciMatch;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// (version, exports, count, info, sizeof info): the first call. `exports`
 /// are the addresses of DRVHOST's `ddk_*` functions in the order of
@@ -112,7 +112,46 @@ pub const ORD_WLAN_REGISTER: u16 = 839;
 /// error: it is not registered any more.
 pub const ORD_WLAN_WAIT: u16 = 840;
 
-pub const ORD_LAST: u16 = ORD_WLAN_WAIT;
+/// ([`DisplayWork`] not done, [`DisplayWork`], ms): give back the rectangles
+/// the driver could not show, then wait until the screen changed or the
+/// pointer moved. After `ms` milliseconds the pointer is told again. An
+/// error: the display is not registered any more.
+pub const ORD_DISPLAY_WAIT: u16 = 841;
+/// (what, [`crate::Framebuffer`], width, height): `DISPLAY_*`. An error: no.
+pub const ORD_DISPLAY_CALL: u16 = 842;
+
+pub const ORD_LAST: u16 = ORD_DISPLAY_CALL;
+
+/// [`ORD_DISPLAY_CALL`]: what the screens draw into (out).
+pub const DISPLAY_QUERY: u32 = 0;
+/// The adapter shows this now (`ddk_display_framebuffer`).
+pub const DISPLAY_SHOWS: u32 = 1;
+/// Change to width and height, as the display settings do.
+pub const DISPLAY_MODE: u32 = 2;
+/// The host changed the display's preferred size.
+pub const DISPLAY_HOST_SIZE: u32 = 3;
+
+/// Rectangles in a [`DisplayWork`].
+pub const DISPLAY_RECTS: usize = 16;
+
+/// What a display driver is to do.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DisplayWork {
+    pub count: u32,
+    /// `CURSOR_*`.
+    pub cursor: u32,
+    pub x: u32,
+    pub y: u32,
+    /// x, y, width, height: what changed.
+    pub rects: [[u32; 4]; DISPLAY_RECTS],
+}
+
+/// There is a pointer: it belongs at (x, y).
+pub const CURSOR_SET: u32 = 1;
+pub const CURSOR_VISIBLE: u32 = 2;
+/// It is not where it was, or may not be.
+pub const CURSOR_NEW: u32 = 4;
 
 /// The rings are of [`crate::AUDIO_RING_FRAMES`] in the driver's DMA memory,
 /// where the kernel's mixer writes and reads them itself.
@@ -268,8 +307,11 @@ pub const CLASS_ENTROPY: u32 = 2;
 pub const CLASS_PARPORT: u32 = 3;
 /// [`ORD_REGISTER`]: a USB driver.
 pub const CLASS_USB: u32 = 4;
-/// [`ORD_REGISTER`]: a display adapter.
+/// [`ORD_REGISTER`]: a display adapter; `len` has `DISPLAY_HAS_*`.
 pub const CLASS_DISPLAY: u32 = 5;
+/// It is to be told what changed on the screen, and has a pointer.
+pub const DISPLAY_HAS_UPDATE: usize = 1;
+pub const DISPLAY_HAS_CURSOR: usize = 2;
 
 pub const ARGS_MAX: usize = 1024;
 pub const CMDLINE_MAX: usize = 2048;
@@ -387,6 +429,9 @@ pub const OP_DISPLAY_SET_MODE: u32 = 97;
 pub const OP_DISPLAY_PM_AREA: u32 = 98;
 /// Status: whether it has one. Reply: width and height.
 pub const OP_DISPLAY_PREFERRED: u32 = 99;
+/// Arguments: width, height, hot spot; data: the pixels. Status: whether it
+/// is the pointer now.
+pub const OP_DISPLAY_CURSOR: u32 = 100;
 // WiFi (`WlanOps`). Where the module gives a [`crate::WlanResult`], the
 // data begins with it.
 /// Reply: the station address. Data: a line about the chip.
@@ -488,6 +533,7 @@ unsafe impl Plain for crate::ParportInfo {}
 unsafe impl Plain for crate::UsbDeviceInfo {}
 unsafe impl Plain for crate::UsbClaim {}
 unsafe impl Plain for crate::Framebuffer {}
+unsafe impl Plain for DisplayWork {}
 unsafe impl Plain for crate::WlanResult {}
 unsafe impl Plain for SoundInfo {}
 unsafe impl Plain for SoundWanted {}
@@ -510,6 +556,7 @@ pub fn zeroed<T: Plain>() -> T {
 }
 
 const _: () = assert!(size_of::<NetInfo>() == 96);
+const _: () = assert!(size_of::<DisplayWork>() == 16 + 16 * DISPLAY_RECTS);
 const _: () = assert!(size_of::<SoundInfo>() == 32 && size_of::<SoundReport>() == 24 && size_of::<WlanInfo>() == 72);
 const _: () = assert!(size_of::<BssHead>() == 16 && size_of::<KeyHead>() == 24 && size_of::<EventHead>() == 12);
 const _: () = assert!(size_of::<Request>() == 64 && size_of::<Reply>() == 32);

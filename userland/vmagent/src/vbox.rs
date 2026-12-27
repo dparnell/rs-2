@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 
 use guestagent::text;
 
+use crate::port::{self, Port};
+
 const FMT_UNICODETEXT: u32 = 1;
 const MSG_QUIT: u32 = 1;
 const MSG_READ_DATA: u32 = 2;
@@ -15,7 +17,7 @@ const MSG_FORMATS_REPORT: u32 = 3;
 const MAX_TEXT: usize = 1000 * 1024;
 
 pub struct VBox {
-    h: u32,
+    port: Port,
 }
 
 struct Out {
@@ -26,32 +28,35 @@ struct Out {
 
 impl VBox {
     pub fn open() -> Option<VBox> {
-        let (mut h, mut action) = (0u32, 0u32);
-        let rc = unsafe { os2::DosOpen(b"\\DEV\\VBOXGST$\0".as_ptr(), &mut h, &mut action, 0, 0, 0x01, 0x0042, core::ptr::null_mut()) };
-        (rc == 0).then_some(VBox { h })
+        Port::open(b"\\DEV\\VBOXGST$\0").map(|port| VBox { port })
     }
 
-    fn ioctl(&self, f: u32, format: u32, data: &mut [u8]) -> Option<Out> {
+    /// A call of the reader's, which may wait.
+    fn ioctl(&self, f: u32, format: u32, data: &mut [u8]) -> Result<Out, u32> {
+        VBox::call(self.port.reader(), f, format, data)
+    }
+
+    fn call(h: u32, f: u32, format: u32, data: &mut [u8]) -> Result<Out, u32> {
         let mut p = [0u8; 16];
         p[0..4].copy_from_slice(&format.to_le_bytes());
         let (mut cbp, mut cbd) = (16u32, data.len() as u32);
         let rc = unsafe {
-            os2::DosDevIOCtl(self.h, 0x80, f, p.as_mut_ptr(), 16, &mut cbp, data.as_mut_ptr(), data.len() as u32, &mut cbd)
+            os2::DosDevIOCtl(h, 0x80, f, p.as_mut_ptr(), 16, &mut cbp, data.as_mut_ptr(), data.len() as u32, &mut cbd)
         };
         let w = |o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
-        (rc == 0).then(|| Out { rc: w(4) as i32, a: w(8), b: w(12) })
+        if rc == 0 { Ok(Out { rc: w(4) as i32, a: w(8), b: w(12) }) } else { Err(rc) }
     }
 
     pub fn start(&self) {}
 
     pub fn local_changed(&self, t: Option<&[u8]>) {
         let fmts = if t.is_some_and(|t| !t.is_empty()) { FMT_UNICODETEXT } else { 0 };
-        let _ = self.ioctl(2, fmts, &mut []);
+        let _ = self.port.locked(|h| VBox::call(h, 2, fmts, &mut []));
     }
 
     pub fn reply(&self, t: Option<&[u8]>) {
         let mut d = t.map(|t| text::to_utf16le(crate::code_page(), t)).unwrap_or_default();
-        let _ = self.ioctl(4, FMT_UNICODETEXT, &mut d);
+        let _ = self.port.locked(|h| VBox::call(h, 4, FMT_UNICODETEXT, &mut d));
     }
 
     /// The host's text, if it has some.
@@ -59,7 +64,7 @@ impl VBox {
         let mut size = 16 * 1024;
         loop {
             let mut buf = alloc::vec![0u8; size];
-            let o = self.ioctl(3, FMT_UNICODETEXT, &mut buf)?;
+            let o = self.ioctl(3, FMT_UNICODETEXT, &mut buf).ok()?;
             if o.rc < 0 {
                 return None;
             }
@@ -78,9 +83,16 @@ impl VBox {
     pub fn read_loop(&self) {
         let mut ready = false;
         loop {
-            let Some(o) = self.ioctl(1, 0, &mut []) else {
-                unsafe { os2::DosSleep(1000) };
-                continue;
+            let o = match self.ioctl(1, 0, &mut []) {
+                Ok(o) => o,
+                Err(rc) => {
+                    unsafe { os2::DosSleep(1000) };
+                    if rc == port::GONE && self.port.reopen() {
+                        // Another client for the host: it is told again.
+                        ready = false;
+                    }
+                    continue;
+                }
             };
             if o.rc < 0 {
                 unsafe { os2::DosSleep(1000) };

@@ -171,6 +171,8 @@ impl Svga {
 
     /// Set up the command FIFO and tell the device the driver is ready.
     fn enable_fifo(&mut self) {
+        // (A driver that ended may have left it on.)
+        self.write(REG_CONFIG_DONE, REG_CONFIG_DONE_OFF);
         let min = if self.caps & CAP_EXTENDED_FIFO != 0 { FIFO_NUM_REGS * 4 } else { 16 };
         self.fifo_set(FIFO_MIN, min);
         self.fifo_set(FIFO_MAX, self.fifo_size);
@@ -314,6 +316,11 @@ fn probe(dev: &pci::Device) -> bool {
     if !rs2_ddk::display::register(Adapter) {
         *SVGA.lock() = None;
         return false;
+    }
+    if !legacy {
+        // The driver before this one ended without giving the adapter back:
+        // it shows only what it is told to.
+        take_over();
     }
     let want = video_mode(&rs2_ddk::kernel::cmdline());
     let cur = rs2_ddk::kernel::framebuffer().map(|f| (f.width, f.height));
@@ -589,7 +596,8 @@ fn take_over() {
     // The adapter is enabled with its FIFO now: bring 3D up and check it
     // (once; docs/GPU.md, "VMware SVGA3D").
     let state = SVGA.lock().as_ref().filter(|s| s.enabled).map(|s| (s.io, s.caps));
-    if let Some((io, caps)) = state {
+    // (There is no 3D class for a driver in a process of its own.)
+    if let Some((io, caps)) = state.filter(|_| !rs2_ddk::kernel::in_process()) {
         svga3d::init(io, caps);
     }
 }

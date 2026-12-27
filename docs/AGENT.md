@@ -186,6 +186,11 @@ Workplace Shell starts the agent and it opens its port. Without
 `--agent`, QEMU's `vmport` answers the VMware backdoor but not GuestRPC, and
 the agent ends ("no channel to a host").
 
+When the driver of the host's port is replaced or started again
+([DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)), the agent opens the port again
+and introduces itself anew. Tested with VIOCON.KMD in a process that was
+ended twice; not with VMware or VirtualBox.
+
 ## The QEMU guest agent (QEMUGA.EXE)
 
 `\OS2\QEMUGA.EXE` speaks the QEMU guest agent's protocol (JSON commands

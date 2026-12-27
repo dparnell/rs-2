@@ -257,6 +257,11 @@ pub fn take_damage(w: u32, h: u32) -> Damage {
     d
 }
 
+/// Whether there are any.
+pub fn damaged() -> bool {
+    DAMAGE.lock().n != 0
+}
+
 /// Put back what a driver could not copy this time.
 pub fn requeue_damage(rects: &[R]) {
     let mut g = DAMAGE.lock();
@@ -467,6 +472,8 @@ pub fn display() -> Option<Info> {
             // that fit in it can be switched to).
             Some((p, n)) => match back_buffer(n).map(|b| (b, n)).or_else(|| back_buffer(screen).map(|b| (b, screen))) {
                 Some((b, n)) => (b, n, true),
+                // (A driver process's own memory goes with it.)
+                None if crate::drvproc::display::is_lent(p) => (crate::mm::phys::alloc_contig(screen.div_ceil(PAGE as u64), u64::MAX)?, screen, true),
                 None => (p, n, false),
             },
             None => {
@@ -566,9 +573,11 @@ fn mode_changed(width: u32, height: u32) {
 /// adapter back in another mode (VMware SVGA II's legacy mode, which the
 /// firmware set), or one starting has its own (virtio-gpu): the screens,
 /// and PM, move to `fb`. False if PM's mapping does not
-/// hold it (the screens stay as they were).
-pub fn framebuffer_replaced(fb: bootinfo::Framebuffer) -> bool {
+/// hold it (the screens stay as they were), or `hold`, which keeps the
+/// memory where it is until this is done, returns nothing.
+pub fn framebuffer_replaced<G>(fb: bootinfo::Framebuffer, hold: impl FnOnce() -> Option<G>) -> bool {
     let _g = MODE.lock();
+    let Some(_held) = hold() else { return false };
     let Some(old) = crate::screen::framebuffer() else {
         // The first one (virtio-gpu-pci: the firmware had none).
         crate::screen::set_framebuffer(fb);
