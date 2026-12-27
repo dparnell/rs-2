@@ -7,6 +7,8 @@
 //! KMOD LOAD /P path [args]     load it into a process of its own
 //!                              (docs/DRIVER-PROCESSES.md)
 //! KMOD UNLOAD file             unload one ("KMOD UNLOAD PCNET.KMD")
+//! KMOD SET                     where each runs, and from the next start on
+//! KMOD SET file PROCESS|KERNEL where it is to run from the next start on
 //! ```
 #![no_std]
 #![no_main]
@@ -25,6 +27,10 @@ unsafe extern "C" {
     fn Rs2ModUnload(file: *const u8, msg: *mut u8, cb: u32) -> u32;
     #[link_name = "RS2API.803"]
     fn Rs2ModLoadProcess(path: *const u8, args: *const u8, msg: *mut u8, cb: u32) -> u32;
+    #[link_name = "RS2API.804"]
+    fn Rs2ModQueryChoices(buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
+    #[link_name = "RS2API.805"]
+    fn Rs2ModSetChoice(file: *const u8, process: u32, msg: *mut u8, cb: u32) -> u32;
 }
 
 fn sz(s: &str) -> Vec<u8> {
@@ -37,19 +43,46 @@ fn text(b: &[u8]) -> String {
     b.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect()
 }
 
-fn list() -> u32 {
+type Query = unsafe extern "C" fn(*mut u8, u32, *mut u32) -> u32;
+
+fn query(f: Query) -> Result<String, u32> {
     let mut need = 0u32;
     let mut buf = alloc::vec![0u8; 4096];
-    let mut rc = unsafe { Rs2ModList(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
+    let mut rc = unsafe { f(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
     if rc == 111 {
         buf = alloc::vec![0u8; need as usize];
-        rc = unsafe { Rs2ModList(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
+        rc = unsafe { f(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
     }
     if rc != 0 {
         error(rc);
-        return rc;
+        return Err(rc);
     }
-    let t = text(&buf);
+    Ok(text(&buf))
+}
+
+/// KMOD SET without a file.
+fn choices() -> u32 {
+    let t = match query(Rs2ModQueryChoices) {
+        Ok(t) => t,
+        Err(rc) => return rc,
+    };
+    outln("File          Runs in      Next start   Name");
+    for line in t.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[..] {
+            ["*", why] if !why.is_empty() => outln(why),
+            [file, name, now, next, fit, ..] => outln(&alloc::format!("{file:<12}  {now:<11}  {:<11}  {name}", if fit == "kernel" { "kernel only" } else { next })),
+            _ => {}
+        }
+    }
+    0
+}
+
+fn list() -> u32 {
+    let t = match query(Rs2ModList) {
+        Ok(t) => t,
+        Err(rc) => return rc,
+    };
     if t.is_empty() {
         outln("No loadable kernel modules are loaded.");
         return 0;
@@ -95,8 +128,19 @@ fn main(s: &os2::Startup) -> u32 {
             }
             rc
         }
+        Some("SET") if a.len() == 1 => choices(),
+        Some("SET") if a.len() == 3 && matches!(a[2].to_ascii_uppercase().as_str(), "PROCESS" | "KERNEL") => {
+            let process = a[2].eq_ignore_ascii_case("PROCESS");
+            let rc = unsafe { Rs2ModSetChoice(sz(&a[1]).as_ptr(), process as u32, msg.as_mut_ptr(), msg.len() as u32) };
+            if rc == 0 {
+                outln(&alloc::format!("{} runs in {} from the next start on.", a[1].to_ascii_uppercase(), if process { "a process of its own" } else { "the kernel" }));
+            } else {
+                eprint(&alloc::format!("KMOD: {}\r\n", text(&msg)));
+            }
+            rc
+        }
         _ => {
-            eprint("Usage: KMOD [LOAD [/P] path [arguments] | UNLOAD file]\r\n");
+            eprint("Usage: KMOD [LOAD [/P] path [arguments] | UNLOAD file |\r\n             SET [file PROCESS | KERNEL]]\r\n");
             1
         }
     }

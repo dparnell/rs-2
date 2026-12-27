@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"24";
+const DESKTOP_VERSION: &[u8] = b"25";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -124,6 +124,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"OS2\\DISPLAY.EXE", b"Display", b"<RS2_DISPLAY>", b"<WP_CONFIG>", b""),
         // Version 16: WiFi (WIFIPM.EXE, the window of WIFI.EXE).
         (b"OS2\\WIFIPM.EXE", b"WiFi", b"<RS2_WIFI>", b"<WP_CONFIG>", b""),
+        // Version 25: which drivers run in processes of their own.
+        (b"OS2\\DRVSETUP.EXE", b"Device Drivers", b"<RS2_DRIVERS>", b"<WP_CONFIG>", b""),
         (b"OS2\\PMINSTAL.EXE", b"Install rs2", b"<RS2_INSTALL>", b"<WP_PROGRAMSFOLDER>", b""),
         (b"OS2\\APPS\\PKGMGR.EXE", b"Package Manager", b"<RS2_PKGMGR>", b"<WP_PROGRAMSFOLDER>", b""),
         // rs2's applets (version 12): IBM's titles, object IDs, folders,
@@ -336,7 +338,7 @@ pub fn run() {
     // prompts and book; version 17 WiFi; version 18 the WarpCenter;
     // version 19 the BonusPak installer; version 20 Hoop Flyer;
     // version 22 the Shared Resources and Network Connections notebook;
-    // version 23 the Task Manager; version 24 Ombrine;
+    // version 23 the Task Manager; version 24 Ombrine; version 25 Device Drivers;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless

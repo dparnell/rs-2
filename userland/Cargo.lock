@@ -138,6 +138,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "drvsetup"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "pmkit",
+]
+
+[[package]]
 name = "e"
 version = "0.1.0"
 dependencies = [

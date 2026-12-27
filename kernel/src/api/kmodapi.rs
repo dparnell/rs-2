@@ -1,4 +1,5 @@
-//! RS2API loadable kernel module entries (ordinals 800-803), for KMOD.EXE
+//! RS2API loadable kernel module entries (ordinals 800-805), for KMOD.EXE
+//! and the Device Drivers window
 //! (docs/MODULES.md, "Unloading"). 32-bit `_System` calls returning OS/2
 //! error codes.
 //!
@@ -8,6 +9,12 @@
 //! | 801 | Rs2ModLoad(PSZ pszPath, PSZ pszArgs, PCHAR pMsg, ULONG cbMsg) |
 //! | 802 | Rs2ModUnload(PSZ pszFile, PCHAR pMsg, ULONG cbMsg) |
 //! | 803 | Rs2ModLoadProcess(PSZ pszPath, PSZ pszArgs, PCHAR pMsg, ULONG cbMsg) |
+//! | 804 | Rs2ModQueryChoices(PCHAR pBuf, ULONG cb, PULONG pcbNeeded) |
+//! | 805 | Rs2ModSetChoice(PSZ pszFile, ULONG fProcess, PCHAR pMsg, ULONG cbMsg) |
+//!
+//! Rs2ModQueryChoices says of each module where it runs, where it is to run
+//! from the next start on and whether a process suits it; Rs2ModSetChoice
+//! saves that choice (the lines: `drvproc::choice::list`).
 //!
 //! Rs2ModList writes one line per loaded module, `FILE\tNAME\tBASE\tKB\t
 //! FLAGS\n` (flags `unloadable`, `failed`), NUL-terminated;
@@ -44,8 +51,29 @@ fn code(e: &str) -> u32 {
 
 /// Rs2ModList.
 pub fn list(c: &mut Ctx) -> u32 {
+    give(c, &crate::kmod::list())
+}
+
+/// Rs2ModQueryChoices.
+pub fn choices(c: &mut Ctx) -> u32 {
+    give(c, &crate::drvproc::choice::list())
+}
+
+/// Rs2ModSetChoice.
+pub fn choose(c: &mut Ctx) -> u32 {
+    let Some(file) = c.read_str(c.arg(0), 260) else { return err::INVALID_PARAMETER };
+    match crate::drvproc::choice::set(&file, c.arg(1) != 0) {
+        Ok(()) => 0,
+        Err(e) => {
+            message(c, c.arg(2), c.arg(3), &e);
+            code(&e)
+        }
+    }
+}
+
+fn give(c: &mut Ctx, text: &str) -> u32 {
     let (buf, cb, pcb) = (c.arg(0), c.arg(1), c.arg(2));
-    let mut text = super::os2_bytes(&crate::kmod::list());
+    let mut text = super::os2_bytes(text);
     text.push(0);
     if pcb != 0 && !c.write_u32(pcb, text.len() as u32) {
         return err::INVALID_PARAMETER;

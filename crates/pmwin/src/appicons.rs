@@ -320,6 +320,18 @@ fn draw(name: &str, size: i32) -> Option<Image> {
             }
             p.disc(cx, cy + 0.5, 3.0, BLUE, BLUE);
         }
+        // Device Drivers: a chip with its pins, apart in a frame of its own.
+        "DRVSETUP" => {
+            p.frame(2.0, 2.0, 30.0, 30.0, BLUE);
+            for i in 0..4 {
+                let y = 9.0 + i as f64 * 4.0;
+                p.rect(5.5, y, 9.0, y + 2.0, GOLD);
+                p.rect(23.0, y, 26.5, y + 2.0, GOLD);
+            }
+            p.rect(9.0, 6.5, 23.0, 25.5, NAVY);
+            p.frame(9.0, 6.5, 23.0, 25.5, DARK);
+            p.disc(12.5, 22.0, 1.3, WHITE, WHITE);
+        }
         // Hoop Flyer: a dart flying into a gold hoop down a dark corridor.
         "HOOPFLY" => {
             let night = rgb(0x18123a);
@@ -342,7 +354,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
     "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
-    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "HOOPFLY",
+    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "DRVSETUP", "HOOPFLY",
     "INSTALL", "UNINSTAL", "CALIBRAT",
 ];
 
