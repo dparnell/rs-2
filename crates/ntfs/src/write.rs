@@ -598,6 +598,10 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(b.clone());
         }
         let s = self.stream(rec::MFT, atype::BITMAP, &[])?;
+        // No more bits than the volume has room for records, about.
+        if s.size > self.clusters * self.csize as u64 / self.rec_size as u64 / 8 + 0x10000 {
+            return Err(corrupt!());
+        }
         let mut b = vec![0u8; s.size as usize];
         self.read_stream(&s, 0, &mut b)?;
         self.wr.mft_bitmap = Some(b.clone());
