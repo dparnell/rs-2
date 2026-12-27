@@ -33,3 +33,32 @@ impl Env for HostEnv {
         std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(b)).unwrap();
     }
 }
+
+/// Both ends of a session in another process, without the process: what
+/// `connect` gives works through `smb::remote`'s requests and answers.
+struct Pair {
+    host: smb::remote::Host,
+    t: Option<TcpStream>,
+    look: Tcp,
+}
+
+impl smb::remote::Link for Pair {
+    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+        let t = &mut self.t;
+        let a = self.host.answer(op, input, || (Box::new(Tcp(t.take().unwrap())), Box::new(HostEnv)));
+        assert!(a.len() <= most, "{} bytes for request {op}", a.len());
+        Ok(a)
+    }
+    fn pending(&mut self) -> bool {
+        self.look.pending()
+    }
+}
+
+/// `smb::connect`, in the `remote_*` tests through `smb::remote`.
+pub fn connect(t: Tcp, o: &smb::Options) -> smb::Result<Box<dyn smb::Session>> {
+    if env!("CARGO_CRATE_NAME").starts_with("remote") {
+        let look = Tcp(t.0.try_clone().unwrap());
+        return smb::remote::connect(Box::new(Pair { host: Default::default(), t: Some(t.0), look }), o);
+    }
+    smb::connect(Box::new(t), Box::new(HostEnv), o)
+}

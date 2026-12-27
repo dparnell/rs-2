@@ -16,6 +16,7 @@
 //!   servers that speak nothing newer.
 //! * [`rpc`]: share lists: DCE/RPC srvsvc NetrShareEnum (SMB2) and RAP
 //!   NetShareEnum/NetServerEnum2 (SMB1).
+//! * [`remote`]: the same session with its work done in another process.
 //! * [`connect`]: dialect negotiation and the [`Session`] trait both
 //!   dialects implement.
 
@@ -28,6 +29,7 @@ pub mod crypto;
 pub mod discover;
 pub mod netbios;
 pub mod ntlm;
+pub mod remote;
 pub mod rpc;
 pub mod secure;
 pub mod smb1;

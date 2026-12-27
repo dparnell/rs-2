@@ -5,9 +5,9 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use smb::status as st;
-use smb::{connect, Credentials, Disposition, Ea, OpenArgs, Options, Session, SetBasic};
+use smb::{Credentials, Disposition, Ea, OpenArgs, Options, Session, SetBasic};
 
-use crate::common::{HostEnv, Tcp};
+use super::common::{self, Tcp};
 
 pub fn login(port: u16, password: &str, o: impl FnOnce(&mut Options)) -> smb::Result<Box<dyn Session>> {
     let mut opt = Options {
@@ -21,7 +21,7 @@ pub fn login(port: u16, password: &str, o: impl FnOnce(&mut Options)) -> smb::Re
     let t = TcpStream::connect(("127.0.0.1", port)).expect("no server (Samba: tools/samba/matrix.sh up)");
     t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     t.set_nodelay(true).unwrap();
-    connect(Box::new(Tcp(t)), Box::new(HostEnv), &opt)
+    common::connect(Tcp(t), &opt)
 }
 
 pub fn rw(d: Disposition) -> OpenArgs {

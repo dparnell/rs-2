@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 mod common;
-use common::{HostEnv, Tcp};
+use common::Tcp;
 
-use smb::{connect, Credentials, Disposition, Ea, OpenArgs, Options, Session, SetBasic};
+use smb::{Credentials, Disposition, Ea, OpenArgs, Options, Session, SetBasic};
 
 static PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -78,7 +78,7 @@ fn login(s: &Server, password: &str, o: impl FnOnce(&mut Options)) -> smb::Resul
     let port = if opt.netbios { s.nbport } else { s.port };
     let t = TcpStream::connect(("127.0.0.1", port)).unwrap();
     t.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    connect(Box::new(Tcp(t)), Box::new(HostEnv), &opt)
+    common::connect(Tcp(t), &opt)
 }
 
 fn exercise(s: &Server, sess: &mut dyn Session) {
