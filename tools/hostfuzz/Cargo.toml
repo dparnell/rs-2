@@ -1,0 +1,17 @@
+[package]
+name = "hostfuzz"
+description = "Damaged disks and hostile packets against the crates the kernel is built from, on the host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fat = { path = "../../crates/fat" }
+hpfs = { path = "../../crates/hpfs" }
+jfs = { path = "../../crates/jfs" }
+ntfs = { path = "../../crates/ntfs" }
+exfat = { path = "../../crates/exfat" }
+ext4 = { path = "../../crates/ext4" }
+udf = { path = "../../crates/udf" }
+inflate = { path = "../../crates/inflate" }
+tcpip = { path = "../../crates/tcpip" }

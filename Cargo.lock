@@ -119,6 +119,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostfuzz"
+version = "0.1.0"
+dependencies = [
+ "exfat",
+ "ext4",
+ "fat",
+ "hpfs",
+ "inflate",
+ "jfs",
+ "ntfs",
+ "tcpip",
+ "udf",
+]
+
+[[package]]
 name = "hpfs"
 version = "0.1.0"
 
