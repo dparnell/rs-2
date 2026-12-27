@@ -237,6 +237,10 @@ impl<T: Transport> Client<T> {
         if v != "9P2000.L" {
             return Err(errno::EPROTO);
         }
+        // A message has room for its header and something more.
+        if m < 256 {
+            return Err(errno::EPROTO);
+        }
         c.msize = m.min(msize);
         let req = Out::new(msg::TATTACH).u32(0).u32(NOFID).str(uname).str(aname).u32(0).done();
         c.call(&req, msg::TATTACH)?;
@@ -253,6 +257,9 @@ impl<T: Transport> Client<T> {
             return Err(errno::EPROTO);
         }
         let n = u32::from_le_bytes(r[0..4].try_into().unwrap()) as usize;
+        if n < 7 {
+            return Err(errno::EPROTO);
+        }
         let r = &r[..n];
         if r[4] == msg::RLERROR {
             let mut i = In::new(r, 7);
@@ -375,6 +382,7 @@ impl<T: Transport> Client<T> {
         let mut out = Vec::new();
         let mut off = 0u64;
         loop {
+            let from = off;
             let req = Out::new(msg::TREADDIR).u32(fid).u64(off).u32(self.max_io()).done();
             let mut r = self.call(&req, msg::TREADDIR)?;
             let n = r.u32()? as usize;
@@ -391,6 +399,10 @@ impl<T: Transport> Client<T> {
                 if name != "." && name != ".." {
                     out.push(DirEntry { qid, name });
                 }
+            }
+            // A server that does not get any further never ends.
+            if off == from {
+                break;
             }
         }
         Ok(out)

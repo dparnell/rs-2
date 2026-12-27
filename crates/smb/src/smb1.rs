@@ -125,7 +125,8 @@ pub struct Negotiated {
 /// Parse an SMB1 NEGOTIATE response (the NT LM 0.12 form).
 pub fn parse_negotiate(m: &[u8]) -> Result<Negotiated> {
     let r = R { m: m.to_vec() };
-    if r.wc() != 17 || r.w(0) != NT_LM_012 {
+    // (The words are there: 17 of them.)
+    if r.wc() != 17 || m.len() < 33 + 34 || r.w(0) != NT_LM_012 {
         return Err(Error::NoDialect);
     }
     let mut n = Negotiated {
@@ -347,11 +348,11 @@ impl Smb1 {
         loop {
             let (pc, po, pd) = (r.w(6) as usize, r.w(8) as usize, r.w(10) as usize);
             let (dc, dof, dd) = (r.w(12) as usize, r.w(14) as usize, r.w(16) as usize);
-            if pd + pc <= p.len() {
-                p[pd..pd + pc].copy_from_slice(slice(&r.m, po, pc));
-            }
-            if dd + dc <= d.len() {
-                d[dd..dd + dc].copy_from_slice(slice(&r.m, dof, dc));
+            // (What lies outside the message is not there.)
+            for (to, at, from) in [(&mut p, pd, slice(&r.m, po, pc)), (&mut d, dd, slice(&r.m, dof, dc))] {
+                if let Some(t) = to.get_mut(at..at + from.len()) {
+                    t.copy_from_slice(from);
+                }
             }
             gp += pc;
             gd += dc;
@@ -360,6 +361,9 @@ impl Smb1 {
             }
             // Secondary responses come with the same MID.
             let m = crate::recv_frame(&mut *self.t)?;
+            if m.len() < 35 || &m[..4] != b"\xffSMB" {
+                return Err(Error::Protocol("not an SMB1 response"));
+            }
             r = R { m };
             Self::status(&r)?;
         }
@@ -551,7 +555,7 @@ impl crate::Session for Smb1 {
             r => r?,
         };
         let n = r.w(10) as usize | (r.w(14) as usize) << 16;
-        Ok(slice(&r.m, r.w(12) as usize, n).to_vec())
+        Ok(slice(&r.m, r.w(12) as usize, n.min(len as usize)).to_vec())
     }
 
     fn write(&mut self, tid: u32, f: FileId, off: u64, data: &[u8]) -> Result<u32> {
@@ -564,7 +568,7 @@ impl crate::Session for Smb1 {
         let mut b = Buf::new();
         b.u8(0).bytes(data);
         let r = self.call(WRITE_ANDX, tid as u16, &w.0, &b.0)?;
-        Ok(r.w(4) as u32 | (r.w(8) as u32) << 16)
+        Ok((r.w(4) as u32 | (r.w(8) as u32) << 16).min(data.len() as u32))
     }
 
     fn lock(&mut self, tid: u32, f: FileId, off: u64, len: u64, shared: bool) -> Result<()> {

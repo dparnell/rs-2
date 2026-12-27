@@ -342,6 +342,7 @@ impl<T: Transport> Client<T> {
             if r.is_empty() {
                 break Ok(());
             }
+            let from = off;
             let mut p = 0;
             let mut bad = false;
             while p + 24 <= r.len() {
@@ -361,6 +362,10 @@ impl<T: Transport> Client<T> {
             }
             if bad {
                 break Err(EPROTO);
+            }
+            // A server that does not get any further never ends.
+            if off == from {
+                break Ok(());
             }
         };
         self.release(dir, fh, true);

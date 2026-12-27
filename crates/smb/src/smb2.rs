@@ -721,7 +721,7 @@ impl Smb2 {
             let mut b = Buf::new();
             b.u16(49).u8(0x50).u8(0).u32(self.max_read).u64(0).bytes(&f.0).u32(0).u32(0).u32(0).u16(0).u16(0).u8(0);
             let r = self.ok(READ, tid, &b.0, &[st::BUFFER_OVERFLOW])?;
-            out.extend_from_slice(slice(&r.m, r.m[64 + 2] as usize, r.u32(4) as usize));
+            out.extend_from_slice(slice(&r.m, r.u16(2) as u8 as usize, r.u32(4) as usize));
             more = r.status == st::BUFFER_OVERFLOW;
         }
         Ok(out)
@@ -803,7 +803,7 @@ impl crate::Session for Smb2 {
         let mut b = Buf::new();
         b.u16(9).u16(0).u16(64 + 8).u16(p.len() as u16).bytes(&p);
         let r = self.ok(TREE_CONNECT, 0, &b.0, &[])?;
-        let kind = match r.m[64 + 2] {
+        let kind = match r.u16(2) as u8 {
             2 => ShareKind::Pipe,
             3 => ShareKind::Print,
             _ => ShareKind::Disk,
@@ -857,7 +857,7 @@ impl crate::Session for Smb2 {
                     break;
                 }
                 let mut b = Buf::new();
-                b.u16(49).u8(0x50).u8(0).u32(n).u64(off + sent as u64).bytes(&f.0).u32(0).u32(0).u32(0).u16(0).u16(0).u8(0);
+                b.u16(49).u8(0x50).u8(0).u32(n).u64(off.wrapping_add(sent as u64)).bytes(&f.0).u32(0).u32(0).u32(0).u16(0).u16(0).u8(0);
                 flight.push_back((self.submit(tid, &[(READ, &b.0)], Self::charge(n))?[0], n));
                 sent += n;
             }
@@ -867,7 +867,7 @@ impl crate::Session for Smb2 {
             match r.status {
                 _ if end || failed.is_some() => {}
                 st::SUCCESS => {
-                    let d = slice(&r.m, r.m[64 + 2] as usize, r.u32(4) as usize);
+                    let d = slice(&r.m, r.u16(2) as u8 as usize, r.u32(4).min(n) as usize);
                     end = d.len() < n as usize;
                     out.extend_from_slice(d);
                 }
@@ -896,7 +896,7 @@ impl crate::Session for Smb2 {
                     break;
                 }
                 let mut b = Buf(Vec::with_capacity(48 + n));
-                b.u16(49).u16(64 + 48).u32(n as u32).u64(off + sent as u64).bytes(&f.0).u32(0).u32(0).u16(0).u16(0).u32(0).bytes(&data[sent..sent + n]);
+                b.u16(49).u16(64 + 48).u32(n as u32).u64(off.wrapping_add(sent as u64)).bytes(&f.0).u32(0).u32(0).u16(0).u16(0).u32(0).bytes(&data[sent..sent + n]);
                 flight.push_back((self.submit(tid, &[(WRITE, &b.0)], Self::charge(n as u32))?[0], n as u32));
                 sent += n;
             }
