@@ -23,6 +23,7 @@
 
 extern crate alloc;
 
+mod port;
 mod vbox;
 mod vdagent;
 mod vmware;
@@ -126,6 +127,14 @@ pub fn host_text(text: Vec<u8>) {
 
 pub fn code_page() -> u16 {
     st().cp
+}
+
+/// `/TEST`: say it.
+#[allow(static_mut_refs)]
+pub fn note(what: &str) {
+    if unsafe { STATE.as_ref() }.is_some_and(|s| s.test) {
+        os2::println!("VMAGENT: {what}");
+    }
 }
 
 fn query_cp() -> u16 {

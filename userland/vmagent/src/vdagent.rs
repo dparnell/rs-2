@@ -6,21 +6,20 @@ use alloc::vec::Vec;
 use guestagent::text;
 use guestagent::vdagent::{self as vd, Parser};
 
+use crate::port::{self, Port};
+
 pub struct Vdagent {
-    h: u32,
+    port: Port,
 }
 
 impl Vdagent {
     pub fn open() -> Option<Vdagent> {
-        let (mut h, mut action) = (0u32, 0u32);
-        // OPEN_ACTION_OPEN_IF_EXISTS; read/write, deny none.
-        let rc = unsafe { os2::DosOpen(b"\\DEV\\VDAGENT$\0".as_ptr(), &mut h, &mut action, 0, 0, 0x01, 0x0042, core::ptr::null_mut()) };
-        (rc == 0).then_some(Vdagent { h })
+        Port::open(b"\\DEV\\VDAGENT$\0").map(|port| Vdagent { port })
     }
 
     fn send(&self, b: &[u8]) {
         let mut n = 0;
-        unsafe { os2::DosWrite(self.h, b.as_ptr(), b.len() as u32, &mut n) };
+        self.port.locked(|h| unsafe { os2::DosWrite(h, b.as_ptr(), b.len() as u32, &mut n) });
     }
 
     pub fn start(&self) {
@@ -44,9 +43,14 @@ impl Vdagent {
         let mut buf = alloc::vec![0u8; 4096];
         loop {
             let mut n = 0;
-            let rc = unsafe { os2::DosRead(self.h, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
+            let rc = unsafe { os2::DosRead(self.port.reader(), buf.as_mut_ptr(), buf.len() as u32, &mut n) };
             if rc != 0 || n == 0 {
                 unsafe { os2::DosSleep(500) };
+                if rc == port::GONE && self.port.reopen() {
+                    // The host answers, and is then told of the clipboard.
+                    p = Parser::new();
+                    self.start();
+                }
                 continue;
             }
             for m in p.feed(&buf[..n as usize]) {
