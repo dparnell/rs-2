@@ -134,6 +134,10 @@ fn main(s: &Startup) -> u32 {
     for &b in s.args().iter().filter(|b| b.is_ascii_digit()) {
         seed = seed.wrapping_mul(10).wrapping_add((b - b'0') as u32);
     }
+    // (No seed: `STRESS bench` measures the start of a program.)
+    if seed == 0 {
+        return 0;
+    }
     let mut r = Rng(seed.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995);
     let (mut low, mut high) = (null_mut(), null_mut());
     unsafe {

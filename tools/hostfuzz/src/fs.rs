@@ -1,6 +1,7 @@
 //! File systems on damaged volumes: mount, walk, read, change, check.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use crate::disk::Disk;
 use crate::{Rng, about};
@@ -463,4 +464,79 @@ pub fn case(seed: u64, filter: &str) {
     let d = Disk::new(i.data.clone(), i.ss);
     d.damage(&mut r, &i.seen);
     (i.go)(&d, Some(&mut r));
+}
+
+// ---- Time ----
+
+macro_rules! timed {
+    ($name:expr, $v:expr, $now:expr, $long:expr) => { timed!($name, $v, $now, $long, |v, e, o, b| v.write(e, o, b, $now)) };
+    ($name:expr, $v:expr, $now:expr, $long:expr, |$w:ident, $e:ident, $o:ident, $b:ident| $write:expr) => {{
+        let v = $v;
+        let name = |i: u32| if $long { format!("D\\a long file name {i:04}.text") } else { format!("D\\FILE{i:04}.TXT") };
+        let us = |t: Instant, n: u32| t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        v.mkdir("D", $now).unwrap();
+        let mut out = Vec::new();
+        for part in 0..5u32 {
+            let t = Instant::now();
+            for i in part * 500..part * 500 + 500 {
+                v.create_file(&name(i), 0, $now).unwrap();
+            }
+            if part == 0 || part == 4 {
+                out.push(us(t, 500));
+            }
+        }
+        let t = Instant::now();
+        (0..2500).for_each(|i| { let _ = v.lookup(&name(i * 7 % 2500)).unwrap(); });
+        out.push(us(t, 2500));
+        let t = Instant::now();
+        (3000..3500).for_each(|i| assert!(v.lookup(&name(i)).is_err()));
+        out.push(us(t, 500));
+        let mut e = v.lookup(&name(0)).unwrap();
+        let b = vec![7u8; 65536];
+        let t = Instant::now();
+        (0..64u64).for_each(|i| { let _ = { let ($w, $e, $o, $b) = (&mut *v, &mut e, i * 65536, &b[..]); $write.unwrap() }; });
+        out.push(us(t, 64));
+        let mut e = v.lookup(&name(1)).unwrap();
+        let t = Instant::now();
+        (0..4000u64).for_each(|i| { let _ = { let ($w, $e, $o, $b) = (&mut *v, &mut e, i * 100, &b[..100]); $write.unwrap() }; });
+        out.push(us(t, 4000));
+        let mut b = vec![0u8; 65536];
+        let t = Instant::now();
+        (0..64u64).for_each(|i| { let _ = v.read(&e, i * 4096, &mut b).unwrap(); });
+        out.push(us(t, 64));
+        let t = Instant::now();
+        (0..500).for_each(|i| v.rename(&name(i), &name(i + 5000)).unwrap());
+        out.push(us(t, 500));
+        let t = Instant::now();
+        (500..2500).for_each(|i| v.delete(&name(i)).unwrap());
+        out.push(us(t, 2000));
+        println!("{:6}{}", $name, out.iter().map(|x| format!("{x:9.2}")).collect::<String>());
+    }};
+}
+
+/// How long operations take (microseconds, the disk being memory): what
+/// grows with the size of a directory or file shows.
+pub fn time() {
+    println!("      create 1..500 2001.. lookup   missing  wr 64KB  append   rd 64KB  rename   delete");
+    let disk = |mb: usize| Disk::plenty(Arc::new(vec![0; mb << 20]));
+    let now = fat::Timestamp { date: 0x5000, time: 0 };
+    for (n, mb, t) in [("fat16", 64, fat::FatType::Fat16), ("fat32", 64, fat::FatType::Fat32)] {
+        let d = disk(mb);
+        fat::format(&d, &fat::FormatParams { label: "T", serial: 1, fat_type: Some(t), hidden_sectors: 0 }).unwrap();
+        timed!(n, &mut fat::Volume::mount(Ref(&d)).unwrap(), now, false);
+    }
+    let d = disk(64);
+    hpfs::format(&d, &hpfs::FormatParams { label: "T", serial: 1, hidden_sectors: 0, code_page: 850, now: NOW }).unwrap();
+    timed!("hpfs", &mut hpfs::Volume::mount(Ref(&d)).unwrap(), NOW, true);
+    let d = disk(64);
+    jfs::format(&d, &jfs::FormatParams { label: "T", serial: 1, now: NOW, ..Default::default() }).unwrap();
+    timed!("jfs", &mut jfs::Volume::mount(Ref(&d)).unwrap(), NOW, true);
+    let d = disk(64);
+    exfat::format(&d, &exfat::FormatParams { label: "T".into(), serial: 1, ..Default::default() }).unwrap();
+    timed!("exfat", &mut exfat::Volume::mount(Ref(&d)).unwrap(), NOW, true);
+    let n = images().iter().find(|i| i.name == "ntfs linux").unwrap();
+    let d = Disk::plenty(n.data.clone());
+    let mut v = ntfs::Volume::mount(Ref(&d)).unwrap();
+    v.enable_write().unwrap();
+    timed!("ntfs", &mut v, 1 << 56, true, |v, e, o, b| v.write(e, o, b));
 }

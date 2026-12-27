@@ -24,6 +24,11 @@ impl Disk {
         Disk { base, ss, over: RefCell::default(), left: Cell::new(BUDGET), seen: None }
     }
 
+    /// Without a limit to what is transferred.
+    pub fn plenty(base: Arc<Vec<u8>>) -> Disk {
+        Disk { left: Cell::new(u32::MAX), ..Disk::new(base, 512) }
+    }
+
     pub fn recording(base: Arc<Vec<u8>>, ss: usize) -> Disk {
         Disk { seen: Some(RefCell::default()), ..Disk::new(base, ss) }
     }

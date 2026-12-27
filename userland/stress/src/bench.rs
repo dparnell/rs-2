@@ -238,6 +238,19 @@ fn rest() {
         touch();
     }
     files();
+    directories();
+    streams();
+    bench("DosLoadModule+DosFreeModule (HELPMGR)", 40, |_| unsafe {
+        let (mut fail, mut h) = ([0u8; 64], 0);
+        DosLoadModule(fail.as_mut_ptr(), 64, b"HELPMGR\0".as_ptr(), &mut h);
+        DosFreeModule(h);
+    });
+    bench("DosExecPgm sync (FUZZ64, 64-bit)", 20, |_| {
+        // (Without a seed it ends at once.)
+        let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+        let mut fail = [0u8; 64];
+        unsafe { DosExecPgm(fail.as_mut_ptr(), 64, EXEC_SYNC, b"FUZZ64\0\0".as_ptr(), null(), &mut res, b"C:\\RS2\\FUZZ64.EXE\0".as_ptr()) };
+    });
     bench("DosExecPgm sync (STRESS -child exit)", 40, |_| {
         run_child("exit 0");
     });
@@ -390,4 +403,121 @@ fn files() {
             DosDelete(file.as_ptr());
         }
     }
+}
+
+/// A path below the directory the benchmarks fill, `X:\\BENCHD`.
+fn path(name: &str) -> alloc::string::String {
+    alloc::format!("{}:\\BENCHD{name}\0", DRIVE.load(Ordering::Relaxed) as u8 as char)
+}
+
+fn create(name: &str) -> u32 {
+    let (mut h, mut a) = (0, 0);
+    let how = OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS;
+    unsafe { DosOpen(path(name).as_ptr(), &mut h, &mut a, 0, FILE_NORMAL, how, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, null_mut()) };
+    h
+}
+
+/// Many files in one directory, and a large one.
+fn directories() {
+    const N: u32 = 600;
+    let all = ["file: create (1st 200)", "file: create (3rd 200)", "file: list 600", "file: missing name", "file: move", "file: delete", "file: write 8 MB", "file: read 8 MB", "file: extend"];
+    if !all.iter().any(|n| FILTER.wants(n)) {
+        return;
+    }
+    unsafe { DosCreateDir(path("").as_ptr(), null_mut()) };
+    let mut t = [0u64; 4];
+    for i in 0..N {
+        if i % 200 == 0 {
+            t[(i / 200) as usize] = now();
+        }
+        unsafe { DosClose(create(&alloc::format!("\\FILE{i:04}.TXT"))) };
+    }
+    t[3] = now();
+    if unsafe { DosQueryPathInfo(path("\\FILE0599.TXT").as_ptr(), 1, [0u8; 64].as_mut_ptr(), 24) } != 0 {
+        println!("BENCH directories: no file was made");
+    }
+    report("file: create (1st 200)", 200, t[1].wrapping_sub(t[0]));
+    report("file: create (3rd 200)", 200, t[3].wrapping_sub(t[2]));
+    let mut buf = alloc::vec![0u8; 65536];
+    bench("file: list 600, per file", 8 * N, |i| unsafe {
+        if i % N == 0 {
+            let (mut h, mut n) = (0xffff_ffff, 100);
+            let mut rc = DosFindFirst(path("\\*").as_ptr(), &mut h, 0x37, buf.as_mut_ptr(), 65536, &mut n, 1);
+            while rc == 0 {
+                n = 100;
+                rc = DosFindNext(h, buf.as_mut_ptr(), 65536, &mut n);
+            }
+            DosFindClose(h);
+        }
+    });
+    bench("file: missing name", 400, |i| unsafe {
+        DosQueryPathInfo(path(&alloc::format!("\\NOSUCH{i}")).as_ptr(), 1, buf.as_mut_ptr(), 24);
+    });
+    let t0 = now();
+    for i in 0..200 {
+        unsafe { DosMove(path(&alloc::format!("\\FILE{i:04}.TXT")).as_ptr(), path(&alloc::format!("\\OTHER{i:03}.TXT")).as_ptr()) };
+    }
+    report("file: move", 200, now().wrapping_sub(t0));
+    let t0 = now();
+    for i in 0..N {
+        let n = if i < 200 { alloc::format!("\\OTHER{i:03}.TXT") } else { alloc::format!("\\FILE{i:04}.TXT") };
+        unsafe { DosDelete(path(&n).as_ptr()) };
+    }
+    report("file: delete", N, now().wrapping_sub(t0));
+    let h = create("\\large");
+    let mut n = 0;
+    let t0 = now();
+    for _ in 0..128 {
+        unsafe { DosWrite(h, buf.as_ptr(), 65536, &mut n) };
+    }
+    unsafe { DosResetBuffer(h) };
+    report("file: write 8 MB and flush, per 64 KB", 128, now().wrapping_sub(t0));
+    let t0 = now();
+    unsafe { DosSetFilePtr(h, 0, FILE_BEGIN, &mut n) };
+    for _ in 0..128 {
+        unsafe { DosRead(h, buf.as_mut_ptr(), 65536, &mut n) };
+    }
+    report("file: read 8 MB, per 64 KB", 128, now().wrapping_sub(t0));
+    unsafe { DosClose(h) };
+    let h = create("\\large");
+    bench("file: extend by 100 bytes", 4000, |_| unsafe {
+        DosWrite(h, buf.as_ptr(), 100, &mut n);
+    });
+    unsafe {
+        DosClose(h);
+        DosDelete(path("\\large").as_ptr());
+        DosDeleteDir(path("").as_ptr());
+    }
+}
+
+static PIPE: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn drain(_: u32) {
+    let mut b = alloc::vec![0u8; 4096];
+    let mut n = 1;
+    while n != 0 && unsafe { DosRead(PIPE.load(Ordering::Relaxed), b.as_mut_ptr(), 4096, &mut n) } == 0 {}
+}
+
+/// Pipes and shared memory.
+fn streams() {
+    let (mut r, mut w, mut n) = (0, 0, 0);
+    let mut b = alloc::vec![0u8; 4096];
+    unsafe { DosCreatePipe(&mut r, &mut w, 8192) };
+    bench("pipe: write+read 100 bytes, one thread", 5000, |_| unsafe {
+        DosWrite(w, b.as_ptr(), 100, &mut n);
+        DosRead(r, b.as_mut_ptr(), 100, &mut n);
+    });
+    PIPE.store(r, Ordering::Relaxed);
+    let t = thread(drain, 0);
+    bench("pipe: 4 KB to another thread", 3000, |_| unsafe {
+        DosWrite(w, b.as_ptr(), 4096, &mut n);
+    });
+    unsafe { DosClose(w) };
+    join(t);
+    unsafe { DosClose(r) };
+    bench("DosAllocSharedMem+DosFreeMem 64 KB, named", 2000, |_| unsafe {
+        let mut p = null_mut();
+        DosAllocSharedMem(&mut p, b"\\SHAREMEM\\BENCH\0".as_ptr(), 65536, PAG_READ | PAG_WRITE | PAG_COMMIT);
+        DosFreeMem(p);
+    });
 }

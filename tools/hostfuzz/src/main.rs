@@ -3,7 +3,9 @@
 //!
 //!     cargo run --profile fuzz -p hostfuzz -- fs [SECONDS [SEED [FILTER]]]
 //!     cargo run --profile fuzz -p hostfuzz -- net [SECONDS [SEED]]
-//!     cargo run --profile fuzz -p hostfuzz -- fs|net one SEED [FILTER]
+//!     cargo run --profile fuzz -p hostfuzz -- peer [SECONDS [SEED [FILTER]]]
+//!     cargo run --profile fuzz -p hostfuzz -- fs|net|peer one SEED [FILTER]
+//!     cargo run --release -p hostfuzz -- time
 //!
 //! What a call returns does not matter. It must not panic (in the kernel
 //! that is a crash), read for ever, or ask for memory out of proportion
@@ -149,12 +151,15 @@ fn place() -> String {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let kind = a.first().map_or("", String::as_str);
+    if kind == "time" {
+        return fs::time();
+    }
     let case: fn(u64, &str) = match kind {
         "fs" => fs::case,
         "net" => net::case,
         "peer" => peer::case,
         _ => {
-            eprintln!("usage: hostfuzz fs|net|peer [SECONDS [SEED [FILTER]]] | fs|net|peer one SEED [FILTER]");
+            eprintln!("usage: hostfuzz fs|net|peer [SECONDS [SEED [FILTER]]] | fs|net|peer one SEED [FILTER] | time");
             std::process::exit(2);
         }
     };
