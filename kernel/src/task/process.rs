@@ -928,6 +928,7 @@ impl Process {
     fn finish(self: &Arc<Self>) {
         // First: a driver's device must stop before its memory is freed.
         crate::drvproc::process_ended(self);
+        crate::fs::redirproc::process_ended(self);
         crate::prof::process_ended(self);
         crate::api::sem::process_ended(self.pid);
         crate::api::timer::process_ended(self.pid);

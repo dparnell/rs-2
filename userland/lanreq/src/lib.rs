@@ -248,7 +248,7 @@ pub fn start_requester(cmdline: &[String]) -> Result<(), u32> {
     let computer = get("computername", &host);
     let domain = get("domain", "WORKGROUP");
     let mut opts = String::new();
-    for (k, key) in [("othdomains", "othdomains"), ("wins", "wins"), ("smbport", "smbport"), ("nbport", "nbport"), ("lmhosts", "lmhosts"), ("encrypt", "encrypt"), ("discovery", "discovery")] {
+    for (k, key) in [("othdomains", "othdomains"), ("wins", "wins"), ("smbport", "smbport"), ("nbport", "nbport"), ("lmhosts", "lmhosts"), ("encrypt", "encrypt"), ("discovery", "discovery"), ("process", "process")] {
         let v = get(key, "");
         if !v.is_empty() {
             opts.push_str(&alloc::format!("{k}={v};"));

@@ -3,7 +3,7 @@
 # them and puts them on the C: image.
 [workspace]
 resolver = "3"
-members = ["os2", "hello64", "fuzz64", "pmwin", "pmdemo64", "drvhost"]
+members = ["os2", "hello64", "fuzz64", "pmwin", "pmdemo64", "drvhost", "smbhost"]
 
 [workspace.package]
 edition = "2024"
@@ -17,3 +17,11 @@ opt-level = 1
 [profile.release]
 panic = "abort"
 opt-level = "s"
+
+# SMBHOST signs and encrypts what goes over the network: for speed.
+[profile.release.package.smb]
+opt-level = 3
+[profile.release.package.rs2crypto]
+opt-level = 3
+[profile.release.package.smbhost]
+opt-level = 3

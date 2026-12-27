@@ -5,6 +5,7 @@
 # cache coherence, locks and sharing modes. The server's name is found
 # with mDNS, and WSDHOST with WS-Discovery (discohost.py). Each machine is stopped when
 # its summary line is there. Build first (cargo xtask build).
+# LANOPT=/PROCESS:yes: with the client in a process of its own.
 # usage: tools/scripts/lansamba.sh [seconds at most, 150]
 secs=${1:-150}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,7 +24,7 @@ one() { # name port
     mkdir -p "$run"
     rm -f "$run/serial.log"
     RS2_RUN_DIR=$run cargo xtask run --built --headless --timeout "$secs" --net \
-        --init "RS2\\LANTEST.EXE /PORT:$2 /PEER:10.0.2.2 /FIND:WSDHOST/WSDTEST MDNSHOST DATA LPT rs2 secret" > "$run/xtask.log" 2>&1 &
+        --init "RS2\\LANTEST.EXE /PORT:$2 /PEER:10.0.2.2 /FIND:WSDHOST/WSDTEST $LANOPT MDNSHOST DATA LPT rs2 secret" > "$run/xtask.log" 2>&1 &
     vm=$!
     while kill -0 $vm 2>/dev/null; do
         if grep -qa "^LANTEST: " "$run/serial.log" 2>/dev/null; then

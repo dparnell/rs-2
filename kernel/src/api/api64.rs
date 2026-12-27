@@ -138,6 +138,13 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (840, 0),
     (841, 0),
     (842, 0),
+    // SMBHOST's (fs/redirproc.rs, smb::remote::ord): any address.
+    (850, 0),
+    (851, 0),
+    (852, 0),
+    (853, 0),
+    (854, 0),
+    (855, 0),
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit

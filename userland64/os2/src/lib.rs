@@ -152,9 +152,23 @@ macro_rules! entry {
     };
 }
 
+/// Told of a panic before it is printed, for a program whose output nobody
+/// sees.
+#[cfg(feature = "runtime")]
+static ON_PANIC: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "runtime")]
+pub fn on_panic(f: fn(&core::panic::PanicInfo)) {
+    ON_PANIC.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
 #[cfg(feature = "runtime")]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    let f = ON_PANIC.swap(0, core::sync::atomic::Ordering::AcqRel);
+    if f != 0 {
+        unsafe { core::mem::transmute::<usize, fn(&core::panic::PanicInfo)>(f)(info) };
+    }
     println!("panic: {}", info);
     unsafe { DosExit(1, 255) };
     loop {}

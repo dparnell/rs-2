@@ -456,6 +456,9 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
             }
         }
     }
+    if crate::fs::redirproc::crashed(p, f.rip, what) {
+        return;
+    }
     if crate::drvproc::is_driver(p.pid) {
         // Nobody's program: the log is enough.
         crate::drvproc::crashed(p, f.rip, what);

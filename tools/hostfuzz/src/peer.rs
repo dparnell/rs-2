@@ -261,6 +261,58 @@ fn smb_case(r: &mut Rng) {
     smb_use(&mut *s, r);
 }
 
+/// The client's process gone wrong: its answers are damaged or noise
+/// (`smb::remote`; the kernel trusts none of them).
+struct Ill {
+    r: Rng,
+    host: smb::remote::Host,
+    line: Option<Line>,
+    wild: usize,
+}
+
+impl smb::remote::Link for Ill {
+    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+        let (line, now) = (&mut self.line, Now(std::cell::RefCell::new(self.r.clone())));
+        let mut a = self.host.answer(op, input, || (Box::new(line.take().unwrap()), Box::new(now)));
+        self.r.next();
+        if self.wild != 0 && self.r.one_in(self.wild) {
+            if self.r.one_in(3) { a = noise(&mut self.r, 400) } else { damage(&mut a, &mut self.r) }
+        }
+        a.truncate(most);
+        Ok(a)
+    }
+    fn pending(&mut self) -> bool {
+        self.r.one_in(4)
+    }
+}
+
+/// What a request is made of is damaged too: the process reads it.
+fn remote_case(r: &mut Rng) {
+    let files = Files { r: std::cell::RefCell::new(r.clone()), data: vec![1; 100_000], eas: vec![("ONE".into(), 0, vec![1, 2, 3])] };
+    let line = Line { r: r.clone(), server: Some(Conn::new(files, smbsrv::Options { guest: true, ..Default::default() })), inn: VecDeque::new(), wild: (0, 0), left: 300 };
+    let link = Ill { r: r.clone(), host: Default::default(), line: Some(line), wild: [0, 1, 3, 10, 30][r.below(5)] };
+    r.next();
+    let o = smb::Options { server: "BOX".into(), calling: "ME".into(), client_guid: [1; 16], ..Default::default() };
+    if let Ok(mut s) = smb::remote::connect(Box::new(link), &o) {
+        assert!((1024..=8 << 20).contains(&s.max_io()));
+        smb_use(&mut *s, r);
+    }
+    for _ in 0..20 {
+        let q = noise(r, 200);
+        let op = r.below(50) as u32;
+        smb::remote::read_datagram(op, &q);
+        smb::remote::Host::default().answer(op.max(2), &q, || unreachable!());
+        let a = noise(r, 200);
+        let ask: smb::remote::asks::Ask = &|_, _, _| Some(a.clone());
+        use smb::remote::asks::*;
+        name_answer(ask, &q, 1);
+        node_status(ask, &q, 1);
+        mdns_servers(ask, &q, 1, [1; 4]);
+        wsd_devices(ask, &q, &["x".into()], [1; 4]);
+        wsd_computer(ask, &q, [1; 4]);
+    }
+}
+
 fn smb_use(s: &mut dyn Session, r: &mut Rng) {
     let Ok(t) = s.tree_connect("DATA") else { return };
     let mut open = Vec::new();
@@ -495,7 +547,7 @@ fn aml_case(r: &mut Rng) {
 
 pub fn case(seed: u64, filter: &str) {
     let mut r = Rng::new(seed);
-    const ALL: [(&str, fn(&mut Rng)); 5] = [("smb", smb_case), ("discover", discover_case), ("wlan", wlan_case), ("shares", shares_case), ("aml", aml_case)];
+    const ALL: [(&str, fn(&mut Rng)); 6] = [("smb", smb_case), ("remote", remote_case), ("discover", discover_case), ("wlan", wlan_case), ("shares", shares_case), ("aml", aml_case)];
     for (n, f) in ALL {
         if n.contains(filter) {
             about(n);

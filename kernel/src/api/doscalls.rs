@@ -291,6 +291,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 804) => super::kmodapi::choices,
         (8, 805) => super::kmodapi::choose,
         (8, 810..=rs2_ddk::process::ORD_LAST) => return crate::drvproc::api(ordinal),
+        (8, smb::remote::ord::SERVE..=smb::remote::ord::LAST) => return crate::fs::redirproc::api(ordinal),
         (8, 10) => super::viowin::wait,
         (8, 11) => super::viowin::query_sessions,
         (8, 12) => super::viowin::read_screen,

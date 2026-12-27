@@ -22,6 +22,7 @@ pub mod jfsfs;
 pub mod ntfsfs;
 pub mod path;
 pub mod redir;
+pub mod redirproc;
 mod redircache;
 pub mod removable;
 pub mod unicode;

@@ -110,6 +110,53 @@ The kernel's "LAN" file system, the role of IBM's NETWKSTA.200.
 * DosQueryFSAttach reports a network drive as FSAT_REMOTEDRV, file
   system "LAN", with `\\SERVER\SHARE` as its data.
 
+### The client in a process of its own (`kernel/src/fs/redirproc.rs`)
+
+With `process = yes` in IBMLAN.INI (or `NET START REQUESTER /PROCESS:yes`)
+the kernel reads none of what servers send. `RS2\SMBHOST.EXE`
+(`userland64/smbhost`) has the sessions, and a message that crashes the
+client ends that process, not the system. It is off by default.
+
+* **Where it is cut**: at the `smb::Session` trait. The redirector keeps
+  drives, uses, caches, locks and connecting again; `smb::remote::Client`
+  is a session that packs each call into a request, `smb::remote::Host`
+  does it in the process with the same code the kernel uses. Answers to
+  name queries, mDNS and WS-Discovery go there too (`remote::asks`).
+* **The process has no socket.** The kernel makes the connection, and the
+  process asks for its bytes (RS2API 850-855, for the process the kernel
+  started and no other). So the kernel can tell waiting for a server from
+  hanging: no answer, no transfer under way and none for 20 s ends it.
+* **Its answers are not trusted**: their size is limited to what was asked
+  for, and `remote::Client` checks the rest (`hostfuzz peer SECONDS SEED
+  remote`). What it says about a server's files cannot be checked.
+* **When it ends**, waiting calls get what a lost connection gives: the
+  redirector starts it again, connects, logs on, opens the files that were
+  open and takes their locks again. A copy under way goes on. After five
+  ends within a minute network drives fail until the minute is over; the
+  client never moves back into the kernel by itself. The requester starts
+  it when a server is first asked, and ends it when it stops.
+
+Speed (2026-12-28, QEMU without hardware virtualisation, KB/s, averages of
+2 or 3 runs):
+
+| | Kernel | Process | |
+|---|---|---|---|
+| smbhost.py, 5 MB read | 15600 | 12900 | -18 % |
+| 5 MB written | 52400 | 39500 | -25 % |
+| read by 512 bytes, each asked of the server | 2750 | 1710 | -38 % |
+| Samba 3.1.1, read | 17200 | 14900 | -13 % |
+| written | 50400 | 38800 | -23 % |
+| read by 512 bytes, cached | 18500 | 15100 | -18 % |
+| Samba 2.1, signed, read | 14300 | 10900 | -24 % |
+| written | 32400 | 23500 | -28 % |
+| read by 512 bytes, cached | 13600 | 9500 | -30 % |
+| Samba 3.1.1, encrypted, read | 12400 | 10700 | -14 % |
+| written | 25000 | 17500 | -30 % |
+| read by 512 bytes, cached | 11500 | 8400 | -27 % |
+
+A round trip costs about 0.1 ms more there. Not measured on real hardware
+or a real network, whose own delay hides part of it.
+
 ### RS2API 600-608 (`kernel/src/api/lan.rs`)
 
 | Ord | Entry |
@@ -156,6 +203,7 @@ found this way is also resolved this way.
 | `lmhosts` | rs2: default `%ETC%\LMHOSTS` |
 | `encrypt` | rs2: `yes` uses only encrypted sessions (SMB 3) |
 | `discovery` | rs2: `no` asks nobody with mDNS and WS-Discovery |
+| `process` | rs2: `yes` runs the SMB client in a process of its own ([above](#the-client-in-a-process-of-its-own-kernelsrcfsredirprocrs)) |
 
 | `[server]` | |
 |---|---|
@@ -348,7 +396,8 @@ cargo test -p smbsrv                    # host: the server, with crates/smb as i
 tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2
 tools/samba/matrix.sh up                # real Samba servers in containers (Apple's `container`)
 SAMBA=1 cargo test -p smb --test samba  # host: the client against them
-tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration
+tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:yes)
+tools/scripts/lanproc.sh                # QEMU: LANTEST.EXE with the client in the kernel, in a process, and with that crashing
 ```
 
 `tools/scripts/smbhost.py` is a standard-library SMB server for the
@@ -406,6 +455,17 @@ stall after a creation with a server's folder open was its command list
 cut short: the boot loader kept only 255 bytes of the kernel command
 line, so WPSTEST ran out of commands and waited for PMSHELL. It keeps
 1023 bytes now, and `xtask run` refuses a longer `--init`.)
+
+`lanproc.sh crash` gives the kernel `rs2smbtest`: SMBHOST then panics,
+writes to the kernel's memory, hangs or ends a moment later when a file
+SMBPANIC.TST, SMBWILD.TST, SMBHANG.TST or SMBSOON.TST is asked for (and 5 s
+stand for the 20 s and the minute above). `LANTEST /CRASH:yes` asks for
+them, during a 5 MB read and write too, with a file open and locked.
+
+Results (2026-12-28), client in a process: LANTEST 57 of 57 against
+smbhost.py, 76 of 76 with the crashes, 73 of 73 against each of the three
+Samba configurations; `cargo test -p smb` runs its live tests through
+`smb::remote` too.
 
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;

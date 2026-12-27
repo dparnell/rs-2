@@ -745,3 +745,28 @@ pub mod asks {
         ask::<Option<_>>(a, op::WSD_COMPUTER, (p, from))?
     }
 }
+
+// ---- The kernel's calls ----
+
+/// RS2API ordinals SMBHOST.EXE uses (kernel/src/fs/redirproc.rs). They
+/// serve no other process.
+pub mod ord {
+    /// `(id, answer, len, request, buf, cap)`: give the answer to request
+    /// `id` (0: none), then wait for the next: `[id, session, op, bytes of
+    /// its data in buf]`. [`MORE_DATA`]: `buf` is too small for it.
+    pub const SERVE: u16 = 850;
+    /// `(session, buf, cap, got: *u32)`: from the session's server.
+    pub const RECV: u16 = 851;
+    /// `(session, data, len)`
+    pub const SEND: u16 = 852;
+    /// `(session)`: 1 if something can be received without waiting.
+    pub const PENDING: u16 = 853;
+    /// `(out)`: the time (a FILETIME), then [`RANDOM`] random bytes.
+    pub const ENV: u16 = 854;
+    /// `(text, len)`: the process has panicked, and ends.
+    pub const PANIC: u16 = 855;
+    pub const LAST: u16 = PANIC;
+
+    pub const MORE_DATA: u32 = 234;
+    pub const RANDOM: usize = 64;
+}

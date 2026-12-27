@@ -276,8 +276,74 @@ fn two_clients(a: &str, b: &str) {
     check("delete after closing", rc == 0 && !files::exists(&fa), &alloc::format!("{rc}"));
 }
 
+/// The client runs in a process (`/PROCESS:yes`), which ends in every way
+/// it can (`rs2smbtest` on the kernel's command line makes these names do
+/// it): the system goes on, and so do files open meanwhile.
+fn crashes(drive: &str, big: &[u8]) {
+    let file = |n: &str| alloc::format!("{drive}\\{n}");
+    let fails = |n: &str| {
+        let t = ms();
+        let r = open(&file(n), READ | DENY_NONE);
+        (r.err().unwrap_or(0), ms().wrapping_sub(t))
+    };
+    // The whole file, but for the piece `h` has a lock in: that is refused.
+    let whole = |what: &str, locked: Option<usize>| {
+        // (Not `read_file`: it denies others to write, as `h` does.)
+        let h = open(&file("FROMRS2.BIN"), READ | DENY_NONE).unwrap_or(0);
+        let bad = (0..big.len()).step_by(65536).find(|&at| {
+            let want = if locked == Some(at / 65536) { Err(&33) } else { Ok(&big[at..big.len().min(at + 65536)]) };
+            read_at(h, at as u32, 65536).as_deref() != want
+        });
+        unsafe { DosClose(h) };
+        check(what, h != 0 && bad.is_none(), &alloc::format!("{h} {bad:?}"));
+    };
+    let Ok(h) = open(&file("FROMRS2.BIN"), RDWR | DENY_NONE) else { return check("open before", false, "") };
+    let l = locks(h, None, Some([4_000_000, 100]), 0, false);
+    check("lock before", l == 0, &alloc::format!("{l}"));
+    check("read before", read_at(h, 100, 500).as_deref() == Ok(&big[100..600]), "");
+
+    // It ends while files are copied.
+    let e = fails("SMBSOON.TST").0;
+    check("a file that is not there", e == 110 || e == 2, &alloc::format!("{e}"));
+    whole("ends while a file is read", Some(4_000_000 / 65536));
+    fails("SMBSOON.TST");
+    let r = files::write_file(&file("ENDS.BIN"), big);
+    check("ends while a file is written", r.is_ok(), &alloc::format!("{r:?}"));
+    let d = files::read_file(&file("ENDS.BIN"));
+    check("what was written then", d.as_deref() == Ok(big), "");
+    let rc = unsafe { DosDelete(cstr(&file("ENDS.BIN")).as_ptr()) };
+    check("delete it", rc == 0, &alloc::format!("{rc}"));
+
+    // The open file, its lock with it, on what is the third session.
+    check("read on after it", read_at(h, 3_000_000, 5000).as_deref() == Ok(&big[3_000_000..3_005_000]), "");
+    let l = locks(h, Some([4_000_000, 100]), None, 0, false);
+    check("unlock after it", l == 0, &alloc::format!("{l}"));
+
+    // (Five ends within 5 s, or a minute without the test switch, and it is
+    // not started again for as long.)
+    unsafe { DosSleep(6_000) };
+    let e = fails("SMBPANIC.TST");
+    check("panic", e.0 == 59, &alloc::format!("{e:?}"));
+    whole("read after a panic", None);
+    let e = fails("SMBWILD.TST");
+    check("write to the kernel", e.0 == 59, &alloc::format!("{e:?}"));
+    whole("read after it", None);
+    unsafe { DosSleep(100) };
+    let e = fails("SMBPANIC.TST");
+    check("one end too many", e.0 != 0, &alloc::format!("{e:?}"));
+    let e = fails("FROMRS2.BIN");
+    check("no more for a while", e.0 != 0 && e.1 < 5000, &alloc::format!("{e:?}"));
+    unsafe { DosSleep(6_000) };
+    whole("read after a while", None);
+    let e = fails("SMBHANG.TST");
+    check("hang", e.0 == 59 && e.1 > 9_000, &alloc::format!("{e:?}"));
+    whole("read after a hang", None);
+    check("the open file", read_at(h, 5_000_000, 5000).as_deref() == Ok(&big[5_000_000..5_005_000]), "");
+    unsafe { DosClose(h) };
+}
+
 fn main(s: &os2::Startup) -> u32 {
-    let (mut opts, mut peer, mut found) = (Vec::new(), None, None);
+    let (mut opts, mut peer, mut found, mut crash) = (Vec::new(), None, None, false);
     let mut a = utils::args(s);
     if a.first().is_some_and(|x| x.eq_ignore_ascii_case("/LOCAL")) {
         return local_checks();
@@ -298,6 +364,14 @@ fn main(s: &os2::Startup) -> u32 {
         }
         Some((k, v)) if k.eq_ignore_ascii_case("ENCRYPT") => {
             opts.push(alloc::format!("/ENCRYPT:{v}"));
+            false
+        }
+        Some((k, v)) if k.eq_ignore_ascii_case("PROCESS") => {
+            opts.push(alloc::format!("/PROCESS:{v}"));
+            false
+        }
+        Some((k, _)) if k.eq_ignore_ascii_case("CRASH") => {
+            crash = true;
             false
         }
         _ => true,
@@ -364,6 +438,9 @@ fn main(s: &os2::Startup) -> u32 {
         let _ = lanreq::use_add("", &alloc::format!("\\\\{p}\\{share}"), Some(&pw), Some(&user));
         two_clients("X:", &alloc::format!("\\\\{p}\\{share}"));
         let _ = lanreq::use_del(&alloc::format!("\\\\{p}\\{share}"), true);
+    }
+    if crash {
+        crashes("X:", &big);
     }
     let st = files::status("X:\\FROMRS2.BIN");
     check("size", st.as_ref().is_some_and(|s| s.cb_file as usize == big.len()), "");

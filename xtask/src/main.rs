@@ -1661,6 +1661,8 @@ const PROGRAMS64: &[(&str, &str)] = &[
     ("pmdemo64", "RS2\\PMDEMO64.EXE"),
     // Runs a kernel module in a process of its own (docs/DRIVER-PROCESSES.md).
     ("drvhost", "RS2\\DRVHOST.EXE"),
+    // The SMB client in a process of its own (docs/LAN.md).
+    ("smbhost", "RS2\\SMBHOST.EXE"),
 ];
 
 /// 64-bit programs written in C (userland64/c): sources, cc64 flags

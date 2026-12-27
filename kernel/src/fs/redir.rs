@@ -85,6 +85,8 @@ pub struct Config {
     pub encrypt: bool,
     /// Do not ask with mDNS and WS-Discovery.
     pub no_discovery: bool,
+    /// The client runs in a process of its own (redirproc.rs).
+    pub process: bool,
     /// Extra workgroups to browse (OTHDOMAINS).
     pub other_domains: Vec<String>,
 }
@@ -103,7 +105,8 @@ pub fn config() -> Option<Config> {
 }
 
 /// Start the requester. `opts`: `key=value` separated by `;`: wins=a.b.c.d[:port],
-/// smbport=, nbport=, lmhosts=path, othdomains=a,b, encrypt=, discovery=.
+/// smbport=, nbport=, lmhosts=path, othdomains=a,b, encrypt=, discovery=,
+/// process=.
 pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
     let _a = ADMIN.lock();
     let mut c = Config {
@@ -135,6 +138,7 @@ pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
             "lmhosts" if !v.is_empty() => c.lmhosts = v.to_string(),
             "encrypt" => c.encrypt = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on" | "required"),
             "discovery" => c.no_discovery = matches!(v.to_ascii_lowercase().as_str(), "no" | "0" | "off"),
+            "process" => c.process = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on"),
             "othdomains" => c.other_domains = v.split(',').map(|s| smb::wire::upper(s.trim())).filter(|s| !s.is_empty()).collect(),
             _ => {}
         }
@@ -158,6 +162,7 @@ pub fn stop() {
         s.disconnect();
     }
     SERVERS.lock().clear();
+    super::redirproc::dismiss();
     if let Some(c) = CONFIG.lock().as_mut() {
         c.started = false;
         // Stopping logs the user off.
@@ -181,9 +186,16 @@ pub fn logon(user: &str, password: &str, domain: &str) -> Result<(), u32> {
 // ---- Transport ----
 
 /// A TCP connection of the redirector (sockets owned by no process).
-struct Tcp(u32);
+pub struct Tcp(u32);
 
-const OWNER: u32 = 0;
+pub const OWNER: u32 = 0;
+
+impl Tcp {
+    /// The socket, which the caller closes from now on.
+    pub fn take(self) -> u32 {
+        core::mem::ManuallyDrop::new(self).0
+    }
+}
 
 impl Transport for Tcp {
     fn send(&mut self, d: &[u8]) -> smb::Result<()> {
@@ -213,7 +225,7 @@ impl Drop for Tcp {
     }
 }
 
-struct KEnv;
+pub struct KEnv;
 
 impl smb::Env for KEnv {
     fn now(&self) -> u64 {
@@ -271,6 +283,42 @@ fn tcp_connect(ep: Endpoint) -> Result<Tcp, u32> {
 
 // ---- Names ----
 
+/// What others sent to name queries and discovery, read here or in the
+/// client's process.
+mod read {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use smb::discover::{self, Device, Found};
+    use smb::netbios::{self, NodeName};
+    use smb::remote::asks;
+
+    use crate::fs::redirproc::datagram;
+
+    fn away() -> bool {
+        super::config().is_some_and(|c| c.process)
+    }
+
+    pub fn name_answer(p: &[u8], id: u16) -> Option<Vec<[u8; 4]>> {
+        if away() { asks::name_answer(&datagram, p, id) } else { netbios::parse_query_response(p, id) }
+    }
+    pub fn node_status(p: &[u8], id: u16) -> Option<Vec<NodeName>> {
+        if away() { asks::node_status(&datagram, p, id) } else { netbios::parse_node_status(p, id) }
+    }
+    pub fn mdns_servers(p: &[u8], id: u16, from: [u8; 4]) -> Vec<Found> {
+        if away() { asks::mdns_servers(&datagram, p, id, from) } else { discover::mdns_servers(p, id, from) }
+    }
+    pub fn mdns_addr(p: &[u8], id: u16, host: &str) -> Option<[u8; 4]> {
+        if away() { asks::mdns_addr(&datagram, p, id, host) } else { discover::mdns_addr(p, id, host) }
+    }
+    pub fn wsd_devices(p: &[u8], messages: &[String], from: [u8; 4]) -> Vec<Device> {
+        if away() { asks::wsd_devices(&datagram, p, messages, from) } else { discover::wsd_devices(&String::from_utf8_lossy(p), messages, from) }
+    }
+    pub fn wsd_computer(p: &[u8], from: [u8; 4]) -> Option<Found> {
+        if away() { asks::wsd_computer(&datagram, p, from) } else { discover::wsd_computer(p, from) }
+    }
+}
+
 fn lmhosts(c: &Config) -> Vec<smb::netbios::LmHost> {
     super::read_file(&c.lmhosts).map(|d| smb::netbios::parse_lmhosts(&String::from_utf8_lossy(&d))).unwrap_or_default()
 }
@@ -322,7 +370,7 @@ pub fn nbns_query(c: &Config, name: &str, typ: u8) -> Option<Ipv4> {
     let q = smb::netbios::name_query(id, name, typ, bcast);
     for _ in 0..3 {
         // RFC 1002: BCAST_REQ_RETRY_TIMEOUT is 250 ms.
-        let r = nbns(&q, to, if bcast { 250 } else { 800 }, false, |p, _| smb::netbios::parse_query_response(p, id).and_then(|v| v.first().copied()));
+        let r = nbns(&q, to, if bcast { 250 } else { 800 }, false, |p, _| read::name_answer(p, id).and_then(|v| v.first().copied()));
         if let Some(a) = r.first() {
             return Some(Ipv4(*a));
         }
@@ -335,7 +383,7 @@ pub fn node_status(c: &Config, addr: Ipv4) -> Vec<smb::netbios::NodeName> {
     let id = nb_id();
     let port = c.wins.map_or(137, |w| w.1);
     let q = smb::netbios::node_status_query(id);
-    nbns(&q, Endpoint::new(addr, port), 1000, false, |p, _| smb::netbios::parse_node_status(p, id)).into_iter().next().unwrap_or_default()
+    nbns(&q, Endpoint::new(addr, port), 1000, false, |p, _| read::node_status(p, id)).into_iter().next().unwrap_or_default()
 }
 
 /// Wait (up to 30 s) until an interface has an address: right after
@@ -421,7 +469,7 @@ fn mdns_query(name: &str) -> Option<Ipv4> {
     let id = nb_id();
     let q = smb::discover::mdns_host(id, name);
     let to = group(smb::discover::MDNS_GROUP);
-    (0..2).find_map(|_| nbns(&q, to, 500, false, |p, _| smb::discover::mdns_addr(p, id, name)).first().map(|a| Ipv4(*a)))
+    (0..2).find_map(|_| nbns(&q, to, 500, false, |p, _| read::mdns_addr(p, id, name)).first().map(|a| Ipv4(*a)))
 }
 
 fn new_uuid() -> String {
@@ -452,11 +500,11 @@ fn describe(d: &smb::discover::Device, me: &str, end: u64) -> Option<smb::discov
             Ok((v, _)) if !v.is_empty() => answer.extend_from_slice(&v),
             _ => break,
         }
-        if let Some(f) = smb::discover::wsd_computer(&answer, d.addr) {
+        if let Some(f) = read::wsd_computer(&answer, d.addr) {
             return Some(f);
         }
     }
-    smb::discover::wsd_computer(&answer, d.addr)
+    read::wsd_computer(&answer, d.addr)
 }
 
 /// The file servers that answer mDNS and WS-Discovery: Windows, Macs,
@@ -517,12 +565,12 @@ pub fn discover(c: &Config) -> Vec<smb::discover::Found> {
             }
             if set[0] != u32::MAX {
                 if let Ok((p, from)) = socket::recv(OWNER, m.0, 9000, 0) {
-                    smb::discover::mdns_servers(&p, id, from.addr.0).into_iter().for_each(&mut add);
+                    read::mdns_servers(&p, id, from.addr.0).into_iter().for_each(&mut add);
                 }
             }
             if set[1] != u32::MAX {
                 if let Ok((p, from)) = socket::recv(OWNER, w.0, 9000, 0) {
-                    for d in smb::discover::wsd_devices(&String::from_utf8_lossy(&p), &messages, from.addr.0) {
+                    for d in read::wsd_devices(&p, &messages, from.addr.0) {
                         match devices.iter().position(|x| x.id == d.id) {
                             Some(i) if devices[i].port == 0 && d.port != 0 => devices[i] = d,
                             Some(_) => {}
@@ -617,7 +665,8 @@ impl Server {
             if netbios && is_ip {
                 o.server = String::from("*SMBSERVER");
             }
-            match smb::connect(Box::new(t), Box::new(KEnv), &o) {
+            let r = if c.process { super::redirproc::connect(t, &o) } else { smb::connect(Box::new(t), Box::new(KEnv), &o) };
+            match r {
                 Ok(s) => {
                     crate::trace!("requester: {} on {}:{} ({})", self.name, addr, port, s.dialect());
                     return Ok(s);

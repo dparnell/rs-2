@@ -1,0 +1,13 @@
+[package]
+name = "smbhost"
+description = "The LAN requester's SMB client in a process of its own (docs/LAN.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../os2" }
+smb = { path = "../../crates/smb" }

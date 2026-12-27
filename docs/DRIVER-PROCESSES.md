@@ -958,7 +958,10 @@ next to it.
   cache believes are done. Worth it only if stage 3's figures are good.
 - **File systems and the network stack** in processes put the block cache,
   loading programs on demand and every small file operation across a
-  process boundary. Not planned.
+  process boundary. Not planned. The exception is what reads other
+  machines' messages: the SMB client can run in a process
+  ([LAN.md](LAN.md#the-client-in-a-process-of-its-own-kernelsrcfsredirprocrs)),
+  by choice as here.
 - **The OS/2 API** in a server is what a pure microkernel would mean. It is
   about a third of the kernel and works directly on threads, address spaces
   and handles. IBM went that way with Workplace OS and gave it up. Not

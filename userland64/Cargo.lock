@@ -57,3 +57,22 @@ dependencies = [
 [[package]]
 name = "rs2-ddk"
 version = "0.1.0"
+
+[[package]]
+name = "rs2crypto"
+version = "0.1.0"
+
+[[package]]
+name = "smb"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+]
+
+[[package]]
+name = "smbhost"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "smb",
+]
