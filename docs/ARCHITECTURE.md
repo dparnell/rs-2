@@ -815,6 +815,17 @@ leaves the low arena to 32-bit programs. `APITEST arenas` prints the free
 address space and how much DosAllocMem gives; Ctrl+Alt+F12 reports the shared
 arena's free space and the large DLLs loaded.
 
+**Windows DLLs in the way.** Small DLLs stay loaded after their last user,
+also Windows' ones: Win16 DLLs from 0x08000000 up (docs/WIN16.md), which
+split the low arena, and Win32 DLLs at a base above 512 MB, which end every
+process's high private arena there. A program that needs one large block then
+finds none: Java's heap is 256 MB ("Could not reserve enough space for
+262144KB object heap"). So a relocatable Win32 DLL whose base is in the high
+arenas (Borland's CC3260MT.DLL: 0x32600000) goes to the top of the high
+shared arena instead (`peload.rs`), and when DosAllocMem has no room for 1 MB
+or more, the Win32 and Win16 DLLs nothing uses are discarded and it tries
+once more (`loader::discard_for_room`).
+
 **Physical memory.** The frame allocator is a bitmap over all RAM (more
 than 4 GB is fine). User pages come from frames above 4 GB first, so the
 low ones stay for devices that can only address 32 bits. Thread-local

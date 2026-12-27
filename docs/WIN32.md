@@ -98,7 +98,9 @@ private arena at its preferred base (Open Watcom and MSVC link at
 0x400000, often without relocations); if that is taken and the image has
 relocations, it goes elsewhere and is relocated (the in-memory header's
 ImageBase is updated). A DLL goes into the shared arena at its preferred
-base if that is free, else anywhere, relocated; all of it is per-process
+base if that is free, else anywhere, relocated (a relocatable one based
+above 512 MB: at the top of the high shared arena, docs/ARCHITECTURE.md
+"Windows DLLs in the way"); all of it is per-process
 instance data, as sections are 4 KB aligned and the arena's objects 64
 KB. Section protections are not applied yet.
 

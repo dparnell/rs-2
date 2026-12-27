@@ -965,17 +965,25 @@ fn dos_alloc_mem(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     // OBJ_ANY: the high private arena when it has room, else the low one
-    // (tiled), as IBM's DosAllocMem does.
-    let r = {
-        let mut sp = c.space();
-        match flags & pag::OBJ_ANY != 0 {
-            true => match sp.alloc_high(cb, flags) {
-                Err(vm::VmError::NoMemory) => sp.alloc(cb, flags, SegKind::Data, None),
-                r => r,
-            },
-            false => sp.alloc(cb, flags, SegKind::Data, None),
+    // (tiled), as IBM's DosAllocMem does. A large object without room gets
+    // that of the Windows DLLs nothing uses any more (once).
+    let any = flags & pag::OBJ_ANY != 0;
+    let mut may_discard = cb >= 0x10_0000;
+    let mut room = || core::mem::take(&mut may_discard) && crate::loader::discard_for_room();
+    let no_room = |r: &Result<u32, vm::VmError>| matches!(r, Err(vm::VmError::NoMemory));
+    let mut r = Err(vm::VmError::NoMemory);
+    if any {
+        r = c.space().alloc_high(cb, flags);
+        if no_room(&r) && vm::has_high() && room() {
+            r = c.space().alloc_high(cb, flags);
         }
-    };
+    }
+    if no_room(&r) {
+        r = c.space().alloc(cb, flags, SegKind::Data, None);
+        if no_room(&r) && room() {
+            r = c.space().alloc(cb, flags, SegKind::Data, None);
+        }
+    }
     if c.trace {
         crate::trace!("    DosAllocMem {cb:#x} flags {flags:#x}: {r:x?}");
     }
