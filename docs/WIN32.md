@@ -49,7 +49,7 @@ Bigger, because:
 | 1 | Console programs: the PE loader, TEB/PEB, SEH, TLS, KERNEL32's core, the console on VIO, a C runtime DLL | Open Watcom and MinGW console programs (hello, file I/O, threads, exceptions, `getenv`, `system`) run from CMD, with exit codes |
 | 2 | GUI programs: USER32 and GDI32 on a core shared with WIN16, resources, COMDLG32 (USER32, GDI32, dialogs and controls done: "Stage 2 as built") | Open Watcom's and MinGW's Win32 GUI samples; Win32s-era programs |
 | 3 | The compatibility tail: COMCTL32, SHELL32, WINMM, Winsock, OLE, printing, the rest of ADVAPI32 | Chosen real programs (an editor, an installer, a game) |
-| later | Win64 (PE32+) on rs2's long-mode path (docs/API64.md) | |
+| later | Win64 (PE32+) on rs2's long-mode path: the plan is docs/WIN64.md | |
 
 The test programs are built with Open Watcom (`wcl386 -bt=nt`, on the
 developer disk: docs/DEVDISK.md) and, for MSVCRT, MinGW-w64 (i686), as
@@ -3182,10 +3182,7 @@ Not tried yet: CD audio through MCI.
 - **Programs that need Windows' own files** (Microsoft's DLLs beyond the
   C runtime, Internet Explorer's components).
 - **Copy protection and anti-cheat** that inspect the system.
-- **Win64 (PE32+)** until stage 3 is done. It would load into a 64-bit
-  process (docs/API64.md), with the same DLLs built for x86-64 and
-  Microsoft's x64 calling convention and unwind tables (`.pdata`) in
-  place of SEH frames.
+- **Win64 (PE32+)**: a plan of its own, docs/WIN64.md.
 
 ## Open questions
 

@@ -1,0 +1,242 @@
+# Win64
+
+A plan; nothing of it is built yet. It is for running 64-bit Windows
+programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
+for 32-bit ones and with the same rule: only rs2's own code ships, and
+Windows programs are tested locally.
+
+The first goal is programs written for Windows XP x64 to Windows 7:
+console tools, then GUI programs of the PuTTY and 7-Zip kind. Current
+programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX are
+not part of this plan ("Not in this plan").
+
+## What there is to build on
+
+- 64-bit processes, 64-bit DLLs as a namespace of their own
+  (`C:\RS2\DLL64`), memory above 4 GB, kernel calls from long mode
+  ([API64.md](API64.md)).
+- A 64-bit PMWIN that calls the 32-bit one, and window procedures called
+  the other way.
+- The Win32 DLLs (`userland/w32*`): 229,000 lines written by hand and
+  about 5,800 exports through generated thunks. They are built only for
+  i686.
+- The kernel's Win32 support: the PE loader, the PEB and TEBs, exceptions
+  handed to W32NTDLL (`kernel/src/api/win32.rs`). All of it assumes i386
+  layouts and 32-bit addresses.
+
+## The design
+
+### One source, two builds
+
+The `w32*` crates are compiled for x86-64 as well as i686. A Win64
+program's KERNEL32 is then a 64-bit W32KERN.DLL in `C:\RS2\DLL64`, from
+the same source as the 32-bit one, and a fix to one is a fix to both.
+
+The alternative, 64-bit stubs that call the 32-bit DLLs, is right for PM
+and wrong here: Win32 passes callbacks, COM interfaces and structures
+with pointers nearly everywhere, and each would need its own conversion.
+The 32-bit boundary stays where it is, at PMWIN.
+
+### The 64-bit DLLs are PE files
+
+rs2's other 64-bit DLLs are ELF. These should be PE, built for one of
+Rust's x86-64 Windows targets (`no_std`: only `core` and `alloc` are
+used, nothing of Windows). Checked on the host with rustc 1.100.1 and
+the UEFI target, which has the same object format and calling convention:
+
+| | ELF target | Windows-style target |
+|-|------------|----------------------|
+| `extern "stdcall"`, which the sources use throughout | error E0570 | taken as the x64 convention, with a warning that it will become an error |
+| `.pdata` and `.xdata`, which exceptions need to pass through a frame | none | written by the compiler |
+| Calls to the kernel and PMWIN (System V) | `extern "C"` | `extern "sysv64"` |
+
+To be shown by stage 0:
+
+- The sources import by names such as `W32KERN.CreateFileA` and
+  `DOSCALLS.291`, which `elf2lx` resolves. A PE link needs import
+  libraries for them, made from the names the objects use.
+- The PE loader has to bind imports of kernel modules (the gate stubs)
+  and of the ELF PMWIN.
+- The target has to be added with rustup, here and in the CI workflow.
+  It is not installed yet.
+
+If this fails, the fallback is ELF with the ABI rewritten to `win64` and
+unwind tables made from `.eh_frame` by a tool of ours.
+
+The warning is a debt: `extern "stdcall"` has to become an ABI that is
+right for both builds before rustc makes it an error. `extern "system"`
+means stdcall only on Windows targets, so it would break the i686 build
+as it is now.
+
+### The process, the PEB and the TEB
+
+- A Win64 process is a 64-bit process with a Win32 area. **A TEB takes
+  two pages**, not one: the x64 TEB's TLS slots are at 0x1480.
+- **GS** points at the TEB. As with FS in [STD64.md](STD64.md), it is an
+  LDT selector, which the kernel already saves and restores. A
+  descriptor's base has 32 bits, so the area must be below 4 GB. FS stays
+  the 32-bit TIB's, which the 32-bit PMWIN needs.
+- The fields programs and compilers read directly: StackBase 0x08,
+  StackLimit 0x10 (`__chkstk`), Self 0x30, the TLS array 0x58, the PEB
+  0x60, the last error 0x68; in the PEB the image base 0x10, Ldr 0x18,
+  the process parameters 0x20, the heap 0x30.
+- The version reported is Windows 7 SP1 (6.1.7601), not XP as for 32-bit
+  programs: current compilers' run-time libraries expect it.
+  `__COMPAT_LAYER` works as before.
+
+### Exceptions
+
+x64 has no chain at FS:[0]. The dispatcher finds each frame's handler in
+its module's `.pdata`:
+
+- The kernel gives W32NTDLL the 64-bit EXCEPTION_RECORD and CONTEXT
+  (1232 bytes, 16-byte aligned), placed past the interrupted code's red
+  zone, since rs2's ELF code has one. The calls that take a context
+  (`Rs2W32Continue`, `Rs2W32ThreadContext`...) get 64-bit forms.
+- W32NTDLL gets RtlLookupFunctionEntry, RtlVirtualUnwind, RtlUnwindEx,
+  RtlCaptureContext, RtlRestoreContext and RtlAddFunctionTable (for
+  programs that generate code), and vectored handlers.
+- W32CRT gets `__C_specific_handler`, the x64 `setjmp` and `longjmp`,
+  and Visual C++'s `__CxxFrameHandler3`, later `__CxxFrameHandler4`.
+  MinGW's C++ brings its own handler and needs only the Rtl calls: a
+  static test program imports RtlUnwindEx, RtlVirtualUnwind,
+  RtlLookupFunctionEntry, RtlCaptureContext and `__C_specific_handler`.
+- **Frames without tables**: an unwind cannot pass the 32-bit PMWIN. The
+  callback from PM into W32USER is a boundary. An exception that nothing
+  above it handles is unhandled there, and an unwind to a frame below it
+  drops PM's frames as `longjmp` out of a window procedure would. How PM
+  copes with that has to be tested.
+
+### Visual C++ 2015 and later
+
+Their programs import VCRUNTIME140 (x64 also VCRUNTIME140_1, with
+`__CxxFrameHandler4`), MSVCP140 and API sets such as
+`api-ms-win-core-synch-l1-2-0`. The loader's table (`WIN32_MODULES`) has
+none of these: only the C runtime's sets are mapped. Stage 1 maps
+VCRUNTIME140 to W32CRT and the core sets to W32KERN, for both widths.
+MSVCP140 is the program's own copy, as MSVCP100 is.
+
+### Pointer size
+
+This is most of the work: about 5,200 casts to `u32` or `i32`, and
+structures that hold addresses as `u32`. The rules:
+
+- Addresses, `WPARAM`, `LPARAM`, `LRESULT`, `SIZE_T` and procedures become
+  `usize` or `isize`. On i686 nothing changes.
+- Handles are 64 bits wide at the exports and 32 bits inside, as every
+  handle rs2 gives out fits. Going out they are sign-extended, so that
+  INVALID_HANDLE_VALUE and HKEY_LOCAL_MACHINE are Windows' values.
+- A DLL is converted in this order: exports' signatures, structures
+  programs see, then its insides.
+- Structures in memory shared between processes (`\SHAREMEM\W32\...`:
+  named objects, HWNDs, duplicated handles, COM classes) keep fixed-size
+  fields, so 32- and 64-bit programs share them.
+
+Three checks find what review misses:
+
+1. **Layouts**: a generated C file with `sizeof` and `offsetof` of every
+   shared structure, compiled with MinGW for both targets and compared
+   with Rust's.
+2. **Clippy's** `cast_possible_truncation` and
+   `fn_to_numeric_cast_with_truncation`, DLL by DLL.
+3. **A high-memory switch**: a debug setting that puts images, stacks and
+   heaps above 4 GB. A truncated pointer then faults at once instead of
+   working by luck.
+
+### Memory above 4 GB
+
+PM takes no pointer above 4 GB, and only a few kernel calls do. So at
+first everything goes low: images that can move, stacks, heaps, and
+VirtualAlloc without an address while there is room. MinGW's and Visual
+C++'s x64 programs normally can move (MinGW's default is base
+0x140000000 with DYNAMIC_BASE and a `.reloc` section).
+
+A program without relocations stays at its base above 4 GB, and so do
+its strings and tables. For those:
+
+- file and other frequent kernel calls take high pointers in the kernel
+  (`Ctx::uptr`, `HIGH_OK`), which helps every 64-bit program;
+- W32USER copies what it hands to PM and GPI (strings, points, bitmap
+  bits) into low memory. It knows the sizes, where PMWIN's generic layer
+  does not.
+
+### 32- and 64-bit programs together
+
+- A process loads DLLs of its own width only. Starting programs, pipes,
+  named objects, window messages, DDE and WM_COPYDATA work across.
+- COM across widths goes through local servers. A 64-bit program cannot
+  load a 32-bit in-process server or control, as on Windows.
+- The registry gets `Wow6432Node` views for CLSID and SOFTWARE, with the
+  KEY_WOW64 flags. Before stage 3 there is one view.
+- IsWow64Process goes on answering no for 32-bit programs, so installers
+  take rs2 for 32-bit Windows and install their 32-bit version, which is
+  the better tested one. A `__COMPAT_LAYER`-like switch can say otherwise.
+
+## Stages
+
+Each stage ends with its tests passing and the 32-bit tests (W32TEST,
+MTEST, MCPP, GUI32...) still passing.
+
+| Stage | What | Done when |
+|-------|------|-----------|
+| 0 | Spike: PE32+ in the loader, GS and the TEB, a tiny 64-bit PE W32NTDLL and W32KERN | HELLO64W (MinGW) prints, catches a C++ exception and an access violation, and ends with exit code 3. The PE or ELF question is settled |
+| 1 | Console programs: W32NTDLL, W32KERN, W32CRT, W32STUB, and W32ADV as far as they need it | x64 builds of W32TEST, MTEST, MTESTM and MCPP pass, also with the high-memory switch; a real console tool runs (7-Zip's `7z.exe`) |
+| 2 | GUI programs: W32USER (USER32, GDI32, COMDLG32), W32CCTL, W32SHELL, W32SHLW, W32SOCK | x64 GUI32 passes; 64-bit PuTTY connects, 7-Zip's file manager and an old Notepad++ work |
+| 3 | The rest: W32OLE, W32XML, W32MSI, W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC, W32IE; the registry views | An x64 MSI package installs; OLE automation between a 32- and a 64-bit program |
+| 4 | OpenGL for Win64, debugging 64-bit programs, AVX | Chosen when stage 3 is near |
+
+Hand-written lines per stage, as a measure of what has to be gone
+through:
+
+| Stage | Lines |
+|-------|-------|
+| 1 | W32KERN 17,800, W32CRT 10,700, W32ADV 7,300, W32NTDLL 2,200, W32STUB 26,000 (nearly all a table) |
+| 2 | W32USER 45,700, W32CCTL 18,500, W32SHELL 4,300, W32SHLW 2,300, W32SOCK 2,300 |
+| 3 | W32OLE 31,600 and the other DLLs |
+
+### Stage 0 in steps
+
+1. Add the Rust target; build a trivial DLL as PE that imports a DOSCALLS
+   ordinal and exports a function.
+2. `crates/os2-exe`: PE32+ headers, 64-bit thunk tables, TLS directory and
+   DIR64 relocations, with host tests.
+3. `peload.rs`: accept x86-64 images, as 64-bit modules; bind imports to
+   PE and ELF DLLs and to the gate.
+4. exec: a 64-bit process with the Win32 area, two-page TEBs, GS.
+5. W32NTDLL64 as small as it can be: start, TLS, RtlVirtualUnwind and
+   RtlUnwindEx. W32KERN64: GetStdHandle, WriteFile, ExitProcess and what
+   MinGW's start-up code calls.
+6. HELLO64W.
+
+Steps 1 and 5 are where the design can turn out wrong, so nothing of the
+large DLLs is touched before step 6 works.
+
+## Risks
+
+- **Unwinding** is unforgiving: one wrong unwind code shows as a crash
+  far away. RtlVirtualUnwind can be tested on the host against frames
+  MinGW and clang compile.
+- **Breaking the 32-bit side** while changing types in code that Office,
+  Delphi and Visual Studio run on. Hence one DLL at a time, i686 tests
+  after each, and `usize` rather than new types where that is enough.
+- **Missing newer functions**: x64 programs are younger on average and
+  import more of the Vista and Windows 7 API. W32STUB's stubs show which.
+- **Size**: a second set of DLLs on the live ISO. It could be an optional
+  package.
+
+## Not in this plan
+
+- Direct3D, Direct2D, DirectWrite, DXGI, UI Automation, WinRT.
+- 64-bit .NET, and 64-bit Office or Visual Studio.
+- AVX before stage 4: the kernel saves FXSAVE's state only, so programs
+  are told there is no AVX. Those that require it do not run.
+- Drivers and the native NT API, as for Win32.
+
+## To decide
+
+| Question | Proposed |
+|----------|----------|
+| Windows version reported | Windows 7 SP1 |
+| 32-bit programs told they are on 64-bit Windows | no, with a switch |
+| Where the DLLs ship | on the live ISO from stage 2; a build option until then |
+| Real programs to aim at | 7-Zip, PuTTY, Notepad++; others as wanted |

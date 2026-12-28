@@ -140,6 +140,12 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 - stage 3: ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
   registry COM classes and GetDateFormat/GetTimeFormat are done
 
+## Win64
+
+64-bit Windows (PE32+) programs, on the Win32 DLLs built for x86-64
+(plan: docs/WIN64.md). Not started; stage 0 is a hello world that catches
+an exception.
+
 ## Milestone 5: install media
 
 - installing beside other partitions (the installer erases the whole
