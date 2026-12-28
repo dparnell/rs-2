@@ -3,7 +3,7 @@
 //! [`parse`] finds the format (`fmt `) chunk and the sample (`data`)
 //! chunk. Plain PCM (8-bit unsigned or 16-bit signed, mono or stereo) is
 //! what MMPM/2's audio devices play as it is; [`decode_pcm16`] also turns
-//! µ-law, A-law and IMA ADPCM data into 16-bit PCM.
+//! µ-law, A-law, IMA ADPCM and Microsoft ADPCM data into 16-bit PCM.
 
 use alloc::vec::Vec;
 
@@ -12,6 +12,7 @@ use crate::{le16, le32};
 
 /// `wFormatTag` values.
 pub const WAVE_FORMAT_PCM: u16 = 1;
+pub const WAVE_FORMAT_MS_ADPCM: u16 = 2;
 pub const WAVE_FORMAT_ALAW: u16 = 6;
 pub const WAVE_FORMAT_MULAW: u16 = 7;
 pub const WAVE_FORMAT_IMA_ADPCM: u16 = 0x11;
@@ -42,6 +43,7 @@ impl WaveFormat {
             && match self.tag {
                 WAVE_FORMAT_PCM => matches!(self.bits, 8 | 16),
                 WAVE_FORMAT_ALAW | WAVE_FORMAT_MULAW => self.bits == 8,
+                WAVE_FORMAT_MS_ADPCM => self.bits == 4 && self.block_align as usize > 7 * self.channels as usize,
                 WAVE_FORMAT_IMA_ADPCM => self.bits == 4 && self.block_align as usize > 4 * self.channels as usize,
                 _ => false,
             }
@@ -50,12 +52,12 @@ impl WaveFormat {
     /// Sample frames in `bytes` of data.
     pub fn frames(&self, bytes: u32) -> u32 {
         match self.tag {
-            WAVE_FORMAT_IMA_ADPCM if self.block_align != 0 => {
+            WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_MS_ADPCM if self.block_align != 0 => {
                 let ba = self.block_align as u32;
                 let full = bytes / ba * self.samples_per_block();
                 let rest = bytes % ba;
-                let hdr = 4 * self.channels as u32;
-                full + if rest > hdr { (rest - hdr) * 2 / self.channels as u32 + 1 } else { 0 }
+                let (hdr, first) = self.block_header();
+                full + if rest > hdr { (rest - hdr) * 2 / self.channels.max(1) as u32 + first } else { 0 }
             }
             _ if self.block_align != 0 => bytes / self.block_align as u32,
             _ => 0,
@@ -70,10 +72,16 @@ impl WaveFormat {
         (self.frames(bytes) as u64 * 1000 / self.rate as u64) as u32
     }
 
-    /// Samples per channel in an IMA ADPCM block.
+    /// An ADPCM block's header: its bytes, and the samples per channel in it.
+    fn block_header(&self) -> (u32, u32) {
+        let (h, n) = if self.tag == WAVE_FORMAT_MS_ADPCM { (7, 2) } else { (4, 1) };
+        (h * self.channels as u32, n)
+    }
+
+    /// Samples per channel in an ADPCM block.
     pub fn samples_per_block(&self) -> u32 {
-        let hdr = 4 * self.channels as u32;
-        (self.block_align as u32).saturating_sub(hdr) * 2 / self.channels.max(1) as u32 + 1
+        let (hdr, first) = self.block_header();
+        (self.block_align as u32).saturating_sub(hdr) * 2 / self.channels.max(1) as u32 + first
     }
 
     /// The format 16-bit PCM decoded by [`decode_pcm16`] has.
@@ -167,6 +175,7 @@ pub fn decode_pcm16(f: &WaveFormat, d: &[u8]) -> Option<Vec<i16>> {
         (WAVE_FORMAT_PCM, _) => d.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect(),
         (WAVE_FORMAT_ALAW, _) => d.iter().map(|&b| alaw(b)).collect(),
         (WAVE_FORMAT_MULAW, _) => d.iter().map(|&b| mulaw(b)).collect(),
+        (WAVE_FORMAT_MS_ADPCM, _) => ms_adpcm(f, d),
         _ => ima_adpcm(f, d),
     })
 }
@@ -254,6 +263,40 @@ fn ima_adpcm(f: &WaveFormat, d: &[u8]) -> Vec<i16> {
     out
 }
 
+/// Microsoft ADPCM: blocks of `block_align` bytes, each with a header
+/// (per channel: predictor, step, then the second and the first sample),
+/// then 4-bit samples, high half first, the channels in turn. The
+/// predictors are the seven every encoder uses.
+fn ms_adpcm(f: &WaveFormat, d: &[u8]) -> Vec<i16> {
+    const COEF: [(i32, i32); 7] = [(256, 0), (512, -256), (0, 0), (192, 64), (240, 0), (460, -208), (392, -232)];
+    const ADAPT: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
+    let ch = f.channels as usize;
+    let mut out = Vec::with_capacity(f.frames(d.len() as u32) as usize * ch);
+    for block in d.chunks(f.block_align as usize) {
+        if block.len() < 7 * ch {
+            break;
+        }
+        let word = |i: usize| i16::from_le_bytes([block[i], block[i + 1]]) as i32;
+        // Predictor, step, the last sample and the one before.
+        let mut st: Vec<[i32; 4]> =
+            (0..ch).map(|c| [(block[c] as i32).min(6), word(ch + 2 * c), word(3 * ch + 2 * c), word(5 * ch + 2 * c)]).collect();
+        out.extend(st.iter().map(|s| s[3] as i16));
+        out.extend(st.iter().map(|s| s[2] as i16));
+        for (i, n) in block[7 * ch..].iter().flat_map(|&b| [b >> 4, b & 15]).enumerate() {
+            let s = &mut st[i % ch];
+            let (a, b) = COEF[s[0] as usize];
+            let signed = if n & 8 != 0 { n as i32 - 16 } else { n as i32 };
+            let v = (((s[2] * a + s[3] * b) >> 8) + signed * s[1]).clamp(-32768, 32767);
+            s[1] = ((ADAPT[n as usize] * s[1]) >> 8).max(16);
+            (s[3], s[2]) = (s[2], v);
+            out.push(v as i16);
+        }
+        // A last block cut short within a frame.
+        out.truncate(out.len() - out.len() % ch);
+    }
+    out
+}
+
 /// A WAVE file holding 16-bit PCM or 8-bit PCM `data` in format `f`.
 pub fn build(f: &WaveFormat, data: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(44 + data.len() + 1);
@@ -330,5 +373,20 @@ mod tests {
         assert_eq!(pcm[1], 100 + 7 + 3 + 1); // step 7: 0+3+1+7 = 11 (7>>3=0)
         assert!(pcm[3] < pcm[2]);
         assert_eq!(f.frames(8), 9);
+    }
+
+    #[test]
+    fn ms_adpcm_block() {
+        let f = WaveFormat { tag: 2, channels: 1, rate: 8000, bits: 4, block_align: 9, avg_bytes: 4000 };
+        assert_eq!(f.samples_per_block(), 6);
+        assert!(f.is_decodable());
+        // Predictor 0 (the last sample again), step 16, samples 90 and 100.
+        let block = [0, 16, 0, 100, 0, 90, 0, 0x10, 0xf0];
+        assert_eq!(decode_pcm16(&f, &block).unwrap(), [90, 100, 116, 116, 100, 100]);
+        assert_eq!(f.frames(9), 6);
+        // Two channels: each its own state.
+        let f = WaveFormat { channels: 2, block_align: 15, ..f };
+        let block = [0, 0, 16, 0, 16, 0, 10, 0, 20, 0, 1, 0, 2, 0, 0x1f];
+        assert_eq!(decode_pcm16(&f, &block).unwrap(), [1, 2, 10, 20, 26, 4]);
     }
 }

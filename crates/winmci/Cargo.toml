@@ -1,0 +1,6 @@
+[package]
+name = "winmci"
+description = "Windows' media control interface strings: commands to messages and parameter blocks, replies to text (for W32MM.DLL)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
