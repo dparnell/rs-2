@@ -343,6 +343,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 606) => super::lan::use_enum,
         (8, 607) => super::lan::share_enum,
         (8, 608) => super::lan::server_enum,
+        (8, 860) => super::filelock::rs2_file_watch,
+        (8, 861) => super::filelock::rs2_file_watch_wait,
         (8, 620) => super::wlan::query,
         (8, 621) => super::wlan::scan,
         (8, 622) => super::wlan::reload,

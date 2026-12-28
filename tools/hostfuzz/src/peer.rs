@@ -47,6 +47,8 @@ struct Files {
     r: std::cell::RefCell<Rng>,
     data: Vec<u8>,
     eas: Vec<Ea>,
+    /// The last one's number.
+    leases: u32,
 }
 
 impl Files {
@@ -127,6 +129,14 @@ impl Host for Files {
     fn unlock(&mut self, _: u64, _: u64, _: u64) -> Res<()> {
         Ok(())
     }
+    fn lease(&mut self, _: u64, id: u32) -> bool {
+        self.leases = id;
+        !self.r.borrow_mut().one_in(4)
+    }
+    fn changed(&mut self) -> Vec<u32> {
+        let mut r = self.r.borrow_mut();
+        if r.one_in(3) { vec![1 + r.below(self.leases as usize + 1) as u32] } else { Vec::new() }
+    }
     fn eas(&mut self, _: u64) -> Res<Vec<Ea>> {
         Ok(self.eas.clone())
     }
@@ -196,6 +206,7 @@ impl smb::Transport for Line {
             Some(s) => {
                 let mut v = s.input(m).map_err(|_| smb::Error::Closed)?;
                 v.extend(s.poll());
+                v.extend(s.breaks());
                 v
             }
         };
@@ -237,7 +248,7 @@ fn smb_case(r: &mut Rng) {
     let one = r.one_in(4);
     let opt = smbsrv::Options { guest: true, max_dialect: [0x202, 0x210, 0x300, 0x302, 0x311][r.below(5)], ..Default::default() };
     let data = (0..r.below(200_000)).map(|i| i as u8).collect();
-    let files = Files { r: std::cell::RefCell::new(r.clone()), data, eas: vec![("ONE".into(), 0, vec![1, 2, 3]), ("TWO.X".into(), 0x80, vec![9; 300])] };
+    let files = Files { r: std::cell::RefCell::new(r.clone()), data, eas: vec![("ONE".into(), 0, vec![1, 2, 3]), ("TWO.X".into(), 0x80, vec![9; 300])], leases: 0 };
     let line = Line {
         r: r.clone(),
         server: (!one).then(|| Conn::new(files, opt)),
@@ -289,7 +300,7 @@ impl smb::remote::Link for Ill {
 
 /// What a request is made of is damaged too: the process reads it.
 fn remote_case(r: &mut Rng) {
-    let files = Files { r: std::cell::RefCell::new(r.clone()), data: vec![1; 100_000], eas: vec![("ONE".into(), 0, vec![1, 2, 3])] };
+    let files = Files { r: std::cell::RefCell::new(r.clone()), data: vec![1; 100_000], eas: vec![("ONE".into(), 0, vec![1, 2, 3])], leases: 0 };
     let line = Line { r: r.clone(), server: Some(Conn::new(files, smbsrv::Options { guest: true, ..Default::default() })), inn: VecDeque::new(), wild: (0, 0), left: 300 };
     let link = Ill { r: r.clone(), host: Default::default(), line: Some(line), wild: [0, 1, 3, 10, 30][r.below(5)] };
     r.next();

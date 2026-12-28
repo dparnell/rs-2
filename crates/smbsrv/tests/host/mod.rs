@@ -21,6 +21,8 @@ struct Held {
     share_read: bool,
     share_write: bool,
     locks: Vec<(u64, u64, bool)>,
+    /// Its connection, and that one's number of the lease (0: none).
+    lease: (u64, u32),
 }
 
 /// What connections share.
@@ -31,6 +33,9 @@ pub struct Global {
     eas: Mutex<HashMap<PathBuf, Vec<Ea>>>,
     attrs: Mutex<HashMap<PathBuf, u32>>,
     jobs: Mutex<u32>,
+    /// Leases that are over, and the number of the last connection.
+    changed: Mutex<Vec<(u64, u32)>>,
+    conns: Mutex<u64>,
 }
 
 struct Handle {
@@ -45,6 +50,7 @@ pub struct StdHost {
     global: Arc<Global>,
     stream: TcpStream,
     files: HashMap<u64, Handle>,
+    me: u64,
 }
 
 fn status(e: std::io::Error) -> u32 {
@@ -95,6 +101,14 @@ impl StdHost {
     }
     fn data(&self, h: u64) -> Result<&fs::File> {
         self.files.get(&h).and_then(|f| f.file.as_ref()).ok_or(INVALID_HANDLE)
+    }
+    /// `h` changed its file.
+    fn tell(&self, h: u64) {
+        let mut g = self.global.open.lock().unwrap();
+        let Some((path, by)) = g.1.iter().find(|x| x.id == h).map(|x| (x.path.clone(), x.lease)) else { return };
+        for x in g.1.iter_mut().filter(|x| x.path == path && x.lease.1 != 0 && x.lease != by) {
+            self.global.changed.lock().unwrap().push(core::mem::take(&mut x.lease));
+        }
     }
     fn at(&self, h: u64) -> Result<PathBuf> {
         self.files.get(&h).map(|f| f.path.clone()).ok_or(INVALID_HANDLE)
@@ -188,9 +202,12 @@ impl Host for StdHost {
         g.0 += 1;
         let id = g.0;
         if o.read || o.write {
-            g.1.push(Held { id, path: p.clone(), read: o.read, write: o.write, share_read: o.share_read, share_write: o.share_write, locks: Vec::new() });
+            g.1.push(Held { id, path: p.clone(), read: o.read, write: o.write, share_read: o.share_read, share_write: o.share_write, locks: Vec::new(), lease: (0, 0) });
         }
         drop(g);
+        if action == 3 {
+            self.tell(id);
+        }
         let info = self.info_of(&p)?;
         self.files.insert(id, Handle { path: p, root: self.dir.join(o.share.to_lowercase()), file, delete: false });
         Ok(Opened { handle: id, info, action })
@@ -229,7 +246,9 @@ impl Host for StdHost {
         Ok(v)
     }
     fn write(&mut self, h: u64, at: u64, data: &[u8]) -> Result<()> {
-        self.data(h)?.write_all_at(data, at).map_err(status)
+        let r = self.data(h)?.write_all_at(data, at).map_err(status);
+        self.tell(h);
+        r
     }
     fn flush(&mut self, _h: u64) -> Result<()> {
         Ok(())
@@ -249,7 +268,9 @@ impl Host for StdHost {
         Ok(())
     }
     fn set_size(&mut self, h: u64, size: u64) -> Result<()> {
-        self.data(h)?.set_len(size).map_err(status)
+        let r = self.data(h)?.set_len(size).map_err(status);
+        self.tell(h);
+        r
     }
     fn rename(&mut self, h: u64, to: &str, replace: bool) -> Result<()> {
         let from = self.at(h)?;
@@ -296,6 +317,8 @@ impl Host for StdHost {
             return Err(LOCK_NOT_GRANTED);
         }
         g.1.iter_mut().find(|x| x.id == h).ok_or(INVALID_HANDLE)?.locks.push((at, len, shared));
+        drop(g);
+        self.tell(h);
         Ok(())
     }
     fn unlock(&mut self, h: u64, at: u64, len: u64) -> Result<()> {
@@ -304,6 +327,25 @@ impl Host for StdHost {
         let i = l.iter().position(|l| (l.0, l.1) == (at, len)).ok_or(0xC000_007Eu32)?;
         l.remove(i);
         Ok(())
+    }
+    fn lease(&mut self, h: u64, id: u32) -> bool {
+        let mut g = self.global.open.lock().unwrap();
+        let Some(path) = g.1.iter().find(|x| x.id == h).map(|x| x.path.clone()) else { return false };
+        if g.1.iter().any(|x| x.path == path && x.id != h && !x.locks.is_empty()) {
+            return false;
+        }
+        g.1.iter_mut().find(|x| x.id == h).unwrap().lease = (self.me, id);
+        true
+    }
+    fn changed(&mut self) -> Vec<u32> {
+        let mut v = Vec::new();
+        self.global.changed.lock().unwrap().retain(|x| {
+            if x.0 == self.me {
+                v.push(x.1);
+            }
+            x.0 != self.me
+        });
+        v
     }
     fn eas(&mut self, h: u64) -> Result<Vec<Ea>> {
         let p = self.at(h)?;
@@ -343,7 +385,12 @@ fn dump(what: &str, m: &[u8]) {
 }
 
 fn serve(mut s: TcpStream, dir: PathBuf, global: Arc<Global>, opt: Options) {
-    let host = StdHost { dir, global, stream: s.try_clone().unwrap(), files: HashMap::new() };
+    let me = {
+        let mut n = global.conns.lock().unwrap();
+        *n += 1;
+        *n
+    };
+    let host = StdHost { dir, global, stream: s.try_clone().unwrap(), files: HashMap::new(), me };
     let _ = s.set_nodelay(true);
     let mut c = Conn::new(host, opt);
     let mut inp = Vec::new();
@@ -376,7 +423,13 @@ fn serve(mut s: TcpStream, dir: PathBuf, global: Arc<Global>, opt: Options) {
                 }
             }
         }
-        let _ = s.set_read_timeout(c.waiting().then_some(Duration::from_millis(50)));
+        for m in c.breaks() {
+            dump("brk", &m);
+            if s.write_all(&frame(&m)).is_err() {
+                break 'all;
+            }
+        }
+        let _ = s.set_read_timeout(Some(Duration::from_millis(5)));
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => inp.extend_from_slice(&buf[..n]),

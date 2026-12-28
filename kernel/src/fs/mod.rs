@@ -152,6 +152,10 @@ pub trait FileSystem: Send + Sync {
     fn remote_name(&self) -> Option<String> {
         None
     }
+    /// Something outside this system may change its files unnoticed.
+    fn shared_outside(&self) -> bool {
+        false
+    }
     /// A drive for removable media that mounts each medium itself
     /// (`removable::Removable`).
     fn removable(&self) -> bool {
@@ -679,6 +683,8 @@ pub struct OpenFile {
     share_key: String,
     /// The file's byte-range locks, shared by every open of it.
     pub locks: Arc<crate::api::filelock::FileLocks>,
+    /// The number of the watch on it (Rs2FileWatch), or 0.
+    pub watch: core::sync::atomic::AtomicU64,
 }
 
 impl Drop for OpenFile {
@@ -747,7 +753,7 @@ impl OpenFile {
             }
         }
         let locks = crate::api::filelock::for_file(&key);
-        Ok(Arc::new(OpenFile { path, file, pos: crate::sync::Mutex::new(0), mode: AtomicU32::new(open_mode), share_key: key, locks }))
+        Ok(Arc::new(OpenFile { path, file, pos: crate::sync::Mutex::new(0), mode: AtomicU32::new(open_mode), share_key: key, locks, watch: core::sync::atomic::AtomicU64::new(0) }))
     }
 
     pub fn access(&self) -> u32 {
@@ -1008,6 +1014,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), u32> {
             n => at += n,
         }
     }
+    crate::api::filelock::path_changed(&p.display().to_ascii_uppercase());
     Ok(())
 }
 

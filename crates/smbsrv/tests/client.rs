@@ -87,7 +87,7 @@ fn locks_and_sharing() {
     let mut args = rw(Disposition::OverwriteIf);
     args.lease = Some([9; 16]);
     let o = a.open(ta, "l.dat", &args).unwrap();
-    assert!(!o.leased);
+    assert!(o.leased);
     a.write(ta, o.file, 0, b"0123456789").unwrap();
     let g = b.open(tb, "l.dat", &rw(Disposition::Open)).unwrap().file;
     a.lock(ta, o.file, 0, 3, false).unwrap();
@@ -110,6 +110,80 @@ fn locks_and_sharing() {
         assert!(t.elapsed().as_secs() < 3);
     }
     let _ = f;
+}
+
+#[test]
+fn leases() {
+    let wait = |s: &mut dyn smb::Session, want: &[[u8; 16]]| {
+        // Long enough for a break that should not come, too.
+        let (t, mut got) = (std::time::Instant::now(), Vec::new());
+        while t.elapsed().as_millis() < if want.is_empty() { 60 } else { 2000 } && (got.len() < want.len() || want.is_empty()) {
+            got.extend(s.broken_leases().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        got.sort();
+        assert_eq!(got, want);
+    };
+    for (max, encrypt) in [(0x0202, false), (0x0210, false), (0x0300, true), (0x0311, false), (0x0311, true)] {
+        let p = server(&format!("lease{max}{encrypt}"), Options { max_dialect: max, ..Default::default() });
+        let mut a = login(p, "secret", |o| (o.client_guid, o.encrypt) = ([1; 16], encrypt)).unwrap();
+        let mut b = login(p, "secret", |o| (o.client_guid, o.encrypt) = ([2; 16], encrypt)).unwrap();
+        let (ta, tb) = (a.tree_connect("DATA").unwrap().id, b.tree_connect("DATA").unwrap().id);
+        let with = |k: u8| OpenArgs { lease: Some([k; 16]), ..rw(Disposition::OpenIf) };
+        let o = a.open(ta, "f.dat", &with(1)).unwrap();
+        // SMB 2.0.2 has none.
+        assert_eq!(o.leased, max >= 0x0210);
+        if !o.leased {
+            continue;
+        }
+        let f = o.file;
+        // Not its own writes, by whichever of its handles.
+        let f2 = a.open(ta, "F.DAT", &with(1)).unwrap();
+        assert!(f2.leased);
+        a.write(ta, f, 0, &[1; 1000]).unwrap();
+        a.set_size(ta, f2.file, 2000).unwrap();
+        a.lock(ta, f, 0, 10, false).unwrap();
+        a.unlock(ta, f, 0, 10).unwrap();
+        wait(&mut *a, &[]);
+        // A key is one file's.
+        assert!(!a.open(ta, "other.dat", &with(1)).unwrap().leased);
+        // Another client may read; what it writes ends the lease, once.
+        let o = b.open(tb, "f.dat", &with(2)).unwrap();
+        assert!(o.leased && o.attrs.size == 2000);
+        b.read(tb, o.file, 0, 10).unwrap();
+        wait(&mut *a, &[]);
+        b.write(tb, o.file, 5, b"x").unwrap();
+        b.write(tb, o.file, 6, b"y").unwrap();
+        wait(&mut *a, &[[1; 16]]);
+        wait(&mut *b, &[]);
+        // Opened again: a new one. The other's goes when this one writes.
+        let f3 = a.open(ta, "f.dat", &with(1)).unwrap();
+        assert!(f3.leased);
+        a.write(ta, f3.file, 0, b"z").unwrap();
+        wait(&mut *b, &[[2; 16]]);
+        // A lock and a new size end it, and none is given beside a lock.
+        b.lock(tb, o.file, 0, 1, false).unwrap();
+        wait(&mut *a, &[[1; 16]]);
+        assert!(!a.open(ta, "f.dat", &with(1)).unwrap().leased);
+        b.unlock(tb, o.file, 0, 1).unwrap();
+        assert!(a.open(ta, "f.dat", &with(1)).unwrap().leased);
+        b.set_size(tb, o.file, 3).unwrap();
+        wait(&mut *a, &[[1; 16]]);
+        // Another handle of the same client without the key counts as
+        // another's.
+        assert!(a.open(ta, "f.dat", &with(1)).unwrap().leased);
+        let plain = a.open(ta, "f.dat", &rw(Disposition::Open)).unwrap().file;
+        a.write(ta, plain, 0, b"w").unwrap();
+        wait(&mut *a, &[[1; 16]]);
+        // Closed: nobody is told any more.
+        let g = a.open(ta, "g.dat", &with(3)).unwrap();
+        assert!(g.leased);
+        a.close(ta, g.file).unwrap();
+        let h = b.open(tb, "g.dat", &rw(Disposition::Open)).unwrap().file;
+        b.write(tb, h, 0, b"1").unwrap();
+        wait(&mut *a, &[]);
+        a.echo().unwrap();
+    }
 }
 
 /// Broken messages: anything but a crash or an answer that matters.

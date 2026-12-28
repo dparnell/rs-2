@@ -30,6 +30,8 @@ NET FILE
 NET LOGOFF
 NET LOGON RS2 secret
 NET USE
+REM Files changed here while a client keeps some of them.
+LANTEST /SAME X: E:\DATA
 NET USE X: /DELETE
 DEL E:\DATA\SELF.TXT
 NET ACCESS E:\DATA /GRANT BOSS:R

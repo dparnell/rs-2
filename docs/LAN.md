@@ -263,6 +263,7 @@ found this way is also resolved this way.
 | `signing` | `required` accepts only signed messages |
 | `encrypt` | `yes` accepts only encrypted ones (SMB 3) |
 | `announce` | `no`: others do not find this computer by themselves |
+| `leases` | `no`: clients may keep nothing of files they read (see Leases) |
 | `srvcomment` | what is told about it |
 
 NET START REQUESTER switches (`/COMPUTERNAME:x`, `/DOMAIN:x`,
@@ -278,8 +279,7 @@ is `crates/smbsrv`: SMB 2.0.2 to 3.1.1 without an operating system (frames
 in, frames out, files behind a `Host` trait), so the same code runs under
 `cargo test`. It has NTLMv2 logons, signing, encryption, sharing modes,
 byte-range locks, EAs, print shares (a file written there becomes a job of
-the queue) and the share list (srvsvc). It grants no oplocks or leases, so
-clients do not cache.
+the queue), the share list (srvsvc) and leases to read.
 
 Each client has a thread, at most 64. Files are used with the server's own
 rights; what a client may do is decided by the access control profiles:
@@ -310,6 +310,42 @@ Network folder, macOS's Finder and NET VIEW show the computer.
 NET.EXE, NETAPI and the desktop talk to it through a named pipe
 (`userland/lanreq/src/server.rs` describes the commands). NET STOP SERVER
 ends it.
+
+### Leases
+
+From SMB 2.1 on a client that asks for a lease gets one to read: it may keep
+what it reads of the file until the server says that it changed. (Leases to
+write or to keep files open, and oplocks, are not granted.)
+
+* **Who changes files**: other clients, but also programs on this computer.
+  So the kernel watches (`kernel/src/api/filelock.rs`): SMBSRV puts a number
+  on the open file, one for each lease (RS2API 860, Rs2FileWatch), and every
+  DosWrite, new size, lock, replacement or DosCopy through anything without
+  that number ends the watch; RS2API 861 (Rs2FileWatchWait) says which ended.
+  The change is told after it was made, so a lease given in between ends too.
+* **The break** is sent by the client's own thread, after the answers it is
+  at; a datagram wakes it. A client that does not read its messages delays
+  nobody else. A lease to read needs no answer to its break, so a write does
+  not wait: for a moment (in tests a millisecond or so) the other client may
+  still see what was there.
+* None is given while others have locks in the file, and none on drives whose
+  files change elsewhere (network drives, the host's directories in a virtual
+  machine). Renaming ends the client's own lease, as the file is opened again.
+* Not noticed: writing sectors directly (DASD), and a file on FAT used by its
+  short name (which counts as another file for sharing modes and locks as
+  well).
+* `leases = no` in `[server]` of IBMLAN.INI turns them off.
+
+rs2 to rs2 (QEMU, two machines, KB/s, averages of 2 runs):
+
+| | `leases = no` | With leases |
+|---|---|---|
+| 20 MB read by 5 MB | 23100 | 51200 |
+| 5 MB read by 64 KB | 22500 | 24300 |
+| 5 MB read by 16 KB | 9600 | 16600 |
+| 15 MB read by 16 KB | 9700 | 22600 |
+| 2 MB read by 512 bytes | 970 | 12200 |
+| 5 MB written at once | 35000 | 35300 |
 
 ### To share a directory
 
@@ -443,7 +479,7 @@ tools/scripts/lantest.sh [seconds]      # QEMU: LANTEST.EXE and LANTEST.CMD agai
 tools/scripts/lanwps.sh                 # QEMU desktop: the Network folder down to a share, Drives
 tools/scripts/lanprint.sh               # QEMU desktop: a network printer, a job on the server's queue
 cargo test -p smbsrv                    # host: the server, with crates/smb as its client
-tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2
+tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2 (LEASES=no: without leases)
 tools/samba/matrix.sh up                # real Samba servers in containers (Apple's `container`)
 SAMBA=1 cargo test -p smb --test samba  # host: the client against them
 tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:no: client in the kernel; CRASH=1: its process crashing; SLOW="20 200": a slow network, slowlink.py)
@@ -521,6 +557,12 @@ are writes just ahead of the reader (by the same handle, another, another
 client), locks, a file that shrinks, closing, renaming and ending threads
 while something is on its way.
 
+Leases (2026-12-28): LANTEST from one rs2 to another's server 84 of 84, with
+and without them; `LANTEST /SAME X: E:\DATA` on the server itself (a drive of
+its own server and the directory behind it, so a program changes files that a
+client keeps some of) 23 of 23; `cargo test -p smbsrv` has them for every
+dialect. Not tried: Windows, macOS or Linux clients that keep files.
+
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;
 LANTEST 57 of 57 against smbhost.py with the host checks (7), 73 of 73
@@ -540,7 +582,7 @@ loopback, DHCP, ping and DNS checks) still pass with the requester in.
 * Logons are NTLMv2 only: no Kerberos, so no Active Directory members that
   refuse NTLM. No DFS referrals.
 * SMB3's multichannel, persistent handles and compression are not used.
-* The server grants no oplocks, leases or durable handles, sends no change
+* The server grants only leases to read, no oplocks or durable handles, sends no change
   notifications (clients refresh by themselves), and tells read only from
   read and write, not each letter. It has no SMB1.
 * LAN Manager dialects older than NT LM 0.12 (LANMAN2.1 and before) are

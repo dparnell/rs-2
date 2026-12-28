@@ -133,7 +133,9 @@ pub fn write_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u3
             if want == 0 && locked {
                 return (fail, 0);
             }
-            match f.file.write(*pos, &data[..want as usize]) {
+            let r = f.file.write(*pos, &data[..want as usize]);
+            super::filelock::changed(&f, c.process.pid);
+            match r {
                 Ok(n) => {
                     *pos += n as u64;
                     drop(pos);
@@ -389,7 +391,9 @@ fn set_size(c: &Ctx, hf: u32, size: u64) -> u32 {
             if !super::filelock::size_allowed(&f, c.process.pid, f.file.size(), size) {
                 return super::filelock::ERROR_LOCK_VIOLATION;
             }
-            f.file.set_size(size).err().unwrap_or(0)
+            let r = f.file.set_size(size);
+            super::filelock::changed(&f, c.process.pid);
+            r.err().unwrap_or(0)
         }
         Some(_) => err::INVALID_HANDLE,
         None => err::INVALID_HANDLE,
@@ -527,7 +531,9 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                         }
                         new_eas = read_eas()?;
                         let f = fsys.open_mode(&rel, omode & !mode::ACCESS_MASK | mode::READWRITE)?;
-                        f.set_size(size)?;
+                        let r = f.set_size(size);
+                        super::filelock::path_changed(&p.display().to_ascii_uppercase());
+                        r?;
                         f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
                         (f, 3)
                     }
@@ -1993,6 +1999,23 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
 /// copied so far, after each piece. When it returns false, the copy ends
 /// with ERROR_INTERRUPT and the file it was making is deleted (one that
 /// was appended to gets its old size back).
+/// Something writes to the file with this upper-case path without a handle
+/// (api/filelock.rs, "Watches").
+struct Changing(String);
+
+impl Changing {
+    fn new(key: String) -> Changing {
+        super::filelock::path_changed(&key);
+        Changing(key)
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        super::filelock::path_changed(&self.0);
+    }
+}
+
 fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnMut(u64) -> bool) -> Result<(), u32> {
     let sfs = fs::fs_of(src)?;
     let dfs = fs::fs_of(dst)?;
@@ -2031,6 +2054,8 @@ fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnM
     if existing.as_ref().is_some_and(|d| d.is_dir()) {
         return copy_reporting(src, &child(dst, src.file_name()), opt, report);
     }
+    // (Told at the end, and at the beginning for those that read meanwhile.)
+    let _told = existing.is_some().then(|| Changing::new(key(dst)));
     let (to, mut at) = match existing {
         Some(_) if opt & DCPY_APPEND != 0 => {
             let f = dfs.open(&dst.rel())?;

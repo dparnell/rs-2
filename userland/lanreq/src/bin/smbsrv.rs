@@ -6,6 +6,11 @@
 //!
 //! The protocol is `crates/smbsrv`'s; this is its [`Host`] over OS/2's
 //! file calls, a thread for each client, and the pipe others ask it by.
+//!
+//! Leases: the kernel watches leased files (Rs2FileWatch) and says when
+//! anybody, here or on another machine, changed one. A thread waits for that,
+//! notes it for the client and wakes its thread with a datagram, which sends
+//! the break: so nobody waits for a client that does not read.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -40,6 +45,10 @@ unsafe extern "C" {
     fn SplQmClose(h: u32) -> u32;
     #[link_name = "PMSPL.397"]
     fn SplQueryQueue(comp: *const u8, q: *const u8, level: u32, buf: *mut u8, cb: u32, need: *mut u32) -> u32;
+    #[link_name = "RS2API.860"]
+    fn Rs2FileWatch(hf: u32, id: u32, client: u32) -> u32;
+    #[link_name = "RS2API.861"]
+    fn Rs2FileWatchWait(ids: *mut [u32; 2], n: u32, got: *mut u32, ms: u32) -> u32;
 }
 
 const MAX_CLIENTS: usize = 64;
@@ -71,6 +80,10 @@ struct Client {
     /// The shares connected to.
     conns: Vec<String>,
     files: Vec<FileRec>,
+    /// The port its thread is woken at (0: there is none, and no leases).
+    wake: u16,
+    /// Leases whose files changed.
+    changed: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -762,6 +775,18 @@ impl Host for Files {
         }
     }
 
+    fn lease(&mut self, h: u64, id: u32) -> bool {
+        // A client's socket is its number to the kernel: when it is used
+        // again the watches are gone, and one late word ends a lease early.
+        match self.data(h) {
+            Ok(hf) if self.me(|c, _| c.wake != 0) == Some(true) => unsafe { Rs2FileWatch(hf, id, self.sock) == 0 },
+            _ => false,
+        }
+    }
+    fn changed(&mut self) -> Vec<u32> {
+        self.me(|c, _| core::mem::take(&mut c.changed)).unwrap_or_default()
+    }
+
     fn eas(&mut self, h: u64) -> Result<Vec<Ea>> {
         let p = self.at(h)?.path.clone();
         match utils::files::read_eas(&p) {
@@ -813,6 +838,60 @@ fn names() -> (String, String) {
 
 // ---- Clients ----
 
+/// Tell clients' threads which leases are over.
+unsafe extern "C" fn watch(_: u32) {
+    let out = Sock::udp();
+    let mut ids = [[0u32; 2]; 64];
+    while !STOP.load(Relaxed) {
+        let mut n = 0;
+        if unsafe { Rs2FileWatchWait(ids.as_mut_ptr(), 64, &mut n, 1000) } != 0 {
+            unsafe { DosSleep(100) };
+            continue;
+        }
+        let ports: Vec<u16> = with(|s| {
+            let mut v = Vec::new();
+            for [id, sock] in &ids[..n as usize] {
+                if let Some(c) = s.clients.iter_mut().find(|c| c.sock == *sock) {
+                    if c.changed.is_empty() {
+                        v.push(c.wake);
+                    }
+                    c.changed.push(*id);
+                }
+            }
+            v
+        });
+        for p in ports {
+            if let Ok(s) = &out {
+                let _ = s.send_to(b"!", SockAddrIn::new([127, 0, 0, 1], p));
+            }
+        }
+    }
+}
+
+/// The socket a client's thread is woken with.
+fn waker(c: &mut Conn<Files>) -> Option<Sock> {
+    let s = Sock::udp().ok()?;
+    s.bind([127, 0, 0, 1], 0).ok()?;
+    let port = s.local().port();
+    c.host().me(|x, _| x.wake = port)?;
+    Some(s)
+}
+
+/// Wait up to `ms` for the client or a waker's word (then false).
+fn ready(s: &Sock, wake: &Option<Sock>, ms: i32) -> bool {
+    let mut v = [s.0, wake.as_ref().map_or(0, |w| w.0)];
+    let mut n = 0;
+    let all = 1 + wake.is_some() as u32;
+    if unsafe { Rs2SockSelect(v.as_mut_ptr(), all, 0, 0, ms, &mut n) } != 0 || n == 0 {
+        return false;
+    }
+    if let Some(w) = wake.as_ref().filter(|w| w.readable(0)) {
+        let mut b = [0u8; 16];
+        let _ = w.recv_from(&mut b);
+    }
+    s.readable(0)
+}
+
 unsafe extern "C" fn client(param: u32) {
     let s = Sock(param);
     serve(&s);
@@ -832,6 +911,7 @@ fn serve(s: &Sock) {
     let mut inp: Vec<u8> = Vec::new();
     let mut buf = alloc::vec![0u8; 65536];
     let start = ms();
+    let wake = waker(&mut c);
     'all: while !STOP.load(Relaxed) {
         while inp.len() >= 4 {
             let n = u32::from_be_bytes([0, inp[1], inp[2], inp[3]]) as usize;
@@ -853,7 +933,12 @@ fn serve(s: &Sock) {
                 }
             }
         }
-        if s.readable(if c.waiting() { 50 } else { 1000 }) {
+        for m in c.breaks() {
+            if s.send(&frame(&m)).is_err() {
+                break 'all;
+            }
+        }
+        if ready(s, &wake, if c.waiting() { 50 } else { 1000 }) {
             match s.recv(&mut buf) {
                 Ok(n) if n > 0 => inp.extend_from_slice(&buf[..n]),
                 _ => break,
@@ -876,7 +961,7 @@ fn serve(s: &Sock) {
 fn options() -> Options {
     let i = lanreq::ini::Ini::load(&lanreq::ini::path());
     let is = |k: &str, v: &str| i.get("server", k).is_some_and(|x| x.eq_ignore_ascii_case(v));
-    let mut o = Options { guest: is("guest", "yes"), require_signing: is("signing", "required"), require_encryption: is("encrypt", "yes"), ..Options::default() };
+    let mut o = Options { guest: is("guest", "yes"), leases: i.yes("server", "leases", true), require_signing: is("signing", "required"), require_encryption: is("encrypt", "yes"), ..Options::default() };
     if o.require_encryption {
         o.min_dialect = 0x0300;
     }
@@ -1219,7 +1304,7 @@ fn main(_: &os2::Startup) -> u32 {
             utils::eprint(&alloc::format!("SMBSRV: {} was not shared (error {e}).\r\n", s.name));
         }
     }
-    if thread(pipe, 0).is_err() {
+    if thread(pipe, 0).is_err() || thread(watch, 0).is_err() {
         return 2;
     }
     if !i.get("server", "announce").is_some_and(|v| v.eq_ignore_ascii_case("no")) {
@@ -1238,7 +1323,7 @@ fn main(_: &os2::Startup) -> u32 {
             // One address does not take every place.
             let room = s.clients.len() < MAX_CLIENTS && s.clients.iter().filter(|x| x.addr == addr && x.session == 0).count() < 16;
             if room {
-                s.clients.push(Client { sock, addr, computer: ip(addr), user: String::new(), session: 0, dialect: 0, since: now, last: now, conns: Vec::new(), files: Vec::new() });
+                s.clients.push(Client { sock, addr, computer: ip(addr), user: String::new(), session: 0, dialect: 0, since: now, last: now, conns: Vec::new(), files: Vec::new(), wake: 0, changed: Vec::new() });
             }
             room
         });

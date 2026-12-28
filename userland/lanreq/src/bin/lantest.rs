@@ -121,6 +121,57 @@ fn netapi32_checks(server: &str, share: &str, unc: &str) {
     check("Net32ConfigGet2", rc == 0 && buf.starts_with(b"RS2TEST\0"), &alloc::format!("{rc}"));
 }
 
+/// `LANTEST /SAME X: E:\\DATA`: a drive of this computer's own server and
+/// the shared directory itself. What a program here does to a file must
+/// reach the clients that keep some of it.
+fn same_checks(net: &str, disk: &str) -> u32 {
+    two_clients(net, disk);
+    let (n, d) = (alloc::format!("{net}\\SAME.DAT"), alloc::format!("{disk}\\SAME.DAT"));
+    let from = alloc::format!("{disk}\\SAME2.DAT");
+    let _ = files::write_file(&from, &pattern(120_000, 12));
+    // Each changes the file on the disk; what it is then.
+    let ways: [(&str, &dyn Fn() -> bool, u32, u32); 5] = [
+        ("DosOpen replaces it", &|| files::write_file(&d, &pattern(90_000, 11)).is_ok(), 90_000, 11),
+        ("DosCopy over it", &|| unsafe { DosCopy(cstr(&from).as_ptr(), cstr(&d).as_ptr(), 1) } == 0, 120_000, 12),
+        ("DosSetFileSize", &|| open(&d, RDWR | DENY_NONE).is_ok_and(|h| unsafe { DosSetFileSize(h, 50_000) == 0 && DosClose(h) == 0 }), 50_000, 10),
+        ("DosCopy over it through the network", &|| unsafe { DosCopy(cstr(&from).as_ptr(), cstr(&n).as_ptr(), 1) } == 0, 120_000, 12),
+        ("written through the network", &|| files::write_file(&n, &pattern(70_000, 13)).is_ok(), 70_000, 13),
+    ];
+    for (what, change, len, seed) in ways {
+        let _ = files::write_file(&d, &pattern(100_000, 10));
+        // (`write_file` lets others neither read nor write.)
+        let replaces = what.contains("replaces") || what.contains("through");
+        let Ok(h) = open(&n, READ | DENY_NONE) else {
+            check(what, false, "open");
+            continue;
+        };
+        let old = pattern(100_000, 10);
+        let kept = (0..100u32).all(|i| read_at(h, i * 1000, 1000).as_deref() == Ok(&old[i as usize * 1000..][..1000]));
+        if replaces {
+            // Refused while it is open; nothing may have changed then.
+            unsafe { DosClose(h) };
+        }
+        let done = change();
+        unsafe { DosSleep(100) };
+        let new = pattern(len as usize, seed);
+        let h = if replaces { open(&n, READ | DENY_NONE).unwrap_or(0) } else { h };
+        let now = (0..len / 1000).all(|i| read_at(h, i * 1000, 1000).as_deref() == Ok(&new[i as usize * 1000..][..1000]));
+        let mut end = 0;
+        unsafe {
+            DosSetFilePtr(h, 0, 2, &mut end);
+            DosClose(h);
+        }
+        check(what, kept && done && now && end == len, &alloc::format!("{kept} {done} {now} {end}"));
+    }
+    for f in [&d, &from] {
+        let rc = unsafe { DosDelete(cstr(f).as_ptr()) };
+        check("delete it", rc == 0, &alloc::format!("{rc}"));
+    }
+    let (p, f) = unsafe { (PASSES, FAILS) };
+    utils::outln(&alloc::format!("SAMETEST: {p} passed, {f} failed"));
+    (f != 0) as u32
+}
+
 /// `LANTEST /LOCAL`: the calls about this computer's own server, which
 /// runs.
 fn local_checks() -> u32 {
@@ -519,6 +570,11 @@ fn main(s: &os2::Startup) -> u32 {
     let mut a = utils::args(s);
     if a.first().is_some_and(|x| x.eq_ignore_ascii_case("/LOCAL")) {
         return local_checks();
+    }
+    if let [o, net, disk, ..] = &a[..] {
+        if o.eq_ignore_ascii_case("/SAME") {
+            return same_checks(net, disk);
+        }
     }
     a.retain(|x| match x.strip_prefix('/').and_then(|o| o.split_once(':')) {
         Some((k, v)) if k.eq_ignore_ascii_case("PORT") => {

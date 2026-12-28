@@ -175,6 +175,17 @@ pub trait Host {
     /// Lock or fail at once (LOCK_NOT_GRANTED).
     fn lock(&mut self, h: u64, at: u64, len: u64, shared: bool) -> Result<()>;
     fn unlock(&mut self, h: u64, at: u64, len: u64) -> Result<()>;
+    /// Say when an open file's data, size or locks change other than by the
+    /// handles leased with the same `id` (one of this connection's): false
+    /// if that cannot be promised, or others have locks in it now.
+    fn lease(&mut self, _h: u64, _id: u32) -> bool {
+        false
+    }
+    /// The ids of leases whose files have changed since the last call. (Once
+    /// for each is enough: such a lease is over.)
+    fn changed(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
     fn eas(&mut self, h: u64) -> Result<Vec<Ea>>;
     /// Set these; one without a value is deleted.
     fn set_eas(&mut self, h: u64, eas: &[Ea]) -> Result<()>;

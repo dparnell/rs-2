@@ -58,6 +58,13 @@
 //! every volume (as a large-file file system does; IBM's FAT and HPFS
 //! reject ranges above 4 GB with ERROR_INVALID_PARAMETER).
 //!
+//! Watches (rs2's own, RS2API 860 and 861; docs/LAN.md "Leases"): SMBSRV
+//! promises its clients to say when a file changes, whoever changes it.
+//! Rs2FileWatch puts a number on an open file; a write, a new size, a lock or
+//! a replacement through any handle without that number then ends the watch
+//! and queues the number for Rs2FileWatchWait. What changes a file tells
+//! [`changed`] (or [`path_changed`]) *after* it did.
+//!
 //! The DosProtect* functions are the ordinary file functions with a
 //! "file handle lock ID" for DLLs that protect their handles from the
 //! application; rs2 hands out the ID but does not check it.
@@ -111,7 +118,21 @@ pub struct FileLocks {
     /// Number of locks: the read/write check is one load when it is 0.
     held: AtomicUsize,
     state: SpinLock<State>,
+    /// Number of watches (some may be of open files that are gone).
+    watched: AtomicUsize,
+    watches: SpinLock<Vec<Watch>>,
 }
+
+struct Watch {
+    owner: Weak<OpenFile>,
+    pid: u32,
+    id: u64,
+}
+
+/// The watches that ended, by the process that set them (there from its
+/// first watch to its end).
+static ENDED: SpinLock<BTreeMap<u32, Vec<u64>>> = SpinLock::new(BTreeMap::new());
+static ENDED_WAIT: WaitQueue = WaitQueue::new();
 
 impl Drop for FileLocks {
     fn drop(&mut self) {
@@ -138,7 +159,7 @@ pub fn for_file(key: &str) -> Arc<FileLocks> {
     if let Some(f) = m.get(key).and_then(Weak::upgrade) {
         return f;
     }
-    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()) });
+    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()), watched: AtomicUsize::new(0), watches: SpinLock::new(Vec::new()) });
     m.insert(String::from(key), Arc::downgrade(&f));
     f
 }
@@ -293,6 +314,117 @@ pub fn path_blocked(key: &str, start: u64, len: u64, write: bool) -> bool {
     r
 }
 
+// ---- Watches ----
+
+impl FileLocks {
+    /// The file changed, by a handle of `pid`'s with the watch number `by`
+    /// (0: none).
+    fn fire(&self, pid: u32, by: u64) {
+        if self.watched.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let mut gone = Vec::new();
+        {
+            let mut w = self.watches.lock();
+            w.retain(|w| {
+                let keep = by != 0 && w.id == by && w.pid == pid;
+                if !keep && w.owner.strong_count() > 0 {
+                    gone.push((w.pid, w.id));
+                }
+                keep
+            });
+            self.watched.store(w.len(), Ordering::SeqCst);
+        }
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut e = ENDED.lock();
+            for (pid, id) in gone {
+                if let Some(v) = e.get_mut(&pid) {
+                    v.push(id);
+                }
+            }
+        }
+        ENDED_WAIT.wake_all();
+    }
+}
+
+/// `pid` changed the file (its data, size or locks) through `of`.
+pub fn changed(of: &OpenFile, pid: u32) {
+    of.locks.fire(pid, of.watch.load(Ordering::Relaxed));
+}
+
+/// The file `key` (upper-case full path) was changed by something without
+/// a handle.
+pub fn path_changed(key: &str) {
+    let f = FILES.lock().get(key).and_then(Weak::upgrade);
+    if let Some(f) = f {
+        f.fire(0, 0);
+    }
+}
+
+/// Rs2FileWatch(HFILE hf, ULONG idLow, ULONG idHigh): watch the file, in
+/// place of what watched it through this handle; 0: no more. Refused with
+/// ERROR_LOCK_VIOLATION while others have locks in it, and with
+/// ERROR_NOT_SUPPORTED where other machines may change it.
+pub fn rs2_file_watch(c: &mut Ctx) -> u32 {
+    let of = match open_file(c, c.arg(0)) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let (pid, id) = (c.process.pid, c.arg(1) as u64 | (c.arg(2) as u64) << 32);
+    if id != 0 && crate::fs::fs_of(&of.path).map_or(true, |f| f.remote_name().is_some() || f.shared_outside()) {
+        return err::NOT_SUPPORTED;
+    }
+    let set = |id: u64| {
+        let mut w = of.locks.watches.lock();
+        w.retain(|w| w.owner.strong_count() > 0 && !same(&w.owner, &of));
+        if id != 0 {
+            w.push(Watch { owner: Arc::downgrade(&of), pid, id });
+        }
+        of.locks.watched.store(w.len(), Ordering::SeqCst);
+        of.watch.store(id, Ordering::Relaxed);
+    };
+    if id != 0 {
+        ENDED.lock().entry(pid).or_default();
+    }
+    set(id);
+    // (After it is there: a lock taken now ends it.)
+    if id != 0 && of.locks.held.load(Ordering::SeqCst) != 0 && of.locks.state.lock().locks.iter().any(|l| l.owner.strong_count() > 0 && !owned(l, &of, pid)) {
+        set(0);
+        return ERROR_LOCK_VIOLATION;
+    }
+    0
+}
+
+/// Rs2FileWatchWait(PULONGLONG pids, ULONG cids, PULONG pcids, ULONG ms):
+/// the numbers of this process's watches that ended; waits for one.
+pub fn rs2_file_watch_wait(c: &mut Ctx) -> u32 {
+    let (at, max, pn, ms) = (c.arg(0), c.arg(1).min(4096) as usize, c.arg(2), c.arg(3));
+    let pid = c.process.pid;
+    if max == 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let deadline = (ms != u32::MAX).then(|| crate::irq::ticks() + (ms as u64 * crate::irq::HZ).div_ceil(1000));
+    ENDED_WAIT.wait_until(deadline, || ENDED.lock().get(&pid).is_some_and(|v| !v.is_empty()));
+    let v: Vec<u64> = match ENDED.lock().get_mut(&pid) {
+        Some(v) => {
+            let n = v.len().min(max);
+            v.drain(..n).collect()
+        }
+        None => Vec::new(),
+    };
+    let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+    if !c.write(at, &b) || !c.write_u32(pn, v.len() as u32) {
+        return err::INVALID_ADDRESS;
+    }
+    if v.is_empty() && (c.thread.exit_requested() || c.thread.interrupted()) {
+        return err::INTERRUPT;
+    }
+    0
+}
+
 // ---- Release on close and exit ----
 
 /// A handle of `p`'s to `of` was closed: the process's locks on it go
@@ -310,6 +442,7 @@ pub fn handle_closed(p: &Process, of: &Arc<OpenFile>) {
 
 /// The process ended: all its locks go.
 pub fn process_ended(pid: u32) {
+    let _ = ENDED.lock().remove(&pid);
     if TOTAL.load(Ordering::Relaxed) == 0 {
         return;
     }
@@ -456,7 +589,10 @@ fn acquire(c: &Ctx, hf: u32, of: &Arc<OpenFile>, start: u64, end: u64, shared: b
         };
         let mut ok = true;
         if granted {
-            let Err(e) = of.file.lock(start, end - start + 1, shared) else { return 0 };
+            let Err(e) = of.file.lock(start, end - start + 1, shared) else {
+                changed(of, pid);
+                return 0;
+            };
             {
                 let mut st = fl.state.lock();
                 if let Some(i) = st.find_own(of, pid, start, end) {

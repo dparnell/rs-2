@@ -312,6 +312,9 @@ impl HostFs {
 }
 
 impl FileSystem for HostFs {
+    fn shared_outside(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         self.name
     }

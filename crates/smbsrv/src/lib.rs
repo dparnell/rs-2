@@ -5,8 +5,9 @@
 //! std's.
 //!
 //! Left out: SMB1 (only its negotiate message, which older clients start
-//! with), Kerberos, oplocks and leases (none are granted, so clients do
-//! not cache), durable handles, multichannel, change notification.
+//! with), Kerberos, oplocks, leases to write or to keep files open (those
+//! to read are granted, so clients cache what they read), durable handles,
+//! multichannel, change notification.
 
 #![no_std]
 
@@ -52,6 +53,8 @@ const QUERY_DIRECTORY: u16 = 14;
 const QUERY_INFO: u16 = 16;
 const SET_INFO: u16 = 17;
 
+const OPLOCK_BREAK: u16 = 18;
+
 const FLAG_RESPONSE: u32 = 1;
 const FLAG_ASYNC: u32 = 2;
 const FLAG_RELATED: u32 = 4;
@@ -64,7 +67,10 @@ const INVALID_INFO_CLASS: u32 = 0xC000_0003;
 const RANGE_NOT_LOCKED: u32 = 0xC000_007E;
 const TOO_MANY_OPENED_FILES: u32 = 0xC000_011F;
 
+const CAP_LEASING: u32 = 2;
 const CAP_LARGE_MTU: u32 = 4;
+const OPLOCK_LEASE: u8 = 0xff;
+const LEASE_READ: u32 = 1;
 const CAP_ENCRYPTION: u32 = 0x40;
 
 /// Largest read, write or transaction.
@@ -102,11 +108,13 @@ pub struct Options {
     pub max_dialect: u16,
     /// Unknown users, and clients that give none, are guests.
     pub guest: bool,
+    /// Clients may keep what they read (SMB 2.1 and later).
+    pub leases: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { require_signing: false, require_encryption: false, min_dialect: 0x0202, max_dialect: 0x0311, guest: false }
+        Options { require_signing: false, require_encryption: false, min_dialect: 0x0202, max_dialect: 0x0311, guest: false, leases: true }
     }
 }
 
@@ -157,6 +165,18 @@ struct OpenFile {
     granted: u32,
     path: String,
     what: What,
+    lease: Option<[u8; 16]>,
+}
+
+/// A client may keep what it reads of a file, until a lease break.
+struct Lease {
+    /// The host's number for it.
+    id: u32,
+    /// Its file, `SHARE\path`.
+    file: String,
+    /// Asked for with version 2 of the context, which counts changes.
+    v2: bool,
+    epoch: u16,
 }
 
 /// A lock waited for.
@@ -186,6 +206,11 @@ pub struct Conn<H: Host> {
     trees: BTreeMap<u32, Tree>,
     files: BTreeMap<u64, OpenFile>,
     waiting: Vec<Waiting>,
+    /// By the client's key.
+    leases: BTreeMap<[u8; 16], Lease>,
+    next_lease: u32,
+    /// Leases to take back for another reason than the host's.
+    over: Vec<[u8; 16]>,
     next_id: u64,
     /// Credits the client holds.
     credits: u32,
@@ -291,6 +316,9 @@ impl<H: Host> Conn<H> {
             trees: BTreeMap::new(),
             files: BTreeMap::new(),
             waiting: Vec::new(),
+            leases: BTreeMap::new(),
+            next_lease: 0,
+            over: Vec::new(),
             next_id: u64::from_le_bytes(r) >> 8 | 1,
             credits: 1,
         }
@@ -486,6 +514,60 @@ impl<H: Host> Conn<H> {
         v
     }
 
+    /// The leases to take back, as messages to send. Call it after the
+    /// answers of [`Conn::input`] are on their way (one may have granted the
+    /// lease), and when [`Host::changed`] has something to say.
+    pub fn breaks(&mut self) -> Vec<Vec<u8>> {
+        let changed = self.host.changed();
+        let mut keys = core::mem::take(&mut self.over);
+        keys.extend(self.leases.iter().filter(|l| changed.contains(&l.1.id)).map(|l| *l.0));
+        let mut v = Vec::new();
+        for key in keys {
+            let Some(l) = self.leases.remove(&key) else { continue };
+            for f in self.files.values_mut().filter(|f| f.lease == Some(key)) {
+                f.lease = None;
+            }
+            // Of no session, so neither signed nor encrypted. A lease to
+            // read is just over: nothing is to be answered.
+            let mut b = Buf::new();
+            b.bytes(b"\xfeSMB").u16(64).u16(0).u32(0).u16(OPLOCK_BREAK).u16(0).u32(FLAG_RESPONSE).u32(0).u64(u64::MAX).u32(0).u32(0).u64(0).zeros(16);
+            b.u16(44).u16(if l.v2 { l.epoch.wrapping_add(1) } else { 0 }).u32(0).bytes(&key).u32(LEASE_READ).u32(0).zeros(12);
+            v.push(b.0);
+        }
+        v
+    }
+
+    /// A lease on the file just opened, if `ctx` (RqLs) asks for one that
+    /// includes reading. What to answer.
+    fn lease(&mut self, ctx: &[u8], handle: u64, file: String) -> Option<([u8; 16], Vec<u8>)> {
+        if self.caps & CAP_LEASING == 0 || ctx.len() < 32 || u32_at(ctx, 16) & LEASE_READ == 0 {
+            return None;
+        }
+        let key: [u8; 16] = slice(ctx, 0, 16).try_into().ok()?;
+        let v2 = self.dialect >= 0x0300 && ctx.len() >= 52;
+        // A key is for one file.
+        if self.leases.get(&key).is_some_and(|l| !l.file.eq_ignore_ascii_case(&file)) || self.over.contains(&key) {
+            return None;
+        }
+        let (id, epoch) = match self.leases.get(&key) {
+            Some(l) => (l.id, l.epoch),
+            None => {
+                self.next_lease = self.next_lease.wrapping_add(1);
+                (self.next_lease, if v2 { u16_at(ctx, 48).wrapping_add(1) } else { 0 })
+            }
+        };
+        if !self.host.lease(handle, id) {
+            return None;
+        }
+        self.leases.insert(key, Lease { id, file, v2, epoch });
+        let mut b = Buf::new();
+        b.bytes(&key).u32(LEASE_READ).u32(0).u64(0);
+        if v2 {
+            b.zeros(16).u16(epoch).u16(0);
+        }
+        Some((key, b.0))
+    }
+
     /// The connection is gone: close everything.
     pub fn end(&mut self) {
         self.waiting.clear();
@@ -530,6 +612,11 @@ impl<H: Host> Conn<H> {
     fn shut(&mut self, f: OpenFile) {
         if !matches!(f.what, What::Pipe(_)) {
             self.host.close(f.handle);
+        }
+        if let Some(key) = f.lease {
+            if !self.files.values().any(|f| f.lease == Some(key)) {
+                self.leases.remove(&key);
+            }
         }
     }
 
@@ -656,7 +743,7 @@ impl<H: Host> Conn<H> {
             return Ok(Err(NOT_SUPPORTED));
         };
         self.client = (u32_at(r.b, 8), slice(r.b, 12, 16).try_into().unwrap_or_default(), u16_at(r.b, 4));
-        self.caps = if dialect >= 0x0210 { CAP_LARGE_MTU } else { 0 };
+        self.caps = if dialect >= 0x0210 { CAP_LARGE_MTU | if self.opt.leases { CAP_LEASING } else { 0 } } else { 0 };
         let mut contexts = Vec::new();
         match dialect {
             0x0300 | 0x0302 if self.client.0 & CAP_ENCRYPTION != 0 => {
@@ -907,7 +994,7 @@ impl<H: Host> Conn<H> {
         let Some(share) = tree.share.clone() else {
             let p = name_of(raw).and_then(|n| Pipe::open(&n)).ok_or(OBJECT_NAME_NOT_FOUND)?;
             self.next_id = id;
-            self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle: 0, granted: ACCESS_FULL, path: String::new(), what: What::Pipe(p) });
+            self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle: 0, granted: ACCESS_FULL, path: String::new(), what: What::Pipe(p), lease: None });
             chain.file = Some(id);
             return ok(created(id, 1, &Info::default(), &[]));
         };
@@ -915,7 +1002,7 @@ impl<H: Host> Conn<H> {
             let user = self.user(r.session);
             let handle = self.host.print(&share.name, &user)?;
             self.next_id = id;
-            self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle, granted: ACCESS_FULL, path: String::new(), what: What::Print });
+            self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle, granted: ACCESS_FULL, path: String::new(), what: What::Print, lease: None });
             chain.file = Some(id);
             return ok(created(id, 2, &Info::default(), &[]));
         }
@@ -960,7 +1047,7 @@ impl<H: Host> Conn<H> {
         if maximum {
             granted |= all;
         }
-        let (mut eas, mut contexts) = (Vec::new(), Vec::new());
+        let (mut eas, mut contexts, mut asked_lease) = (Vec::new(), Vec::new(), &[][..]);
         let mut at = u32_at(r.b, 48) as usize;
         let end = at + u32_at(r.b, 52) as usize;
         while at != 0 && at + 16 <= end.min(r.m.len()) {
@@ -971,6 +1058,7 @@ impl<H: Host> Conn<H> {
                 // An earlier state of the file: there are none.
                 b"TWrp" => return Err(OBJECT_NAME_NOT_FOUND),
                 b"MxAc" | b"QFid" => contexts.push(tag),
+                b"RqLs" if slice(r.b, 3, 1) == [OPLOCK_LEASE] => asked_lease = data,
                 _ => {}
             }
             match u32_at(r.m, at) as usize {
@@ -1002,7 +1090,7 @@ impl<H: Host> Conn<H> {
                 }
             }
         }
-        let opened = opened?;
+        let mut opened = opened?;
         if delete {
             if let Err(e) = self.host.set_delete(opened.handle, true) {
                 self.host.close(opened.handle);
@@ -1010,10 +1098,15 @@ impl<H: Host> Conn<H> {
             }
         }
         let what = if opened.info.is_dir() { What::Dir(None) } else { What::File };
+        let lease = if let (What::File, true) = (&what, o.read || o.write) { self.lease(asked_lease, opened.handle, alloc::format!("{}\\{path}", share.name)) } else { None };
+        if lease.is_some() {
+            // It may have changed just before: what it is now counts.
+            opened.info = self.host.info(opened.handle).unwrap_or(opened.info);
+        }
         self.next_id = id;
-        self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle: opened.handle, granted, path, what });
+        self.files.insert(id, OpenFile { session: r.session, tree: r.tree, handle: opened.handle, granted, path, what, lease: lease.as_ref().map(|l| l.0) });
         chain.file = Some(id);
-        let contexts: Vec<(&[u8], Vec<u8>)> = contexts
+        let mut contexts: Vec<(&[u8], Vec<u8>)> = contexts
             .into_iter()
             .map(|t| {
                 let mut b = Buf::new();
@@ -1025,7 +1118,13 @@ impl<H: Host> Conn<H> {
                 (t, b.0)
             })
             .collect();
-        ok(created(id, opened.action, &opened.info, &contexts))
+        let leased = lease.is_some();
+        contexts.extend(lease.map(|l| (&b"RqLs"[..], l.1)));
+        let mut b = created(id, opened.action, &opened.info, &contexts);
+        if leased {
+            b.0[2] = OPLOCK_LEASE;
+        }
+        ok(b)
     }
 
     fn close(&mut self, r: &Req, chain: &mut Chain) -> Done {
@@ -1374,6 +1473,9 @@ impl<H: Host> Conn<H> {
                 if to.is_empty() || u64_at(d, 8) != 0 {
                     return Err(INVALID_PARAMETER);
                 }
+                // The host may have to open it again.
+                let lease = f.lease;
+                self.over.extend(lease);
                 self.host.rename(h, &to, replace)?;
                 if let Some(f) = chain.file.and_then(|f| self.files.get_mut(&f)) {
                     f.path = to;

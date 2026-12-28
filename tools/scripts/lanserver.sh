@@ -3,7 +3,7 @@
 # crates/smb on this side (tests/rs2server.rs) and, if the container
 # image of tools/samba is there, Samba's smbclient. Build first (cargo
 # xtask build). KEEP=1 leaves the machine running (PORT, 4460),
-# GUEST=1 does only that.
+# GUEST=1 does only that. LEASES=no: clients may keep nothing.
 port=${PORT:-4460}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
@@ -11,7 +11,10 @@ run=work/run-lanserver
 tmp=$(mktemp -d)
 mkdir -p "$run"
 rm -f "$run/serial.log"
-sed 's/$/\r/' tools/scripts/lanserver.cmd > "$tmp/lansrv.cmd"
+awk -v leases="$LEASES" '/^NET START SERVER/ && leases {
+    print "ECHO [server]>>C:\\IBMLAN\\IBMLAN.INI"
+    print "ECHO leases = " leases ">>C:\\IBMLAN\\IBMLAN.INI"
+} 1' tools/scripts/lanserver.cmd | sed 's/$/\r/' > "$tmp/lansrv.cmd"
 python3 -I tools/scripts/floppy.py "$tmp/a.img" "$tmp/lansrv.cmd"
 # Seen from containers, when their network is up (Apple's `container`).
 inner=
@@ -28,6 +31,7 @@ while ! grep -qa "^READY" "$run/serial.log" 2>/dev/null; do
     sleep 1
 done
 sed -n '/Command Interpreter/,$p' "$run/serial.log"
+grep -aE "^(FAIL|SAMETEST)|KERNEL|panicked|lock order" "$run/serial.log"
 [ -n "$GUEST" ] && exit
 RS2SRV=$port cargo test -q -p smb --test rs2server 2>&1 | tail -40
 # Files LANTEST looks for, put there by Samba's client.
