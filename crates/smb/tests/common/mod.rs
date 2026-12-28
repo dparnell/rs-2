@@ -43,9 +43,10 @@ struct Pair {
 }
 
 impl smb::remote::Link for Pair {
-    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+    fn ask(&mut self, op: u32, input: Vec<u8>, most: usize) -> smb::Result<Vec<u8>> {
         let t = &mut self.t;
-        let a = self.host.answer(op, input, || (Box::new(Tcp(t.take().unwrap())), Box::new(HostEnv)));
+        let mut a = Vec::new();
+        self.host.answer(op, &input, || (Box::new(Tcp(t.take().unwrap())), Box::new(HostEnv)), &mut a);
         assert!(a.len() <= most, "{} bytes for request {op}", a.len());
         Ok(a)
     }

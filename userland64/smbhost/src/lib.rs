@@ -28,9 +28,9 @@ mod sys {
         #[link_name = "RS2API.850"]
         pub fn serve(id: u64, data: *const u8, len: usize, req: *mut [u64; 4], buf: *mut u8, cap: usize) -> u32;
         #[link_name = "RS2API.851"]
-        pub fn recv(session: u64, buf: *mut u8, cap: usize, got: *mut u32) -> u32;
+        pub fn recv(session: u64, buf: *mut u8, cap: usize, got: *mut u32, all: u32) -> u32;
         #[link_name = "RS2API.852"]
-        pub fn send(session: u64, data: *const u8, len: usize) -> u32;
+        pub fn send(session: u64, data: *const u8, len: usize, data2: *const u8, len2: usize) -> u32;
         #[link_name = "RS2API.853"]
         pub fn pending(session: u64) -> u32;
         #[link_name = "RS2API.854"]
@@ -42,6 +42,9 @@ mod sys {
 
 const ERROR_INTERRUPT: u32 = 95;
 const STACK: u32 = 256 * 1024;
+/// A thread keeps its buffers up to this size (the largest read or write,
+/// and what goes with it).
+const KEEP: usize = 2 << 20;
 
 // ---- What the client needs ----
 
@@ -61,9 +64,10 @@ struct Wire {
 const AHEAD: usize = 16 << 10;
 
 impl Wire {
-    fn read(&self, b: &mut [u8]) -> smb::Result<usize> {
+    /// `all`: less than `b` only at the end.
+    fn read(&self, b: &mut [u8], all: bool) -> smb::Result<usize> {
         let mut got = 0;
-        match unsafe { sys::recv(self.session, b.as_mut_ptr(), b.len(), &mut got) } {
+        match unsafe { sys::recv(self.session, b.as_mut_ptr(), b.len(), &mut got, all as u32) } {
             0 => Ok(got as usize),
             e => Err(smb::Error::Io(e)),
         }
@@ -72,19 +76,33 @@ impl Wire {
 
 impl smb::Transport for Wire {
     fn send(&mut self, d: &[u8]) -> smb::Result<()> {
-        match unsafe { sys::send(self.session, d.as_ptr(), d.len()) } {
+        self.send2(d, &[])
+    }
+    fn send2(&mut self, a: &[u8], b: &[u8]) -> smb::Result<()> {
+        match unsafe { sys::send(self.session, a.as_ptr(), a.len(), b.as_ptr(), b.len()) } {
             0 => Ok(()),
             e => Err(smb::Error::Io(e)),
         }
     }
+    fn recv_exact(&mut self, mut b: &mut [u8]) -> smb::Result<()> {
+        while !b.is_empty() {
+            // (Much of it: in one call, however it arrives.)
+            let n = if self.at == self.buf.len() && b.len() >= AHEAD { self.read(b, true)? } else { self.recv(b)? };
+            if n == 0 {
+                return Err(smb::Error::Closed);
+            }
+            b = &mut b[n..];
+        }
+        Ok(())
+    }
     fn recv(&mut self, b: &mut [u8]) -> smb::Result<usize> {
         if self.at == self.buf.len() {
             if b.len() >= AHEAD {
-                return self.read(b);
+                return self.read(b, false);
             }
             let mut v = core::mem::take(&mut self.buf);
             v.resize(AHEAD, 0);
-            let n = self.read(&mut v)?;
+            let n = self.read(&mut v, false)?;
             v.truncate(n);
             (self.buf, self.at) = (v, 0);
         }
@@ -210,27 +228,35 @@ fn serve() -> ! {
             another();
         }
         id = req[0];
-        out = answer(req[1], req[2] as u32, &buf);
+        if out.capacity() > KEEP {
+            out = Vec::new();
+        }
+        answer(req[1], req[2] as u32, &buf, &mut out);
         buf.clear();
+        if buf.capacity() > KEEP {
+            buf = Vec::with_capacity(16 << 10);
+        }
         IDLE.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-fn answer(session: u64, what: u32, input: &[u8]) -> Vec<u8> {
+fn answer(session: u64, what: u32, input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
     if TEST.load(Ordering::Relaxed) {
         misbehave(input);
     }
     if session == 0 {
-        return read_datagram(what, input).unwrap_or_default();
+        *out = read_datagram(what, input).unwrap_or_default();
+        return;
     }
     if what == op::CLOSED {
         // (What it holds is freed without the lock.)
         drop(SESSIONS.with(|s| s.remove(&session)));
-        return Vec::new();
+        return;
     }
     let h = SESSIONS.with(|s| s.entry(session).or_insert_with(|| Arc::new(Session(Lock::new(Host::default()), Arc::default()))).clone());
     h.1.store(what == op::LISTEN, Ordering::Relaxed);
-    h.0.with(|s| s.answer(what, input, || (Box::new(Wire { session, buf: Vec::new(), at: 0, listen: h.1.clone() }), Box::new(Env))))
+    h.0.with(|s| s.answer(what, input, || (Box::new(Wire { session, buf: Vec::new(), at: 0, listen: h.1.clone() }), Box::new(Env)), out))
 }
 
 /// `rs2smbtest` on the kernel's command line: a request that names one of

@@ -90,6 +90,22 @@ pub trait Transport {
     fn send(&mut self, data: &[u8]) -> Result<()>;
     /// Read into `buf`, returning at least one byte (0 = closed).
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize>;
+    /// Send `a`, then `b`, as if they were one.
+    fn send2(&mut self, a: &[u8], b: &[u8]) -> Result<()> {
+        self.send(&[a, b].concat())
+    }
+    /// Read exactly `buf.len()` bytes.
+    fn recv_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+        let mut at = 0;
+        while at < buf.len() {
+            let n = self.recv(&mut buf[at..])?;
+            if n == 0 {
+                return Err(Error::Closed);
+            }
+            at += n;
+        }
+        Ok(())
+    }
     /// Something can be read without waiting.
     fn pending(&mut self) -> bool {
         false
@@ -103,39 +119,34 @@ pub trait Env {
     fn random(&self, buf: &mut [u8]);
 }
 
-/// Read exactly `buf.len()` bytes.
-pub fn recv_exact(t: &mut dyn Transport, buf: &mut [u8]) -> Result<()> {
-    let mut at = 0;
-    while at < buf.len() {
-        let n = t.recv(&mut buf[at..])?;
-        if n == 0 {
-            return Err(Error::Closed);
-        }
-        at += n;
-    }
-    Ok(())
-}
-
 /// Send one message with the 4-byte session service header (type 0,
 /// 24-bit length: direct TCP and NetBIOS alike).
 pub fn send_frame(t: &mut dyn Transport, msg: &[u8]) -> Result<()> {
-    let n = msg.len();
-    let mut v = Vec::with_capacity(n + 4);
-    v.extend_from_slice(&[0, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
-    v.extend_from_slice(msg);
-    t.send(&v)
+    t.send2(&frame_head(msg.len()), msg)
+}
+
+/// The header of a message of `n` bytes.
+fn frame_head(n: usize) -> [u8; 4] {
+    [0, (n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
 
 /// Receive one message, skipping session keepalives.
 pub fn recv_frame(t: &mut dyn Transport) -> Result<Vec<u8>> {
+    recv_frame_in(t, |_| Vec::new())
+}
+
+/// [`recv_frame`] into what `room` gives for a message of that many bytes,
+/// whose contents do not matter.
+fn recv_frame_in(t: &mut dyn Transport, mut room: impl FnMut(usize) -> Vec<u8>) -> Result<Vec<u8>> {
     loop {
         let mut h = [0u8; 4];
-        recv_exact(t, &mut h)?;
+        t.recv_exact(&mut h)?;
         // Direct TCP has a 24-bit length; other NetBIOS packets 17 bits.
         let high = if h[0] == 0 { h[1] as usize } else { h[1] as usize & 1 };
         let n = high << 16 | (h[2] as usize) << 8 | h[3] as usize;
-        let mut v = alloc::vec![0u8; n];
-        recv_exact(t, &mut v)?;
+        let mut v = room(n);
+        v.resize(n, 0);
+        t.recv_exact(&mut v)?;
         if h[0] == 0x85 {
             continue;
         }
@@ -150,10 +161,10 @@ pub fn recv_frame(t: &mut dyn Transport) -> Result<Vec<u8>> {
 pub fn netbios_session(t: &mut dyn Transport, called: &str, calling: &str) -> Result<()> {
     t.send(&netbios::session_request(called, calling))?;
     let mut h = [0u8; 4];
-    recv_exact(t, &mut h)?;
+    t.recv_exact(&mut h)?;
     let n = (h[2] as usize) << 8 | h[3] as usize;
     let mut body = alloc::vec![0u8; n];
-    recv_exact(t, &mut body)?;
+    t.recv_exact(&mut body)?;
     match netbios::parse_session_reply(&h, &body) {
         netbios::SessionReply::Positive => Ok(()),
         netbios::SessionReply::Negative(e) => Err(Error::NetbiosRefused(e)),
@@ -358,6 +369,12 @@ pub trait Session: Send {
     fn close(&mut self, tid: u32, f: FileId) -> Result<()>;
     /// Read up to `len` bytes (at most max_io); empty at the end.
     fn read(&mut self, tid: u32, f: FileId, off: u64, len: u32) -> Result<Vec<u8>>;
+    /// [`Session::read`] onto the end of `out` (after an error it may have
+    /// some of it).
+    fn read_to(&mut self, tid: u32, f: FileId, off: u64, len: u32, out: &mut Vec<u8>) -> Result<()> {
+        out.append(&mut self.read(tid, f, off, len)?);
+        Ok(())
+    }
     /// Write (at most max_io bytes); the count written.
     fn write(&mut self, tid: u32, f: FileId, off: u64, data: &[u8]) -> Result<u32>;
     fn flush(&mut self, tid: u32, f: FileId) -> Result<()>;

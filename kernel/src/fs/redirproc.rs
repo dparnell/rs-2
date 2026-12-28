@@ -40,8 +40,10 @@ const TEST_MS: u64 = 5_000;
 /// After this many ends within [`ENDS_MS`] it is not started for a while.
 const ENDS_MAX: usize = 5;
 const ENDS_MS: u64 = 60_000;
-/// Most bytes one call of the process moves.
+/// Bytes moved at once between a connection and the process.
 const PIECE: usize = 256 << 10;
+/// Most bytes one call of the process receives (a message has 16 MB).
+const MOST: usize = 16 << 20;
 
 const EINTR: u32 = 4;
 const ERROR_INTERRUPT: u32 = 95;
@@ -53,6 +55,9 @@ struct Wire {
     /// Threads of the process that wait in it, and when the last came back.
     busy: AtomicU32,
     last: AtomicU64,
+    /// What it receives and sends goes through these.
+    inb: SpinLock<Vec<u8>>,
+    outb: SpinLock<Vec<u8>>,
 }
 
 impl Wire {
@@ -195,12 +200,12 @@ impl Host {
         }
     }
 
-    fn put(&self, session: u64, op: u32, input: &[u8], most: usize) -> Option<Arc<Call>> {
+    fn put(&self, session: u64, op: u32, input: Vec<u8>, most: usize) -> Option<Arc<Call>> {
         let call = Arc::new(Call {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             session,
             op,
-            input: input.to_vec(),
+            input,
             most,
             since: uptime_ms(),
             done: SpinLock::new(None),
@@ -233,7 +238,7 @@ impl Host {
     }
 
     /// Ask for `op` and wait for the answer.
-    fn ask(&self, session: u64, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+    fn ask(&self, session: u64, op: u32, input: Vec<u8>, most: usize) -> smb::Result<Vec<u8>> {
         // One that hangs with a call nobody waits for any more (Ctrl+C).
         let running = self.desk.lock().running.clone();
         if running.iter().any(|c| self.hangs(c)) {
@@ -269,7 +274,7 @@ struct Way {
 }
 
 impl Link for Way {
-    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+    fn ask(&mut self, op: u32, input: Vec<u8>, most: usize) -> smb::Result<Vec<u8>> {
         self.host.ask(self.session, op, input, most)
     }
 
@@ -284,7 +289,7 @@ impl Drop for Way {
         self.wire.close();
         self.host.wires.lock().remove(&self.session);
         // Nobody waits for this one.
-        self.host.put(self.session, op::CLOSED, &[], 0);
+        self.host.put(self.session, op::CLOSED, Vec::new(), 0);
     }
 }
 
@@ -292,14 +297,14 @@ impl Drop for Way {
 pub fn connect(t: Tcp, o: &smb::Options) -> smb::Result<Box<dyn smb::Session>> {
     let host = host().ok_or(smb::Error::Closed)?;
     let session = NEXT.fetch_add(1, Ordering::Relaxed);
-    let wire = Arc::new(Wire { sock: t.take(), open: AtomicBool::new(true), busy: AtomicU32::new(0), last: AtomicU64::new(0) });
+    let wire = Arc::new(Wire { sock: t.take(), open: AtomicBool::new(true), busy: AtomicU32::new(0), last: AtomicU64::new(0), inb: SpinLock::new(Vec::new()), outb: SpinLock::new(Vec::new()) });
     host.wires.lock().insert(session, wire.clone());
     smb::remote::connect(Box::new(Way { host, session, wire }), o)
 }
 
 /// Have the process read a datagram (`smb::remote::asks`).
 pub fn datagram(op: u32, input: &[u8], most: usize) -> Option<Vec<u8>> {
-    host()?.ask(0, op, input, most).ok()
+    host()?.ask(0, op, input.to_vec(), most).ok()
 }
 
 /// The requester stops: so does the process.
@@ -435,31 +440,74 @@ fn wire(c: &Ctx) -> Option<Arc<Wire>> {
 
 fn recv(c: &mut Ctx) -> u32 {
     let Some(w) = wire(c) else { return socket::ENOTSOCK };
-    let (buf, cap, got) = (c.uptr(1), c.arg64(2).min(PIECE as u64) as usize, c.uptr(3));
-    match w.transfer(|s| socket::recv(OWNER, s, cap, 0)) {
-        Ok((v, _)) if (v.is_empty() || c.uwrite(buf, &v)) && c.uwrite_u32(got, v.len() as u32) => 0,
+    let (buf, cap, got, all) = (c.uptr(1), c.arg64(2).min(MOST as u64) as usize, c.uptr(3), c.arg(4) != 0);
+    // (Another thread that takes it meanwhile finds none, and makes one.)
+    let mut b = core::mem::take(&mut *w.inb.lock());
+    let r = receive(c, &w, &mut b, buf, cap, all);
+    *w.inb.lock() = b;
+    match r {
+        Ok(n) if c.uwrite_u32(got, n as u32) => 0,
         Ok(_) => err::INVALID_ADDRESS,
         Err(e) => e,
     }
 }
 
+fn receive(c: &Ctx, w: &Wire, b: &mut Vec<u8>, to: u64, cap: usize, all: bool) -> Result<usize, u32> {
+    let mut done = 0;
+    while done < cap {
+        let want = (cap - done).min(PIECE);
+        if b.len() < want {
+            b.resize(want, 0);
+        }
+        let n = w.transfer(|s| socket::recv_into(OWNER, s, &mut b[..want]))?;
+        if n != 0 && !c.uwrite(to.wrapping_add(done as u64), &b[..n]) {
+            return Err(err::INVALID_ADDRESS);
+        }
+        done += n;
+        if n == 0 || !all {
+            break;
+        }
+    }
+    Ok(done)
+}
+
 fn send(c: &mut Ctx) -> u32 {
     let Some(w) = wire(c) else { return socket::ENOTSOCK };
-    let (mut at, mut left) = (c.uptr(1), c.arg64(2));
-    while left != 0 {
-        let n = left.min(PIECE as u64);
-        let Some(d) = c.uread_vec(at, n as u32) else { return err::INVALID_ADDRESS };
+    let mut b = core::mem::take(&mut *w.outb.lock());
+    let r = transmit(c, &w, &mut b, [(c.uptr(1), c.arg64(2)), (c.uptr(3), c.arg64(4))]);
+    *w.outb.lock() = b;
+    r.err().unwrap_or(0)
+}
+
+fn transmit(c: &Ctx, w: &Wire, b: &mut Vec<u8>, mut parts: [(u64, u64); 2]) -> Result<(), u32> {
+    loop {
+        // As much of both as there is room for: a message's header does not
+        // go in a packet of its own.
+        let mut n = 0;
+        for (at, left) in &mut parts {
+            let k = (*left).min((PIECE - n) as u64) as usize;
+            if k == 0 {
+                continue;
+            }
+            if b.len() < n + k {
+                b.resize(n + k, 0);
+            }
+            if !c.uread(*at, &mut b[n..n + k]) {
+                return Err(err::INVALID_ADDRESS);
+            }
+            (*at, *left, n) = (*at + k as u64, *left - k as u64, n + k);
+        }
+        if n == 0 {
+            return Ok(());
+        }
         let mut done = 0;
-        while done < d.len() {
-            match w.transfer(|s| socket::send(OWNER, s, &d[done..], 0, None)) {
-                Ok(0) => return EINTR,
-                Ok(n) => done += n,
-                Err(e) => return e,
+        while done < n {
+            match w.transfer(|s| socket::send(OWNER, s, &b[done..n], 0, None))? {
+                0 => return Err(EINTR),
+                k => done += k,
             }
         }
-        (at, left) = (at + n, left - n);
     }
-    0
 }
 
 fn pending(c: &mut Ctx) -> u32 {

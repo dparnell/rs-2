@@ -23,7 +23,7 @@ use crate::*;
 pub trait Link: Send {
     /// Ask for `op`; the answer has at most `most` bytes. An error is the
     /// link's: the process has ended, or nobody waits for it any more.
-    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> Result<Vec<u8>>;
+    fn ask(&mut self, op: u32, input: Vec<u8>, most: usize) -> Result<Vec<u8>>;
     /// The server has sent something nobody has read.
     fn pending(&mut self) -> bool;
 }
@@ -403,18 +403,21 @@ const BAD: Error = Error::Protocol("the process's answer");
 
 impl Client {
     fn ask<T: Get>(&mut self, op: u32, args: impl Put, most: usize) -> Result<T> {
-        let a = self.link.ask(op, &pack(args), most)?;
-        let mut b = &a[..];
-        self.head(&mut b)??;
-        unpack(b).ok_or(BAD)
+        let a = self.link.ask(op, pack(args), most)?;
+        let n = self.tail(&a)?;
+        unpack(&a[..n]).ok_or(BAD)
     }
 
-    /// What comes with every answer, and how the call went.
-    fn head(&mut self, b: &mut &[u8]) -> Result<Result<()>> {
-        let (encrypted, broken, e): (bool, List<[u8; 16]>, Option<Error>) = Get::get(b).ok_or(BAD)?;
+    /// What comes with every answer, and how the call went: how much of `a`
+    /// is the answer itself. (That comes first, so that a file's data need
+    /// not be moved to get at it.)
+    fn tail(&mut self, a: &[u8]) -> Result<usize> {
+        let (rest, n) = a.split_last_chunk::<4>().ok_or(BAD)?;
+        let at = rest.len().checked_sub(u32::from_le_bytes(*n) as usize).ok_or(BAD)?;
+        let (encrypted, broken, e): (bool, List<[u8; 16]>, Option<Error>) = unpack(&rest[at..]).ok_or(BAD)?;
         self.encrypted = encrypted;
         self.broken.extend(broken.0);
-        Ok(e.map_or(Ok(()), Err))
+        e.map_or(Ok(at), Err)
     }
 }
 
@@ -444,25 +447,21 @@ impl Session for Client {
         self.ask(op::CLOSE, (tid, f), EXTRA)
     }
     fn read(&mut self, tid: u32, f: FileId, off: u64, len: u32) -> Result<Vec<u8>> {
-        // (The data is the rest of the answer, and stays where it is.)
-        let mut a = self.link.ask(op::READ, &pack((tid, f, off, len)), len as usize + EXTRA)?;
-        let mut b = &a[..];
-        self.head(&mut b)??;
-        let n = b.len();
+        let mut a = self.link.ask(op::READ, pack((tid, f, off, len)), len as usize + EXTRA)?;
+        let n = self.tail(&a)?;
         if n > len as usize {
             return Err(BAD);
         }
-        a.drain(..a.len() - n);
+        a.truncate(n);
         Ok(a)
     }
     fn write(&mut self, tid: u32, f: FileId, off: u64, data: &[u8]) -> Result<u32> {
         let mut q = Vec::with_capacity(data.len() + 64);
         (tid, f, off).put(&mut q);
         q.extend_from_slice(data);
-        let a = self.link.ask(op::WRITE, &q, EXTRA)?;
-        let mut b = &a[..];
-        self.head(&mut b)??;
-        unpack(b).filter(|&n: &u32| n as usize <= data.len()).ok_or(BAD)
+        let a = self.link.ask(op::WRITE, q, EXTRA)?;
+        let n = self.tail(&a)?;
+        unpack(&a[..n]).filter(|&n: &u32| n as usize <= data.len()).ok_or(BAD)
     }
     fn flush(&mut self, tid: u32, f: FileId) -> Result<()> {
         self.ask(op::FLUSH, (tid, f), EXTRA)
@@ -551,18 +550,18 @@ pub struct Host(Option<Box<dyn Session>>);
 impl Host {
     /// Do what the client asks. `wire` gives the connection to a server
     /// that is to be logged on to, and the time and random numbers.
-    pub fn answer(&mut self, op: u32, input: &[u8], wire: impl FnOnce() -> (Box<dyn Transport + Send>, Box<dyn Env + Send>)) -> Vec<u8> {
-        let mut out = Vec::new();
+    pub fn answer(&mut self, op: u32, input: &[u8], wire: impl FnOnce() -> (Box<dyn Transport + Send>, Box<dyn Env + Send>), out: &mut Vec<u8>) {
+        out.clear();
         let r = match op {
             op::CONNECT => unpack::<Options>(input).ok_or(BAD).and_then(|o| {
                 let (t, env) = wire();
                 let s = crate::connect(t, env, &o)?;
-                (s.dialect(), s.server_domain(), s.max_io()).put(&mut out);
+                (s.dialect(), s.server_domain(), s.max_io()).put(out);
                 self.0 = Some(s);
                 Ok(())
             }),
             _ => match &mut self.0 {
-                Some(s) => run(&mut **s, op, input, &mut out),
+                Some(s) => run(&mut **s, op, input, out),
                 None => Err(Error::Closed),
             },
         };
@@ -577,11 +576,12 @@ impl Host {
             None => Vec::new(),
         };
         let encrypted = self.0.as_ref().is_some_and(|s| s.encrypted());
-        let mut a = pack((encrypted, List(broken), r.as_ref().err()));
-        if r.is_ok() {
-            a.append(&mut out);
+        if r.is_err() {
+            out.clear();
         }
-        a
+        let at = out.len();
+        (encrypted, List(broken), r.as_ref().err()).put(out);
+        ((out.len() - at) as u32).put(out);
     }
 }
 
@@ -603,7 +603,9 @@ fn run(s: &mut dyn Session, op: u32, mut input: &[u8], out: &mut Vec<u8>) -> Res
         }
         op::READ => {
             let (t, f, off, len) = args(i)?;
-            *out = s.read(t, f, off, len)?;
+            // (With what [`Host::answer`] puts behind it.)
+            out.reserve_exact((len as usize).min(s.max_io() as usize) + 256);
+            s.read_to(t, f, off, len, out)?;
         }
         op::WRITE => {
             let (t, f, off) = Get::get(&mut input).ok_or(BAD)?;
@@ -755,9 +757,10 @@ pub mod ord {
     /// `id` (0: none), then wait for the next: `[id, session, op, bytes of
     /// its data in buf]`. [`MORE_DATA`]: `buf` is too small for it.
     pub const SERVE: u16 = 850;
-    /// `(session, buf, cap, got: *u32)`: from the session's server.
+    /// `(session, buf, cap, got: *u32, all)`: from the session's server;
+    /// `all`: `cap` bytes, or it has closed the connection.
     pub const RECV: u16 = 851;
-    /// `(session, data, len)`
+    /// `(session, data, len, data2, len2)`
     pub const SEND: u16 = 852;
     /// `(session)`: 1 if something can be received without waiting.
     pub const PENDING: u16 = 853;

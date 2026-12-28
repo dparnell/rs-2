@@ -414,6 +414,18 @@ fn main(s: &os2::Startup) -> u32 {
     check("read host file", hello.as_deref() == Ok(b"Hello from the host\r\n".as_slice()), &alloc::format!("{hello:?}"));
     let unc_hello = files::read_file(&alloc::format!("{unc}\\hello.txt"));
     check("read by UNC name", unc_hello == hello, "");
+    // (All at once first: that leaves nothing in the cache for the pieces of
+    // 16 KB that read_file asks for.)
+    if let Ok(h) = open("X:\\HOSTDATA.BIN", READ | DENY_NONE) {
+        let t = ms();
+        let d = read_at(h, 0, 5 << 20).unwrap_or_default();
+        speed("read at once", d.len(), t);
+        let t = ms();
+        let n: usize = (0..4).map(|_| read_at(h, 0, 5 << 20).map_or(0, |d| d.len())).sum();
+        speed("read at once again", n, t);
+        check("read 5 MB at once", d == pattern(5 << 20, 7), &alloc::format!("len {}", d.len()));
+        unsafe { DosClose(h) };
+    }
     let t = ms();
     let host = files::read_file("X:\\HOSTDATA.BIN").unwrap_or_default();
     speed("read", host.len(), t);

@@ -401,7 +401,10 @@ impl Ctx<'_> {
     }
 
     pub fn uread_vec(&self, addr: u64, len: u32) -> Option<Vec<u8>> {
-        let mut v = zeroed(len as usize)?;
+        let mut v = Vec::new();
+        v.try_reserve_exact(len as usize).ok()?;
+        // (Written in full, or dropped.)
+        unsafe { v.set_len(len as usize) };
         self.uread(addr, &mut v).then_some(v)
     }
 

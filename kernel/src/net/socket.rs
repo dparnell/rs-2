@@ -375,11 +375,20 @@ pub fn recv(pid: u32, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Endpoi
     }
     // (A program may ask for megabytes and get what there is: not a buffer
     // of that size, which could fail.)
-    let mut buf = alloc::vec![0u8; len.min(256 << 10)];
+    let len = len.min(256 << 10);
+    let mut buf = Vec::with_capacity(len);
+    // (Written before it is read: the stack says how much there is.)
+    unsafe { buf.set_len(len) };
     let (n, from) =
         blocking(nonblock(&h, flags), h.rcv_timeout, Some((pid, s, h.cancel, h.serial)), &[h.id], |st, now| st.recv_from(h.id, &mut buf, peek, now))?;
     buf.truncate(n);
     Ok((buf, from))
+}
+
+/// [`recv`] of a TCP connection's data into `buf`.
+pub fn recv_into(pid: u32, s: u32, buf: &mut [u8]) -> Result<usize> {
+    let h = get(pid, s)?;
+    blocking(nonblock(&h, 0), h.rcv_timeout, Some((pid, s, h.cancel, h.serial)), &[h.id], |st, now| st.recv_from(h.id, buf, false, now)).map(|(n, _)| n)
 }
 
 pub fn shutdown(pid: u32, s: u32, how: u32) -> Result<()> {

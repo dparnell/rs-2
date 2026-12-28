@@ -190,6 +190,8 @@ pub fn logon(user: &str, password: &str, domain: &str) -> Result<(), u32> {
 pub struct Tcp(u32);
 
 pub const OWNER: u32 = 0;
+/// Data that goes with a message's header.
+const HEAD: usize = 32 << 10;
 
 impl Tcp {
     /// The socket, which the caller closes from now on.
@@ -211,9 +213,13 @@ impl Transport for Tcp {
         Ok(())
     }
     fn recv(&mut self, b: &mut [u8]) -> smb::Result<usize> {
-        let (v, _) = socket::recv(OWNER, self.0, b.len(), 0).map_err(smb::Error::Io)?;
-        b[..v.len()].copy_from_slice(&v);
-        Ok(v.len())
+        socket::recv_into(OWNER, self.0, b).map_err(smb::Error::Io)
+    }
+    fn send2(&mut self, a: &[u8], b: &[u8]) -> smb::Result<()> {
+        // The first packets have some of both; the rest goes as it is.
+        let n = b.len().min(HEAD);
+        self.send(&[a, &b[..n]].concat())?;
+        self.send(&b[n..])
     }
     fn pending(&mut self) -> bool {
         socket::select(OWNER, &mut [self.0], 1, 0, 0).is_ok_and(|n| n > 0)

@@ -1,23 +1,19 @@
 //! The hashes and ciphers NTLM and SMB signing need: MD4 (RFC 1320),
 //! MD5 (RFC 1321), SHA-256 (FIPS 180-4), HMAC (RFC 2104) and RC4.
-//! Small and unoptimised: they run over a few hundred bytes per logon
-//! and over each signed message.
+//! Small and unoptimised, as they run over a few hundred bytes per logon:
+//! but for SHA-256, which runs over each signed message.
 
 use alloc::vec::Vec;
 
-fn md_pad(data: &[u8], big_endian: bool) -> Vec<u8> {
+/// `data`, padded for MD4 and MD5.
+fn md_pad(data: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(data.len() + 72);
     m.extend_from_slice(data);
     m.push(0x80);
     while m.len() % 64 != 56 {
         m.push(0);
     }
-    let bits = (data.len() as u64).wrapping_mul(8);
-    if big_endian {
-        m.extend_from_slice(&bits.to_be_bytes());
-    } else {
-        m.extend_from_slice(&bits.to_le_bytes());
-    }
+    m.extend_from_slice(&(data.len() as u64).wrapping_mul(8).to_le_bytes());
     m
 }
 
@@ -31,7 +27,7 @@ fn words_le(block: &[u8]) -> [u32; 16] {
 
 pub fn md4(data: &[u8]) -> [u8; 16] {
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for block in md_pad(data, false).chunks(64) {
+    for block in md_pad(data).chunks(64) {
         let x = words_le(block);
         let [mut a, mut b, mut c, mut d] = h;
         let f = |x: u32, y: u32, z: u32| (x & y) | (!x & z);
@@ -89,7 +85,7 @@ fn md5_k(i: usize) -> u32 {
 
 pub fn md5(data: &[u8]) -> [u8; 16] {
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for block in md_pad(data, false).chunks(64) {
+    for block in md_pad(data).chunks(64) {
         let m = words_le(block);
         let [mut a, mut b, mut c, mut d] = h;
         for i in 0..64 {
@@ -126,43 +122,105 @@ const SHA256_K: [u32; 64] = [
     0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h = [0x6a09e667u32, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    for block in md_pad(data, true).chunks(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut v = h;
-        for i in 0..64 {
-            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
-            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
-            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
-            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-            let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
-        }
-        for i in 0..8 {
-            h[i] = h[i].wrapping_add(v[i]);
-        }
-    }
-    let mut out = [0u8; 32];
-    for i in 0..8 {
-        out[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
-    }
-    out
+/// SHA-256 of what comes in pieces, none of which is copied but for ends
+/// that do not fill a block.
+#[derive(Clone)]
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    len: u64,
 }
 
-fn hmac<const N: usize>(hash: impl Fn(&[u8]) -> [u8; N], key: &[u8], parts: &[&[u8]]) -> [u8; N] {
+impl Sha256 {
+    fn new() -> Sha256 {
+        Sha256 { h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], buf: [0; 64], len: 0 }
+    }
+
+    fn add(&mut self, mut d: &[u8]) {
+        let n = (self.len % 64) as usize;
+        self.len += d.len() as u64;
+        if n != 0 {
+            let k = d.len().min(64 - n);
+            self.buf[n..n + k].copy_from_slice(&d[..k]);
+            d = &d[k..];
+            if n + k < 64 {
+                return;
+            }
+            sha256_block(&mut self.h, &self.buf);
+        }
+        let (blocks, rest) = d.as_chunks::<64>();
+        blocks.iter().for_each(|b| sha256_block(&mut self.h, b));
+        self.buf[..rest.len()].copy_from_slice(rest);
+    }
+
+    fn end(mut self) -> [u8; 32] {
+        let bits = self.len * 8;
+        // A one bit, zeros up to eight bytes before a block's end, the length.
+        let mut pad = [0u8; 64];
+        pad[0] = 0x80;
+        self.add(&pad[..1 + (119 - (self.len % 64) as usize) % 64]);
+        self.add(&bits.to_be_bytes());
+        let mut out = [0u8; 32];
+        for (o, h) in out.chunks_mut(4).zip(self.h) {
+            o.copy_from_slice(&h.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn sha256_block(h: &mut [u32; 8], block: &[u8; 64]) {
+    // The last 16 words of the message schedule.
+    let mut w = [0u32; 16];
+    for (w, b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *w = u32::from_be_bytes(*b);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut i] = *h;
+    // (The names move along instead of the values.)
+    macro_rules! round {
+        ($a:ident $b:ident $c:ident $d:ident $e:ident $f:ident $g:ident $h:ident, $n:expr, $k:expr) => {
+            let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+            let t1 = $h.wrapping_add(s1).wrapping_add($g ^ ($e & ($f ^ $g))).wrapping_add(SHA256_K[$k + $n]).wrapping_add(w[$n]);
+            let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+            $d = $d.wrapping_add(t1);
+            $h = t1.wrapping_add(s0).wrapping_add(($a & $b) | ($c & ($a | $b)));
+        };
+    }
+    for k in [0, 16, 32, 48] {
+        if k != 0 {
+            for n in 0..16 {
+                let (x, y) = (w[(n + 1) % 16], w[(n + 14) % 16]);
+                let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+                let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+                w[n] = w[n].wrapping_add(s0).wrapping_add(w[(n + 9) % 16]).wrapping_add(s1);
+            }
+        }
+        for n in [0, 8] {
+            round!(a b c d e f g i, n, k);
+            round!(i a b c d e f g, n + 1, k);
+            round!(g i a b c d e f, n + 2, k);
+            round!(f g i a b c d e, n + 3, k);
+            round!(e f g i a b c d, n + 4, k);
+            round!(d e f g i a b c, n + 5, k);
+            round!(c d e f g i a b, n + 6, k);
+            round!(b c d e f g i a, n + 7, k);
+        }
+    }
+    for (h, v) in h.iter_mut().zip([a, b, c, d, e, f, g, i]) {
+        *h = h.wrapping_add(v);
+    }
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut s = Sha256::new();
+    s.add(data);
+    s.end()
+}
+
+/// HMAC-MD5 over the concatenation of `parts`.
+pub fn hmac_md5(key: &[u8], parts: &[&[u8]]) -> [u8; 16] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
-        k[..N].copy_from_slice(&hash(key));
+        k[..16].copy_from_slice(&md5(key));
     } else {
         k[..key.len()].copy_from_slice(key);
     }
@@ -171,21 +229,28 @@ fn hmac<const N: usize>(hash: impl Fn(&[u8]) -> [u8; N], key: &[u8], parts: &[&[
     for p in parts {
         inner.extend_from_slice(p);
     }
-    let ih = hash(&inner);
-    let mut outer = Vec::with_capacity(64 + N);
+    let ih = md5(&inner);
+    let mut outer = Vec::with_capacity(64 + 16);
     outer.extend(k.iter().map(|b| b ^ 0x5c));
     outer.extend_from_slice(&ih);
-    hash(&outer)
-}
-
-/// HMAC-MD5 over the concatenation of `parts`.
-pub fn hmac_md5(key: &[u8], parts: &[&[u8]]) -> [u8; 16] {
-    hmac(md5, key, parts)
+    md5(&outer)
 }
 
 /// HMAC-SHA256 over the concatenation of `parts`.
 pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    hmac(sha256, key, parts)
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&sha256(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.add(&k.map(|b| b ^ 0x36));
+    parts.iter().for_each(|p| inner.add(p));
+    let mut outer = Sha256::new();
+    outer.add(&k.map(|b| b ^ 0x5c));
+    outer.add(&inner.end());
+    outer.end()
 }
 
 /// RC4 encryption (or decryption) of `data` in place.
@@ -234,6 +299,24 @@ mod tests {
         assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let long = alloc::vec![b'a'; 1000];
         assert_eq!(hex(&sha256(&long)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    /// Every length around the ends of blocks, whole and in pieces (what is
+    /// expected comes from Python's hashlib).
+    #[test]
+    fn sha256_lengths() {
+        let mut all = Sha256::new();
+        for n in 0..300usize {
+            let d: Vec<u8> = (0..n).map(|i| (i * 7) as u8).collect();
+            let h = sha256(&d);
+            for at in [1, 48, 63, 64, 65, 112, 130] {
+                let mut s = Sha256::new();
+                d.chunks(at).for_each(|p| s.add(p));
+                assert_eq!(s.end(), h, "{n} by {at}");
+            }
+            all.add(&h);
+        }
+        assert_eq!(hex(&all.end()), "f65f14b090e805017546322e618401d41f0710c213e013a5131eb38bbe8f367f");
     }
 
     #[test]

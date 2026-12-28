@@ -120,6 +120,9 @@ const MAX_IO: u32 = 4 * CREDIT;
 const WINDOW: u32 = 16 * CREDIT;
 /// Credits we like to have at hand.
 const CREDITS_WANTED: u32 = 64;
+/// Buffers kept for messages of at least [`SPARE_MIN`] bytes.
+const SPARES: usize = 2;
+const SPARE_MIN: usize = 32 << 10;
 
 /// A response: status and the whole message (header included, so body
 /// offsets index it directly).
@@ -163,6 +166,8 @@ pub struct Smb2 {
     waiting: BTreeMap<u64, Waiting>,
     arrived: BTreeMap<u64, Resp>,
     broken: Vec<[u8; 16]>,
+    /// Buffers of large messages, for the next ones.
+    spare: Vec<Vec<u8>>,
     session_id: u64,
     pub dialect: u16,
     /// Dialects offered in our own NEGOTIATE (empty: only SMB1's was sent).
@@ -204,6 +209,7 @@ impl Smb2 {
             waiting: BTreeMap::new(),
             arrived: BTreeMap::new(),
             broken: Vec::new(),
+            spare: Vec::new(),
             session_id: 0,
             dialect: 0,
             offered: Vec::new(),
@@ -246,6 +252,11 @@ impl Smb2 {
     /// Send requests as one transport message (several: a chain in which
     /// each works on the file the first opened). Their message ids.
     fn submit(&mut self, tid: u32, reqs: &[(u16, &[u8])], charge: u32) -> Result<Vec<u64>> {
+        self.submit_data(tid, reqs, &[], charge)
+    }
+
+    /// The same, where the last request ends with `data`.
+    fn submit_data(&mut self, tid: u32, reqs: &[(u16, &[u8])], data: &[u8], charge: u32) -> Result<Vec<u64>> {
         if !self.need_credits(charge * reqs.len() as u32)? {
             return Err(Error::Protocol("no credits"));
         }
@@ -274,7 +285,8 @@ impl Smb2 {
                 h.put_u32(20, next);
             }
             if sign {
-                self.signer.as_ref().unwrap().sign(&mut h.0);
+                let data = if i + 1 < reqs.len() { &[] } else { data };
+                self.signer.as_ref().unwrap().sign2(&mut h.0, data);
             }
             self.waiting.insert(id, Waiting { sealed, signed: sign });
             ids.push(id);
@@ -288,15 +300,27 @@ impl Smb2 {
             self.preauth.add(&out);
         }
         if sealed {
-            out = self.sealer.as_mut().unwrap().seal(&out);
+            out = self.sealer.as_mut().unwrap().seal2(&out, data, if data.len() >= SPARE_MIN { self.spare.pop().unwrap_or_default() } else { Vec::new() });
+            crate::send_frame(&mut *self.t, &out)?;
+            self.keep(out);
+        } else {
+            out.splice(..0, crate::frame_head(out.len() + data.len()));
+            self.t.send2(&out, data)?;
         }
-        crate::send_frame(&mut *self.t, &out)?;
         Ok(ids)
+    }
+
+    /// `v` is not needed any more.
+    fn keep(&mut self, v: Vec<u8>) {
+        if v.capacity() >= SPARE_MIN && self.spare.len() < SPARES {
+            self.spare.push(v);
+        }
     }
 
     /// Receive one transport message and sort its responses.
     fn pump(&mut self) -> Result<()> {
-        let mut m = crate::recv_frame(&mut *self.t)?;
+        let spare = &mut self.spare;
+        let mut m = crate::recv_frame_in(&mut *self.t, |n| if n >= SPARE_MIN { spare.pop().unwrap_or_default() } else { Vec::new() })?;
         let sealed = m.len() >= 4 && &m[..4] == b"\xfdSMB";
         if sealed {
             let s = self.sealer.as_ref().ok_or(Error::Protocol("unexpected encryption"))?;
@@ -845,8 +869,14 @@ impl crate::Session for Smb2 {
     }
 
     fn read(&mut self, tid: u32, f: FileId, off: u64, len: u32) -> Result<Vec<u8>> {
-        let len = len.min(WINDOW);
         let mut out = Vec::new();
+        self.read_to(tid, f, off, len, &mut out)?;
+        Ok(out)
+    }
+
+    fn read_to(&mut self, tid: u32, f: FileId, off: u64, len: u32, out: &mut Vec<u8>) -> Result<()> {
+        let len = len.min(WINDOW);
+        let start = out.len();
         let (mut sent, mut end, mut failed) = (0u32, false, None);
         let mut flight: VecDeque<(u64, u32)> = VecDeque::new();
         loop {
@@ -869,15 +899,18 @@ impl crate::Session for Smb2 {
                 st::SUCCESS => {
                     let d = slice(&r.m, r.u16(2) as u8 as usize, r.u32(4).min(n) as usize);
                     end = d.len() < n as usize;
+                    // (Room for all of it at once, if there is that much.)
+                    out.reserve_exact(if end { d.len() } else { (len as usize + start).saturating_sub(out.len()).max(d.len()) });
                     out.extend_from_slice(d);
                 }
                 st::END_OF_FILE => end = true,
                 e => failed = Some(e),
             }
+            self.keep(r.m);
         }
         match failed {
-            Some(e) if out.is_empty() => Err(Error::Status(e)),
-            _ => Ok(out),
+            Some(e) if out.len() == start => Err(Error::Status(e)),
+            _ => Ok(()),
         }
     }
 
@@ -895,9 +928,9 @@ impl crate::Session for Smb2 {
                 if n == 0 && !flight.is_empty() {
                     break;
                 }
-                let mut b = Buf(Vec::with_capacity(48 + n));
-                b.u16(49).u16(64 + 48).u32(n as u32).u64(off.wrapping_add(sent as u64)).bytes(&f.0).u32(0).u32(0).u16(0).u16(0).u32(0).bytes(&data[sent..sent + n]);
-                flight.push_back((self.submit(tid, &[(WRITE, &b.0)], Self::charge(n as u32))?[0], n as u32));
+                let mut b = Buf::new();
+                b.u16(49).u16(64 + 48).u32(n as u32).u64(off.wrapping_add(sent as u64)).bytes(&f.0).u32(0).u32(0).u16(0).u16(0).u32(0);
+                flight.push_back((self.submit_data(tid, &[(WRITE, &b.0)], &data[sent..sent + n], Self::charge(n as u32))?[0], n as u32));
                 sent += n;
             }
             let Some((id, n)) = flight.pop_front() else { break };

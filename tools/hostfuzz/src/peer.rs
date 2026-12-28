@@ -271,9 +271,10 @@ struct Ill {
 }
 
 impl smb::remote::Link for Ill {
-    fn ask(&mut self, op: u32, input: &[u8], most: usize) -> smb::Result<Vec<u8>> {
+    fn ask(&mut self, op: u32, input: Vec<u8>, most: usize) -> smb::Result<Vec<u8>> {
         let (line, now) = (&mut self.line, Now(std::cell::RefCell::new(self.r.clone())));
-        let mut a = self.host.answer(op, input, || (Box::new(line.take().unwrap()), Box::new(now)));
+        let mut a = Vec::new();
+        self.host.answer(op, &input, || (Box::new(line.take().unwrap()), Box::new(now)), &mut a);
         self.r.next();
         if self.wild != 0 && self.r.one_in(self.wild) {
             if self.r.one_in(3) { a = noise(&mut self.r, 400) } else { damage(&mut a, &mut self.r) }
@@ -301,7 +302,7 @@ fn remote_case(r: &mut Rng) {
         let q = noise(r, 200);
         let op = r.below(50) as u32;
         smb::remote::read_datagram(op, &q);
-        smb::remote::Host::default().answer(op.max(2), &q, || unreachable!());
+        smb::remote::Host::default().answer(op.max(2), &q, || unreachable!(), &mut Vec::new());
         let a = noise(r, 200);
         let ask: smb::remote::asks::Ask = &|_, _, _| Some(a.clone());
         use smb::remote::asks::*;

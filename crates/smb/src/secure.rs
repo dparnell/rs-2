@@ -56,8 +56,8 @@ pub enum Signer {
 }
 
 impl Signer {
-    fn mac(&self, m: &[u8]) -> [u8; 16] {
-        let parts: [&[u8]; 3] = [&m[..48], &[0; 16], &m[64..]];
+    fn mac(&self, m: &[u8], data: &[u8]) -> [u8; 16] {
+        let parts: [&[u8]; 4] = [&m[..48], &[0; 16], &m[64..], data];
         match self {
             Signer::Hmac(k) => hmac_sha256(k, &parts)[..16].try_into().unwrap(),
             Signer::Cmac(c) => c.mac(&parts),
@@ -66,15 +66,20 @@ impl Signer {
 
     /// Sign a message (header and body) in place.
     pub fn sign(&self, m: &mut [u8]) {
+        self.sign2(m, &[]);
+    }
+
+    /// The same for one that ends with `data`.
+    pub fn sign2(&self, m: &mut [u8], data: &[u8]) {
         let flags = u32_at(m, 16) | FLAGS_SIGNED;
         m[16..20].copy_from_slice(&flags.to_le_bytes());
-        let s = self.mac(m);
+        let s = self.mac(m, data);
         m[48..64].copy_from_slice(&s);
     }
 
     /// A message that says it is signed, and is.
     pub fn verify(&self, m: &[u8]) -> bool {
-        m.len() >= 64 && u32_at(m, 16) & FLAGS_SIGNED != 0 && ct_eq(&self.mac(m), &m[48..64])
+        m.len() >= 64 && u32_at(m, 16) & FLAGS_SIGNED != 0 && ct_eq(&self.mac(m, &[]), &m[48..64])
     }
 }
 
@@ -104,9 +109,17 @@ pub struct Sealer {
 impl Sealer {
     /// `m` in a transform header, encrypted.
     pub fn seal(&mut self, m: &[u8]) -> Vec<u8> {
+        self.seal2(m, &[], Vec::new())
+    }
+
+    /// `m`, then `more`, as one message, in `room` (whose contents do not
+    /// matter).
+    pub fn seal2(&mut self, m: &[u8], more: &[u8], mut room: Vec<u8>) -> Vec<u8> {
         self.count += 1;
-        let mut b = Buf(Vec::with_capacity(TRANSFORM + m.len()));
-        b.bytes(b"\xfdSMB").zeros(16).u64(self.count).u64(0).u32(m.len() as u32).u16(0).u16(1).u64(self.session).bytes(m);
+        room.clear();
+        room.reserve_exact(TRANSFORM + m.len() + more.len());
+        let mut b = Buf(room);
+        b.bytes(b"\xfdSMB").zeros(16).u64(self.count).u64(0).u32((m.len() + more.len()) as u32).u16(0).u16(1).u64(self.session).bytes(m).bytes(more);
         let (head, data) = b.0.split_at_mut(TRANSFORM);
         let tag = match &self.out {
             Cipher::Gcm(c) => c.seal(head[20..32].try_into().unwrap(), &head[20..], data),

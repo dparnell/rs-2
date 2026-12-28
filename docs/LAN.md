@@ -138,25 +138,36 @@ client ends that process, not the system. This is the default since
   it when a server is first asked, and ends it when it stops.
 
 Speed (2026-12-28, QEMU without hardware virtualisation, KB/s, averages of
-2 or 3 runs):
+2 runs, which differ by up to 15 %):
 
 | | Kernel | Process | |
 |---|---|---|---|
-| smbhost.py, 5 MB read | 15600 | 12900 | -18 % |
-| 5 MB written | 52400 | 39500 | -25 % |
-| read by 512 bytes, each asked of the server | 2750 | 1710 | -38 % |
-| Samba 3.1.1, read | 17200 | 14900 | -13 % |
-| written | 50400 | 38800 | -23 % |
-| read by 512 bytes, cached | 18500 | 15100 | -18 % |
-| Samba 2.1, signed, read | 14300 | 10900 | -24 % |
-| written | 32400 | 23500 | -28 % |
-| read by 512 bytes, cached | 13600 | 9500 | -30 % |
-| Samba 3.1.1, encrypted, read | 12400 | 10700 | -14 % |
-| written | 25000 | 17500 | -30 % |
-| read by 512 bytes, cached | 11500 | 8400 | -27 % |
+| smbhost.py, not signed: 20 MB read by 5 MB | 68200 | 61000 | -11 % |
+| smbhost.py, not signed: 5 MB read by 16 KB | 15100 | 13300 | -12 % |
+| smbhost.py, not signed: 2 MB read by 512 bytes | 2400 | 1500 | -37 % |
+| smbhost.py, not signed: 5 MB written at once | 54200 | 51500 | -5 % |
+| Samba 3.1.1, not signed: 20 MB read by 5 MB | 62100 | 51900 | -16 % |
+| Samba 3.1.1, not signed: 5 MB read by 16 KB | 24700 | 19100 | -23 % |
+| Samba 3.1.1, not signed: 2 MB read by 512 bytes | 18000 | 17100 | -5 % |
+| Samba 3.1.1, not signed: 5 MB written at once | 50800 | 49500 | -3 % |
+| Samba 2.1, signed: 20 MB read by 5 MB | 25700 | 28700 | +12 % |
+| Samba 2.1, signed: 5 MB read by 16 KB | 13800 | 13800 | +0 % |
+| Samba 2.1, signed: 2 MB read by 512 bytes | 12100 | 12600 | +4 % |
+| Samba 2.1, signed: 5 MB written at once | 26200 | 30000 | +14 % |
+| Samba 3.1.1, encrypted: 20 MB read by 5 MB | 26400 | 20500 | -22 % |
+| Samba 3.1.1, encrypted: 5 MB read by 16 KB | 20500 | 13000 | -37 % |
+| Samba 3.1.1, encrypted: 2 MB read by 512 bytes | 11800 | 10000 | -15 % |
+| Samba 3.1.1, encrypted: 5 MB written at once | 24800 | 20600 | -17 % |
 
-A round trip costs about 0.1 ms more there. Not measured on real hardware
-or a real network, whose own delay hides part of it.
+What is large costs little more in the process since its data is not copied
+more often than needed and large buffers are used again (each new one is
+memory from the system, mapped page by page): a session keeps two for
+messages, each of SMBHOST's threads one for requests and one for answers, and
+an answer's data comes first in it, so that nothing has to be moved. Before
+that, reads and writes at once were 26-36 % slower there. Small reads that
+each ask the server (smbhost.py grants no leases, so nothing is cached) are
+as slow as they were: a round trip costs about 0.1 ms more. Not measured on
+real hardware or a real network, whose own delay hides part of it.
 
 ### RS2API 600-608 (`kernel/src/api/lan.rs`)
 
@@ -463,10 +474,10 @@ SMBPANIC.TST, SMBWILD.TST, SMBHANG.TST or SMBSOON.TST is asked for (and 5 s
 stand for the 20 s and the minute above). `LANTEST /CRASH:yes` asks for
 them, during a 5 MB read and write too, with a file open and locked.
 
-Results (2026-12-28), client in a process: LANTEST 57 of 57 against
-smbhost.py, 76 of 76 with the crashes, 73 of 73 against each of the three
+Results (2026-12-28), client in a process: LANTEST 58 of 58 against
+smbhost.py, 77 of 77 with the crashes, 74 of 74 against each of the three
 Samba configurations; `cargo test -p smb` runs its live tests through
-`smb::remote` too. With `process = no`: 57 of 57 and 73 of 73 as well.
+`smb::remote` too. With `process = no`: 58 of 58 and 74 of 74 as well.
 
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;
