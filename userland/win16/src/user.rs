@@ -502,6 +502,21 @@ pub fn post(h: u16, m: u16, wp: u16, lp: u32) -> bool {
     unsafe { PostMessageA(h as u32, m32, wp32, lp32) != 0 }
 }
 
+/// PostAppMessage: to a task's queue.
+pub fn post_task(t: u16, m: u16, wp: u16, lp: u32) -> u32 {
+    let (m32, wp32, lp32) = msg16::posted16to32(0, m, wp, lp);
+    // To a task being stopped: its thread (toolhelp.rs).
+    if let Some(q) = crate::toolhelp::task_queue(t) {
+        return unsafe { crate::pm::WinPostQueueMsg(q, POSTED | m32, wp32, lp32) };
+    }
+    // To this task (from a stop's thread too): its own queue.
+    if t == 0 || t | 7 == crate::toolhelp::own_tdb() | 7 {
+        let q = if t == 0 { crate::toolhelp::thread_queue().unwrap_or(TASK.get().hmq) } else { TASK.get().hmq };
+        return unsafe { crate::pm::WinPostQueueMsg(q, POSTED | m32, wp32, lp32) };
+    }
+    post(0, m, wp, lp) as u32
+}
+
 pub fn def_window_proc(h: u16, m: u16, wp: u16, lp: u32) -> u32 {
     call_native(2107, h, m, wp, lp)
 }
@@ -1305,17 +1320,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         // PostAppMessage(task, msg, wParam, lParam)
         116 => {
             let (t, m, wp, lp) = (a.w(), a.w(), a.w(), a.l());
-            let (m32, wp32, lp32) = msg16::posted16to32(0, m, wp, lp);
-            // To a task being stopped: its thread (toolhelp.rs).
-            if let Some(q) = crate::toolhelp::task_queue(t) {
-                return unsafe { crate::pm::WinPostQueueMsg(q, POSTED | m32, wp32, lp32) };
-            }
-            // To this task (from a stop's thread too): its own queue.
-            if t == 0 || t | 7 == crate::toolhelp::own_tdb() | 7 {
-                let q = if t == 0 { crate::toolhelp::thread_queue().unwrap_or(TASK.get().hmq) } else { TASK.get().hmq };
-                return unsafe { crate::pm::WinPostQueueMsg(q, POSTED | m32, wp32, lp32) };
-            }
-            post(0, m, wp, lp) as u32
+            post_task(t, m, wp, lp)
         }
         119 => unsafe { GetMessagePos() },
         120 => unsafe { GetMessageTime() },

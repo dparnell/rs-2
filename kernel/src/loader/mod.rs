@@ -1211,6 +1211,7 @@ pub const WIN16_MODULES: &[(&str, u32)] = &[
     ("TYPELIB", 7700),
     ("STRESS", 7900),
     ("MMSYSTEM", 10000),
+    ("WAVEMIX", 11300),
 ];
 
 /// WIN16's entry for imports it does not have (a call ends the program).
@@ -1309,8 +1310,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SETUPAPI", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
-    // The time functions only (mmtime.rs); the rest are stubs.
-    ("WINMM", "W32KERN"),
+    // Sound, MCI, multimedia timers (userland/w32mm).
+    ("WINMM", "W32MM"),
     // LZ32's expansion of COMPRESS's files (userland/w32kern/src/lz.rs).
     ("LZ32", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).

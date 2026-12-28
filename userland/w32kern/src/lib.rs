@@ -54,7 +54,6 @@ mod mapping;
 mod mem;
 mod notify;
 mod misc;
-mod mmtime;
 mod pool;
 mod process;
 mod profile;

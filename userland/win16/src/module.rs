@@ -60,6 +60,7 @@ pub const SYSTEM: &[(&[u8], u16, u32)] = &[
     (b"TYPELIB", 0x0f9f, 7700),
     (b"STRESS", 0x0fa7, 7900),
     (b"MMSYSTEM", 0x0f6f, 10000),
+    (b"WAVEMIX", 0x0faf, 11300),
 ];
 
 pub fn system(h: u16) -> Option<&'static (&'static [u8], u16, u32)> {

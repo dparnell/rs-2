@@ -258,6 +258,13 @@ pub fn find(hinst: u16, ty: u16, name: &Name) -> Option<&'static [u8]> {
     Some(&img.file[off..off + len])
 }
 
+/// The same with a type of the program's own (by name).
+pub fn find_type(hinst: u16, ty: &Name, name: &Name) -> Option<&'static [u8]> {
+    let img = image(hinst)?;
+    let (off, len) = img.find(ty, name)?;
+    Some(&img.file[off..off + len])
+}
+
 /// LoadString: the string's length (0 if none).
 fn load_string(hinst: u16, id: u16, buf: *mut u8, max: i32) -> i32 {
     if buf.is_null() || max <= 0 {

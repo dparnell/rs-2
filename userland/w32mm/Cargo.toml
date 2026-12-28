@@ -1,0 +1,17 @@
+[package]
+name = "w32mm-dll"
+description = "W32MM.DLL: WINMM of rs2's Win32 layer, and the sound behind WIN16's MMSYSTEM and WAVEMIX (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32mm"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+mmfmt = { path = "../../crates/mmfmt" }
+midi = { path = "../../crates/midi" }
+winmci = { path = "../../crates/winmci" }

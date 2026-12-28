@@ -45,6 +45,17 @@ for src in "$dir"/*.c; do
     esac
     imp=
     [ "$name" = W16TEST ] && imp=w16imp.lib
+    # MM16: MMSYSTEM, and WAVEMIX by ordinal (no import library has it).
+    if [ "$name" = MM16 ]; then
+        : > wavemix.lbc
+        for f in 3Init 4Activate 5OpenWave 6OpenChannel 7Play 8FlushChannel 9CloseChannel 10FreeWave 11CloseSession 12Pump 14GetInfo; do
+            n=${f%%[A-Z]*}
+            echo "++'WAVEMIX${f#$n}'.'WAVEMIX.DLL'..$n" >> wavemix.lbc
+        done
+        rm -f wavemix.lib
+        wlib -q -n wavemix.lib @wavemix.lbc
+        imp="mmsystem.lib wavemix.lib"
+    fi
     wcl -q -bt=windows -l=windows -zW -fe="$name.EXE" "$src" lzexpand.lib ver.lib $imp
     # Resources (NAME.rc) are bound into the program.
     rc="$dir/$(basename "$src" .c).rc"

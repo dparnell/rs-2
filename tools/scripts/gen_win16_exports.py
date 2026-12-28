@@ -20,7 +20,7 @@ BASES = {'KERNEL': 1000, 'USER': 2000, 'GDI': 3000, 'KEYBOARD': 4000, 'WIN87EM':
          'SOUND': 5200, 'SYSTEM': 5400, 'COMMDLG': 6000, 'DDEML': 6100, 'TOOLHELP': 6200,
          'VER': 6300, 'LZEXPAND': 6400, 'SHELL': 6500, 'COMPOBJ': 7000, 'OLE2': 7100,
          'STORAGE': 7300, 'OLE2DISP': 7400, 'OLE2NLS': 7600, 'TYPELIB': 7700, 'STRESS': 7900,
-         'MMSYSTEM': 10000}
+         'MMSYSTEM': 10000, 'WAVEMIX': 11300}
 # OLE's functions that are stubs succeed (S_OK) only here; the rest of
 # their HRESULT functions fail (E_FAIL), so that no caller uses an
 # output the stub never wrote.
@@ -33,7 +33,11 @@ EXTRA = ['INITTASK=w16_inittask @1091', 'DOS3CALL=w16_dos3call @1102', '_WSPRINT
 MORE_NAMES = {('USER', 513): 'WNETGETCAPS', ('USER', 516): 'WNETGETUSER', ('USER', 519): 'WNETGETERROR',
               ('USER', 520): 'WNETGETERRORTEXT', ('USER', 530): 'WNETGETDIRECTORYTYPE',
               ('USER', 172): 'SWITCHTOTHISWINDOW', ('USER', 187): 'ENDMENU',
-              ('USER', 275): 'REPAINTSCREEN', ('USER', 321): 'SETEVENTHOOK'}
+              ('USER', 275): 'REPAINTSCREEN', ('USER', 321): 'SETEVENTHOOK',
+              **{('WAVEMIX', o): n for o, n in ((1, 'WEP'), (3, 'WAVEMIXINIT'), (4, 'WAVEMIXACTIVATE'), (5, 'WAVEMIXOPENWAVE'),
+                 (6, 'WAVEMIXOPENCHANNEL'), (7, 'WAVEMIXPLAY'), (8, 'WAVEMIXFLUSHCHANNEL'), (9, 'WAVEMIXCLOSECHANNEL'),
+                 (10, 'WAVEMIXFREEWAVE'), (11, 'WAVEMIXCLOSESESSION'), (12, 'WAVEMIXPUMP'), (14, 'WAVEMIXGETINFO'),
+                 (15, 'WAVEMIXCONFIGUREINIT'))}}
 # Not to be stubbed: register-based or with variable arguments.
 NO_STUB = {'INITTASK', 'DOS3CALL', '_WSPRINTF', 'WSPRINTF', 'CATCH', 'THROW'}
 

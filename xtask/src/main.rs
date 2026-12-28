@@ -1305,6 +1305,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32shlw", "OS2\\DLL\\W32SHLW.DLL"),
         // HLINK: hyperlink objects and browse contexts.
         ("w32hlink", "OS2\\DLL\\W32HLINK.DLL"),
+        // WINMM: sound, MCI and timers; WIN16's MMSYSTEM and WAVEMIX too.
+        ("w32mm", "OS2\\DLL\\W32MM.DLL"),
         // WINDOWSCODECS: the Windows Imaging Component.
         ("w32wic", "OS2\\DLL\\W32WIC.DLL"),
         ("w32gdip", "OS2\\DLL\\W32GDIP.DLL"),

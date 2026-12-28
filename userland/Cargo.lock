@@ -1261,6 +1261,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32mm-dll"
+version = "0.1.0"
+dependencies = [
+ "midi",
+ "mmfmt",
+ "os2",
+ "winmci",
+]
+
+[[package]]
 name = "w32msi-dll"
 version = "0.1.0"
 dependencies = [
@@ -1413,6 +1423,10 @@ version = "0.1.0"
 dependencies = [
  "ipf",
 ]
+
+[[package]]
+name = "winmci"
+version = "0.1.0"
 
 [[package]]
 name = "winurl"
