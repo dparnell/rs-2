@@ -142,29 +142,42 @@ Speed (2026-12-28, QEMU without hardware virtualisation, KB/s, averages of
 
 | | Kernel | Process | |
 |---|---|---|---|
-| smbhost.py, not signed: 20 MB read by 5 MB | 68200 | 61000 | -11 % |
-| smbhost.py, not signed: 5 MB read by 16 KB | 15100 | 13300 | -12 % |
-| smbhost.py, not signed: 2 MB read by 512 bytes | 2400 | 1500 | -37 % |
-| smbhost.py, not signed: 5 MB written at once | 54200 | 51500 | -5 % |
-| Samba 3.1.1, not signed: 20 MB read by 5 MB | 62100 | 51900 | -16 % |
-| Samba 3.1.1, not signed: 5 MB read by 16 KB | 24700 | 19100 | -23 % |
-| Samba 3.1.1, not signed: 2 MB read by 512 bytes | 18000 | 17100 | -5 % |
-| Samba 3.1.1, not signed: 5 MB written at once | 50800 | 49500 | -3 % |
-| Samba 2.1, signed: 20 MB read by 5 MB | 25700 | 28700 | +12 % |
-| Samba 2.1, signed: 5 MB read by 16 KB | 13800 | 13800 | +0 % |
-| Samba 2.1, signed: 2 MB read by 512 bytes | 12100 | 12600 | +4 % |
-| Samba 2.1, signed: 5 MB written at once | 26200 | 30000 | +14 % |
-| Samba 3.1.1, encrypted: 20 MB read by 5 MB | 26400 | 20500 | -22 % |
-| Samba 3.1.1, encrypted: 5 MB read by 16 KB | 20500 | 13000 | -37 % |
-| Samba 3.1.1, encrypted: 2 MB read by 512 bytes | 11800 | 10000 | -15 % |
-| Samba 3.1.1, encrypted: 5 MB written at once | 24800 | 20600 | -17 % |
+| smbhost.py, not signed: 20 MB read by 5 MB | 68300 | 61400 | -10 % |
+| smbhost.py, not signed: 5 MB read by 16 KB | 18600 | 13600 | -27 % |
+| smbhost.py, not signed: 2 MB read by 512 bytes | 2400 | 1600 | -36 % |
+| smbhost.py, not signed: 5 MB written at once | 52800 | 47700 | -10 % |
+| Samba 3.1.1, not signed: 20 MB read by 5 MB | 59600 | 55500 | -7 % |
+| Samba 3.1.1, not signed: 5 MB read by 16 KB | 19100 | 17400 | -9 % |
+| Samba 3.1.1, not signed: 2 MB read by 512 bytes | 18700 | 17700 | -5 % |
+| Samba 3.1.1, not signed: 5 MB written at once | 50800 | 48500 | -4 % |
+| Samba 2.1, signed: 20 MB read by 5 MB | 34000 | 44700 | +31 % |
+| Samba 2.1, signed: 5 MB read by 16 KB | 14300 | 25100 | +75 % |
+| Samba 2.1, signed: 2 MB read by 512 bytes | 14300 | 15900 | +12 % |
+| Samba 2.1, signed: 5 MB written at once | 31500 | 40300 | +28 % |
+| Samba 3.1.1, encrypted: 20 MB read by 5 MB | 23100 | 46200 | +100 % |
+| Samba 3.1.1, encrypted: 5 MB read by 16 KB | 12600 | 16900 | +34 % |
+| Samba 3.1.1, encrypted: 2 MB read by 512 bytes | 11300 | 16400 | +46 % |
+| Samba 3.1.1, encrypted: 5 MB written at once | 23700 | 38900 | +64 % |
 
 What is large costs little more in the process since its data is not copied
 more often than needed and large buffers are used again (each new one is
 memory from the system, mapped page by page): a session keeps two for
 messages, each of SMBHOST's threads one for requests and one for answers, and
 an answer's data comes first in it, so that nothing has to be moved. Before
-that, reads and writes at once were 26-36 % slower there. Small reads that
+that, reads and writes at once were 26-36 % slower there.
+
+Signed and encrypted the process is the faster one: it computes AES, GHASH and
+SHA-256 with the processor's instructions if there are any (AES-NI,
+PCLMULQDQ, SHA; `crates/rs2crypto/src/hard.rs`), which the kernel cannot, as
+it is compiled without SSE. They made encrypted transfers there about twice
+as fast, signed ones 30-50 %. Real processors gain more than QEMU shows: on
+an Apple M4 through Rosetta AES-GCM went from 207 to 5092 MB/s, CMAC from 294
+to 1315 (`cargo test --release -p rs2crypto speed -- --ignored --nocapture`).
+HELLO64 compares the instructions' results with the software's. SMBSRV.EXE
+still has the software: 32-bit OS/2 code does not keep the stack aligned as
+spilled SSE registers need.
+
+Small reads that
 each ask the server (smbhost.py grants no leases, so nothing is cached) are
 as slow as they were: a round trip costs about 0.1 ms more. Not measured on
 real hardware or a real network, whose own delay hides part of it.

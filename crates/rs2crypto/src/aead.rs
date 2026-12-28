@@ -1,9 +1,11 @@
 //! AES-128 and AES-256 for bulk data, encryption direction only, which is
 //! all that counter modes and CMAC use: GCM (NIST SP 800-38D), CCM
 //! (SP 800-38C) and CMAC (SP 800-38B, RFC 4493), for SMB 3 encryption and
-//! signing. Table driven for speed (one 1 KB round table, 4 KB per GCM
-//! key), so not constant-time: a program that can measure the processor's
-//! cache while another's file data is encrypted could learn about the key.
+//! signing. With the processor's instructions where there are any
+//! ([`crate::hard`]), else table driven for speed (one 1 KB round table,
+//! 4 KB per GCM key), so not constant-time: a program that can measure the
+//! processor's cache while another's file data is encrypted could learn
+//! about the key.
 
 use crate::{ct_eq, SBOX};
 
@@ -29,6 +31,19 @@ static TE: [u32; 256] = {
 pub struct Aes {
     rk: [[u32; 4]; 15],
     rounds: usize,
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    hard: Option<crate::hard::Keys>,
+}
+
+/// `$do` with the processor's keys `$k`, if it has the instructions, and
+/// return that.
+macro_rules! hard {
+    ($self:ident, $k:ident => $do:expr) => {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if let Some($k) = &$self.hard {
+            return $do;
+        }
+    };
 }
 
 impl Aes {
@@ -54,10 +69,25 @@ impl Aes {
                 rk[(i - nk) / 4][(i - nk) % 4] ^ t
             };
         }
-        Aes { rk, rounds }
+        Aes {
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            hard: crate::hard::Keys::new(&rk, rounds),
+            rk,
+            rounds,
+        }
+    }
+
+    /// For tests: never with the processor's own instructions.
+    pub fn software(key: &[u8]) -> Aes {
+        Aes {
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            hard: None,
+            ..Aes::new(key)
+        }
     }
 
     pub fn encrypt(&self, b: &[u8; 16]) -> [u8; 16] {
+        hard!(self, k => k.encrypt(b));
         let mut s = [0u32; 4];
         for (i, w) in s.iter_mut().enumerate() {
             *w = u32::from_be_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]) ^ self.rk[0][i];
@@ -85,9 +115,16 @@ impl Aes {
         out
     }
 
+    /// CBC-MAC: `x` with every block of `data` added and encrypted.
+    fn chain(&self, x: [u8; 16], data: &[[u8; 16]]) -> [u8; 16] {
+        hard!(self, k => k.chain(x, data));
+        data.iter().fold(x, |x, d| self.encrypt(&(u128::from_ne_bytes(x) ^ u128::from_ne_bytes(*d)).to_ne_bytes()))
+    }
+
     /// XOR `data` with the key stream from counter block `ctr`, of which
-    /// the last `bytes` bytes count (big-endian).
-    fn ctr(&self, mut ctr: [u8; 16], bytes: usize, data: &mut [u8]) {
+    /// the last four bytes count (big-endian).
+    fn ctr(&self, mut ctr: [u8; 16], data: &mut [u8]) {
+        hard!(self, k => k.ctr(ctr, data));
         for chunk in data.chunks_mut(16) {
             let ks = self.encrypt(&ctr);
             if let Ok(c) = <&mut [u8; 16]>::try_from(&mut *chunk) {
@@ -97,7 +134,7 @@ impl Aes {
                     *d ^= k;
                 }
             }
-            for b in ctr[16 - bytes..].iter_mut().rev() {
+            for b in ctr[12..].iter_mut().rev() {
                 *b = b.wrapping_add(1);
                 if *b != 0 {
                     break;
@@ -135,13 +172,32 @@ static REDUCE: [u16; 256] = {
 /// AES-GCM with a 12-byte nonce and a 16-byte tag.
 pub struct Gcm {
     aes: Aes,
+    hash: Hash,
+}
+
+enum Hash {
     /// Multiples of the hash key by every byte (bit 7 = x^0).
-    table: alloc::boxed::Box<[u128; 256]>,
+    Table(alloc::boxed::Box<[u128; 256]>),
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    Powers(crate::hard::Powers),
 }
 
 impl Gcm {
     pub fn new(key: &[u8]) -> Gcm {
         let aes = Aes::new(key);
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if let Some(p) = crate::hard::Powers::new(u128::from_be_bytes(aes.encrypt(&[0; 16]))) {
+            return Gcm { aes, hash: Hash::Powers(p) };
+        }
+        Gcm::with_table(aes)
+    }
+
+    /// For tests: never with the processor's own instructions.
+    pub fn software(key: &[u8]) -> Gcm {
+        Gcm::with_table(Aes::software(key))
+    }
+
+    fn with_table(aes: Aes) -> Gcm {
         let mut table = alloc::boxed::Box::new([0u128; 256]);
         let mut h = u128::from_be_bytes(aes.encrypt(&[0; 16]));
         let mut i = 0x80;
@@ -157,15 +213,20 @@ impl Gcm {
             }
             i *= 2;
         }
-        Gcm { aes, table }
+        Gcm { aes, hash: Hash::Table(table) }
     }
 
     fn ghash(&self, mut y: u128, data: &[u8]) -> u128 {
+        let table = match &self.hash {
+            Hash::Table(t) => t,
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            Hash::Powers(p) => return p.hash(y, data),
+        };
         for c in data.chunks(16) {
             let x = y ^ u128::from_be_bytes(block(c));
             let mut z = 0u128;
             for i in 0..16 {
-                z = (z >> 8) ^ (REDUCE[z as usize & 0xff] as u128) << 112 ^ self.table[(x >> (8 * i)) as usize & 0xff];
+                z = (z >> 8) ^ (REDUCE[z as usize & 0xff] as u128) << 112 ^ table[(x >> (8 * i)) as usize & 0xff];
             }
             y = z;
         }
@@ -186,7 +247,7 @@ impl Gcm {
 
     /// Encrypt `data` in place; the tag.
     pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
-        self.aes.ctr(Self::counter(nonce, 2), 4, data);
+        self.aes.ctr(Self::counter(nonce, 2), data);
         self.tag(nonce, aad, data)
     }
 
@@ -195,7 +256,7 @@ impl Gcm {
         if !ct_eq(&self.tag(nonce, aad, data), tag) {
             return false;
         }
-        self.aes.ctr(Self::counter(nonce, 2), 4, data);
+        self.aes.ctr(Self::counter(nonce, 2), data);
         true
     }
 }
@@ -211,11 +272,16 @@ impl Ccm {
         Ccm { aes: Aes::new(key) }
     }
 
-    fn mac(&self, mut x: [u8; 16], data: impl Iterator<Item = [u8; 16]>) -> [u8; 16] {
-        for d in data {
-            x = self.aes.encrypt(&(u128::from_ne_bytes(x) ^ u128::from_ne_bytes(d)).to_ne_bytes());
-        }
-        x
+    /// For tests: never with the processor's own instructions.
+    pub fn software(key: &[u8]) -> Ccm {
+        Ccm { aes: Aes::software(key) }
+    }
+
+    /// `x`, then `data` filled up with zeros.
+    fn mac(&self, x: [u8; 16], data: &[u8]) -> [u8; 16] {
+        let (blocks, rest) = data.as_chunks::<16>();
+        let x = self.aes.chain(x, blocks);
+        if rest.is_empty() { x } else { self.aes.chain(x, &[block(rest)]) }
     }
 
     /// The MAC over the plain text; `aad` is shorter than 0xFF00 bytes.
@@ -231,11 +297,11 @@ impl Ccm {
             first[..2].copy_from_slice(&(aad.len() as u16).to_be_bytes());
             let n = aad.len().min(14);
             first[2..2 + n].copy_from_slice(&aad[..n]);
-            x = self.mac(x, core::iter::once(first).chain(aad[n..].chunks(16).map(block)));
+            x = self.mac(self.mac(x, &first), &aad[n..]);
         }
-        x = self.mac(x, data.chunks(16).map(block));
+        x = self.mac(x, data);
         let mut t = x;
-        self.aes.ctr(Self::counter(nonce, 0), 4, &mut t);
+        self.aes.ctr(Self::counter(nonce, 0), &mut t);
         t
     }
 
@@ -249,13 +315,13 @@ impl Ccm {
 
     pub fn seal(&self, nonce: &[u8; 11], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
         let t = self.tag(nonce, aad, data);
-        self.aes.ctr(Self::counter(nonce, 1), 4, data);
+        self.aes.ctr(Self::counter(nonce, 1), data);
         t
     }
 
     /// Decrypt `data` in place and check the tag; a wrong one leaves zeros.
     pub fn open(&self, nonce: &[u8; 11], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
-        self.aes.ctr(Self::counter(nonce, 1), 4, data);
+        self.aes.ctr(Self::counter(nonce, 1), data);
         let ok = ct_eq(&self.tag(nonce, aad, data), tag);
         if !ok {
             data.fill(0);
@@ -273,7 +339,15 @@ pub struct Cmac {
 
 impl Cmac {
     pub fn new(key: &[u8]) -> Cmac {
-        let aes = Aes::new(key);
+        Cmac::with(Aes::new(key))
+    }
+
+    /// For tests: never with the processor's own instructions.
+    pub fn software(key: &[u8]) -> Cmac {
+        Cmac::with(Aes::software(key))
+    }
+
+    fn with(aes: Aes) -> Cmac {
         let dbl = |v: u128| v << 1 ^ if v >> 127 != 0 { 0x87 } else { 0 };
         let k1 = dbl(u128::from_be_bytes(aes.encrypt(&[0; 16])));
         Cmac { aes, k1, k2: dbl(k1) }
@@ -291,6 +365,11 @@ impl Cmac {
                     x = u128::from_be_bytes(self.aes.encrypt(&(x ^ u128::from_be_bytes(buf)).to_be_bytes()));
                     n = 0;
                 }
+                if n == 0 && p.len() > 16 {
+                    let (blocks, rest) = p.split_at((p.len() - 1) & !15);
+                    x = u128::from_be_bytes(self.aes.chain(x.to_be_bytes(), blocks.as_chunks().0));
+                    p = rest;
+                }
                 let k = p.len().min(16 - n);
                 buf[n..n + k].copy_from_slice(&p[..k]);
                 n += k;
@@ -306,6 +385,39 @@ impl Cmac {
         };
         self.aes.encrypt(&(x ^ last).to_be_bytes())
     }
+}
+
+/// Whether what [`Aes::new`] and the others choose gives what the software
+/// does, for lengths around the ends of blocks and a long one. The software
+/// has its own tests, with published examples. (HELLO64 runs it: the build
+/// machine may not have the instructions.)
+pub fn same_as_software() -> bool {
+    use alloc::vec::Vec;
+    let bytes = |n: usize, m: usize| -> Vec<u8> { (0..n).map(|i| (i * m + i / 251) as u8).collect() };
+    let nonce: [u8; 12] = [0xf0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let n11: &[u8; 11] = nonce.first_chunk().unwrap();
+    (0..300).chain([4096, 70_001]).all(|n| {
+        let (plain, aad, key) = (bytes(n, 7), bytes(n % 53, 11), bytes(if n % 2 == 0 { 16 } else { 32 }, 29 + n));
+        let gcm = |a: &Gcm, b: &Gcm| {
+            let (mut x, mut y) = (plain.clone(), plain.clone());
+            let (t, u) = (a.seal(&nonce, &aad, &mut x), b.seal(&nonce, &aad, &mut y));
+            (&x, t) == (&y, u) && b.open(&nonce, &aad, &mut x, &t) && a.open(&nonce, &aad, &mut y, &t) && x == plain && y == plain
+        };
+        let ccm = |a: &Ccm, b: &Ccm| {
+            let (mut x, mut y) = (plain.clone(), plain.clone());
+            let (t, u) = (a.seal(n11, &aad, &mut x), b.seal(n11, &aad, &mut y));
+            (&x, t) == (&y, u) && b.open(n11, &aad, &mut x, &t) && a.open(n11, &aad, &mut y, &t) && x == plain && y == plain
+        };
+        // (The counter goes over the end of its four bytes.)
+        let (mut x, mut y, over) = (plain.clone(), plain.clone(), [0xff; 16]);
+        Aes::new(&key).ctr(over, &mut x);
+        Aes::software(&key).ctr(over, &mut y);
+        let parts = [&plain[..n / 3], &[], &plain[n / 3..]];
+        x == y
+            && gcm(&Gcm::new(&key), &Gcm::software(&key))
+            && ccm(&Ccm::new(&key), &Ccm::software(&key))
+            && Cmac::new(&key).mac(&parts) == Cmac::software(&key).mac(&parts)
+    })
 }
 
 #[cfg(test)]
@@ -352,6 +464,38 @@ mod tests {
             d[3] ^= 1;
             assert!(!g.open(&n, &aad, &mut d, &t));
         }
+    }
+
+    #[test]
+    fn hardware() {
+        assert!(same_as_software());
+    }
+
+    /// `cargo test --release -p rs2crypto speed -- --ignored --nocapture`,
+    /// with `--target x86_64-apple-darwin` on a Mac.
+    #[test]
+    #[ignore = "prints figures"]
+    fn speed() {
+        #[cfg(target_arch = "x86_64")]
+        std::println!("AES, GHASH, SHA-256 instructions: {:?}", crate::hard::available());
+        let mut d = alloc::vec![7u8; 256 << 10];
+        let mut time = |what: &str, f: &mut dyn FnMut(&mut [u8])| {
+            let t = std::time::Instant::now();
+            (0..40).for_each(|_| f(&mut d));
+            std::println!("{what}: {:.0} MB/s", 10.0 / t.elapsed().as_secs_f64());
+        };
+        let k = [9; 16];
+        for (n, g, c, m) in [("", Gcm::new(&k), Ccm::new(&k), Cmac::new(&k)), (" in software", Gcm::software(&k), Ccm::software(&k), Cmac::software(&k))] {
+            time(&alloc::format!("GCM{n}"), &mut |d| _ = g.seal(&[1; 12], &[], d));
+            time(&alloc::format!("CCM{n}"), &mut |d| _ = c.seal(&[1; 11], &[], d));
+            time(&alloc::format!("CMAC{n}"), &mut |d| _ = m.mac(&[d]));
+        }
+        time("SHA-256", &mut |d| _ = crate::sha256::sha256(d));
+        time("SHA-256 in software", &mut |d| {
+            let mut s = crate::sha256::Sha256::software();
+            s.add(d);
+            s.end();
+        });
     }
 
     /// RFC 4493.

@@ -6,13 +6,19 @@
 //! the WiFi chip's firmware. Simple byte-at-a-time code, not fast and
 //! (apart from [`ct_eq`]) not constant-time: fine for a few handshakes
 //! and keychain saves. [`ed25519`]: SHA-512 and Ed25519 signatures, for
-//! signed kernel modules. [`aead`]: AES-GCM, CCM and CMAC for SMB 3.
+//! signed kernel modules. [`aead`]: AES-GCM, CCM and CMAC for SMB 3,
+//! [`sha256`]: SHA-256, for SMB 2.
 
 #![no_std]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 pub mod aead;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+pub mod hard;
+pub mod sha256;
 pub mod ed25519;
 
 use alloc::vec::Vec;

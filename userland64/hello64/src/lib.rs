@@ -171,6 +171,11 @@ fn main(s: &Startup) -> u32 {
     println!("  OS/2 version {}.{}", v[0], v[1]);
     check("DosQuerySysInfo", rc == 0 && v[0] == 20, &mut failed);
 
+    // The processor's instructions for cryptography, which SMBHOST uses.
+    println!("  AES, GHASH, SHA-256 instructions: {:?}", rs2crypto::hard::available());
+    check("AES instructions", rs2crypto::aead::same_as_software(), &mut failed);
+    check("SHA-256 instructions", rs2crypto::sha256::same_as_software(), &mut failed);
+
     // The heap (DosAllocMem through the pointer-widening path).
     let mut big: Vec<u64> = Vec::new();
     for i in 0..100_000u64 {
