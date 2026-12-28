@@ -136,7 +136,7 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   other than MSGFILTER, KEYBOARD, GETMESSAGE, CALLWNDPROC and CBT
 - sound's rest (WINMM and WIN16's MMSYSTEM and WAVEMIX are done): MIDI
   input, joysticks, PlaySound's aliases from the registry, CD audio
-  through MCI tried, games tried
+  through MCI tried, a game that uses WAVEMIX tried
 - stage 3: ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
   registry COM classes and GetDateFormat/GetTimeFormat are done
 

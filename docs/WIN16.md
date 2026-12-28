@@ -93,7 +93,10 @@ same loader reads both, but a Windows module differs in several ways.
   size), then the *local heap* to the end of the segment. DS is the
   *instance handle* (hInstance): several instances of a program share
   the code and get a DGROUP each, and LocalAlloc allocates in the
-  caller's DS. The first 16 bytes of DGROUP are the *instance data
+  caller's DS. A fixed local block's handle is its offset; a moveable
+  one's is a word in the segment (at an odd multiple of 2) that holds the
+  block's offset, its lock count above it, and programs follow it
+  themselves. A heap LocalInit made in a global block grows with it. The first 16 bytes of DGROUP are the *instance data
   header* KERNEL fills in: a reserved word, the old SS:SP, pLocalHeap
   (0x06), pAtomTable (0x08), and the stack's top, minimum and bottom
   (0x0A, 0x0C, 0x0E, which compilers' stack checks read).
@@ -1000,8 +1003,7 @@ LBSELCHSTRING, SHAREVISTRING and HELPMSGSTRING messages, Print to File
 (the job goes to the printer's port), the printer driver's own entries
 (ExtDeviceMode, DeviceMode, DeviceCapabilities: there is no PSCRIPT.DRV
 module to load), WriteProfileString of `[windows] device=` (changing the
-default printer), a PM DDE client talking to a Windows server, metafiles drawn from CF_METAFILEPICT for PM programs (Windows
-metafiles are not played), SHELL's drag and drop, and the messages with
+default printer), a PM DDE client talking to a Windows server, metafiles drawn from CF_METAFILEPICT for PM programs, SHELL's drag and drop, and the messages with
 pointers that cross tasks (WM_SETTEXT, WM_GETTEXT to another task's
 window).
 
@@ -1165,7 +1167,7 @@ Windows; what they needed, in the order they asked for it:
 | WinASCII | 1.0 | C | works | Character tables in the faces it enumerates |
 | ProShape | 1.1 | Windows 2.x | starts | Its menus (2.x templates, ChangeMenu) with the enumerated fonts |
 | Astronomy Clock, Icon Magic, Notebook, MegaEdit, ColorView | | | start | CICA Dec 1993; not checked in depth |
-| ANSIKEY | | Visual Basic 1 | no | Needs VBRUN100.DLL |
+| ANSIKEY | | Visual Basic 1 | not tried again | Needs VBRUN100.DLL, which works ("Games") |
 | Neko | | | starts | Not checked in depth |
 | Jewels | | | starts | |
 | Hyperoid | | C | partly | Draws its own title bar with GetWindowDC: lands in the client area |
@@ -1791,7 +1793,40 @@ each other without a gap, also when their formats differ.
 `mmcheck.py out.wav mm16 [part]` on QEMU's recording. Windows 3.1's Media
 Player plays a wave and an AVI film, its slider moving, and Sound
 Recorder (it needs OLESVR.DLL beside it) shows, plays and records waves.
-Not tried yet: games, and recording in a 16-bit test program.
+Not tried yet: a game that uses WAVEMIX, and recording in a 16-bit test
+program.
+
+### Games
+
+Tried from a 1993 CICA CD (2026-12-29), each in its own directory,
+the sound recorded by QEMU:
+
+| Game | Result |
+|---|---|
+| Jewels, MSCHOM12, MICRO1, BDD, WFIGHT08, WINTREK | play, with their waves |
+| Runner, Loopz | play, with their MIDI music (Loopz's default tune is no file: choose one) |
+| Dare to Dream (Visual Basic 1) | plays; the MIDI test in its setup plays its music |
+| CardShark Hearts (Visual Basic 1) | plays; no sound heard yet |
+| Klotz for NT (Win32), Missile Attack, Amazeing | play, with sound once it is on |
+| Vermin, WinRoids, Tiles and Tribulations, Stellar Explorer, Search and Destroy | play; their sounds not heard in the runs |
+| CardShark Bridge Tutor (Visual Basic 1), Win Elvis-n-Space, WSLOT2 | start; not played |
+| BOG_NT, PZL8_NT, WYWO32, TR32_2 | no: they import NTDLL calls of a Windows NT 3.1 beta |
+
+What they needed, beyond the API (HEAP16 tests it):
+
+- 16-bit calls leave the program's stack at once: Runner passes on the
+  address of a local of a function that has returned.
+- Visual Basic 1's run-time follows moveable local handles itself, makes
+  2 KB heaps that have to grow, compacts strings up to GlobalSize (which
+  has to be a multiple of 32), reallocates its DGROUP, does STI in its
+  run-time errors, and rounds with WIN87EM's `__FPMATH` (6: Int and Fix).
+- The last resource of a program may end past the end of its file.
+- BYTE arguments (CreateBitmap's planes and bits) are words whose high
+  byte is anything.
+- InvalidateRect(NULL) redraws the whole screen (Vermin's trails).
+
+Metafiles (`src/meta.rs`): an HMETAFILE is a global block with the bits,
+as on Windows, and W32USER plays and records them.
 
 ## Building the test programs
 
@@ -1827,6 +1862,9 @@ on drive C: as `C:\RS2\*.EXE` when Open Watcom is installed.
   bitmap), the Window menu, maximized documents in the menu bar, Ctrl+F4
   and Ctrl+F6. `MDI16 DEMO` opens four documents tiled, `MDI16 MAX` one
   maximized, `MDI16 ICONS` two as icons.
+- `HEAP16.EXE`: what programs count on below the API: local handles and
+  heaps, DGROUP, the stack, CLI/STI, `__FPMATH`; metafiles and key names
+  too (`heap16.c`: "Games"); `heap16: N checks, 0 failed`.
 - `MM16.EXE`: MMSYSTEM and WAVEMIX (`mm16.c`, `mm16.rc`: "Sound").
 - `W16TEST.EXE`: checks (`w16test.c`, `w16test.rc`, with `w16test.bmp`
   and `w16test.cur`, rs2's own); `cargo xtask run --release --headless
@@ -1853,7 +1891,7 @@ DlgDirList, the non-client messages for programs that draw their own
 frame (Hyperoid), MessageBox as a WIN16 dialog, the MDI restore button
 at the right end of the menu bar (PM's menu bars put it after the
 program's menus), "More Windows..." in the Window menu (it lists nine
-children), raster font files (AddFontResource), metafiles, and font
+children), raster font files (AddFontResource), and font
 enumeration on printer DCs (they list the display's faces).
 
 **Stage 3** (COMMDLG, printing, DDE, the clipboard) is done; what it

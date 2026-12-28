@@ -970,6 +970,8 @@ file (docs/WIN32.md).
   accounting of processor time and memory for every process and thread
 - done (2026-12-28): sound for Windows programs: WINMM (WIN32.md "Sound"),
   MMSYSTEM and WAVEMIX.DLL (WIN16.md "Sound"), with MCI on rs2's MDM
+- done (2026-12-29): Windows 3.x games (WIN16.md "Games"), Visual Basic 1
+  programs and metafiles in WIN16
 
 ## LAN requester
 

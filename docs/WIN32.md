@@ -3151,7 +3151,8 @@ from the machine it runs on:
     cargo xtask run --release --headless --timeout 60 --sound hda --sound-wav out.wav --init "RS2\MM32.EXE MCI"
     python3 -I tools/scripts/mmcheck.py out.wav mm32 mci
 
-Not tried yet: CD audio through MCI, and real Win32 programs and games.
+Klotz for NT plays its waves (WIN16.md "Games" has the 16-bit games).
+Not tried yet: CD audio through MCI.
 
 ## Out of scope
 
