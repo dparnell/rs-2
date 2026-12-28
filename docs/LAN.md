@@ -85,11 +85,18 @@ The kernel's "LAN" file system, the role of IBM's NETWKSTA.200.
   it). FILETIMEs (UTC) become FDATE/FTIME in local time by the system's
   time zone (ARCHITECTURE.md "Time zone").
 * **Cache** (`redircache.rs`): an open asks for a read lease. While the
-  server lets it last, blocks of 64 KB read from the file are kept (32 per
-  file, 16 MB in all), and a file read from front to back is read ahead
-  (up to 1 MB). The server takes the lease back when another computer
-  changes the file, which empties the cache. Writes go to the server at
-  once. All opens of a file on this computer share one lease.
+  server lets it last, blocks of 64 KB read from the file are kept (48 per
+  file, 16 MB in all). The server takes the lease back when another
+  computer changes the file, which empties the cache. Writes go to the
+  server at once. All opens of a file on this computer share one lease.
+* **Read-ahead**: a leased file read from front to back is read ahead by a
+  thread of the server's (`smbahead`, gone after 5 s without work) while the
+  program works on what it has: 128 KB at first, then up to 1 MB at a time,
+  less where a piece takes long, as other requests to that server wait
+  meanwhile. A program that catches up waits for the piece on its way. It is
+  kept only if no lease break, local write or lock came in between. The
+  thread never connects or opens anything again, and an error stops it for
+  that file until the next open: the program's own read gets the error.
 * **Locks and sharing modes** are the server's: DosSetFileLocks and the
   deny modes of DosOpen hold against other computers too. After a
   reconnect an open file is opened and locked again.
@@ -177,10 +184,28 @@ HELLO64 compares the instructions' results with the software's. SMBSRV.EXE
 still has the software: 32-bit OS/2 code does not keep the stack aligned as
 spilled SSE registers need.
 
-Small reads that
-each ask the server (smbhost.py grants no leases, so nothing is cached) are
-as slow as they were: a round trip costs about 0.1 ms more. Not measured on
-real hardware or a real network, whose own delay hides part of it.
+Small reads that each ask the server (smbhost.py grants no leases, so nothing
+is cached or read ahead) are as slow as they were: a round trip costs about
+0.1 ms more. Not measured on real hardware or a real network, whose own delay
+hides part of it.
+
+Read-ahead came after that table. Samba, client in the process, KB/s before
+and after (averages of 2 runs; single runs of the small ones differ by up to
+30 %):
+
+| | Not signed | Signed | Encrypted |
+|---|---|---|---|
+| 20 MB read by 5 MB | 50300 → 105600 | 44900 → 90700 | 47200 → 91000 |
+| 5 MB read by 64 KB | 25500 → 58500 | 21300 → 44900 | 23200 → 41100 |
+| DosCopy of 5 MB to NUL | 25200 → 49800 | 21700 → 40500 | 21500 → 40800 |
+| 15 MB read by 16 KB | 23200 → 47100 | 21700 → 33800 | 23300 → 34500 |
+| 2 MB read by 512 bytes | 17100 → 24200 | 15500 → 20900 | 16100 → 21000 |
+
+Through a slow network (`SLOW="20 200" tools/scripts/lansamba.sh`: 20 ms a
+round trip, 200 Mbit/s), one run, not signed: by 64 KB 2400 → 12000, DosCopy
+2300 → 8600, by 16 KB 8500 → 9100 (those had read-ahead before, but waited for
+it). The first line has reads of 5 MB one after the other: what is read ahead
+of one is there for the next.
 
 ### RS2API 600-608 (`kernel/src/api/lan.rs`)
 
@@ -421,7 +446,7 @@ cargo test -p smbsrv                    # host: the server, with crates/smb as i
 tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2
 tools/samba/matrix.sh up                # real Samba servers in containers (Apple's `container`)
 SAMBA=1 cargo test -p smb --test samba  # host: the client against them
-tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:no: client in the kernel)
+tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration (LANOPT=/PROCESS:no: client in the kernel; CRASH=1: its process crashing; SLOW="20 200": a slow network, slowlink.py)
 tools/scripts/lanproc.sh                # QEMU: LANTEST.EXE with the client in the kernel, in a process, and with that crashing
 ```
 
@@ -487,10 +512,14 @@ SMBPANIC.TST, SMBWILD.TST, SMBHANG.TST or SMBSOON.TST is asked for (and 5 s
 stand for the 20 s and the minute above). `LANTEST /CRASH:yes` asks for
 them, during a 5 MB read and write too, with a file open and locked.
 
-Results (2026-12-28), client in a process: LANTEST 58 of 58 against
-smbhost.py, 77 of 77 with the crashes, 74 of 74 against each of the three
-Samba configurations; `cargo test -p smb` runs its live tests through
-`smb::remote` too. With `process = no`: 58 of 58 and 74 of 74 as well.
+Results (2026-12-28), client in a process: LANTEST 64 of 64 against
+smbhost.py, 83 of 83 with the crashes, 85 of 85 against each of the three
+Samba configurations, 104 of 104 there with the crashes (`CRASH=1
+lansamba.sh`); `cargo test -p smb` runs its live tests through `smb::remote`
+too. With `process = no`: 64 of 64 and 85 of 85 as well. For read-ahead there
+are writes just ahead of the reader (by the same handle, another, another
+client), locks, a file that shrinks, closing, renaming and ending threads
+while something is on its way.
 
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;

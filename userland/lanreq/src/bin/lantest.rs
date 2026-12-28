@@ -167,6 +167,7 @@ fn speed(what: &str, bytes: usize, since: u32) {
 
 const READ: u32 = 0;
 const RDWR: u32 = 2;
+const DENY_ALL: u32 = 0x10;
 const DENY_WRITE: u32 = 0x20;
 const DENY_NONE: u32 = 0x40;
 
@@ -204,6 +205,148 @@ unsafe extern "C" {
     fn SetFileLocks(h: u32, unlock: *const u32, lock: *const u32, timeout: u32, flags: u32) -> u32;
 }
 
+unsafe extern "C" fn reads_on(h: u32) {
+    let mut at = 0;
+    loop {
+        match read_at(h, at, 16 << 10) {
+            Ok(d) if d.len() == 16 << 10 => at += 16 << 10,
+            _ => at = 0,
+        }
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.111"]
+    fn KillThread(tid: u32) -> u32;
+}
+
+/// What is read ahead of a program must not outlive what it was read from.
+/// `real_locks`: the server has them (smbhost.py only says so).
+fn read_ahead(drive: &str, real_locks: bool) {
+    const PIECE: u32 = 16 << 10;
+    let (name, other) = (alloc::format!("{drive}\\AHEAD.DAT"), alloc::format!("{drive}\\AHEAD2.DAT"));
+    let mut want = pattern(2_000_001, 9);
+    let rc = files::write_file(&name, &want);
+    let (Ok(h), Ok(h2)) = (open(&name, RDWR | DENY_NONE), open(&name, RDWR | DENY_NONE)) else {
+        return check("read-ahead file", false, &alloc::format!("{rc:?}"));
+    };
+    // Writes a little way ahead of the reader, by the same handle and by
+    // another: seen at once.
+    let mut wrong = Vec::new();
+    for i in 0..want.len() as u32 / PIECE + 1 {
+        if i % 5 == 3 {
+            let at = i * PIECE + [100, 70_000, 200_000, 600_000][i as usize / 5 % 4];
+            if (at as usize) + 8 < want.len() {
+                let d = [i as u8; 8];
+                want[at as usize..][..8].copy_from_slice(&d);
+                if write_at(if i % 2 == 0 { h } else { h2 }, at, &d) != 0 {
+                    wrong.push(i);
+                }
+            }
+        }
+        let at = (i * PIECE) as usize;
+        if read_at(h, i * PIECE, PIECE).as_deref() != Ok(&want[at..want.len().min(at + PIECE as usize)]) {
+            wrong.push(i);
+        }
+    }
+    check("read-ahead sees our writes", wrong.is_empty(), &alloc::format!("{wrong:?}"));
+
+    // Two that read the same file at different places, by turns.
+    let ok = (0..40u32).all(|i| {
+        let (a, b) = (i * PIECE, 1_000_000 + i * PIECE);
+        read_at(h, a, PIECE).as_deref() == Ok(&want[a as usize..][..PIECE as usize]) && read_at(h2, b, PIECE).as_deref() == Ok(&want[b as usize..][..PIECE as usize])
+    });
+    check("two readers by turns", ok, "");
+
+    if real_locks {
+        // A lock of one handle holds against the other, whatever was read
+        // around it, and only for its own bytes.
+        let rc = locks(h2, None, Some([150_000, 10]), 0, false);
+        let cold = read_at(h, 149_000, 500);
+        check("first read beside a lock", cold.as_deref() == Ok(&want[149_000..149_500]), &alloc::format!("{:?}", cold.map(|d| d.len())));
+        let owner = (0..20u32).all(|i| read_at(h2, i * PIECE, PIECE).as_deref() == Ok(&want[(i * PIECE) as usize..][..PIECE as usize]));
+        unsafe { DosSleep(50) };
+        let (inside, before) = (read_at(h, 150_000, 4), read_at(h, 149_000, 500));
+        let past = (12..30u32).all(|i| read_at(h, i * PIECE, PIECE).as_deref() == Ok(&want[(i * PIECE) as usize..][..PIECE as usize]));
+        let e = locks(h2, Some([150_000, 10]), None, 0, false);
+        let after = read_at(h, 150_000, 4);
+        check("a lock among what is read ahead", rc == 0 && owner && inside == Err(33) && e == 0, &alloc::format!("{rc} {owner} {:?} {e}", inside.map(|d| d.len())));
+        check("reading beside a lock", before.as_deref() == Ok(&want[149_000..149_500]) && past, &alloc::format!("{:?} {past}", before.map(|d| d.len())));
+        check("reading what was unlocked", after.as_deref() == Ok(&want[150_000..150_004]), "");
+    }
+
+    // Threads that end while they wait for what is read ahead.
+    let mut bad = Vec::new();
+    for i in 0..10u32 {
+        let Ok(k) = open(&name, READ | DENY_NONE) else {
+            bad.push(i);
+            break;
+        };
+        let mut tid = 0;
+        let rc = unsafe { DosCreateThread(&mut tid, reads_on, k, 0, 65536) };
+        unsafe { DosSleep(3 + i * 7) };
+        let t = ms();
+        unsafe {
+            KillThread(tid);
+            DosWaitThread(&mut tid, 0);
+        }
+        let took = ms().wrapping_sub(t);
+        let at = 500_000 + i * PIECE;
+        let ok = read_at(k, at, PIECE).as_deref() == Ok(&want[at as usize..][..PIECE as usize]);
+        unsafe { DosClose(k) };
+        if rc != 0 || !ok || took > 3000 {
+            bad.push(i);
+        }
+    }
+    check("ended while reading ahead", bad.is_empty(), &alloc::format!("{bad:?}"));
+
+    // The file shrinks just ahead of the reader.
+    let ok = (0..20u32).all(|i| read_at(h, i * PIECE, PIECE).is_ok_and(|d| d.len() == PIECE as usize));
+    let rc = unsafe { DosSetFileSize(h2, 400_000) };
+    let end: usize = (20..60u32).map(|i| read_at(h, i * PIECE, PIECE).map_or(0, |d| d.len())).sum();
+    check("read-ahead of a file that shrinks", ok && rc == 0 && end == 400_000 - 20 * PIECE as usize, &alloc::format!("{rc} {end}"));
+    unsafe {
+        DosClose(h);
+        DosClose(h2);
+    }
+
+    // Closed while something is on its way: nothing holds the file then.
+    let _ = files::write_file(&name, &want);
+    let mut bad = Vec::new();
+    for i in 0..12u32 {
+        let (from, to) = if i % 2 == 0 { (&name, &other) } else { (&other, &name) };
+        let Ok(h) = open(from, READ | DENY_WRITE) else {
+            bad.push(i);
+            break;
+        };
+        for k in 0..=i {
+            let _ = read_at(h, k * PIECE, PIECE);
+        }
+        unsafe { DosClose(h) };
+        // (Renaming wants it closed; so does writing.)
+        let rc = unsafe { DosMove(cstr(from).as_ptr(), cstr(to).as_ptr()) };
+        let w = open(to, RDWR | DENY_ALL);
+        if let Ok(h) = w {
+            let d = [i as u8; 8];
+            if write_at(h, 90_000, &d) != 0 {
+                bad.push(i);
+            }
+            unsafe { DosClose(h) };
+        }
+        let seen = open(to, READ | DENY_NONE).and_then(|h| {
+            let r = read_at(h, 90_000, 8);
+            unsafe { DosClose(h) };
+            r
+        });
+        if rc != 0 || w.is_err() || seen.as_deref() != Ok(&[i as u8; 8]) {
+            bad.push(i);
+        }
+    }
+    check("closed while reading ahead", bad.is_empty(), &alloc::format!("{bad:?}"));
+    let rc = unsafe { DosDelete(cstr(&name).as_ptr()) };
+    check("deleted after reading ahead", rc == 0 && !files::exists(&name), &alloc::format!("{rc}"));
+}
+
 /// This machine as two clients: `a` and `b` are the same directory.
 fn two_clients(a: &str, b: &str) {
     let (fa, fb) = (alloc::format!("{a}\\TWO.DAT"), alloc::format!("{b}\\TWO.DAT"));
@@ -237,6 +380,35 @@ fn two_clients(a: &str, b: &str) {
     }
     check("other client's writes are seen", wrong == 0, &alloc::format!("{wrong} wrong"));
     utils::outln(&alloc::format!("NOTE {late} of 50 reads needed another look"));
+    // The other writes where we are about to read, while we read on.
+    let (na, nb) = (alloc::format!("{a}\\TWO2.DAT"), alloc::format!("{b}\\TWO2.DAT"));
+    let mut want = pattern(3_000_000, 6);
+    let _ = files::write_file(&na, &want);
+    if let (Ok(ra), Ok(wb)) = (open(&na, READ | DENY_NONE), open(&nb, RDWR | DENY_NONE)) {
+        let mut stale = Vec::new();
+        for i in 0..want.len() / 16384 {
+            if i % 10 == 9 {
+                let at = i * 16384 + [50, 70_000, 300_000][i / 10 % 3];
+                if at + 8 < want.len() {
+                    want[at..at + 8].fill(i as u8);
+                    if write_at(wb, at as u32, &[i as u8; 8]) != 0 {
+                        stale.push(i);
+                    }
+                    // (For the server's notice.)
+                    unsafe { DosSleep(100) };
+                }
+            }
+            if read_at(ra, i as u32 * 16384, 16384).as_deref() != Ok(&want[i * 16384..][..16384]) {
+                stale.push(i);
+            }
+        }
+        check("other client's writes just ahead", stale.is_empty(), &alloc::format!("{stale:?}"));
+        unsafe {
+            DosClose(ra);
+            DosClose(wb);
+        }
+    }
+    let _ = unsafe { DosDelete(cstr(&na).as_ptr()) };
     let rc = write_at(hb, 300_000, b"tail");
     let mut end = 0;
     let rs = unsafe { DosSetFilePtr(ha, 0, 2, &mut end) };
@@ -446,6 +618,21 @@ fn main(s: &os2::Startup) -> u32 {
         speed("read by 512 bytes", 2 << 20, t);
         check("read by 512 bytes", ok, "");
     }
+    let t = ms();
+    let n: usize = (0..3).map(|_| files::read_file("X:\\HOSTDATA.BIN").map_or(0, |d| d.len())).sum();
+    speed("read by 16 KB again", n, t);
+    let t = ms();
+    let rc = unsafe { DosCopy(cstr("X:\\HOSTDATA.BIN").as_ptr(), cstr("NUL").as_ptr(), 1) };
+    if rc == 0 {
+        speed("copied to NUL", 5 << 20, t);
+    }
+    if let Ok(h) = open("X:\\HOSTDATA.BIN", READ | DENY_NONE) {
+        let t = ms();
+        let n: usize = (0..80).map(|i| read_at(h, i << 16, 1 << 16).map_or(0, |d| d.len())).sum();
+        speed("read by 64 KB", n, t);
+        unsafe { DosClose(h) };
+    }
+    read_ahead("X:", peer.is_some());
     if let Some(p) = &peer {
         let _ = lanreq::use_add("", &alloc::format!("\\\\{p}\\{share}"), Some(&pw), Some(&user));
         two_clients("X:", &alloc::format!("\\\\{p}\\{share}"));

@@ -6,6 +6,8 @@
 # with mDNS, and WSDHOST with WS-Discovery (discohost.py). Each machine is stopped when
 # its summary line is there. Build first (cargo xtask build).
 # LANOPT=/PROCESS:no: with the client in the kernel.
+# CRASH=1: with the client's process crashing and hanging as well.
+# SLOW="RTT_MS [MBIT]": through a slow network (slowlink.py).
 # usage: tools/scripts/lansamba.sh [seconds at most, 150]
 secs=${1:-150}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,11 +22,15 @@ one() { # name port
     for f in hello.txt HOSTDATA.BIN; do
         container exec -i "$1" sh -c "cat > /srv/data/$f; chown rs2 /srv/data/$f" < "$tmp/$f"
     done
-    run=work/run-lan-$1
+    run=work/run-lan-$1 port=$2 slow=
+    if [ -n "$SLOW" ]; then
+        port=$(($2 + 100))
+        python3 -I tools/scripts/slowlink.py $port "$2" $SLOW & slow=$!
+    fi
     mkdir -p "$run"
     rm -f "$run/serial.log"
     RS2_RUN_DIR=$run cargo xtask run --built --headless --timeout "$secs" --net \
-        --init "RS2\\LANTEST.EXE /PORT:$2 /PEER:10.0.2.2 /FIND:WSDHOST/WSDTEST $LANOPT MDNSHOST DATA LPT rs2 secret" > "$run/xtask.log" 2>&1 &
+        ${CRASH:+--cmdline rs2smbtest} --init "RS2\\LANTEST.EXE /PORT:$port /PEER:10.0.2.2 /FIND:WSDHOST/WSDTEST $LANOPT ${CRASH:+/CRASH:yes} MDNSHOST DATA LPT rs2 secret" > "$run/xtask.log" 2>&1 &
     vm=$!
     while kill -0 $vm 2>/dev/null; do
         if grep -qa "^LANTEST: " "$run/serial.log" 2>/dev/null; then
@@ -34,6 +40,7 @@ one() { # name port
         sleep 1
     done
     wait $vm
+    [ -z "$slow" ] || { kill $slow; wait $slow 2>/dev/null; }
     grep -a -E "^(FAIL|LANTEST|SPEED|NOTE)" "$run/serial.log" | sed "s/^/$1: /"
     grep -qa "^LANTEST: .* 0 failed" "$run/serial.log" || { echo "$1: NOT PASSED"; tail -5 "$run/xtask.log"; }
 }

@@ -12,7 +12,8 @@
 //!   files reopen themselves, and take their locks again, after a
 //!   reconnect. Sharing modes and byte-range locks are the server's.
 //! * Files are opened with a read lease where the server gives one, and
-//!   what is read is kept as long as it lasts (redircache.rs).
+//!   what is read is kept as long as it lasts (redircache.rs). A thread per
+//!   server reads ahead of programs that read from front to back.
 //! * [`RedirFs`] is the file system of one share: mounted on a drive by
 //!   NET USE, or made for `\\SERVER\SHARE` paths (path.rs maps each share
 //!   named in a UNC path to a pseudo-drive from [`UNC_BASE`] up).
@@ -23,7 +24,7 @@
 //!   session service on 139.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -32,10 +33,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use smb::{Credentials, Disposition, OpenArgs, Session, Transport};
 use tcpip::{Endpoint, Ipv4};
 
-use super::redircache::{FileCache, BLOCK};
+use super::redircache::{Ahead, FileCache, Waited, BLOCK};
 use super::{attr, mode, Ea, FileInfo, FileSystem, FsFile, SetInfo, Stamp, VolumeInfo};
 use crate::net::socket;
 use crate::sync::{Mutex, SpinLock};
+use crate::task::thread::Thread;
+use crate::task::{sched, WaitQueue};
 
 /// Pseudo-drives for `\\SERVER\SHARE` paths start here.
 pub const UNC_BASE: u8 = 32;
@@ -626,7 +629,28 @@ pub struct Server {
     seen: core::sync::atomic::AtomicBool,
     /// The files open on it, by upper-case `SHARE\path`.
     caches: SpinLock<BTreeMap<String, Weak<FileCache>>>,
+    ahead: SpinLock<Reader>,
+    ahead_wait: WaitQueue,
 }
+
+/// The thread that reads ahead: there while it has something to do, and
+/// [`AHEAD_IDLE_S`] longer.
+#[derive(Default)]
+struct Reader {
+    jobs: VecDeque<Job>,
+    alive: bool,
+    thread: Option<Arc<Thread>>,
+    /// What it is at (the id; 0: nothing).
+    at: u64,
+}
+
+struct Job {
+    share: String,
+    cache: Arc<FileCache>,
+    what: Ahead,
+}
+
+const AHEAD_IDLE_S: u64 = 5;
 
 static SERVERS: SpinLock<BTreeMap<String, Arc<Server>>> = SpinLock::new(BTreeMap::new());
 
@@ -640,6 +664,8 @@ pub fn server(name: &str) -> Arc<Server> {
                 conn: Mutex::new(Conn { sess: None, trees: BTreeMap::new(), generation: 0, cred: None }),
                 seen: core::sync::atomic::AtomicBool::new(false),
                 caches: SpinLock::new(BTreeMap::new()),
+                ahead: SpinLock::new(Reader::default()),
+                ahead_wait: WaitQueue::new(),
             }))
         .clone()
 }
@@ -800,6 +826,84 @@ impl Server {
                 g.sess = None;
                 self.leases_gone();
             }
+        }
+    }
+
+    /// Have `job` done by the thread that reads ahead.
+    fn read_ahead(self: &Arc<Server>, job: Job) {
+        let new = {
+            let mut a = self.ahead.lock();
+            a.jobs.push_back(job);
+            !core::mem::replace(&mut a.alive, true)
+        };
+        if new {
+            let me = self.clone();
+            crate::task::kthread::spawn("smbahead", move || me.reader());
+        } else {
+            self.ahead_wait.wake_one();
+        }
+    }
+
+    fn reader(&self) {
+        self.ahead.lock().thread = Some(sched::current());
+        loop {
+            let end = crate::irq::ticks() + AHEAD_IDLE_S * crate::irq::HZ;
+            self.ahead_wait.wait_uninterruptible_until(end, || !self.ahead.lock().jobs.is_empty());
+            let job = {
+                let mut a = self.ahead.lock();
+                let Some(j) = a.jobs.pop_front() else {
+                    *a = Reader::default();
+                    return;
+                };
+                sched::current().clear_interrupt();
+                a.at = j.what.id;
+                j
+            };
+            let r = self.get_ahead(&job);
+            self.ahead.lock().at = 0;
+            job.cache.fetched(job.what.id, r);
+        }
+    }
+
+    /// Read it and put it in the cache; how long that took (ms). Nothing is
+    /// connected or opened again for it: the program's own read does that.
+    fn get_ahead(&self, j: &Job) -> Option<u64> {
+        let (w, share) = (&j.what, smb::wire::upper(&j.share));
+        let mut g = self.conn.lock();
+        // (The handle is closed with the connection locked, after it was
+        // said that nothing wants this any more.)
+        if !j.cache.wants(w.id) || g.generation != w.owner.1 {
+            return None;
+        }
+        let tid = g.trees.get(&share)?.id;
+        let s = g.sess.as_mut()?;
+        let (start, ask) = (crate::irq::uptime_ms(), w.bytes.min(s.max_io() as u64));
+        let r = s.read(tid, w.owner.0, w.first * BLOCK, ask as u32);
+        let took = crate::irq::uptime_ms() - start;
+        match &r {
+            Err(e) if session_lost(e) => {
+                crate::trace!("requester: {} session lost ({:?})", self.name, e);
+                g.sess = None;
+                self.leases_gone();
+            }
+            _ => self.take_breaks(&mut g),
+        }
+        drop(g);
+        j.cache.keep(w.epoch, w.first, ask, &r.ok()?);
+        Some(took)
+    }
+
+    /// The program that waits for read-ahead `id` is to end, or was
+    /// interrupted: as if it had waited for the server itself, that ends the
+    /// request (and the session).
+    fn interrupt_ahead(&self, id: u64) {
+        let t = {
+            let a = self.ahead.lock();
+            let t = a.thread.clone().filter(|_| a.at == id);
+            t.inspect(|t| t.interrupt())
+        };
+        if let Some(t) = t {
+            sched::wake(&t);
         }
     }
 
@@ -1109,6 +1213,11 @@ struct RemoteFile {
 }
 
 impl RemoteFile {
+    fn owner(&self) -> (smb::FileId, u32) {
+        let s = self.state.lock();
+        (s.fid, s.generation)
+    }
+
     /// Run `f` with the file's handle, reopening it after a reconnect.
     fn with<R>(&self, mut f: impl FnMut(&mut dyn Session, u32, smb::FileId) -> smb::Result<R>) -> Result<R, u32> {
         let (fid, generation) = {
@@ -1166,6 +1275,14 @@ impl FsFile for RemoteFile {
                 }
                 continue;
             }
+            match self.cache.wait(b) {
+                Waited::No => {}
+                Waited::Yes => continue,
+                Waited::Interrupted(id) => {
+                    self.fs.server.interrupt_ahead(id);
+                    return Err(crate::api::err::INTERRUPT);
+                }
+            }
             // A small piece of a leased file: read a block or more, and
             // keep it. Otherwise straight from the server.
             let want = buf.len() - done;
@@ -1188,6 +1305,9 @@ impl FsFile for RemoteFile {
             }
             buf[done..done + v.len()].copy_from_slice(&v);
             done += v.len();
+        }
+        if let Some(what) = self.cache.follow(off, done as u64, self.owner()) {
+            self.fs.server.read_ahead(Job { share: self.fs.share.clone(), cache: self.cache.clone(), what });
         }
         Ok(done)
     }
@@ -1287,10 +1407,8 @@ impl FsFile for RemoteFile {
 
 impl Drop for RemoteFile {
     fn drop(&mut self) {
-        let (fid, generation) = {
-            let s = self.state.lock();
-            (s.fid, s.generation)
-        };
+        let (fid, generation) = self.owner();
+        self.cache.closing((fid, generation));
         // Close on the session the handle belongs to (not after a reconnect).
         let g = &self.fs.server.conn;
         let mut c = g.lock();
