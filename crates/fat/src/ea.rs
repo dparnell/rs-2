@@ -212,6 +212,9 @@ impl<D: BlockDevice> Volume<D> {
             }
             let cur = self.fresh(e)?;
             let Some(c) = self.find_in(slot.dir, &companion_name(&cur.name))? else { return Ok(Vec::new()) };
+            if c.size as usize > MAX_FEALIST {
+                return Err(Error::EaCorrupt);
+            }
             let mut buf = vec![0u8; c.size as usize];
             self.read(&c, 0, &mut buf)?;
             return parse_fealist(&buf);
@@ -325,6 +328,10 @@ impl<D: BlockDevice> Volume<D> {
                 return Ok(());
             }
             let Some(c) = self.find_in(os.dir, &from)? else { return Ok(()) };
+            // (No EAs are that long: it is damaged, and stays for CHKDSK.)
+            if c.size as usize > MAX_FEALIST {
+                return Ok(());
+            }
             let mut data = vec![0u8; c.size as usize];
             self.read(&c, 0, &mut data)?;
             if let Some(stale) = self.find_in(ns.dir, &to)? {

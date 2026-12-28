@@ -14,6 +14,7 @@ extern crate alloc;
 
 pub mod check;
 pub mod ea;
+mod index;
 mod name;
 
 use alloc::string::String;
@@ -202,6 +203,8 @@ pub struct Volume<D: BlockDevice> {
     /// Forgotten on every write through the volume, so an entry is never
     /// stale.
     found: core::cell::RefCell<alloc::collections::BTreeMap<(u32, String), Option<Entry>>>,
+    /// Directories searched more than once (index.rs).
+    indexes: core::cell::RefCell<index::Indexes>,
     /// By directory (as `found`): no entry before this index is free.
     free_from: alloc::collections::BTreeMap<u32, u32>,
     dirty: core::cell::Cell<DirtyState>,
@@ -256,6 +259,13 @@ fn dir_key(dir: Dir) -> Option<u32> {
         Dir::Cluster(c) => Some(c),
         Dir::Nowhere => None,
     }
+}
+
+/// Whether the entry `d` with the long name `lfn` (empty: none) is called
+/// `name` (`want83`: that as a short name): as comparing its name (long,
+/// else short) and its short name, without case.
+fn is_named(d: &[u8], lfn: &[u16], name: &str, want83: Option<&str>) -> bool {
+    (!lfn.is_empty() && name::wide_eq(lfn, name)) || name::short_eq(&d[0..11], name) || want83.is_some_and(|w| name::short_eq(&d[0..11], w))
 }
 
 fn split(path: &str) -> impl Iterator<Item = &str> {
@@ -354,6 +364,7 @@ impl<D: BlockDevice> Volume<D> {
             raw: false,
             fat_cache: core::cell::RefCell::new(Vec::new()),
             found: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
+            indexes: Default::default(),
             free_from: alloc::collections::BTreeMap::new(),
             dirty: core::cell::Cell::new(DirtyState::Untracked),
             places: core::cell::RefCell::new(Vec::new()),
@@ -488,6 +499,7 @@ impl<D: BlockDevice> Volume<D> {
     /// disk changed, or may have, behind the volume's back).
     pub fn forget_lookups(&self) {
         self.forget_names();
+        self.indexes.borrow_mut().clear();
         self.places.borrow_mut().clear();
     }
 
@@ -496,6 +508,11 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn write_sector(&self, lba: u64, buf: &[u8]) -> Result<()> {
+        self.write_sector_entry(lba, buf, None)
+    }
+
+    /// A sector of a directory of which `only` the entry there is new.
+    fn write_sector_entry(&self, lba: u64, buf: &[u8], only: Option<usize>) -> Result<()> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
@@ -518,7 +535,14 @@ impl<D: BlockDevice> Volume<D> {
             false
         });
         drop(cache);
-        self.dev.write(lba, buf)
+        match self.dev.write(lba, buf) {
+            Ok(()) => self.sector_written(lba, buf, only),
+            Err(e) => {
+                self.indexes.borrow_mut().clear();
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     // ---- FAT access ----
@@ -833,6 +857,7 @@ impl<D: BlockDevice> Volume<D> {
         // (The chain's end is found first: a damaged one stays as it is.)
         let (n, _) = self.chain_end(start)?;
         self.places.borrow_mut().clear();
+        self.indexes.borrow_mut().drop_dir(start);
         let mut c = start;
         let mut b = self.batch();
         for _ in 0..n {
@@ -930,7 +955,7 @@ impl<D: BlockDevice> Volume<D> {
     /// Sector LBA and byte offset of entry `index` in `dir`, None past the
     /// end of the directory.
     fn entry_pos(&self, dir: Dir, index: u32) -> Result<Option<(u64, usize)>> {
-        self.entry_pos_from(dir, index, &mut None)
+        self.entry_pos_from(dir, index, &mut self.indexed_place(dir, index))
     }
 
     /// As `entry_pos`, for walking a directory in order: `at` keeps the
@@ -985,14 +1010,17 @@ impl<D: BlockDevice> Volume<D> {
     /// one's raw 32 bytes, its long name (empty when none) and its index,
     /// until `f` says to stop. Nothing is built for the entries passed
     /// over: a lookup in a directory of hundreds of files is then cheap.
-    fn scan_dir(&self, dir: Dir, mut f: impl FnMut(&[u8], &[u16], u32) -> bool) -> Result<()> {
+    fn scan_dir(&self, dir: Dir, f: impl FnMut(&[u8], &[u16], u32) -> bool) -> Result<()> {
+        self.scan_from(dir, 0, None, f)
+    }
+
+    /// From entry `index` on, to which `at` leads (`entry_pos_from`).
+    fn scan_from(&self, dir: Dir, mut index: u32, mut at: Option<(u32, u32)>, mut f: impl FnMut(&[u8], &[u16], u32) -> bool) -> Result<()> {
         let mut lfn: Vec<u16> = Vec::new();
         // (sequence number, checksum, characters)
         let mut lfn_parts: Vec<(u8, u8, [u16; 13])> = Vec::new();
         let mut sec = vec![0u8; self.bps as usize];
         let mut off = usize::MAX - 32;
-        let mut index = 0;
-        let mut at = None;
         loop {
             // (Where the entry is needs asking once a sector.)
             off += 32;
@@ -1085,7 +1113,10 @@ impl<D: BlockDevice> Volume<D> {
         if let Some(e) = self.found.borrow().get(&key) {
             return Ok(e.clone());
         }
-        let found = self.find_in_dir(dir, component)?;
+        let found = match self.find_indexed(dir, k, component) {
+            Some(f) => f,
+            None => self.find_in_dir(dir, component)?,
+        };
         let mut m = self.found.borrow_mut();
         if m.len() >= 512 {
             m.clear();
@@ -1109,11 +1140,7 @@ impl<D: BlockDevice> Volume<D> {
             if lfn.is_empty() && firsts.is_some_and(|(a, b)| c != a && c != b) {
                 return false;
             }
-            // As comparing the entry's name (long, else short) and its
-            // short name, without case.
-            let hit = (!lfn.is_empty() && name::wide_eq(lfn, component))
-                || name::short_eq(&d[0..11], component)
-                || want83.as_deref().is_some_and(|w| name::short_eq(&d[0..11], w));
+            let hit = is_named(d, lfn, component, want83.as_deref());
             if hit {
                 found = Some(self.entry_from(dir, d, lfn, index));
             }
@@ -1218,7 +1245,7 @@ impl<D: BlockDevice> Volume<D> {
             }
         }
         sec[off..off + 32].copy_from_slice(&raw);
-        self.write_sector(lba, &sec)
+        self.write_sector_entry(lba, &sec, Some(off))
     }
 
     /// Write an entry exactly as given (EA reference included).
@@ -1239,7 +1266,8 @@ impl<D: BlockDevice> Volume<D> {
             Dir::Cluster(c) => Some(c),
             _ => None,
         };
-        let mut first = self.free_from.get(&key).copied().unwrap_or(0);
+        let kept = self.free_from.get(&key).copied();
+        let mut first = kept.or_else(|| self.indexed_free(key)).unwrap_or(0);
         if first != 0 {
             // Nothing may ever be put behind the end mark: look whether
             // the entry before is still in use.
@@ -1273,7 +1301,7 @@ impl<D: BlockDevice> Volume<D> {
                     index += 1;
                 }
                 // (The directory may have been changed by others.)
-                None if first != 0 => {
+                None if first != 0 && kept.is_some() => {
                     self.free_from.remove(&key);
                     return self.free_slot(dir);
                 }
@@ -2096,6 +2124,92 @@ mod tests {
                 }
             }
             clean(&mut v);
+        }
+    }
+
+    /// The index of a directory (index.rs) says what looking at all entries
+    /// says, whatever is done to it: short and long names, labels, growth,
+    /// sectors written by others, and long directories.
+    #[test]
+    fn index_finds_what_a_scan_finds() {
+        for (ty, bytes, seed) in [(FatType::Fat12, 4 << 20, 1u32), (FatType::Fat16, 20 << 20, 2), (FatType::Fat32, 40 << 20, 3), (FatType::Fat32, 40 << 20, 4)] {
+            let mut v = sample(ty, bytes);
+            let now = Timestamp::new(2026, 12, 28, 1, 2, 4);
+            let mut seed = seed;
+            let mut rnd = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 8) % n
+            };
+            v.mkdir("D0", now).unwrap();
+            v.mkdir("D1", now).unwrap();
+            let (mut hits, mut misses, mut indexed) = (0, 0, 0);
+            for step in 0..12_000 {
+                let d = ["D0", "D1", ""][rnd(3) as usize];
+                let dir = if d.is_empty() { v.root_dir() } else { let e = v.lookup(d).unwrap(); v.dir_of(&e) };
+                let crowd = if d.is_empty() { 60 } else { 400 };
+                let name = match rnd(4) {
+                    0 => alloc::format!("A long name {}.text", rnd(crowd / 8)),
+                    1 => alloc::format!("ALONGN~{}.TEX", 1 + rnd(9)),
+                    _ => alloc::format!("f{}.x", rnd(crowd)),
+                };
+                let path = alloc::format!("{d}\\{name}");
+                match rnd(30) {
+                    0..=13 if name.len() < 13 => _ = v.create_file(&path, 0, now),
+                    14..=16 if v.lookup(&path).is_err() && name.len() > 12 => _ = v.create_long(dir, &name, 0, now),
+                    17..=20 => _ = v.delete(&path),
+                    21 | 22 => _ = v.rename(&path, &alloc::format!("{}\\G{}.X", ["D0", "D1", ""][rnd(3) as usize], rnd(crowd))),
+                    23 => {
+                        if let Ok(mut e) = v.lookup(&path) {
+                            v.write(&mut e, 0, &[1; 600], now).unwrap();
+                        }
+                    }
+                    24 if d.is_empty() => _ = v.set_label(&alloc::format!("L{step}")),
+                    25 => {
+                        // Somebody writes the sector of an entry.
+                        let i = rnd(crowd);
+                        if let Some((lba, off)) = v.entry_pos(dir, i).unwrap() {
+                            let mut s = vec![0; 512];
+                            v.read_sector(lba, &mut s).unwrap();
+                            if s[off] != 0 && s[off] != 0xe5 && s[off + 11] & attr::DIRECTORY == 0 && i > 1 {
+                                s[off] = [0xe5, b'Z', 0x05][rnd(3) as usize];
+                                v.write_sector(lba, &s).unwrap();
+                            }
+                        }
+                    }
+                    26 if step % 9 == 0 && !d.is_empty() => {
+                        for e in v.read_dir(dir).unwrap() {
+                            v.delete(&alloc::format!("{d}\\{}", e.short)).unwrap();
+                        }
+                        v.rmdir(d).unwrap();
+                        v.mkdir(d, now).unwrap();
+                        continue;
+                    }
+                    _ => {}
+                }
+                for n in [&name[..], &alloc::format!("F{}.X", rnd(crowd)), "ZLONGN~1.TEX", "zonea.x", "."] {
+                    let all = v.find_in_dir(dir, n).unwrap();
+                    let key = dir_key(dir).unwrap();
+                    if let Some(x) = v.find_indexed(dir, key, n) {
+                        indexed += 1;
+                        assert_eq!(x.as_ref().map(|e| (e.slot, &e.name)), all.as_ref().map(|e| (e.slot, &e.name)), "{n} in {d} at {step}");
+                        // The first free entry, too.
+                        let mut first = 0;
+                        while let Some((lba, off)) = v.entry_pos_from(dir, first, &mut None).unwrap() {
+                            let mut s = vec![0; 512];
+                            v.read_sector(lba, &mut s).unwrap();
+                            if step % 16 != 0 || matches!(s[off], 0 | 0xe5) {
+                                break;
+                            }
+                            first += 1;
+                        }
+                        if step % 16 == 0 {
+                            assert_eq!(v.indexed_free(key), Some(first), "{d} at {step}");
+                        }
+                    }
+                    if all.is_some() { hits += 1 } else { misses += 1 }
+                }
+            }
+            assert!(hits > 5000 && misses > 5000 && indexed > 55_000, "{hits} {misses} {indexed}");
         }
     }
 

@@ -97,6 +97,18 @@ pub fn from_83(raw: &[u8]) -> String {
     s
 }
 
+/// `hash` of the short name `raw` (11 bytes) as [`from_83`] reads it.
+pub fn hash_83(raw: &[u8], hash: impl Fn(&mut dyn Iterator<Item = char>) -> u32) -> u32 {
+    let mut b = [0u8; 11];
+    b.copy_from_slice(&raw[..11]);
+    if b[0] == 0x05 {
+        b[0] = 0xe5;
+    }
+    let (base, ext) = (trim(&b[..8]), trim(&b[8..11]));
+    let dot: &[u8] = if ext.is_empty() { &[] } else { b"." };
+    hash(&mut base.iter().chain(dot).chain(ext).map(|&c| c as char))
+}
+
 /// Whether the short name `raw` (11 bytes) reads as `s` ([`from_83`]),
 /// ASCII letters without case.
 pub fn short_eq(raw: &[u8], s: &str) -> bool {

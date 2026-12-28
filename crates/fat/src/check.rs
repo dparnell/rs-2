@@ -144,6 +144,8 @@ impl<'a, D: BlockDevice> Checker<'a, D> {
 
     fn set_fat(&mut self, c: u32, v: u32) -> Result<()> {
         self.fat[c as usize] = v;
+        // (It may be a directory's chain.)
+        self.vol.indexes.borrow_mut().clear();
         if self.fix { self.vol.set_fat_entry(c, v) } else { Ok(()) }
     }
 
