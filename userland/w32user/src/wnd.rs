@@ -2591,6 +2591,24 @@ pub fn invalidate(h: u16, r: Option<[i32; 4]>) {
     unsafe { WinInvalidateRect(c, pr, (style & WS_CLIPCHILDREN == 0) as u32) };
 }
 
+/// A part of the screen (None: all of it), in whatever windows are there,
+/// other programs' and the desktop included.
+pub fn invalidate_screen(r: Option<[i32; 4]>) {
+    let h = screen_size().1;
+    let rc = r.map(|r| RectL { l: r[0], b: h - r[3], r: r[2], t: h - r[1] });
+    let pr = rc.as_ref().map_or(core::ptr::null(), |r| r as *const RectL);
+    unsafe { WinInvalidateRect(HWND_DESKTOP, pr, 1) };
+}
+
+/// The desktop paints now what is invalid of it, and this program's
+/// windows.
+pub fn update_screen() {
+    unsafe { WinUpdateWindow(HWND_DESKTOP) };
+    for t in top_levels() {
+        crate::user32::UpdateWindow(t as u32);
+    }
+}
+
 pub fn validate(h: u16, r: Option<[i32; 4]>) {
     let Some(c) = wnd(h).map(|w| w.client) else { return };
     let ch = client_height(c);

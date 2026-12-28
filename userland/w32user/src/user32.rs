@@ -1628,10 +1628,9 @@ pub extern "stdcall" fn InvalidateRect(h: u32, r: u32, _erase: i32) -> i32 {
     if crate::tracing() {
         crate::pm::trace(format_args!("W32 InvalidateRect {h:#x} {:?}", read_rect(r)));
     }
-    if h == 0 {
-        for t in wnd::top_levels() {
-            wnd::invalidate(t, None);
-        }
+    if h == 0 || h == DESKTOP {
+        // Every window for no window at all, whatever the rectangle.
+        wnd::invalidate_screen(if h == 0 { None } else { read_rect(r) });
         return 1;
     }
     wnd::invalidate(hw(h), read_rect(r));
@@ -1711,9 +1710,22 @@ pub extern "stdcall" fn ExcludeUpdateRgn(hdc: u32, h: u32) -> i32 {
 /// 8, RDW_UPDATENOW 0x100, RDW_ERASENOW 0x200, RDW_ALLCHILDREN 0x80.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RedrawWindow(h: u32, r: u32, rgn: u32, fl: u32) -> i32 {
-    let hh = if h == 0 { 0 } else { hw(h) };
-    let targets: Vec<u16> = if hh == 0 { wnd::top_levels() } else { alloc::vec![hh] };
-    for t in targets {
+    if h == 0 || h == DESKTOP {
+        // The desktop, with the windows on it (Vermin's bugs crawl over
+        // all of them, and are wiped so).
+        if fl & 1 != 0 {
+            match (read_rect(r), region_rects(rgn)) {
+                (Some(q), _) => wnd::invalidate_screen(Some(q)),
+                (None, Some(rs)) => rs.into_iter().for_each(|q| wnd::invalidate_screen(Some(q))),
+                _ => wnd::invalidate_screen(None),
+            }
+        }
+        if fl & 0x300 != 0 {
+            wnd::update_screen();
+        }
+        return 1;
+    }
+    for t in [hw(h)] {
         if fl & 1 != 0 {
             match (read_rect(r), region_rects(rgn)) {
                 (Some(q), _) => wnd::invalidate(t, Some(q)),
