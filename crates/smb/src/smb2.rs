@@ -349,7 +349,7 @@ impl Smb2 {
             return Ok(());
         }
         if id == u64::MAX {
-            if u16_at(&m, 12) == OPLOCK_BREAK && u16_at(&m, 64) == 44 {
+            if m.len() >= 64 + 44 && u16_at(&m, 12) == OPLOCK_BREAK && u16_at(&m, 64) == 44 {
                 self.lease_break(&m)?;
             }
             return Ok(());
@@ -376,8 +376,8 @@ impl Smb2 {
     /// The server takes a lease back (we only hold read leases, which need
     /// no answer; one that asks for it gets it).
     fn lease_break(&mut self, m: &[u8]) -> Result<()> {
-        let mut key = [0u8; 16];
-        key.copy_from_slice(slice(m, 64 + 8, 16));
+        // (The whole body, or it is none.)
+        let Ok(key) = <[u8; 16]>::try_from(slice(m, 64 + 8, 16)) else { return Err(Error::Protocol("short lease break")) };
         let (flags, new) = (u32_at(m, 64 + 4), u32_at(m, 64 + 28));
         self.broken.push(key);
         if flags & 1 != 0 && self.credits > 0 {

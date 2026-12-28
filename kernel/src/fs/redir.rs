@@ -1262,7 +1262,7 @@ impl FsFile for RemoteFile {
         if self.cache.leased() {
             self.fs.server.listen();
         }
-        let mut done = 0;
+        let (mut done, mut exact) = (0, false);
         while done < buf.len() {
             let at = off + done as u64;
             let (b, skip) = (at / BLOCK, (at % BLOCK) as usize);
@@ -1286,9 +1286,15 @@ impl FsFile for RemoteFile {
             // A small piece of a leased file: read a block or more, and
             // keep it. Otherwise straight from the server.
             let want = buf.len() - done;
-            if self.cache.leased() && (want as u64) < BLOCK {
+            if !exact && self.cache.leased() && (want as u64) < BLOCK {
                 let (epoch, ask) = (self.cache.epoch(), self.cache.plan(b));
-                let d = self.with(|s, tid, f| s.read(tid, f, b * BLOCK, (ask as u32).min(s.max_io())).map(|d| (d, s.max_io())))?;
+                let d = self.with(|s, tid, f| s.read(tid, f, b * BLOCK, (ask as u32).min(s.max_io())).map(|d| (d, s.max_io())));
+                if d.as_ref().is_err_and(|&e| e == smb::status::ERROR_LOCK_VIOLATION) {
+                    // The lock may be on what the program did not ask for.
+                    exact = true;
+                    continue;
+                }
+                let d = d?;
                 let (d, ask) = (d.0, ask.min(d.1 as u64));
                 self.cache.keep(epoch, b, ask, &d);
                 let n = d.len().saturating_sub(skip).min(want);
