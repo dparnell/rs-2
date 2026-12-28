@@ -80,7 +80,7 @@ pub fn interrupt(p: *mut u16) {
         // otherwise, as for the other faults, Windows' "Application
         // Error" and the program ends.
         0x10d => {
-            if crate::toolhelp::iret_trap(&mut r) || segment_load(&mut r) {
+            if interrupt_flag(&mut r) || crate::toolhelp::iret_trap(&mut r) || segment_load(&mut r) {
                 r[INTNO] = 0;
             } else {
                 kernel::application_error(&r);
@@ -383,6 +383,17 @@ fn put_found(d: *mut u8, b: &[u8]) {
             *d.add(30 + i) = if i < len { b[29 + i].to_ascii_uppercase() } else { 0 };
         }
     }
+}
+
+/// CLI and STI: a program may not change the interrupt flag, and Windows'
+/// enhanced mode acts as if it did (Visual Basic's run-time errors do STI).
+fn interrupt_flag(r: &mut Regs) -> bool {
+    let p = flat((r[CS] as u32) << 16 | r[IP] as u32);
+    let ok = !p.is_null() && matches!(unsafe { *p }, 0xfa | 0xfb);
+    if ok {
+        r[IP] = r[IP].wrapping_add(1);
+    }
+    ok
 }
 
 /// A protection fault loading ES or DS with a selector that is not

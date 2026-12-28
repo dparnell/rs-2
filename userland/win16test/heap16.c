@@ -127,6 +127,30 @@ static void keys(void)
     check("GlobalSize: whole 32 bytes", GlobalSize(GlobalAlloc(GMEM_MOVEABLE, 0xd9)) == 0xe0);
 }
 
+/* WIN87EM's __FPMATH: 6 rounds the top of the stack by AX (Visual Basic's
+ * Int and Fix), 7 takes it as a long in DX:AX. */
+static long fpmath(double v, WORD how)
+{
+    HINSTANCE m = LoadLibrary("WIN87EM.DLL");
+    FARPROC f = GetProcAddress(m, MAKEINTRESOURCE(1));
+    WORD lo = 0, hi = 0;
+
+    if (f)
+        _asm {
+            fld v
+            fwait
+            mov bx, 6
+            mov ax, how
+            call dword ptr f
+            mov bx, 7
+            call dword ptr f
+            mov lo, ax
+            mov hi, dx
+        }
+    FreeLibrary(m);
+    return MAKELONG(lo, hi);
+}
+
 /* The address of a local, as SouthBay's Runner returns it to lstrcpy. */
 static char FAR *below_sp(void)
 {
@@ -141,7 +165,11 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     char FAR *p;
 
     handles();
+    _asm { cli
+        sti }
+    check("CLI and STI do nothing", 1);
     heaps();
+    check("__FPMATH: round down, truncate", fpmath(-70000.5, 0x400) == -70001L && fpmath(-70000.5, 0xc00) == -70000L && fpmath(2.75, 0x400) == 2);
     metafiles();
     keys();
     p = below_sp();

@@ -870,6 +870,24 @@ pub fn fpmath(r: &mut crate::dos::Regs) {
             unsafe { core::arch::asm!("fnstcw [{0}]", in(reg) &mut cw, options(nostack)) };
             r[AX] = cw;
         }
+        // Round the top of the stack to an integer, by AX's rounding bits
+        // (Visual Basic's Fix: 0C00h, Int: 0400h); the control word.
+        6 => {
+            let mut cw = 0u16;
+            unsafe {
+                core::arch::asm!("fnstcw [{0}]", in(reg) &mut cw, options(nostack));
+                let how = cw & !0x0c00 | r[AX] & 0x0c00;
+                core::arch::asm!("fldcw [{0}]", "frndint", "fldcw [{1}]", in(reg) &how, in(reg) &cw, options(nostack));
+            }
+            r[AX] = cw;
+        }
+        // Take the top of the stack as an integer: DX:AX.
+        7 => {
+            let mut v = 0i32;
+            unsafe { core::arch::asm!("fistp dword ptr [{0}]", "fwait", in(reg) &mut v, options(nostack)) };
+            r[AX] = v as u16;
+            r[DX] = (v >> 16) as u16;
+        }
         // Get and clear the status word.
         8 => {
             let sw: u16;
