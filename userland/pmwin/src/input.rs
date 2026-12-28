@@ -609,6 +609,7 @@ fn set_key(s: &mut crate::state::State, vk: usize, down: bool) {
     let k = &mut s.keys[vk];
     if down && *k & 0x80 == 0 {
         *k ^= 0x01;
+        s.pressed[vk] = true;
     }
     *k = (*k & 0x01) | if down { 0x80 } else { 0 };
 }
@@ -712,6 +713,11 @@ pub extern "C" fn Rs2QueryIdleTime() -> u32 {
     crate::state::now().wrapping_sub(s.last_input)
 }
 
+/// In a virtual key passed to WinGetKeyState or Rs2WinGetAsyncKeyState
+/// (rs2's own): the rest is a scan code. PM has no virtual keys for
+/// letters and digits, Windows has.
+const SCAN_KEY: u32 = 0x100;
+
 /// The calling thread's state of a virtual key: as of the last message it
 /// took (PM's synchronous state), that is before the oldest keyboard or
 /// button message for it still in the queue; without one, as it is now. So Ctrl+N
@@ -720,19 +726,22 @@ pub extern "C" fn Rs2QueryIdleTime() -> u32 {
 /// Also whether such a message waits.
 fn key_state(vk: u32) -> (u8, bool) {
     let s = st();
-    let Some(&live) = s.keys.get(vk as usize) else { return (0, false) };
+    // SCAN_KEY | scan: a key with no virtual key, by its scan code.
+    let scan = vk & SCAN_KEY != 0;
+    let live = if scan { s.phys.get((vk ^ SCAN_KEY) as usize).map(|k| k & 0x80) } else { s.keys.get(vk as usize).copied() };
+    let Some(live) = live else { return (0, false) };
     let Some(queue) = s.queues.get(&s.my_queue()) else { return (live, false) };
     let (mut down, mut toggles) = (None, 0);
     for m in queue.msgs.iter().filter(|m| m.reserved & crate::hooks::QMSG_INPUT != 0) {
         // VK_BUTTON1..3 in their buttons' messages (down, up, double click).
         let up = match m.msg {
-            WM_CHAR if m.mp2 >> 16 == vk => m.mp1 & 0x40 != 0, // KC_KEYUP
+            WM_CHAR if if scan { m.mp1 >> 24 == vk ^ SCAN_KEY } else { m.mp2 >> 16 == vk } => m.mp1 & 0x40 != 0, // KC_KEYUP
             WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK if (m.msg - WM_BUTTON1DOWN) / 3 + 1 == vk => (m.msg - WM_BUTTON1DOWN) % 3 == 1,
             _ => continue,
         };
         let repeat = m.msg == WM_CHAR && m.reserved & crate::hooks::QMSG_REPEAT != 0;
         down.get_or_insert(up || repeat);
-        toggles ^= (!up && !repeat) as u8;
+        toggles ^= (!up && !repeat && !scan) as u8;
     }
     match down {
         None => (live, false),
@@ -754,10 +763,18 @@ pub extern "C" fn WinGetKeyState(_desk: u32, vk: i32) -> i32 {
 }
 
 /// Rs2WinGetAsyncKeyState(vkey) (PMWIN 9042, rs2's own): the key's state
-/// now, whatever the thread has read (Windows' GetAsyncKeyState).
+/// now, whatever the thread has read: 0x8000 while it is down, | 1 when it
+/// was pressed since the last call asked about it (Windows'
+/// GetAsyncKeyState). vkey may be SCAN_KEY | scan code.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2WinGetAsyncKeyState(vk: i32) -> i32 {
-    st().keys.get(vk as usize).map_or(0, |&k| state_word(k))
+    if vk as u32 & SCAN_KEY != 0 {
+        return WinGetPhysKeyState(0, vk ^ SCAN_KEY as i32);
+    }
+    let s = st();
+    let Some(&k) = s.keys.get(vk as usize) else { return 0 };
+    let since = core::mem::take(&mut s.pressed[vk as usize]);
+    state_word(k & 0x80 | since as u8)
 }
 
 /// WinGetPhysKeyState(hwndDesktop, scan): the key with that scan code as

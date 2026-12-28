@@ -278,6 +278,8 @@ pub struct State {
     /// Virtual key states by VK_* (0x80: down, 0x01: toggled), as the
     /// input thread last saw them (WinGetKeyState).
     pub keys: [u8; 256],
+    /// Virtual keys pressed since Rs2WinGetAsyncKeyState last asked.
+    pub pressed: [bool; 256],
     /// Physical key states by scan code (0x80: down, 0x01: pressed since
     /// WinGetPhysKeyState last asked).
     pub phys: [u8; 256],
@@ -390,6 +392,7 @@ pub fn init(surface: Surface, colors256: bool) {
         damage_held: None,
         drawing: Vec::new(),
         keys: [0; 256],
+        pressed: [false; 256],
         phys: [0; 256],
         switch: Default::default(),
         cursor: Default::default(),

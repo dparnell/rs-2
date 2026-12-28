@@ -2928,7 +2928,14 @@ fn scan_letter(scan: u8) -> u8 {
     0
 }
 
-/// PM's virtual key for a Windows one (None: PM keeps no state for it).
+/// What PM's key state calls take for a Windows virtual key: PM's own, or
+/// SCAN_KEY | scan code for the character keys, which have none in PM.
+fn pm_key(vk: u16) -> Option<u16> {
+    const SCAN_KEY: u16 = 0x100;
+    pm_vk(vk).or_else(|| (1..0x54u8).find(|&s| scan_vkey(s) == Some(vk)).map(|s| SCAN_KEY | s as u16))
+}
+
+/// PM's virtual key for a Windows one (None: it has none).
 fn pm_vk(vk: u16) -> Option<u16> {
     Some(match vk {
         0x90 => 0x1d,
@@ -2943,15 +2950,15 @@ fn pm_vk(vk: u16) -> Option<u16> {
 
 /// GetKeyState: bit 15 down, bit 0 toggled.
 pub fn key_state(vk: u16) -> u16 {
-    let Some(pm) = pm_vk(vk) else { return 0 };
+    let Some(pm) = pm_key(vk) else { return 0 };
     let s = unsafe { WinGetKeyState(HWND_DESKTOP, pm as i32) };
     (if s & 0x8000 != 0 { 0x8000 } else { 0 }) | (s & 1) as u16
 }
 
 /// The same as the keyboard has it now (GetAsyncKeyState), not as of the
-/// last message read.
+/// last message read; bit 0: pressed since the last call.
 pub fn async_key_state(vk: u16) -> u16 {
-    let Some(pm) = pm_vk(vk) else { return 0 };
+    let Some(pm) = pm_key(vk) else { return 0 };
     let s = unsafe { Rs2WinGetAsyncKeyState(pm as i32) };
     (if s & 0x8000 != 0 { 0x8000 } else { 0 }) | (s & 1) as u16
 }

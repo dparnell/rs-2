@@ -3,7 +3,10 @@
  * and selection after each key. For finding lost keys and shortcuts:
  * type into it with QEMU's send-key. "KEYLOG32 busy" stalls for 1.5 s
  * after Ctrl or Shift goes down: a key typed meanwhile must still have
- * it (GetKeyState follows the messages), GetAsyncKeyState not. */
+ * it (GetKeyState follows the messages), GetAsyncKeyState not.
+ * "KEYLOG32 poll" asks GetAsyncKeyState about a few keys every 300 ms
+ * and logs the answers that aren't 0: a held key 8001 then 8000, a key
+ * tapped in between 0001 once, a released one nothing. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +14,7 @@
 static HWND edit;
 static WNDPROC edit_proc;
 static int busy;
+static const BYTE polled[] = { 'Z', '1', VK_OEM_COMMA, VK_LEFT, VK_SPACE, VK_SHIFT, VK_LBUTTON };
 
 static void logmsg(const char *who, UINT m, WPARAM w, LPARAM l)
 {
@@ -46,6 +50,17 @@ static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM w, LPARAM l)
 static LRESULT CALLBACK wnd(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     logmsg("frame", m, w, l);
+    if (m == WM_TIMER) {
+        char b[80];
+        int i;
+        for (i = 0; i < (int)sizeof polled; i++) {
+            SHORT s = GetAsyncKeyState(polled[i]);
+            if (s) {
+                snprintf(b, sizeof b, "keylog poll %02x %04x (messages %04x)", polled[i], (WORD)s, (WORD)GetKeyState(polled[i]));
+                OutputDebugStringA(b);
+            }
+        }
+    }
     if (m == WM_DESTROY)
         PostQuitMessage(0);
     return DefWindowProcA(h, m, w, l);
@@ -70,6 +85,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     edit_proc = (WNDPROC)SetWindowLongPtrA(edit, GWLP_WNDPROC, (LONG_PTR)edit_sub);
     SetFocus(edit);
     acc = CreateAcceleratorTableA(a, 2);
+    if (strstr(cmd, "poll"))
+        SetTimer(f, 1, 300, NULL);
     OutputDebugStringA("keylog ready");
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         if (TranslateAcceleratorA(f, acc, &msg)) {

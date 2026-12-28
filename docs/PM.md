@@ -1202,7 +1202,9 @@ The GPI covers:
   controls look), `WinGetKeyState` (virtual keys as of the last message the
   thread read: Ctrl+N typed while a program is busy still has Ctrl down
   when it reads the N; `Rs2WinGetAsyncKeyState`, PMWIN 9042, is the state
-  now), `WinBeginEnumWindows`/`WinGetNextWindow`/`WinEndEnumWindows`,
+  now, and whether the key was pressed since the last call; for rs2's
+  W32USER both also take 0x100 + a scan code, for keys without a virtual
+  key), `WinBeginEnumWindows`/`WinGetNextWindow`/`WinEndEnumWindows`,
   `WinQueryClassName`. Timers run at most at the 31 ms clock rate.
 
 Not done: rotated or sheared text, real

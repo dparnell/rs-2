@@ -504,7 +504,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   to the kernel log (accelerators Ctrl+F12 and Ctrl+B). Drive it with
   QEMU's `send-key` to check that keys and shortcuts arrive: a key an
   accelerator took must not leave its character for a later press of
-  the same key (Ctrl+B, then "b"), and Ctrl+A selects all.
+  the same key (Ctrl+B, then "b"), and Ctrl+A selects all. `KEYLOG32
+  poll` logs GetAsyncKeyState of a few keys every 300 ms: 8001 then 8000
+  while one is held, 0001 once for one tapped in between.
 - `WHEEL32.EXE` (`wheel32.c`): a multi-line edit, a list box, a tree
   view and a list view (list mode; report mode with `WHEEL32 report`) of
   100 lines that log every `WM_MOUSEWHEEL` (`WM_MOUSEHWHEEL`) they and

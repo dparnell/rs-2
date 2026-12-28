@@ -1793,17 +1793,19 @@ each other without a gap, also when their formats differ.
 `mmcheck.py out.wav mm16 [part]` on QEMU's recording. Windows 3.1's Media
 Player plays a wave and an AVI film, its slider moving, and Sound
 Recorder (it needs OLESVR.DLL beside it) shows, plays and records waves.
-Not tried yet: a game that uses WAVEMIX, and recording in a 16-bit test
-program.
+MicroMan 1.5a uses WAVEMIX ("Games"). Not tried yet: recording in a
+16-bit test program.
 
 ### Games
 
 Tried from a 1993 CICA CD (2026-12-29), each in its own directory,
-the sound recorded by QEMU:
+the sound recorded by QEMU; MicroMan 1.5a, which brings a WAVEMIX.DLL
+(rs2's is used), is from the CD Night Owl Windows 2:
 
 | Game | Result |
 |---|---|
 | Jewels, MSCHOM12, MICRO1, BDD, WFIGHT08, WINTREK | play, with their waves |
+| MicroMan 1.5a (1995) | plays, with its waves through WAVEMIX, several at once ("Mix Effects" in its Sound menu), and its MIDI music |
 | Runner, Loopz | play, with their MIDI music (Loopz's default tune is no file: choose one) |
 | Dare to Dream (Visual Basic 1) | plays; the MIDI test in its setup plays its music |
 | CardShark Hearts (Visual Basic 1) | plays; no sound heard yet |
@@ -1824,6 +1826,9 @@ What they needed, beyond the API (HEAP16 tests it):
 - BYTE arguments (CreateBitmap's planes and bits) are words whose high
   byte is anything.
 - InvalidateRect(NULL) redraws the whole screen (Vermin's trails).
+- GetAsyncKeyState knows the letter, digit and punctuation keys, for
+  which PM has no virtual keys (MicroMan shoots with Z), and its bit 0
+  means "pressed since the last call" (`KEYLOG32 poll` tests it).
 
 Metafiles (`src/meta.rs`): an HMETAFILE is a global block with the bits,
 as on Windows, and W32USER plays and records them.
