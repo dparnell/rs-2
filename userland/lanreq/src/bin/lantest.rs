@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use os2::path::cstr;
 use os2::*;
 use utils::files;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 os2::entry!(main);
 
 static mut FAILS: u32 = 0;
@@ -169,6 +170,184 @@ fn same_checks(net: &str, disk: &str) -> u32 {
     }
     let (p, f) = unsafe { (PASSES, FAILS) };
     utils::outln(&alloc::format!("SAMETEST: {p} passed, {f} failed"));
+    (f != 0) as u32
+}
+
+// ---- /HAMMER ----
+
+const HANDS: usize = 8;
+const HAMMER_FILES: u32 = 3;
+/// 0: work, 1: stop and keep the files open, 2: compare, 3: end.
+static PHASE: AtomicU32 = AtomicU32::new(0);
+static ROUND: AtomicU32 = AtomicU32::new(0);
+/// How many have done what the phase asks.
+static ARRIVED: AtomicU32 = AtomicU32::new(0);
+static STALE: AtomicU32 = AtomicU32::new(0);
+static ODD: AtomicU32 = AtomicU32::new(0);
+static WORK: AtomicU32 = AtomicU32::new(0);
+static mut HAMMER: (String, String, u32) = (String::new(), String::new(), 0);
+
+/// A file by 5000 bytes (small reads: they are cached).
+fn whole(h: u32) -> Result<Vec<u8>, u32> {
+    let mut v = Vec::new();
+    loop {
+        let d = read_at(h, v.len() as u32, 5000)?;
+        let n = d.len();
+        v.extend(d);
+        if n < 5000 {
+            return Ok(v);
+        }
+    }
+}
+
+unsafe extern "C" fn hand(me: u32) {
+    let (net, disk, seed) = unsafe { &*core::ptr::addr_of!(HAMMER) };
+    let mut x = seed.wrapping_mul(0x9e37_79b9) ^ (me + 1).wrapping_mul(0x85eb_ca6b) | 1;
+    let mut rnd = |n: u32| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x % n
+    };
+    let (mut held, mut seen): (Vec<(u32, u32, bool)>, u32) = (Vec::new(), 0);
+    loop {
+        let phase = PHASE.load(Relaxed);
+        if phase == 0 {
+            seen = 0;
+            if held.len() < 3 {
+                // Every fourth thread works on the disk only.
+                let (f, on_disk) = (rnd(HAMMER_FILES), me % 4 == 3 || rnd(6) == 0);
+                let name = alloc::format!("{}\\HAMMER{f}.DAT", if on_disk { disk } else { net });
+                match open(&name, RDWR | DENY_NONE) {
+                    Ok(h) => held.push((h, f, on_disk)),
+                    Err(_) => _ = ODD.fetch_add(1, Relaxed),
+                }
+                continue;
+            }
+            let (h, ..) = held[rnd(3) as usize];
+            let at = rnd(330_000);
+            let rc = match rnd(20) {
+                0 => {
+                    let i = rnd(3) as usize;
+                    unsafe { DosClose(held.swap_remove(i).0) }
+                }
+                1 => match unsafe { DosSetFileSize(h, 200_000 + rnd(150_000)) } {
+                    33 => 0,
+                    e => e,
+                },
+                2 => {
+                    let r = [at, 100];
+                    match locks(h, None, Some(r), 0, false) {
+                        0 => {
+                            write_at(h, at + 10, &[me as u8; 20]);
+                            locks(h, Some(r), None, 0, false)
+                        }
+                        _ => 0,
+                    }
+                }
+                3..7 => match write_at(h, at, &[rnd(256) as u8; 700][..1 + rnd(700) as usize]) {
+                    // Another's lock.
+                    33 => 0,
+                    e => e,
+                },
+                7..10 => {
+                    // From front to back for a while: read ahead.
+                    for i in 0..12 {
+                        let _ = read_at(h, at / 2 + i * 16384, 16384);
+                    }
+                    0
+                }
+                _ => {
+                    let _ = read_at(h, at, 1 + rnd(3000));
+                    0
+                }
+            };
+            if rc != 0 {
+                ODD.fetch_add(1, Relaxed);
+            }
+            WORK.fetch_add(1, Relaxed);
+        } else if phase != seen {
+            seen = phase;
+            if phase == 2 {
+                for &(h, f, on_disk) in &held {
+                    let real = open(&alloc::format!("{disk}\\HAMMER{f}.DAT"), READ | DENY_NONE).and_then(|d| {
+                        let r = whole(d);
+                        unsafe { DosClose(d) };
+                        r
+                    });
+                    let mine = whole(h);
+                    if real.is_err() || mine != real {
+                        STALE.fetch_add(1, Relaxed);
+                        let (a, b) = (real.unwrap_or_default(), mine.as_ref().map_or(&[][..], |v| v));
+                        let at = a.iter().zip(b).position(|(a, b)| a != b);
+                        utils::outln(&alloc::format!("STALE round {} thread {me} file {f} disk {on_disk}: {} and {} bytes, {:?}, differ at {at:?}", ROUND.load(Relaxed), a.len(), b.len(), mine.as_ref().err()));
+                    }
+                }
+            }
+            if phase == 3 {
+                for (h, ..) in held.drain(..) {
+                    unsafe { DosClose(h) };
+                }
+            }
+            ARRIVED.fetch_add(1, Relaxed);
+            if phase == 3 {
+                return;
+            }
+        } else {
+            unsafe { DosSleep(1) };
+        }
+    }
+}
+
+/// `LANTEST /HAMMER X: E:\\DATA SECONDS SEED`: threads change and read a few
+/// files, through the server and on its disk; now and then all stop, and
+/// every open file must show what is on the disk.
+fn hammer(net: &str, disk: &str, secs: u32, seed: u32) -> u32 {
+    unsafe { *core::ptr::addr_of_mut!(HAMMER) = (net.into(), disk.into(), seed) };
+    for f in 0..HAMMER_FILES {
+        let r = files::write_file(&alloc::format!("{disk}\\HAMMER{f}.DAT"), &pattern(300_000, f + 1));
+        check("hammer file", r.is_ok(), &alloc::format!("{r:?}"));
+    }
+    for i in 0..HANDS as u32 {
+        let mut tid = 0;
+        let rc = unsafe { DosCreateThread(&mut tid, hand, i, 0, 131072) };
+        check("hammer thread", rc == 0, &alloc::format!("{rc}"));
+    }
+    let start = ms();
+    let to = |phase: u32| {
+        ARRIVED.store(0, Relaxed);
+        PHASE.store(phase, Relaxed);
+        let t = ms();
+        while phase != 0 && ARRIVED.load(Relaxed) < HANDS as u32 {
+            unsafe { DosSleep(2) };
+            if ms().wrapping_sub(t) > 30_000 {
+                return false;
+            }
+        }
+        true
+    };
+    let mut all = true;
+    while all && ms().wrapping_sub(start) < secs * 1000 {
+        unsafe { DosSleep(300) };
+        all = to(1);
+        // The last breaks arrive.
+        unsafe { DosSleep(100) };
+        all = all && to(2);
+        ROUND.fetch_add(1, Relaxed);
+        all = all && (to(0) || true);
+    }
+    all = all && to(3);
+    check("hammer: nobody hangs", all, &alloc::format!("{} of {HANDS}", ARRIVED.load(Relaxed)));
+    let (n, odd) = (STALE.load(Relaxed), ODD.load(Relaxed));
+    check("hammer: every open file is as on the disk", n == 0, &alloc::format!("{n}"));
+    check("hammer: no errors", odd == 0, &alloc::format!("{odd}"));
+    if all {
+        for f in 0..HAMMER_FILES {
+            unsafe { DosDelete(cstr(&alloc::format!("{disk}\\HAMMER{f}.DAT")).as_ptr()) };
+        }
+    }
+    let (p, f) = unsafe { (PASSES, FAILS) };
+    utils::outln(&alloc::format!("HAMMER: {p} passed, {f} failed; {} rounds, {} operations", ROUND.load(Relaxed), WORK.load(Relaxed)));
     (f != 0) as u32
 }
 
@@ -574,6 +753,10 @@ fn main(s: &os2::Startup) -> u32 {
     if let [o, net, disk, ..] = &a[..] {
         if o.eq_ignore_ascii_case("/SAME") {
             return same_checks(net, disk);
+        }
+        if o.eq_ignore_ascii_case("/HAMMER") {
+            let n = |i: usize, d| a.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
+            return hammer(net, disk, n(3, 15), n(4, 1));
         }
     }
     a.retain(|x| match x.strip_prefix('/').and_then(|o| o.split_once(':')) {

@@ -1027,7 +1027,7 @@ impl RedirFs {
         args.lease = Some(cache.key);
         let epoch = cache.epoch();
         let (o, generation) = self.with(|s, tid, g| s.open(tid, path, &args).map(|o| (o, g)))?;
-        cache.opened(epoch, o.leased, o.attrs.size);
+        cache.opened(epoch, o.leased, o.attrs.size, (o.file, generation));
         args.disposition = Disposition::Open;
         let name = path.rsplit('\\').next().unwrap_or("").to_string();
         Ok(Arc::new(RemoteFile {

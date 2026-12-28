@@ -183,6 +183,33 @@ fn leases() {
         b.write(tb, h, 0, b"1").unwrap();
         wait(&mut *a, &[]);
         a.echo().unwrap();
+        // A lease given again is every open's of that key: the file open
+        // before keeps it when the later one is closed.
+        let old = a.open(ta, "h.dat", &with(4)).unwrap();
+        let h = b.open(tb, "h.dat", &rw(Disposition::Open)).unwrap().file;
+        b.write(tb, h, 0, b"1").unwrap();
+        wait(&mut *a, &[[4; 16]]);
+        let new = a.open(ta, "h.dat", &with(4)).unwrap();
+        assert!(old.leased && new.leased);
+        a.write(ta, old.file, 0, b"2").unwrap();
+        wait(&mut *a, &[]);
+        a.close(ta, new.file).unwrap();
+        b.write(tb, h, 0, b"3").unwrap();
+        wait(&mut *a, &[[4; 16]]);
+        // So is one that could not be given at first.
+        b.lock(tb, h, 0, 1, false).unwrap();
+        let old = a.open(ta, "i.dat", &with(5)).unwrap();
+        let i = b.open(tb, "i.dat", &rw(Disposition::Open)).unwrap().file;
+        b.lock(tb, i, 0, 1, false).unwrap();
+        wait(&mut *a, &[[5; 16]]);
+        a.close(ta, old.file).unwrap();
+        let old = a.open(ta, "i.dat", &with(5)).unwrap();
+        b.unlock(tb, i, 0, 1).unwrap();
+        let new = a.open(ta, "i.dat", &with(5)).unwrap();
+        assert!(!old.leased && new.leased);
+        a.close(ta, new.file).unwrap();
+        b.write(tb, i, 0, b"4").unwrap();
+        wait(&mut *a, &[[5; 16]]);
     }
 }
 

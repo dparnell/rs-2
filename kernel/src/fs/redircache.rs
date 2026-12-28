@@ -17,6 +17,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::sync::SpinLock;
@@ -89,8 +90,10 @@ struct State {
     /// much to read when it is asked for.
     next: u64,
     ahead: u64,
-    /// Files open with it: the lease ends with the last.
-    opens: usize,
+    /// The open files the lease was given to: it ends with the last. (Files
+    /// open since before it was given, or opened again without it, do not
+    /// hold it: the server may not say when it is over for them.)
+    holders: Vec<Owner>,
     /// Where the last read ended, and the bytes read in a row up to there.
     at: u64,
     row: u64,
@@ -103,6 +106,12 @@ struct State {
 }
 
 impl State {
+    fn end(&mut self) {
+        self.leased = false;
+        self.holders.clear();
+        self.forget(|_, _| true);
+    }
+
     fn forget(&mut self, mut f: impl FnMut(u64, usize) -> bool) {
         self.epoch += 1;
         self.row = 0;
@@ -126,15 +135,14 @@ impl FileCache {
     }
 
     /// An open that began at `epoch` got the lease (or not).
-    pub fn opened(&self, epoch: u64, leased: bool, size: u64) {
+    pub fn opened(&self, epoch: u64, leased: bool, size: u64, owner: Owner) {
         let mut s = self.state.lock();
-        s.opens += 1;
         s.barred = false;
         if !leased {
-            s.leased = false;
-            s.forget(|_, _| true);
+            s.end();
         } else if s.epoch == epoch {
             s.leased = true;
+            s.holders.push(owner);
             s.size = size;
         }
     }
@@ -143,11 +151,12 @@ impl FileCache {
     /// may use its handle from now on.
     pub fn closing(&self, owner: Owner) {
         let mut s = self.state.lock();
-        s.opens -= 1;
-        if s.opens == 0 {
-            // (Somebody may be opening it just now, and have this cache.)
-            s.leased = false;
-            s.forget(|_, _| true);
+        if let Some(i) = s.holders.iter().position(|o| *o == owner) {
+            s.holders.swap_remove(i);
+            if s.holders.is_empty() {
+                // (Somebody may be opening it just now, and have this cache.)
+                s.end();
+            }
         }
         if s.fetch.as_ref().is_some_and(|f| f.owner == owner) {
             s.fetch = None;
@@ -224,9 +233,7 @@ impl FileCache {
 
     /// The lease is gone.
     pub fn broken(&self) {
-        let mut s = self.state.lock();
-        s.leased = false;
-        s.forget(|_, _| true);
+        self.state.lock().end();
     }
 
     pub fn leased(&self) -> bool {
