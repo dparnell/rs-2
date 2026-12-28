@@ -354,9 +354,10 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             unsafe { CombineRgn(x as u32, y as u32, z as u32, m as u32) }
         }
         // CreateBitmap(w, h, planes, bpp, bits)
+        // (BYTE arguments are words with anything in the high byte.)
         48 => {
             let (w, h, pl, bpp, bits) = (a.i(), a.i(), a.w(), a.w(), a.l());
-            unsafe { CreateBitmap(i32_(w), i32_(h), pl as u32, bpp as u32, str32(bits)) & 0xffff }
+            unsafe { CreateBitmap(i32_(w), i32_(h), pl as u32 & 0xff, bpp as u32 & 0xff, str32(bits)) & 0xffff }
         }
         // CreateBitmapIndirect(BITMAP16)
         49 => {
@@ -461,6 +462,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         68 => unsafe { DeleteDC(d(a.w())) },
         69 => unsafe { DeleteObject(a.w() as u32) },
+        123..=127 | 151 | 159 | 160 | 175 | 176 | 196 => crate::meta::call(ord, a),
         // EnumFonts(hdc, face, proc, data), EnumFontFamilies
         70 | 330 => {
             let (h, face, p, data) = (a.w(), a.l(), a.l(), a.l());

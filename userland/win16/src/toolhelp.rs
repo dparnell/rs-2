@@ -1401,10 +1401,10 @@ fn local_entries(h: u16) -> Option<Vec<(u16, u16, u16, u16, u16, u16, u16)>> {
     let v = crate::kernel::local_walk(h)?;
     Some(
         v.into_iter()
-            .map(|(off, n, fl, locks, free)| {
+            .map(|(off, n, fl, locks, free, h)| {
                 // LMEM_MOVEABLE: LF_MOVEABLE, else LF_FIXED; LT_FREE.
                 let lf = if free { 2 } else if fl & 2 != 0 { 4 } else { 1 };
-                (if free { 0 } else { off }, off, n, lf, locks as u16, if free { 0xff } else { 0 }, 0)
+                (h, off, n, lf, locks as u16, if free { 0xff } else { 0 }, 0)
             })
             .collect(),
     )

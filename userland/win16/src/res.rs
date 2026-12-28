@@ -88,7 +88,7 @@ pub fn static_data_size(seg: u16) -> Option<u32> {
 }
 
 fn read_image(path: &[u8]) -> Option<Image> {
-    let file = crate::module::read_file(path, usize::MAX)?;
+    let mut file = crate::module::read_file(path, usize::MAX)?;
     let w = |o: usize| file.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
     let ne = file.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
     if w(ne) != 0x454e {
@@ -100,6 +100,10 @@ fn read_image(path: &[u8]) -> Option<Image> {
     }
     let table = ne + rt;
     let shift = w(table) as u32;
+    // Lengths are in units of the table's: the file may end within the
+    // last one (a Visual Basic program's last form).
+    let full = file.len().next_multiple_of(1 << shift.min(15));
+    file.resize(full, 0);
     Some(Image { file, table, shift })
 }
 

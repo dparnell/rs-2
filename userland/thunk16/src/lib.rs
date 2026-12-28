@@ -125,7 +125,7 @@ fn slot() -> usize {
 /// calls) comes from lower on the same 16-bit stack; one from as high or
 /// higher means the frames recorded there were left without returning
 /// (WinThrow out of a window procedure), and their depths are free again.
-pub extern "C" fn thunk16_enter(ss: u32, sp: u32) -> u32 {
+extern "C" fn enter(ss: u32, sp: u32) -> u32 {
     let s = slot();
     let at = ss << 16 | sp & 0xffff;
     let mut d = DEPTH[s].load(Ordering::Relaxed) as usize;
@@ -151,6 +151,42 @@ pub extern "C" fn thunk16_enter(ss: u32, sp: u32) -> u32 {
     }
     base + STACK - 16
 }
+
+/// `enter(EDI, ESI)`, from `common16!`: on the caller's 16-bit stack as
+/// little as can be, so on the lowest part of the thread's first 32-bit
+/// stack (which no call reaches) once there is one. Windows' own entries
+/// use little of it, and programs count on what lies below their SP:
+/// Runner has lstrcpy copy a string from a function's locals, after the
+/// function has returned.
+#[unsafe(naked)]
+pub extern "C" fn thunk16_enter() {
+    core::arch::naked_asm!(
+        "mov edx, dword ptr fs:[0x0c]",
+        "mov edx, dword ptr [edx]",
+        "and edx, {slots} - 1",
+        "imul edx, edx, {row}",
+        "mov ecx, esp",
+        "mov edx, dword ptr [edx + {stacks}]",
+        "test edx, edx",
+        "jz 3f",
+        "lea esp, [edx + 8192]",
+        "3:",
+        "and esp, -16",
+        "sub esp, 4",
+        "push ecx",
+        "push esi",
+        "push edi",
+        "call {enter}",
+        "mov esp, dword ptr [esp + 8]",
+        "ret",
+        slots = const SLOTS,
+        row = const DEPTHS * 4,
+        stacks = sym STACKS,
+        enter = sym enter,
+    )
+}
+
+const _: () = assert!(SLOTS.is_power_of_two());
 
 /// Returning to 16-bit code.
 pub extern "C" fn thunk16_leave() {
@@ -436,10 +472,6 @@ macro_rules! common16 {
             "push eax\n",
             "push ebx\n",
             "mov ebp, esp\n",
-            "and esp, -16\n",
-            "sub esp, 8\n",
-            "push esi\n",
-            "push edi\n",
             "call {enter}\n",
             "mov esp, eax\n",
             "sub esp, 8\n",

@@ -5,8 +5,10 @@
 //! block's selector (GlobalLock gives selector:0), and blocks over 64 KB
 //! are consecutive tiles (selectors __AHINCR = 8 apart). A block keeps
 //! its whole last 64 KB tile, so GlobalReAlloc grows it in place up to
-//! that. Local heaps are kept here, per segment: Windows' handle of a
-//! local block is its offset (fixed and moveable alike).
+//! that. Local heaps are kept here, per segment. A fixed local block's
+//! handle is its offset; a moveable one's is a word in the segment with
+//! the block's offset in it, as on Windows: programs read it themselves
+//! (Visual Basic's run-time).
 
 use alloc::collections::BTreeMap;
 use thunk16::{far, flat, Pascal};
@@ -42,8 +44,42 @@ static GLOBALS: Global<BTreeMap<u16, Block>> = Global::new(BTreeMap::new());
 struct Heap {
     start: u16,
     end: u16,
-    /// Offset -> (size, flags, lock count).
-    blocks: BTreeMap<u16, (u16, u16, u8)>,
+    /// Offset -> block.
+    blocks: BTreeMap<u16, Local>,
+    /// A moveable block's handle -> its offset, and handles made before
+    /// that are free.
+    handles: BTreeMap<u16, u16>,
+    free_handles: alloc::vec::Vec<u16>,
+}
+
+#[derive(Clone, Copy)]
+struct Local {
+    size: u16,
+    flags: u16,
+    locks: u8,
+    /// A moveable block's handle (also in the word before the block, where
+    /// Windows keeps it), 0 for a fixed one.
+    handle: u16,
+}
+
+impl Local {
+    /// Where what the block at `off` takes up begins.
+    fn start(&self, off: u16) -> u32 {
+        off as u32 - if self.handle != 0 { 2 } else { 0 }
+    }
+
+    /// Where it ends.
+    fn end(&self, off: u16) -> u32 {
+        (off as u32 + self.size as u32).next_multiple_of(4)
+    }
+}
+
+impl Heap {
+    /// The offset of a handle's block. A block's own offset is taken for
+    /// it, too.
+    fn offset(&self, h: u16) -> Option<u16> {
+        self.handles.get(&h).copied().or_else(|| self.blocks.contains_key(&h).then_some(h))
+    }
 }
 
 static HEAPS: Global<BTreeMap<u16, Heap>> = Global::new(BTreeMap::new());
@@ -88,30 +124,32 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         7 => {
             let h = a.w();
             let ds = crate::caller_ds();
-            let freed = HEAPS.get().get_mut(&ds).is_some_and(|hp| hp.blocks.remove(&h).is_some());
-            if freed { 0 } else { h as u32 }
+            if local_free(ds, h) { 0 } else { h as u32 }
         }
         // LocalLock(h): the block's offset.
         8 => {
             let h = a.w();
-            local_block(crate::caller_ds(), h, |b| b.2 = b.2.saturating_add(1)).map_or(0, |_| h as u32)
+            local_block(crate::caller_ds(), h, |b| b.locks = b.locks.saturating_add(1)).map_or(0, |(off, _)| off as u32)
         }
         // LocalUnlock(h): still locked?
         9 => {
             let h = a.w();
-            local_block(crate::caller_ds(), h, |b| b.2 = b.2.saturating_sub(1)).map_or(0, |b| (b.2 > 0) as u32)
+            local_block(crate::caller_ds(), h, |b| b.locks = b.locks.saturating_sub(1)).map_or(0, |(_, b)| (b.locks > 0) as u32)
         }
         // LocalSize(h)
         10 => {
             let h = a.w();
-            local_block(crate::caller_ds(), h, |_| ()).map_or(0, |b| b.0 as u32)
+            local_block(crate::caller_ds(), h, |_| ()).map_or(0, |(_, b)| b.size as u32)
         }
         // LocalHandle(ptr)
-        11 => a.w() as u32,
+        11 => {
+            let p = a.w();
+            local_block(crate::caller_ds(), p, |_| ()).map_or(p, |(off, b)| if b.handle != 0 { b.handle } else { off }) as u32
+        }
         // LocalFlags(h): lock count.
         12 => {
             let h = a.w();
-            local_block(crate::caller_ds(), h, |_| ()).map_or(0, |b| b.2 as u32)
+            local_block(crate::caller_ds(), h, |_| ()).map_or(0, |(_, b)| b.locks as u32)
         }
         // LocalCompact(min): the largest free block.
         13 => largest_free(crate::caller_ds()) as u32,
@@ -165,8 +203,8 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             let h = a.w();
             if global_free(h) { 0 } else { h as u32 }
         }
-        // GlobalLock(h): selector:0.
-        18 => {
+        // GlobalLock(h), GlobalWire(h): selector:0.
+        18 | 111 => {
             let h = a.w() | 7;
             match GLOBALS.get().get_mut(&h) {
                 Some(b) => {
@@ -178,8 +216,13 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
                 None => 0,
             }
         }
-        // GlobalUnlock(h): still locked?
-        19 => {
+        // GlobalFix(h), GlobalUnfix(h): no block moves here.
+        197 | 198 => {
+            a.w();
+            0
+        }
+        // GlobalUnlock(h), GlobalUnwire(h): still locked?
+        19 | 112 => {
             let h = a.w() | 7;
             GLOBALS.get().get_mut(&h).map_or(0, |b| {
                 b.locks = b.locks.saturating_sub(1);
@@ -188,11 +231,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         // GlobalSize(h)
         20 => {
-            let h = a.w() | 7;
-            match GLOBALS.get().get(&h) {
-                Some(b) => b.size,
-                None => segment_size(h),
-            }
+            whole_size(a.w())
         }
         // GlobalHandle(sel): handle in AX, selector in DX.
         21 => {
@@ -558,6 +597,23 @@ pub fn keyboard(ord: u32, a: &mut Pascal) -> u32 {
                 }
             }
             1
+        }
+        // ToAscii(vk, scan, state, out, flags), OemKeyScan(c),
+        // VkKeyScan(c), MapVirtualKey(code, type), GetKeyNameText(lParam,
+        // buf, size): W32USER's.
+        4 => {
+            let (vk, scan, state, out, fl) = (a.w(), a.w(), a.l(), a.l(), a.w());
+            unsafe { crate::w32::ToAscii(vk as u32, scan as u32, flat(state) as u32, flat(out) as u32, fl as u32) }
+        }
+        128 => unsafe { crate::w32::OemKeyScan(a.w() as u32) },
+        129 => unsafe { crate::w32::VkKeyScanA(a.w() as u32 & 0xff) & 0xffff },
+        131 => {
+            let (c, t) = (a.w(), a.w());
+            unsafe { crate::w32::MapVirtualKeyA(c as u32, t as u32) }
+        }
+        133 => {
+            let (lp, b, n) = (a.l(), a.l(), a.w());
+            unsafe { crate::w32::GetKeyNameTextA(lp, flat(b) as u32, n as u32) }
         }
         // AnsiToOemBuff(src, dst, n), OemToAnsiBuff(src, dst, n)
         134 | 135 => {
@@ -1111,10 +1167,27 @@ pub fn global_size(h: u16) -> u32 {
     }
 }
 
+/// Is it a block GlobalAlloc gave (and not freed)?
+pub fn is_global(h: u16) -> bool {
+    GLOBALS.get().contains_key(&(h | 7))
+}
+
+/// GlobalSize: Windows (386) gives blocks of whole 32 bytes. Visual
+/// Basic's run-time makes heaps up to a block's end, which has to be even.
+/// (`global_size` is what was asked for.)
+fn whole_size(h: u16) -> u32 {
+    let n = global_size(h);
+    if is_global(h) { n.next_multiple_of(32) } else { n }
+}
+
 pub fn global_realloc(h: u16, n: u32, fl: u16) -> u16 {
     let h = h | 7;
     let g = GLOBALS.get();
-    let Some(b) = g.get_mut(&h) else { return 0 };
+    let Some(b) = g.get_mut(&h) else {
+        // A segment of a module: Visual Basic's run-time grows its data
+        // segment, which has its whole tile here already.
+        return if fl & GMEM_MODIFY != 0 || n <= segment_size(h) { h } else { 0 };
+    };
     if fl & GMEM_MODIFY != 0 {
         b.flags = (b.flags & !GMEM_MOVEABLE) | (fl & GMEM_MOVEABLE);
         return h;
@@ -1122,8 +1195,10 @@ pub fn global_realloc(h: u16, n: u32, fl: u16) -> u16 {
     let size = n.max(1);
     let tail = if b.flags & GMEM_DDESHARE != 0 { SHARE_TAIL } else { 0 };
     if size + tail <= b.room {
-        if size > b.size && fl & GMEM_ZEROINIT != 0 {
-            unsafe { core::ptr::write_bytes(b.base.add(b.size as usize), 0, (size - b.size) as usize) };
+        // (What is left of the last 32 bytes is the program's already.)
+        let had = b.size.next_multiple_of(32);
+        if size > had && fl & GMEM_ZEROINIT != 0 {
+            unsafe { core::ptr::write_bytes(b.base.add(had as usize), 0, (size - had) as usize) };
         }
         b.size = size;
         if tail != 0 {
@@ -1169,47 +1244,113 @@ pub fn local_init(seg: u16, start: u16, end: u16) -> bool {
     if end <= start {
         return false;
     }
-    HEAPS.get().insert(seg, Heap { start, end, blocks: BTreeMap::new() });
+    HEAPS.get().insert(seg, Heap { start, end, blocks: BTreeMap::new(), handles: BTreeMap::new(), free_handles: alloc::vec::Vec::new() });
     // pLocalHeap in the instance data header.
     let p = flat((seg as u32) << 16) as *mut u16;
     unsafe { p.add(3).write_unaligned(start) };
     true
 }
 
-fn local_block(seg: u16, h: u16, f: impl FnOnce(&mut (u16, u16, u8))) -> Option<(u16, u16, u8)> {
-    let b = HEAPS.get().get_mut(&seg)?.blocks.get_mut(&h)?;
+/// A handle's block, changed by `f`, and its offset.
+fn local_block(seg: u16, h: u16, f: impl FnOnce(&mut Local)) -> Option<(u16, Local)> {
+    let hp = HEAPS.get().get_mut(&seg)?;
+    let off = hp.offset(h)?;
+    let b = hp.blocks.get_mut(&off)?;
     f(b);
-    Some(*b)
+    let b = *b;
+    set_handle(seg, &b, off);
+    Some((off, b))
+}
+
+/// The offset of a local handle's block (EM_SETHANDLE's).
+pub fn local_offset(seg: u16, h: u16) -> u16 {
+    HEAPS.get().iter().find(|(k, _)| **k | 7 == seg | 7).and_then(|(_, hp)| hp.offset(h)).unwrap_or(h)
+}
+
+/// Write a moveable block's entry in the handle table (its offset, flags,
+/// lock count) and the handle before the block.
+fn set_handle(seg: u16, b: &Local, off: u16) {
+    if b.handle != 0 {
+        let base = flat((seg as u32) << 16);
+        unsafe {
+            (base.add(b.handle as usize) as *mut u16).write_unaligned(off);
+            (base.add(b.handle as usize + 2) as *mut u16).write_unaligned((b.locks as u16) << 8);
+            (base.add(off as usize - 2) as *mut u16).write_unaligned(b.handle);
+        }
+    }
+}
+
+/// A free handle: 4 bytes at an odd multiple of 2, from a fixed block of
+/// 32 of them (fewer in a small heap).
+fn new_handle(seg: u16) -> Option<u16> {
+    if let Some(h) = HEAPS.get().get_mut(&seg)?.free_handles.pop() {
+        return Some(h);
+    }
+    let (n, t) = [32u16, 8, 1].into_iter().map(|n| (n, local_alloc(seg, 0, 4 * n + 4))).find(|x| x.1 != 0)?;
+    let hp = HEAPS.get().get_mut(&seg)?;
+    hp.free_handles.extend((0..n).rev().map(|i| t + 2 + 4 * i));
+    hp.free_handles.pop()
+}
+
+fn local_free(seg: u16, h: u16) -> bool {
+    let Some(hp) = HEAPS.get().get_mut(&seg) else { return false };
+    let Some(b) = hp.offset(h).and_then(|off| hp.blocks.remove(&off)) else { return false };
+    if b.handle != 0 {
+        hp.handles.remove(&b.handle);
+        hp.free_handles.push(b.handle);
+        let p = flat((seg as u32) << 16 | b.handle as u32) as *mut u32;
+        unsafe { p.write_unaligned(0xffff_0000) };
+    }
+    true
 }
 
 /// Offset of a free run of `n` bytes in a heap.
-fn find_free(hp: &Heap, n: u16) -> Option<u16> {
+fn find_free(hp: &Heap, n: u32) -> Option<u16> {
     let mut at = hp.start as u32;
-    for (&off, &(size, _, _)) in &hp.blocks {
-        if off as u32 >= at + n as u32 {
+    for (&off, b) in &hp.blocks {
+        if b.start(off) >= at + n {
             return Some(at as u16);
         }
-        at = (off as u32 + size as u32).next_multiple_of(4);
+        at = b.end(off);
     }
-    (at + n as u32 <= hp.end as u32).then_some(at as u16)
+    (at + n <= hp.end as u32).then_some(at as u16)
+}
+
+/// Room for `n` bytes, the segment made larger when its heap has none, as
+/// Windows does: a heap in a block of the program's own (Visual Basic's
+/// run-time starts with 2 KB for a form) that reaches to the block's end.
+fn make_room(seg: u16, n: u32) -> Option<u16> {
+    let hp = HEAPS.get().get_mut(&seg)?;
+    if let Some(at) = find_free(hp, n) {
+        return Some(at);
+    }
+    let size = GLOBALS.get().get(&(seg | 7))?.size;
+    let after = size.saturating_sub(hp.end as u32);
+    let last = hp.blocks.iter().next_back().map_or(hp.start as u32, |(&off, b)| b.end(off));
+    let end = (last + n).next_multiple_of(0x100).min(0xfff0);
+    if after > 0x40 || last + n > end || end + after > 0x10000 || global_realloc(seg, end + after, GMEM_ZEROINIT) != seg | 7 {
+        return None;
+    }
+    hp.end = end as u16;
+    find_free(hp, n)
 }
 
 /// A local heap's blocks in order, the free ones too (TOOLHELP's
 /// LocalFirst/LocalNext): (offset, size, flags (LMEM_), lock count,
-/// free).
-pub fn local_walk(seg: u16) -> Option<alloc::vec::Vec<(u16, u16, u16, u8, bool)>> {
+/// free, handle).
+pub fn local_walk(seg: u16) -> Option<alloc::vec::Vec<(u16, u16, u16, u8, bool, u16)>> {
     let hp = HEAPS.get().iter().find(|(k, _)| **k | 7 == seg | 7)?.1;
     let mut v = alloc::vec::Vec::new();
     let mut at = hp.start as u32;
-    for (&off, &(size, fl, locks)) in &hp.blocks {
-        if off as u32 > at {
-            v.push((at as u16, (off as u32 - at) as u16, 0, 0, true));
+    for (&off, b) in &hp.blocks {
+        if b.start(off) > at {
+            v.push((at as u16, (b.start(off) - at) as u16, 0, 0, true, 0));
         }
-        v.push((off, size, fl, locks, false));
-        at = (off as u32 + size as u32).next_multiple_of(4);
+        v.push((off, b.size, b.flags, b.locks, false, if b.handle != 0 { b.handle } else { off }));
+        at = b.end(off);
     }
     if (hp.end as u32) > at {
-        v.push((at as u16, (hp.end as u32 - at) as u16, 0, 0, true));
+        v.push((at as u16, (hp.end as u32 - at) as u16, 0, 0, true, 0));
     }
     Some(v)
 }
@@ -1218,9 +1359,9 @@ fn largest_free(seg: u16) -> u16 {
     let Some(hp) = HEAPS.get().get(&seg) else { return 0 };
     let mut at = hp.start as u32;
     let mut best = 0;
-    for (&off, &(size, _, _)) in &hp.blocks {
-        best = best.max((off as u32).saturating_sub(at));
-        at = (off as u32 + size as u32).next_multiple_of(4);
+    for (&off, b) in &hp.blocks {
+        best = best.max(b.start(off).saturating_sub(at));
+        at = b.end(off);
     }
     best.max((hp.end as u32).saturating_sub(at)) as u16
 }
@@ -1232,55 +1373,90 @@ pub fn local_alloc_in(seg: u16, n: u16) -> u16 {
 }
 
 pub fn local_free_in(seg: u16, off: u16) {
-    if let Some(hp) = HEAPS.get().get_mut(&seg) {
-        hp.blocks.remove(&off);
-    }
+    local_free(seg, off);
 }
 
 fn local_alloc(seg: u16, fl: u16, n: u16) -> u16 {
+    if n > 0xfff0 {
+        return 0;
+    }
     let n = n.max(1).next_multiple_of(4);
+    let handle = if fl & LMEM_MOVEABLE != 0 {
+        match new_handle(seg) {
+            Some(h) => h,
+            None => return 0,
+        }
+    } else {
+        0
+    };
+    let before = if handle != 0 { 2 } else { 0 };
+    let at = make_room(seg, n as u32 + before as u32);
     let Some(hp) = HEAPS.get().get_mut(&seg) else { return 0 };
-    let Some(off) = find_free(hp, n) else { return 0 };
-    hp.blocks.insert(off, (n, fl, 0));
+    let Some(at) = at else {
+        if handle != 0 {
+            hp.free_handles.push(handle);
+        }
+        return 0;
+    };
+    let (off, b) = (at + before, Local { size: n, flags: fl, locks: 0, handle });
+    hp.blocks.insert(off, b);
     // Blocks start zeroed (LMEM_ZEROINIT or not).
     let p = flat((seg as u32) << 16 | off as u32);
     unsafe { core::ptr::write_bytes(p, 0, n as usize) };
+    if handle != 0 {
+        hp.handles.insert(handle, off);
+        set_handle(seg, &b, off);
+        return handle;
+    }
     off
 }
 
 fn local_realloc(seg: u16, h: u16, n: u16, fl: u16) -> u16 {
     let Some(hp) = HEAPS.get().get_mut(&seg) else { return 0 };
-    let Some(&(size, flags, locks)) = hp.blocks.get(&h) else { return 0 };
+    let Some(at) = hp.offset(h) else { return 0 };
+    let b = hp.blocks[&at];
     if fl & LMEM_MODIFY != 0 {
-        hp.blocks.insert(h, (size, fl & !LMEM_MODIFY, locks));
+        // Fixed or moveable it stays.
+        let fl = fl & !(LMEM_MODIFY | LMEM_MOVEABLE) | b.flags & LMEM_MOVEABLE;
+        hp.blocks.insert(at, Local { flags: fl, ..b });
         return h;
+    }
+    if n > 0xfff0 {
+        return 0;
     }
     let n = n.max(1).next_multiple_of(4);
+    let new = Local { size: n, ..b };
     // In place when the space after the block is free.
-    let next = hp.blocks.range(h + 1..).next().map_or(hp.end as u32, |(&o, _)| o as u32);
-    if h as u32 + n as u32 <= next {
-        hp.blocks.insert(h, (n, flags, locks));
-        if n > size && fl & LMEM_ZEROINIT != 0 {
-            let p = flat((seg as u32) << 16 | (h + size) as u32);
-            unsafe { core::ptr::write_bytes(p, 0, (n - size) as usize) };
+    let next = hp.blocks.range(at + 1..).next().map_or(hp.end as u32, |(&o, b)| b.start(o));
+    let base = flat((seg as u32) << 16);
+    if new.end(at) <= next {
+        hp.blocks.insert(at, new);
+        if n > b.size && fl & LMEM_ZEROINIT != 0 {
+            unsafe { core::ptr::write_bytes(base.add((at + b.size) as usize), 0, (n - b.size) as usize) };
         }
         return h;
     }
-    if (fl | flags) & LMEM_MOVEABLE == 0 {
+    if (fl | b.flags) & LMEM_MOVEABLE == 0 {
         return 0;
     }
-    hp.blocks.remove(&h);
-    let Some(off) = find_free(hp, n) else {
-        hp.blocks.insert(h, (size, flags, locks));
+    let before = if b.handle != 0 { 2 } else { 0 };
+    hp.blocks.remove(&at);
+    let Some(off) = make_room(seg, n as u32 + before as u32) else {
+        hp.blocks.insert(at, b);
         return 0;
     };
-    hp.blocks.insert(off, (n, flags, locks));
-    let base = flat((seg as u32) << 16);
+    let off = off + before;
+    hp.blocks.insert(off, new);
     unsafe {
-        core::ptr::copy(base.add(h as usize), base.add(off as usize), size.min(n) as usize);
-        if n > size {
-            core::ptr::write_bytes(base.add((off + size) as usize), 0, (n - size) as usize);
+        core::ptr::copy(base.add(at as usize), base.add(off as usize), b.size.min(n) as usize);
+        if n > b.size {
+            core::ptr::write_bytes(base.add((off + b.size) as usize), 0, (n - b.size) as usize);
         }
+    }
+    if b.handle != 0 {
+        hp.handles.insert(b.handle, off);
+        set_handle(seg, &new, off);
+        return b.handle;
     }
     off
 }

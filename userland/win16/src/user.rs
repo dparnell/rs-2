@@ -1839,7 +1839,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         407 => {
             let (hi, w, h, planes, bpp, and, xor) = (a.w(), a.i(), a.i(), a.w(), a.w(), a.l(), a.l());
-            unsafe { CreateIcon(hinst32(hi), w as u32, h as u32, planes as u32, bpp as u32, str32(and), str32(xor)) & 0xffff }
+            unsafe { CreateIcon(hinst32(hi), w as u32, h as u32, planes as u32 & 0xff, bpp as u32 & 0xff, str32(and), str32(xor)) & 0xffff }
         }
         457 => unsafe { DestroyIcon(a.w() as u32) },
         458 => unsafe { DestroyCursor(a.w() as u32) },

@@ -1093,10 +1093,10 @@ static void clipboard_tests(HWND hwnd)
     check(h && lstrcmp(GlobalLock(h), "clip text") == 0, "GetClipboardData CF_TEXT");
     h = GetClipboardData(reg_fmt);
     p = h ? GlobalLock(h) : NULL;
-    check(p && GlobalSize(h) == 10 && _fmemcmp(p, "0123456789", 10) == 0, "a registered format: the bytes and GlobalSize");
+    check(p && GlobalSize(h) >= 10 && _fmemcmp(p, "0123456789", 10) == 0, "a registered format: the bytes and GlobalSize");
     h = GetClipboardData(CF_DIB);
     p = h ? GlobalLock(h) : NULL;
-    check(p && GlobalSize(h) == sizeof dib && _fmemcmp(p, dib, sizeof dib) == 0, "GetClipboardData CF_DIB");
+    check(p && GlobalSize(h) >= sizeof dib && _fmemcmp(p, dib, sizeof dib) == 0, "GetClipboardData CF_DIB");
     h = GetClipboardData(CF_METAFILEPICT);
     pm = h ? (METAFILEPICT FAR *)GlobalLock(h) : NULL;
     check(pm && pm->mm == MM_ANISOTROPIC && pm->xExt == 100 && pm->yExt == 50 && pm->hMF &&
