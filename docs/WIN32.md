@@ -1052,7 +1052,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
 | CABINET | W32CAB | FDI: FDICreate, FDIIsCabinet, FDICopy, FDIDestroy (ordinals 20-23), through the caller's own memory and file functions; Extract and DeleteExtractedFiles (the SESSION interface ADVPACK's ExtractFiles uses: list a cabinet's files, write them under Destination, a FilterList honoured) and DllGetVersion (5.0.2147: ADVPACK takes Extract from CABINET only with a build above 0); FCI (making cabinets) is W32STUB's (done; ADV32 tests them) | crates/cab |
 | SHLWAPI | W32SHLW | the path calls (PathAppend, PathCombine, PathCanonicalize, PathFileExists, PathRemoveFileSpec, ...), some string ones (StrCmpI, StrStrI, StrDup, ...) and the registry helpers (SHDeleteKey, SH(Reg)GetValue, SHSetValue), A and W (done; the rest W32STUB's; SHLW32 tests them) | W32ADV, W32KERN |
-| WINMM | W32MM (the timers so far, in W32KERN) | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
+| WINMM | W32MM | waveOut, waveIn, midiOut, MIDI streams, PlaySound, the mixer, RIFF files, MCI, timeGetTime and the multimedia timers; no MIDI input, joysticks or auxiliary devices (done, see "Sound"; MM32 tests them) | the kernel's audio streams and rs2's MDM.DLL (docs/MMPM.md); WIN16's MMSYSTEM and WAVEMIX stand on it |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process and local servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, type libraries and IDispatch over them, out-of-process COM (done, see "Out-of-process COM") | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
@@ -2640,7 +2640,7 @@ is logged (`w32stub: OLE32.CoRegisterClassObject (not implemented)`).
 The kernel's PE loader binds an import by name to the stub when the
 system DLL lacks it, and logs it once at load time (`loader: ... import
 KERNEL32.dll.GetDateFormatA is a stub`). The system DLLs rs2 has no DLL
-for yet (COMCTL32, SHELL32, VERSION, WINMM, WS2_32... the
+for yet (the
 `WIN32_MODULES` entries mapped to W32STUB) are wholly stubs. As on
 Windows, where a program's imports are always loaded, W32KERN's
 LoadLibrary and GetModuleHandle of such a DLL give a handle
@@ -3111,6 +3111,47 @@ OLEPRO32 and IMAGEHLP. The wizard is a CLX (Qt)
 program, and needed two things of W32USER: SetWindowRgn (Qt shapes its
 transparent labels to their text with window regions: PM's window tree
 now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
+
+### Sound
+
+WINMM is W32MM.DLL (`userland/w32mm`). WIN16.DLL's MMSYSTEM and WAVEMIX
+use the same code (docs/WIN16.md, "Sound"), so W32MM does not import
+W32KERN: a Windows 3.x task has none and could not start it. `kern.rs`
+looks W32KERN up when it is there and makes OS/2's calls otherwise.
+
+- **Waves.** Each open waveOut device is a stream of the kernel's mixer,
+  so several programs, or several devices in one, sound together. A
+  thread feeds it, and gives a buffer back when it has been heard. PCM
+  and the compressed formats of `crates/mmfmt` are played. Loops, pause,
+  reset, position and volume work; changing the pitch or the playback
+  rate is not supported. waveIn reads the kernel's capture stream.
+- **MIDI.** midiOut and midiStream play on rs2's synthesizer
+  (`crates/midi`). There is no MIDI input.
+- **PlaySound** takes a file, memory, a resource or an alias. Aliases
+  come from WIN.INI's [sounds] only, not from the registry's
+  AppEvents.
+- **The mixer** has one device, the loudspeakers: the system's master
+  volume (Volume Control's too) and this program's wave and MIDI volumes.
+- **RIFF files**: the mmio calls, on files, memory and a program's own I/O
+  procedures.
+- **MCI** goes to rs2's MDM.DLL: waveaudio, sequencer, cdaudio and
+  avivideo, by command or string (`crates/winmci` turns a string into a
+  parameter block). An AVI film plays in a window of its own or the
+  program's. The codecs are MDM's (docs/MMPM.md): Microsoft Video 1, RLE
+  and Ultimotion play, Cinepak and Indeo are refused.
+- **Timers**: a thread for each timeSetEvent.
+
+`SET W32MMTRACE=1` writes the MCI calls to the serial port.
+
+`RS2\MM32.EXE` checks all of it, or one part: WAVE, MMIO, SOUND, MIDI,
+MCI, REST; IN records (`--sound-in tone:440`), `AVI file` plays a film.
+What was really played is checked from QEMU's recording, without a sound
+from the machine it runs on:
+
+    cargo xtask run --release --headless --timeout 60 --sound hda --sound-wav out.wav --init "RS2\MM32.EXE MCI"
+    python3 -I tools/scripts/mmcheck.py out.wav mm32 mci
+
+Not tried yet: CD audio through MCI, and real Win32 programs and games.
 
 ## Out of scope
 

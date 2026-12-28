@@ -40,7 +40,8 @@ files are involved. This is the media-free alternative to Win-OS/2
 | TOOLHELP: the task, module and global heap databases, local heap walks, stack traces, MemoryRead/Write, NotifyRegister's task start and end across processes | works (stage 4, below) |
 | STRESS (Windows 3.1's stress library): global memory, USER and GDI heap space, file handles, disk space taken away | works ("STRESS and the heaps") |
 | Debugging another task (breakpoints, single steps, a stopped task's registers) | works through the kernel's debug interface ("TOOLHELP and debuggers") |
-| MMSYSTEM, OLE 2, the rest of the compatibility tail | stage 4 |
+| Sound: MMSYSTEM (waves, MIDI, MCI, RIFF files, timers) and WAVEMIX.DLL | works (stage 4, "Sound") |
+| OLE 2, the rest of the compatibility tail | stage 4 |
 
 Checked in QEMU: `RS2\MDI16.EXE` (an MDI program: text and picture
 documents tiled, maximized and as icons) and Microsoft's Multipad sample
@@ -153,7 +154,9 @@ OS 2 it
    | WIN87EM | WIN16.DLL | 5000 + n (stage 4) |
    | SOUND | WIN16.DLL | 5200 + n (stage 4) |
    | SYSTEM | WIN16.DLL | 5400 + n (stage 4) |
-   | COMMDLG, SHELL, MMSYSTEM, TOOLHELP, ... | later stages | |
+   | MMSYSTEM | WIN16.DLL | 10000 + n ("Sound") |
+   | WAVEMIX | WIN16.DLL | 11300 + n ("Sound") |
+   | COMMDLG, SHELL, TOOLHELP, ... | WIN16.DLL | `WIN16_MODULES` in the kernel's loader |
    | STRESS | WIN16.DLL | 7900 + n ("STRESS and the heaps") |
    | any other name | that DLL, as for OS/2 modules | |
 
@@ -1757,6 +1760,39 @@ Set Swap Area Size, its configuration and font dialogs and File > Save
 a VxD (out of scope: "Later stages"), and says so. W16TEST's `STRESS`
 group checks STRESS, the heap figures and the local and global walks.
 
+## Sound
+
+MMSYSTEM (`userland/win16/src/mmsys.rs`) converts the 16-bit structures
+and makes the program's callbacks (a window, a task or a function); the
+rest is W32MM.DLL's, as for Win32 programs (docs/WIN32.md, "Sound": what
+is and is not supported is the same).
+
+Windows' callback functions run at interrupt time. Here W32MM's threads
+call them while the task runs, and what they may call there (PostMessage,
+timeGetTime, midiOutShortMsg...) does not wait for the Win16Lock.
+
+SYSTEM.INI's [mci] and WIN.INI's [mci extensions] read as Windows Setup
+writes them, even with no such files: Media Player finds its devices and
+file types there.
+
+**WAVEMIX.DLL** (`src/wavemix.rs`) is Microsoft's mixer for games: waves
+from files or resources on eight channels at once. Microsoft's DLL mixes
+them itself into one wave device, from a timer and WaveMixPump. Here each
+channel is a stream of the kernel's mixer: a sound starts at once, and
+nothing depends on the program pumping. Waves queued on a channel follow
+each other without a gap, also when their formats differ.
+
+- WAVEMIX is always rs2's, also when a program brings its own copy.
+  WAVMIX16.DLL and WAVMIX32.DLL are other names, and load as the
+  program's own.
+- WaveMixConfigureInit succeeds, but its settings are not used.
+
+`RS2\MM16.EXE` checks both (parts WAVE, REST and MIX), with
+`mmcheck.py out.wav mm16 [part]` on QEMU's recording. Windows 3.1's Media
+Player plays a wave and an AVI film, its slider moving, and Sound
+Recorder (it needs OLESVR.DLL beside it) shows, plays and records waves.
+Not tried yet: games, and recording in a 16-bit test program.
+
 ## Building the test programs
 
 The test programs are C, built with Open Watcom v2's Win16 target
@@ -1791,6 +1827,7 @@ on drive C: as `C:\RS2\*.EXE` when Open Watcom is installed.
   bitmap), the Window menu, maximized documents in the menu bar, Ctrl+F4
   and Ctrl+F6. `MDI16 DEMO` opens four documents tiled, `MDI16 MAX` one
   maximized, `MDI16 ICONS` two as icons.
+- `MM16.EXE`: MMSYSTEM and WAVEMIX (`mm16.c`, `mm16.rc`: "Sound").
 - `W16TEST.EXE`: checks (`w16test.c`, `w16test.rc`, with `w16test.bmp`
   and `w16test.cur`, rs2's own); `cargo xtask run --release --headless
   --timeout 260 --init "RS2\W16TEST.EXE"` ends with `w16test done: 0
@@ -1825,8 +1862,7 @@ and messages with pointers that cross tasks remain.
 
 **Stage 4: the compatibility tail.** DPMI (INT 31h for programs that
 manage selectors or call real mode), the floating point emulator
-(WIN87EM, OSFIXUPs, INT 34h-3Dh), MMSYSTEM (waveOut, midiOut, MCI on
-rs2's MMPM, docs/MMPM.md), OLE 1 and 2 (OLECLI, OLESVR, COMPOBJ,
+(WIN87EM, OSFIXUPs, INT 34h-3Dh), OLE 1 and 2 (OLECLI, OLESVR, COMPOBJ,
 STORAGE, OLE2), the BIOS
 and video selectors (`__0040H`, `__A000H`...), self-loading programs,
 Windows 2.x programs, SOUND and SYSTEM.

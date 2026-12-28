@@ -75,7 +75,7 @@ checks and follow-ups:
   background layers, box-shadow, transforms, web fonts, :hover,
   persistent cookies; WEBTEXT's size with Boa (16 MB)
 - the 64-bit browser WEB64 (SERVO.md, done): measure frame
-  times on a real machine, fonts for more scripts, WebGL, media, printing
+  times on a real machine, fonts for more scripts, printing
 - JavaScript programs (JAVASCRIPT.md, "Not done"): callbacks from other
   threads, structures by value
 - Qt 5: fonts for non-Latin scripts, QtWebEngine on script-heavy sites,
@@ -117,7 +117,7 @@ checks and follow-ups:
 Windows 3.x programs as OS/2 processes, without Win-OS/2 or any
 Microsoft file (docs/WIN16.md).
 
-- stage 4: MMSYSTEM, OLE 2, self-loading programs, the rest of the
+- stage 4: OLE 2, self-loading programs, the rest of the
   compatibility tail (DPMI's selector calls, WIN87EM and TOOLHELP work)
 
 ## Native Win32
@@ -134,8 +134,10 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   PageSetupDlg, the window manager's tables locked for windows on several
   threads, world transforms (SetWorldTransform fails), the hook kinds
   other than MSGFILTER, KEYBOARD, GETMESSAGE, CALLWNDPROC and CBT
-- stage 3's rest: WINMM (stubs only: no timeGetTime, PlaySound or wave
-  output); ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
+- sound's rest (WINMM and WIN16's MMSYSTEM and WAVEMIX are done): MIDI
+  input, joysticks, PlaySound's aliases from the registry, CD audio
+  through MCI tried, games tried
+- stage 3: ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
   registry COM classes and GetDateFormat/GetTimeFormat are done
 
 ## Milestone 5: install media
@@ -158,8 +160,8 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   are done): virgl on virtio-gpu finished, Venus run for the first time,
   VMware SVGA3D, then native GPUs (Intel Gen9 first); see [GPU.md](GPU.md)
 - drivers in processes of their own (ring 3), so that one that crashes is
-  started again while the system goes on: designed, not started; first
-  VIORNG.KMD, then E1000.KMD and a decision from its figures; see
+  started again while the system goes on: works in QEMU, opt-in; left: real
+  machines; see
   [DRIVER-PROCESSES.md](DRIVER-PROCESSES.md)
 - other architectures (AArch64 on QEMU `virt` and the Raspberry Pi 4,
   then RISC-V): an architecture layer in the kernel, a native kernel,

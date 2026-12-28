@@ -968,6 +968,8 @@ file (docs/WIN32.md).
   and details in one window (WPS.md)
 - done (2026-12-25): a Task Manager (PM.md) and, behind it, the kernel's
   accounting of processor time and memory for every process and thread
+- done (2026-12-28): sound for Windows programs: WINMM (WIN32.md "Sound"),
+  MMSYSTEM and WAVEMIX.DLL (WIN16.md "Sound"), with MCI on rs2's MDM
 
 ## LAN requester
 
