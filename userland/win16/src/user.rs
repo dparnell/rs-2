@@ -517,6 +517,17 @@ pub fn post_task(t: u16, m: u16, wp: u16, lp: u32) -> u32 {
     post(0, m, wp, lp) as u32
 }
 
+/// ShellAbout: a message box naming the program.
+pub fn shell_about(h: u16, app: &[u8], other: &[u8]) {
+    let mut p = app.splitn(2, |&c| c == b'#');
+    let title = p.next().unwrap_or(b"");
+    let first = p.next().unwrap_or(title);
+    let text = [first, b"\n", other, b"\n\nrs2\0"].concat();
+    let cap = [b"About ", title, b"\0"].concat();
+    // MB_ICONINFORMATION.
+    unsafe { MessageBoxA(h as u32, text.as_ptr() as u32, cap.as_ptr() as u32, 0x40) };
+}
+
 pub fn def_window_proc(h: u16, m: u16, wp: u16, lp: u32) -> u32 {
     call_native(2107, h, m, wp, lp)
 }

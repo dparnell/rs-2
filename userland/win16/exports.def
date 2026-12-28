@@ -656,6 +656,7 @@ REGQUERYVALUE=sh_regqueryvalue @6506
 REGENUMKEY=sh_regenumkey @6507
 DRAGACCEPTFILES=sh_dragacceptfiles @6509
 SHELLEXECUTE=sh_shellexecute @6520
+SHELLABOUT=sh_shellabout @6522
 EXTRACTICON=sh_extracticon @6534
 ESCAPE=g_escape @3038
 QUERYABORT=g_queryabort @3155

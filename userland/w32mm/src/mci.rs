@@ -703,6 +703,10 @@ fn ask(id: u32, d: &Device, c: &Call) -> Result<(), u32> {
         6 => 528,
         _ => 525,
     };
+    // Only a CD has more than the one track.
+    if d.typ != CD && c.has(0x10) && matches!(c.get(2), 1 | 2) && c.get(3) != 1 {
+        return Err(e::OUTOFRANGE);
+    }
     let v = match (c.get(2), d.typ) {
         (1, _) if d.typ == CD || !c.has(0x10) => status(id, 2, fl, c.get(3))?,
         (1, _) => status(id, 2, 0, 0)?,
@@ -933,8 +937,9 @@ fn sysinfo(typ: u32, name: Option<&str>, c: &Call) -> Result<Result<u32, String>
         return t.map(Err).ok_or(e::OUTOFRANGE);
     }
     if c.has(0x800) {
+        // The name it is installed by: SYSTEM.INI's.
         let t = name.and_then(by_name).and_then(|i| device(i).ok()).map(|d| d.typ).or(name.and_then(type_of)).unwrap_or(typ);
-        return KINDS.iter().find(|k| k.1 == t).map(|k| Err(alloc::format!("mci{}.drv", ["wave", "seq", "cda", "avi"][KINDS.iter().position(|x| x.1 == k.1).unwrap()]))).ok_or(e::INVALID_DEVICE_NAME);
+        return KINDS.iter().find(|k| k.1 == t).map(|k| Err(String::from(k.0))).ok_or(e::INVALID_DEVICE_NAME);
     }
     Err(e::MISSING_PARAMETER)
 }
@@ -948,7 +953,7 @@ fn send_command(id: u32, msg: u32, flags: u32, p: u32, mode: Mode) -> u32 {
             }
         }),
         SYSINFO if p == 0 => Err(e::NULL_PARAMETER_BLOCK),
-        SYSINFO => match sysinfo(c.word(4), None, &c) {
+        SYSINFO => match sysinfo(if c.has(0x800) { device(id).map_or(c.word(4), |d| d.typ) } else { c.word(4) }, None, &c) {
             Ok(Ok(n)) => {
                 wr(c.pointer(1), 0, n);
                 Ok(())
@@ -968,7 +973,7 @@ fn send_command(id: u32, msg: u32, flags: u32, p: u32, mode: Mode) -> u32 {
         }
         _ => command(id, msg, &c, false),
     };
-    trace!("mciSendCommand({id}, {msg:x}, {flags:x}) -> {r:?}");
+    trace!("mciSendCommand({id}, {msg:x}, {flags:x}) -> {r:?} {:x?}", [1, 2, 3].map(|i| if p == 0 || msg == CLOSE { 0 } else { c.get(i) }));
     match r {
         Ok(()) => 0,
         // The device's number, above the error.

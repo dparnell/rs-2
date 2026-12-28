@@ -109,6 +109,20 @@ pub fn get(file: &[u8], app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     v.or_else(|| setup_default(file, app, key))
 }
 
+/// Sections Windows Setup writes that name MMSYSTEM's MCI devices: Media
+/// Player lists the devices from SYSTEM.INI and the files each plays from
+/// WIN.INI.
+fn setup_section(file: &[u8], app: &[u8]) -> &'static [(&'static [u8], &'static [u8])] {
+    let name = file.rsplit(|&c| c == b'\\' || c == b':').next().unwrap_or(file);
+    if name.eq_ignore_ascii_case(b"SYSTEM.INI") && app.eq_ignore_ascii_case(b"mci") {
+        &[(b"WaveAudio", b"mciwave.drv"), (b"Sequencer", b"mciseq.drv"), (b"CDAudio", b"mcicda.drv"), (b"AVIVideo", b"mciavi.drv")]
+    } else if name.eq_ignore_ascii_case(b"WIN.INI") && app.eq_ignore_ascii_case(b"mci extensions") {
+        &[(b"wav", b"waveaudio"), (b"mid", b"sequencer"), (b"rmi", b"sequencer"), (b"avi", b"avivideo")]
+    } else {
+        &[]
+    }
+}
+
 /// What Windows Setup writes and programs count on finding: WIN.INI's
 /// [intl] (from the system's country settings) and SYSTEM.INI's code
 /// page ([boot.description] codepage). Borland's installer picks its
@@ -116,6 +130,9 @@ pub fn get(file: &[u8], app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
 fn setup_default(file: &[u8], app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     let name = file.rsplit(|&c| c == b'\\' || c == b':').next().unwrap_or(file);
     let num = |n: u32| alloc::format!("{n}").into_bytes();
+    if let Some((_, v)) = setup_section(file, app).iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+        return Some(v.to_vec());
+    }
     if name.eq_ignore_ascii_case(b"SYSTEM.INI") && app.eq_ignore_ascii_case(b"boot.description") && key.eq_ignore_ascii_case(b"codepage") {
         let (mut cp, mut n) = ([0u32; 4], 0u32);
         unsafe { os2::DosQueryCp(16, cp.as_mut_ptr(), &mut n) };
@@ -211,7 +228,12 @@ pub fn get_string(file: &[u8], app: u32, key: u32, def: u32, buf: *mut u8, n: i3
     };
     let sec = find_section(&lines, app);
     let Some(key) = far_str(key) else {
-        let keys: Vec<Vec<u8>> = sec.map_or(Vec::new(), |(h, e)| lines[h + 1..e].iter().filter_map(|l| key_value(l)).map(|(k, _)| k.to_vec()).collect());
+        let mut keys: Vec<Vec<u8>> = sec.map_or(Vec::new(), |(h, e)| lines[h + 1..e].iter().filter_map(|l| key_value(l)).map(|(k, _)| k.to_vec()).collect());
+        for (k, _) in setup_section(file, app) {
+            if !keys.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+                keys.push(k.to_vec());
+            }
+        }
         return copy_list(&keys, buf, n);
     };
     let v = sec.and_then(|(h, e)| lines[h + 1..e].iter().filter_map(|l| key_value(l)).find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| unquote(v).to_vec()));

@@ -898,6 +898,7 @@ entries! {
     sh_regenumkey = 6507, 16;
     sh_dragacceptfiles = 6509, 4;
     sh_shellexecute = 6520, 20;
+    sh_shellabout = 6522, 12;
     sh_extracticon = 6534, 8;
     // Stage 3: printing (GDI, print.rs), COMMDLG (commdlg.rs), DDEML
     // (ddeml.rs).
@@ -1155,6 +1156,12 @@ fn dispatch_(idx: u32, args: *const u8) -> u32 {
         2..=12 => {
             let (h, m, wp, lp) = (a.w(), a.w(), a.w(), a.l());
             user::call_native(idx, h, m, wp, lp)
+        }
+        // ShellAbout(hwnd, "title" or "title#first line", text, hicon)
+        6522 => {
+            let (h, app, other, _icon) = (a.w(), a.l(), a.l(), a.w());
+            user::shell_about(h, far_str(app).unwrap_or(b""), far_str(other).unwrap_or(b""));
+            1
         }
         // ExtractIcon(hinst, file, index)
         6534 => {

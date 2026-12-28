@@ -123,7 +123,9 @@ def main():
         return 0
     want, bad = PLAYS[sys.argv[2]], 0
     if len(sys.argv) > 3:
-        want = [w for w in want if w[1] == sys.argv[3]]
+        want = [w for w in want if w[1] == sys.argv[3].lower()]
+        if not want:
+            sys.exit(f"{sys.argv[2]} plays nothing in a part {sys.argv[3]}")
     want = [w[:1] + w[2:] for w in want]
     for i, (what, hz, lo, hi) in enumerate(want):
         if i >= len(got):
