@@ -328,6 +328,10 @@ write or to keep files open, and oplocks, are not granted.)
   nobody else. A lease to read needs no answer to its break, so a write does
   not wait: for a moment (in tests a millisecond or so) the other client may
   still see what was there.
+* A lease is that of every file the client has open with its key, also of
+  those open since before it was given again after a break; it ends with the
+  last of them. (The client for its part counts only the opens it was given
+  to, as another server may see it differently.)
 * None is given while others have locks in the file, and none on drives whose
   files change elsewhere (network drives, the host's directories in a virtual
   machine). Renaming ends the client's own lease, as the file is opened again.
@@ -561,7 +565,9 @@ Leases (2026-12-28): LANTEST from one rs2 to another's server 84 of 84, with
 and without them; `LANTEST /SAME X: E:\DATA` on the server itself (a drive of
 its own server and the directory behind it, so a program changes files that a
 client keeps some of) 23 of 23; `cargo test -p smbsrv` has them for every
-dialect. Not tried: Windows, macOS or Linux clients that keep files.
+dialect. `LANTEST /HAMMER X: E:\DATA SECONDS SEED` has eight threads change
+and read three files, through the server and on its disk; twice or so a second
+all stop and every open file must show what is on the disk. Not tried: Windows, macOS or Linux clients that keep files.
 
 Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
 Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;
