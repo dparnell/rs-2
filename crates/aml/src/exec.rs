@@ -394,11 +394,11 @@ impl<H: Host> Interp<H> {
                 let idx = self.int(b, p, f)?;
                 let n = name_string(b, p)?;
                 let (bit_off, bits) = match op {
-                    0x8a => (idx * 8, 32),
-                    0x8b => (idx * 8, 16),
-                    0x8c => (idx * 8, 8),
+                    0x8a => (idx.saturating_mul(8), 32),
+                    0x8b => (idx.saturating_mul(8), 16),
+                    0x8c => (idx.saturating_mul(8), 8),
                     0x8d => (idx, 1),
-                    _ => (idx * 8, 64),
+                    _ => (idx.saturating_mul(8), 64),
                 };
                 self.buffer_field(f, src, bit_off, bits, &n)?;
             }
@@ -1373,7 +1373,7 @@ impl<H: Host> Interp<H> {
                         let mut m = 1u64;
                         if ext == 0x28 {
                             while x != 0 {
-                                r += (x & 0xf) * m;
+                                r = r.wrapping_add((x & 0xf).wrapping_mul(m));
                                 m = m.wrapping_mul(10);
                                 x >>= 4;
                             }
