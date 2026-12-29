@@ -124,7 +124,7 @@ fi
 # The x64 builds of W32TEST, MTEST, MTESTM, MCPP, SHLW32, LIB32 and
 # GUI32: W32TST64, MTEST64, MTESTM64, MCPP64, SHLW64, LIB64, GUI64;
 # ADV64, CLIP64 and VAR64: ADV32, CLIP32 and VAR32; ODBC64, its drivers
-# ODBDR64*.DLL and ODBCAD64: ODBC32, ODBCDRV*.DLL and ODBCAD32.
+# ODBDR64*.DLL and ODBCAD64: ODBC32, ODBCDRV*.DLL and ODBCAD32; IE64: IE32.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
     # (W32TEST has __try, which GCC does not know.)
@@ -158,6 +158,8 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     done
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/ODBC64.EXE" "$dir/odbc32.c" -lodbc32 -lodbccp32
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/ODBCAD64.EXE" "$dir/odbcad32.c" -lodbccp32
+    (cd "$dir" && x86_64-w64-mingw32-windres ie32.rc -o obj/ie64res.o)
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/IE64.EXE" "$dir/ie32.c" "$dir/obj/ie64res.o" -lole32 -loleaut32 -luuid
 fi
 
 # MSCXX64: Visual C++'s exceptions for x64 (clang's MSVC target).
