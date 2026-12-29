@@ -1,6 +1,6 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 500 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 600 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
 programs there in Rust, C, C++, Go, Zig, Fortran, Python, Lua, Pascal and
 Common Lisp, and to build rs2 itself, with GNU Emacs to write them in. Nothing
