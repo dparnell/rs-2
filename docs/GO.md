@@ -105,7 +105,7 @@ userland64/ombrine/build.sh     builds target/ombrine (OMBRINE_SRC=DIR: from DIR
 ```
 
 builds the commit named in the script, with Go for rs2 (which it builds first
-if it is not there). xtask puts OMBRINE.EXE (69 MB), CACERT.PEM and
+if it is not there). xtask puts OMBRINE.EXE (75 MB), CACERT.PEM and
 OMBRINE.TXT (the licences) in the root of the disc, as it does WEB64
 ([SERVO.md](SERVO.md) "Shipping"), and the installer copies them into
 `OS2\APPS` on machines with 1 GB or more. `cargo xtask iso --complete` fails
