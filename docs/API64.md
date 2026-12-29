@@ -238,6 +238,7 @@ private arena, those of 1 MB and more between VIRTUALADDRESSLIMIT and 4 GB) and,
   | 724 | `Rs2VmProtect(void *p, size_t cb, ULONG prot)`: the pages keep their contents; ERROR_INVALID_ADDRESS if some are free |
   | 725 | `Rs2VmDiscard(void *p, size_t cb)`: gives the frames back; the pages are zero when next touched |
   | 729-732 | mapped files and changes in directories, for Windows programs ([WIN64.md](WIN64.md#mapped-files)) |
+  | 733, 734 | a connection accepted into an existing socket, a connect that never waits, for Winsock (`kernel/src/api/sockets.rs`) |
 
   User pages can always be executed (PAG_EXECUTE is kept but not
   enforced).

@@ -30,8 +30,8 @@ const LOCAL_CLOSE: u32 = 0x20;
 const ACCEPT: u32 = 0x80;
 
 // Rs2Poll's events (kernel/src/net/socket.rs).
-const POLL_IN: u8 = 1;
-const POLL_OUT: u8 = 2;
+pub const POLL_IN: u8 = 1;
+pub const POLL_OUT: u8 = 2;
 const POLL_CLOSED: u8 = 4;
 const POLL_INVALID: u8 = 8;
 
@@ -46,12 +46,18 @@ unsafe extern "stdcall" {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Item {
-    h: u32,
+pub struct Item {
+    pub h: u32,
     kind: u8,
-    want: u8,
-    got: u8,
+    pub want: u8,
+    pub got: u8,
     zero: u8,
+}
+
+impl Item {
+    pub fn new(s: u32, want: u8) -> Item {
+        Item { h: s, kind: 1, want, got: 0, zero: 0 }
+    }
 }
 
 #[derive(Clone)]
@@ -103,7 +109,7 @@ fn events_of(p: &Poll, got: u8) -> u32 {
     e & p.events
 }
 
-fn poll(items: &mut [Item], ms: i32) -> bool {
+pub fn poll(items: &mut [Item], ms: i32) -> bool {
     let mut n = 0;
     unsafe { Rs2Poll(items.as_mut_ptr(), items.len() as u32, ms, &mut n) == 0 }
 }
@@ -132,6 +138,12 @@ fn wake() {
     }
 }
 
+/// There is more to wait for.
+pub fn changed() {
+    ensure_thread();
+    wake();
+}
+
 unsafe extern "C" {
     #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AfdThread")]
     fn __w32t_Rs2AfdThread();
@@ -157,13 +169,14 @@ pub extern "stdcall" fn Rs2AfdThread(_p: usize) -> u32 {
     let w = WAKE.load(Ordering::Acquire);
     loop {
         let polls = POLLS.lock().clone();
-        let mut items: Vec<Item> = polls.iter().map(|p| Item { h: p.s, kind: 1, want: wanted(p.events), got: 0, zero: 0 }).collect();
+        let mut items: Vec<Item> = polls.iter().map(|p| Item::new(p.s, wanted(p.events))).collect();
+        items.extend(crate::ovl::waiting());
         let t = now();
         let left = polls.iter().filter_map(|p| p.until).map(|u| (u.wrapping_sub(t) as i32).max(0)).min();
         // (Without a socket to be woken by: a look now and then.)
         let ms = if w < 0 { 10 } else { left.unwrap_or(-1) };
         if w >= 0 {
-            items.push(Item { h: w as u32, kind: 1, want: POLL_IN, got: 0, zero: 0 });
+            items.push(Item::new(w as u32, POLL_IN));
         }
         if !poll(&mut items, ms) {
             unsafe { Sleep(10) };
@@ -173,6 +186,7 @@ pub extern "stdcall" fn Rs2AfdThread(_p: usize) -> u32 {
             let mut b = [0u8; 64];
             unsafe { sock::recvfrom(crate::api::ABI, w, b.as_mut_ptr(), 64, 0, core::ptr::null_mut(), core::ptr::null_mut()) };
         }
+        crate::ovl::ready(&items[polls.len()..items.len() - (w >= 0) as usize]);
         let t = now();
         for (p, i) in polls.iter().zip(&items) {
             let e = events_of(p, i.got);
@@ -202,7 +216,7 @@ pub extern "stdcall" fn Rs2W32AfdPoll(device: u32, cx: usize, iosb: usize, info:
     let until = (time > i64::MIN && time <= 0).then(|| now().wrapping_add((-time / 10_000).min(0x3fff_ffff) as u32));
     let p = Poll { device, s: rd32(info, 16), events: rd32(info, 16 + crate::W), out, iosb, cx, until };
     wr32(iosb, 0, STATUS_PENDING);
-    let mut item = [Item { h: p.s, kind: 1, want: wanted(p.events), got: 0, zero: 0 }];
+    let mut item = [Item::new(p.s, wanted(p.events))];
     poll(&mut item, 0);
     let e = events_of(&p, item[0].got);
     if e != 0 || time == 0 {
@@ -210,8 +224,7 @@ pub extern "stdcall" fn Rs2W32AfdPoll(device: u32, cx: usize, iosb: usize, info:
         return STATUS_PENDING;
     }
     POLLS.lock().push(p);
-    ensure_thread();
-    wake();
+    changed();
     STATUS_PENDING
 }
 

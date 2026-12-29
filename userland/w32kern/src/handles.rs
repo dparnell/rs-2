@@ -381,12 +381,17 @@ pub extern "stdcall" fn GetHandleInformation(h: u32, flags: *mut u32) -> i32 {
     TRUE
 }
 
+/// Whether `h` may be a socket: W32SOCK's, and no multiple of 4.
+pub fn is_socket(h: u32) -> bool {
+    let mut m = 0;
+    h % 4 != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i32 {
     if get(h).is_none() {
-        // A socket: W32SOCK's, which no child inherits.
-        let mut m = 0;
-        if h != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0 {
+        // (No child inherits a socket.)
+        if is_socket(h) {
             return TRUE;
         }
         return fail(err::INVALID_HANDLE, FALSE);

@@ -132,9 +132,12 @@ fn insert(pid: u32, id: usize, kind: Kind) -> Result<u32> {
     if g.get(&pid).is_some_and(|t| t.map.len() >= MAX_SOCKETS) {
         return Err(EMFILE);
     }
-    // The lowest number no process uses.
+    // The lowest number no process uses; for a Windows program not one its
+    // KERNEL32 handles have (multiples of 4), as a SOCKET is a handle
+    // there and goes to the same calls.
+    let win = crate::task::sched::current().process().is_some_and(|p| crate::api::win32::is_windows(&p));
     let mut n = FIRST_HANDLE;
-    while g.values().any(|t| t.map.contains_key(&n)) {
+    while win && n % 4 == 0 || g.values().any(|t| t.map.contains_key(&n)) {
         n += 1;
     }
     let t = g.entry(pid).or_default();
@@ -287,6 +290,52 @@ pub fn accept(pid: u32, s: u32) -> Result<(u32, Endpoint)> {
             let _ = stack(|st, now| st.close(id, now));
             Err(e)
         }
+    }
+}
+
+/// Without waiting (EWOULDBLOCK): the next connection of the listening
+/// socket `s` becomes what the socket `into` is, whose own end is closed
+/// (Winsock's AcceptEx). `s` 0: a new socket does.
+pub fn accept_into(pid: u32, s: u32, into: u32) -> Result<Endpoint> {
+    let old = get(pid, into)?;
+    if old.kind != Kind::Tcp {
+        return Err(EINVAL);
+    }
+    let (id, peer) = if s == 0 {
+        (stack(|st, _| st.socket(Kind::Tcp))?.map_err(Error::errno)?, Endpoint::default())
+    } else {
+        let h = get(pid, s)?;
+        if h.kind != Kind::Tcp {
+            return Err(EOPNOTSUPP);
+        }
+        stack_h(&h, |st, _| st.accept(h.id))?.map_err(Error::errno)?
+    };
+    let serial = SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let mut was = None;
+    let r = update(pid, into, |h| {
+        was = Some(h.id);
+        h.id = id;
+        h.serial = serial;
+    });
+    // (Closed meanwhile: the connection goes.)
+    let _ = stack(|st, now| st.close(was.unwrap_or(id), now));
+    r.map(|()| peer)
+}
+
+/// connect() without waiting, whatever the socket's mode: `ep` starts it
+/// (EINPROGRESS), None asks how it went.
+pub fn connect_ex(pid: u32, s: u32, ep: Option<Endpoint>) -> Result<()> {
+    let h = get(pid, s)?;
+    if h.kind != Kind::Tcp {
+        return Err(EOPNOTSUPP);
+    }
+    if let Some(ep) = ep {
+        stack_h(&h, |st, now| st.connect(h.id, ep, now))?.map_err(Error::errno)?;
+    }
+    match stack_h(&h, |st, _| st.connect_status(h.id))? {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(EINPROGRESS),
+        Err(e) => Err(e.errno()),
     }
 }
 

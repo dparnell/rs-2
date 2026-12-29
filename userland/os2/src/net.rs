@@ -136,6 +136,10 @@ unsafe extern "C" {
     pub fn Rs2SockTake(s: u32) -> u32;
     #[link_name = "RS2API.221"]
     pub fn Rs2SockRelease(s: u32) -> u32;
+    #[link_name = "RS2API.733"]
+    pub fn Rs2SockAcceptInto(s: u32, into: u32, peer: *mut SockAddrIn) -> u32;
+    #[link_name = "RS2API.734"]
+    pub fn Rs2SockConnectEx(s: u32, addr: *const SockAddrIn, cb: u32) -> u32;
     #[link_name = "RS2API.240"]
     pub fn Rs2NetControl(func: u32, input: *const u8, cb_in: u32, out: *mut u8, cb_out: *mut u32) -> u32;
 }

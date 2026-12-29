@@ -101,6 +101,7 @@ pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> u
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn closesocket(s: u32) -> i32 {
+    crate::ovl::closing(s);
     crate::events::forget(s);
     crate::unix::forget(s);
     ret(sock::soclose(s32(s)))
@@ -401,31 +402,6 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
         return 0;
     }
     total = total.wrapping_add(tail_n);
-    if ov != 0 {
-        wrw(ov, 0, 0);
-        wrw(ov, W, total as usize);
-        let ev = rd32(ov, 2 * W + 8);
-        if ev != 0 {
-            unsafe { crate::SetEvent(ev & !1) };
-        }
-    }
+    crate::ovl::at_once(s, ov, total);
     1
-}
-
-/// AcceptEx: overlapped accepts are not done; the caller uses accept.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AcceptEx(_listen: u32, _s: u32, _buf: usize, _n: u32, _local: u32, _remote: u32, _got: usize, _ov: usize) -> i32 {
-    crate::set_error(10045); // WSAEOPNOTSUPP
-    0
-}
-
-/// GetAcceptExSockaddrs, of an AcceptEx that never was: none.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetAcceptExSockaddrs(_buf: usize, _n: u32, _local: u32, _remote: u32, l: *mut usize, ln: *mut i32, r: *mut usize, rn: *mut i32) {
-    unsafe {
-        *l = 0;
-        *ln = 0;
-        *r = 0;
-        *rn = 0;
-    }
 }

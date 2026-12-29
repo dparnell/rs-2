@@ -595,6 +595,7 @@ pub(crate) fn locale_info(ty: u32) -> Option<Vec<u8>> {
         0x38..=0x43 => return Some(MONTHS[(ty - 0x38) as usize].as_bytes().to_vec()),
         0x44..=0x4f => return Some(MONTHS[(ty - 0x44) as usize].as_bytes()[..3].to_vec()),
         0x1003 => b"h:mm:ss tt",        // LOCALE_STIMEFORMAT
+        0x79 => b"h:mm tt",             // LOCALE_SSHORTTIME
         0x50 => b"",                    // LOCALE_SPOSITIVESIGN
         0x51 => b"-",                   // LOCALE_SNEGATIVESIGN
         0x52 => b"3",                   // LOCALE_IPOSSIGNPOSN

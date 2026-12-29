@@ -39,6 +39,10 @@
 //!
 //! 720 is Rs2Poll(PVOID items, ULONG count, LONG ms, PULONG nready), poll()
 //! on sockets and pipes together; 721 is Rs2PipeNowait(HFILE hf, ULONG on).
+//! 733 is Rs2SockAcceptInto(ULONG s, ULONG into, PSOCKADDR_IN peer): without
+//! waiting, the next connection of `s` becomes the socket `into` (`s` 0: a
+//! new socket does); 734 is Rs2SockConnectEx(ULONG s, PSOCKADDR_IN, ULONG
+//! cb): a connect that never waits (no address: how it went).
 //!
 //! Rs2SockSelect has OS/2's `select()` semantics: `socks` lists the read,
 //! write and exception sockets in that order, entries that are not ready
@@ -214,6 +218,27 @@ pub fn accept(c: &mut Ctx) -> u32 {
             }
             0
         }
+        Err(e) => e,
+    }
+}
+
+/// Rs2SockAcceptInto(s, into, ppeer), RS2API 733.
+pub fn accept_into(c: &mut Ctx) -> u32 {
+    let (s, into, peer_at) = (c.arg(0), c.arg(1), c.arg(2));
+    match so::accept_into(pid(c), s, into) {
+        Ok(peer) => if write_addr(c, peer_at, peer) { 0 } else { EFAULT },
+        Err(e) => e,
+    }
+}
+
+/// Rs2SockConnectEx(s, paddr, cb), RS2API 734.
+pub fn connect_ex(c: &mut Ctx) -> u32 {
+    let (s, p, len) = (c.arg(0), c.arg(1), c.arg(2));
+    if p == 0 {
+        return done(so::connect_ex(pid(c), s, None));
+    }
+    match read_addr(c, p, len) {
+        Ok(ep) => done(so::connect_ex(pid(c), s, Some(ep))),
         Err(e) => e,
     }
 }
