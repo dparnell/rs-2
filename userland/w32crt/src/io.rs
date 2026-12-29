@@ -151,8 +151,9 @@ pub extern "C" fn _close(fd: i32) -> i32 {
     let f = FDS.with(|v| v.get_mut(fd.max(0) as usize).and_then(|x| x.take()));
     match f {
         Some(f) => {
-            // The standard handles are the process's: the descriptor goes.
-            if fd > 2 {
+            // The standard handles are the process's: only the descriptor
+            // goes. (One that _dup2 put there is ours, and closed.)
+            if fd > 2 || (0..3).all(|i| unsafe { k::GetStdHandle((-10i32 - i) as u32) } != f.h) {
                 unsafe { k::CloseHandle(f.h) };
             }
             0

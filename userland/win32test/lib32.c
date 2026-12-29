@@ -14,6 +14,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <fcntl.h>
+#include <io.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -518,6 +520,59 @@ static void peb(void)
     check(lock && lock->OwningThread == 0, "PEB: LoaderLock, which nobody holds");
 }
 
+/* ---- The UCRT's standard streams ---- */
+
+/* The UCRT's FILE: code with a UCRT of its own linked in writes through
+ * the stdout it is given (IntelliJ's launcher does, for the Java VM). */
+struct ufile {
+    char *ptr, *base;
+    int cnt, flags, file, charbuf, bufsiz;
+    char *tmpfname;
+    CRITICAL_SECTION lock;
+};
+
+static void ustreams(void)
+{
+    HMODULE m = LoadLibraryA("UCRTBASE");
+    struct ufile *(__cdecl *iob)(unsigned) = (void *)GetProcAddress(m, "__acrt_iob_func");
+    int (__cdecl *flush)(void *) = (void *)GetProcAddress(m, "fflush");
+    int (__cdecl *put)(const char *, void *) = (void *)GetProcAddress(m, "fputs");
+    int (__cdecl *no)(void *) = (void *)GetProcAddress(m, "_fileno");
+    void (__cdecl *lock)(void *) = (void *)GetProcAddress(m, "_lock_file");
+    void (__cdecl *unlock)(void *) = (void *)GetProcAddress(m, "_unlock_file");
+    check(iob && flush && put && no && lock && unlock, "UCRTBASE's stream functions");
+    if (!iob || !flush || !put || !no || !lock || !unlock)
+        return;
+    struct ufile *o = iob(1), *e = iob(2), was = *e;
+    check(o->file == 1 && e->file == 2 && no(o) == 1 && no(e) == 2 && no(iob(0)) == 0, "UCRT FILEs: the descriptors");
+    check((o->flags & 2) && (e->flags & 2) && o->base && o->bufsiz > 2 && o->ptr == o->base, "... flags and buffer");
+    char name[MAX_PATH], got[128] = "";
+    DWORD n = 0;
+    GetTempPathA(sizeof name - 16, name);
+    strcat(name, "ustream.tmp");
+    fflush(stdout);
+    int fd = _open(name, _O_CREAT | _O_TRUNC | _O_RDWR | _O_BINARY, 0600), save = _dup(1);
+    _dup2(fd, 1);
+    lock(o);
+    int held = (DWORD)(ULONG_PTR)o->lock.OwningThread == GetCurrentThreadId();
+    EnterCriticalSection(&o->lock);
+    memcpy(o->ptr, "lib32: text put into stdout's buffer\n", 37);
+    o->ptr += 37;
+    LeaveCriticalSection(&o->lock);
+    unlock(o);
+    int r = put("then fputs\n", o), f = flush(o);
+    _dup2(save, 1);
+    _close(save);
+    _close(fd);
+    HANDLE h = CreateFileA(name, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    ReadFile(h, got, sizeof got - 1, &n, 0);
+    CloseHandle(h);
+    DeleteFileA(name);
+    check(held && o->lock.OwningThread == 0, "... _lock_file takes the FILE's lock");
+    check(r >= 0 && f == 0 && o->ptr == o->base && !memcmp(got, "lib32: text put into stdout's buffer", 36) && strstr(got, "then fputs"), "... what was put there comes out, in order");
+    check(!memcmp(&was, e, sizeof was), "... stderr's is untouched");
+}
+
 int main(int argc, char **argv)
 {
     peb();
@@ -528,6 +583,7 @@ int main(int argc, char **argv)
     shell();
     controls();
     jumps();
+    ustreams();
     printf("lib32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }

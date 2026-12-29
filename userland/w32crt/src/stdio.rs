@@ -2,7 +2,7 @@
 //! _flag, _file, _charbuf, _bufsiz, _tmpfname), and stdin, stdout and
 //! stderr are the first three of `_iob`, as programs built for the old
 //! runtime expect; `_cnt` stays 0, so old getc/putc macros call _filbuf
-//! and _flsbuf. The stream's state is here, by `_charbuf` (its slot).
+//! and _flsbuf. (UCRT programs' standard streams are apart: UcrtFile.) The stream's state is here, by `_charbuf` (its slot).
 //!
 //! Buffers hold text as the program sees it; the descriptor layer
 //! translates line ends. In text mode ftell counts each LF still buffered
@@ -30,6 +30,7 @@ pub struct File {
 impl File {
     /// Where `ptr`, `cnt` and `base` are.
     pub unsafe fn places(f: *mut File) -> (usize, usize, usize) {
+        let f = own(f);
         unsafe { (&raw mut (*f).ptr as usize, &raw mut (*f).cnt as usize, &raw mut (*f).base as usize) }
     }
 }
@@ -38,6 +39,104 @@ const EMPTY: File = File { ptr: 0, cnt: 0, base: 0, flag: 0, file: -1, charbuf: 
 
 #[unsafe(no_mangle)]
 pub static mut _iob: [File; 20] = [EMPTY; 20];
+
+// ---- The standard streams of UCRT programs ----
+//
+// `__acrt_iob_func` gives FILEs of the UCRT's layout, with a lock and a
+// buffer: a program may hand them to code with a UCRT of its own linked
+// in, which takes the lock and writes through `ptr` (IntelliJ's launcher
+// gives the Java VM its vfprintf). They stand for the first three of
+// `_iob`: `own` finds the FILE here, `collect` takes what was put into
+// their buffers.
+
+#[repr(C)]
+struct UcrtFile {
+    ptr: usize,
+    base: usize,
+    cnt: i32,
+    flags: u32,
+    file: i32,
+    charbuf: i32,
+    bufsiz: i32,
+    tmpfname: usize,
+    /// A CRITICAL_SECTION.
+    lock: [usize; CS_WORDS],
+}
+
+const CS_WORDS: usize = if size_of::<usize>() == 8 { 5 } else { 6 };
+const UCRT_BUF: usize = 4096;
+const UCRT_READ: u32 = 0x1;
+const UCRT_WRITE: u32 = 0x2;
+const UCRT_BUFFER_USER: u32 = 0x80;
+const UCRT_BUFFER_NONE: u32 = 0x400;
+
+static mut UCRT_STD: [UcrtFile; 3] =
+    [const { UcrtFile { ptr: 0, base: 0, cnt: 0, flags: 0, file: 0, charbuf: 0, bufsiz: 0, tmpfname: 0, lock: [0; CS_WORDS] } }; 3];
+static mut UCRT_OUT: [u8; UCRT_BUF] = [0; UCRT_BUF];
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.InitializeCriticalSection"]
+    fn InitializeCriticalSection(cs: *mut usize);
+    #[link_name = "W32KERN.EnterCriticalSection"]
+    fn EnterCriticalSection(cs: *mut usize);
+    #[link_name = "W32KERN.TryEnterCriticalSection"]
+    fn TryEnterCriticalSection(cs: *mut usize) -> i32;
+    #[link_name = "W32KERN.LeaveCriticalSection"]
+    fn LeaveCriticalSection(cs: *mut usize);
+}
+
+fn ucrt_file(i: usize) -> *mut UcrtFile {
+    unsafe { (&raw mut UCRT_STD[i]) as *mut UcrtFile }
+}
+
+fn ucrt_index(f: *mut File) -> Option<usize> {
+    (0..3).find(|&i| ucrt_file(i) as usize == f as usize)
+}
+
+fn init_ucrt() {
+    for i in 0..3 {
+        let u = unsafe { &mut *ucrt_file(i) };
+        unsafe { InitializeCriticalSection(u.lock.as_mut_ptr()) };
+        u.file = i as i32;
+        // stdout has a buffer; stderr's characters go out one by one.
+        (u.base, u.bufsiz, u.flags) = match i {
+            0 => (0, 0, UCRT_READ),
+            1 => (&raw mut UCRT_OUT as usize, UCRT_BUF as i32, UCRT_WRITE | UCRT_BUFFER_USER),
+            _ => (&raw mut u.charbuf as usize, 2, UCRT_WRITE | UCRT_BUFFER_NONE),
+        };
+        u.ptr = u.base;
+    }
+}
+
+/// The FILE here that a program's FILE stands for.
+fn own(f: *mut File) -> *mut File {
+    ucrt_index(f).map_or(f, stream)
+}
+
+/// Take the text foreign code put into stdout's buffer (under LOCK). If
+/// another thread is writing it, that one flushes later: waiting for its
+/// lock here, with LOCK held, could be for ever.
+fn collect() {
+    let u = unsafe { &mut *ucrt_file(1) };
+    if u.ptr == u.base || unsafe { TryEnterCriticalSection(u.lock.as_mut_ptr()) } == 0 {
+        return;
+    }
+    let n = u.ptr.wrapping_sub(u.base);
+    let mut text = Vec::new();
+    if n <= UCRT_BUF {
+        text.extend_from_slice(unsafe { core::slice::from_raw_parts(u.base as *const u8, n) });
+    }
+    u.ptr = u.base;
+    u.cnt = 0;
+    unsafe { LeaveCriticalSection(u.lock.as_mut_ptr()) };
+    let f = stream(1);
+    let slot = unsafe { (*f).charbuf } - 1;
+    if slot >= 0
+        && let Some(s) = streams().get_mut(slot as usize).and_then(|s| s.as_mut()).filter(|s| s.file == f)
+    {
+        write_locked(s, &text);
+    }
+}
 
 // _flag bits (MSVCRT's).
 const IOREAD: u32 = 0x1;
@@ -84,6 +183,10 @@ fn streams() -> &'static mut Vec<Option<Stream>> {
 fn st(f: *mut File) -> Option<&'static mut Stream> {
     if f.is_null() {
         return None;
+    }
+    let f = own(f);
+    if f == stream(1) {
+        collect();
     }
     let slot = unsafe { (*f).charbuf } - 1;
     if slot < 0 {
@@ -137,6 +240,7 @@ pub fn stream(i: usize) -> *mut File {
 
 pub fn init() {
     let _g = LOCK.lock();
+    init_ucrt();
     for i in 0..3 {
         let tty = io::_isatty(i as i32) != 0;
         let s = Stream {
@@ -198,6 +302,7 @@ fn drop_readahead(s: &mut Stream) {
 
 pub fn flush_all() {
     let _g = LOCK.lock();
+    collect();
     for s in streams().iter_mut().flatten() {
         flush_stream(s);
     }
@@ -413,6 +518,7 @@ pub unsafe extern "C" fn _wfdopen(fd: i32, mode: *const u16) -> *mut File {
 }
 
 fn close_locked(f: *mut File) -> i32 {
+    let f = own(f);
     let slot = unsafe { (*f).charbuf } - 1;
     let Some(s) = st(f) else {
         set_errno(EBADF);
@@ -455,7 +561,8 @@ pub extern "C" fn _fcloseall() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn freopen(name: *const u8, mode: *const u8, f: *mut File) -> *mut File {
+pub unsafe extern "C" fn freopen(name: *const u8, mode: *const u8, file: *mut File) -> *mut File {
+    let f = own(file);
     let Some((flags, r, w)) = mode_flags(unsafe { cstr(mode) }) else {
         set_errno(EINVAL);
         return core::ptr::null_mut();
@@ -489,7 +596,8 @@ pub unsafe extern "C" fn freopen(name: *const u8, mode: *const u8, f: *mut File)
         io::_close(old_fd);
         fd
     };
-    new_stream(fd, r, w, f, owned)
+    new_stream(fd, r, w, f, owned);
+    file
 }
 
 #[unsafe(no_mangle)]
@@ -551,6 +659,7 @@ pub unsafe extern "C" fn _tempnam(dir: *const u8, prefix: *const u8) -> *mut u8 
 pub extern "C" fn fflush(f: *mut File) -> i32 {
     let _g = LOCK.lock();
     if f.is_null() {
+        collect();
         for s in streams().iter_mut().flatten() {
             flush_stream(s);
         }
@@ -955,10 +1064,18 @@ pub extern "C" fn setbuf(f: *mut File, buf: *mut u8) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _lock_file(_f: *mut File) {}
+pub extern "C" fn _lock_file(f: *mut File) {
+    if let Some(i) = ucrt_index(f) {
+        unsafe { EnterCriticalSection((*ucrt_file(i)).lock.as_mut_ptr()) };
+    }
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _unlock_file(_f: *mut File) {}
+pub extern "C" fn _unlock_file(f: *mut File) {
+    if let Some(i) = ucrt_index(f) {
+        unsafe { LeaveCriticalSection((*ucrt_file(i)).lock.as_mut_ptr()) };
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __iob_func() -> *mut File {
@@ -972,7 +1089,10 @@ pub extern "C" fn __p__iob() -> *mut File {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __acrt_iob_func(i: u32) -> *mut File {
-    stream(i.min(19) as usize)
+    match i {
+        0..3 => ucrt_file(i as usize) as *mut File,
+        _ => stream(i.min(19) as usize),
+    }
 }
 
 #[unsafe(no_mangle)]
