@@ -592,8 +592,8 @@ Open:
 - ReadDirectoryChangesW does not see changes that a server or QEMU's host
   makes to its files, nor writes through a mapped file; with only one of
   FILE_NOTIFY_CHANGE_FILE_NAME and DIR_NAME asked for it tells of both.
-- WSAIoctl gives no AcceptEx and ConnectEx, so Python's `asyncio` does not
-  load; no `platform.machine()`.
+- No `platform.machine()` in its Python. (`asyncio` was not tried again
+  since Winsock has AcceptEx and ConnectEx.)
 - UXTHEME's themes, the locale functions by name (GetLocaleInfoEx...) and
   WININET are missing or stubs; Sublime does without them.
 
