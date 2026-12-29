@@ -10,11 +10,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetSystemDirectoryW"]
     fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.LoadLibraryW"]
-    fn LoadLibraryW(name: *const u16) -> u32;
+    fn LoadLibraryW(name: *const u16) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
 }
 
 /// What is installed: its list in ODBCINST.INI and the DLL's entry.
@@ -245,13 +245,13 @@ pub unsafe extern "stdcall" fn SQLRemoveDriverManager(count: *mut u32) -> i32 {
 
 /// (Installs from an ODBC.INF with a dialog, ODBC 1's way.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLInstallODBC(_hwnd: u32, _inf: u32, _src: u32, _drivers: u32) -> i32 {
+pub extern "stdcall" fn SQLInstallODBC(_hwnd: u32, _inf: usize, _src: usize, _drivers: usize) -> i32 {
     begin("SQLInstallODBC");
     fail(GENERAL_ERR)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLInstallODBCW(_hwnd: u32, _inf: u32, _src: u32, _drivers: u32) -> i32 {
+pub extern "stdcall" fn SQLInstallODBCW(_hwnd: u32, _inf: usize, _src: usize, _drivers: usize) -> i32 {
     begin("SQLInstallODBCW");
     fail(GENERAL_ERR)
 }
@@ -311,13 +311,13 @@ pub unsafe extern "stdcall" fn SQLGetAvailableDriversW(_inf: *const u16, buf: *m
 
 /// (No translators to choose from.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetTranslator(_hwnd: u32, _name: u32, _cap: u16, _len: u32, _path: u32, _pcap: u16, _plen: u32, _opt: u32) -> i32 {
+pub extern "stdcall" fn SQLGetTranslator(_hwnd: u32, _name: usize, _cap: u16, _len: usize, _path: usize, _pcap: u16, _plen: usize, _opt: usize) -> i32 {
     begin("SQLGetTranslator");
     fail(COMPONENT_NOT_FOUND)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetTranslatorW(_hwnd: u32, _name: u32, _cap: u16, _len: u32, _path: u32, _pcap: u16, _plen: u32, _opt: u32) -> i32 {
+pub extern "stdcall" fn SQLGetTranslatorW(_hwnd: u32, _name: usize, _cap: u16, _len: usize, _path: usize, _pcap: u16, _plen: usize, _opt: usize) -> i32 {
     begin("SQLGetTranslatorW");
     fail(COMPONENT_NOT_FOUND)
 }
@@ -326,6 +326,7 @@ pub extern "stdcall" fn SQLGetTranslatorW(_hwnd: u32, _name: u32, _cap: u16, _le
 
 // Calls of the setup DLL's functions: ConfigDSN's arguments end at the
 // fourth; whatever the DLL pops, ESP is put back.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl odbcp_call",
     "odbcp_call:",
@@ -351,13 +352,17 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
-    fn odbcp_call(f: u32, args: *const u32, n: u32) -> u32;
+    fn odbcp_call(f: usize, args: *const usize, n: usize) -> usize;
 }
+
+#[cfg(target_arch = "x86_64")]
+use crate::util::rs2_odbc_call64 as odbcp_call;
 
 /// The setup DLL of a driver, and its function `name`: (address, whether
 /// the W one).
-fn setup(driver: &[u16], name: &str) -> Result<(u32, u32, bool), i32> {
+fn setup(driver: &[u16], name: &str) -> Result<(usize, usize, bool), i32> {
     let f = odbcinst_ini();
     if find(BOTH, &f, driver).is_none() {
         return Err(fail(COMPONENT_NOT_FOUND));
@@ -383,7 +388,7 @@ fn setup(driver: &[u16], name: &str) -> Result<(u32, u32, bool), i32> {
 
 /// ConfigDSN of the driver's setup DLL. Requests 1-3 are for the user's
 /// data sources, 4-6 for the computer's.
-pub fn config_dsn(hwnd: u32, req: u16, driver: Option<W>, attrs: Vec<W>) -> i32 {
+pub fn config_dsn(hwnd: usize, req: u16, driver: Option<W>, attrs: Vec<W>) -> i32 {
     if req == 7 {
         return crate::profile::drop_dsn(&w("Default"));
     }
@@ -402,10 +407,11 @@ pub fn config_dsn(hwnd: u32, req: u16, driver: Option<W>, attrs: Vec<W>) -> i32 
     let (mut da, mut la) = (w2a(&driver), w2a(&list));
     da.push(0);
     la.extend_from_slice(&[0, 0]);
-    let (d, l) = if wide { (dw.as_ptr() as u32, lw.as_ptr() as u32) } else { (da.as_ptr() as u32, la.as_ptr() as u32) };
+    let (d, l) = if wide { (dw.as_ptr() as usize, lw.as_ptr() as usize) } else { (da.as_ptr() as usize, la.as_ptr() as usize) };
     // Never NULL: Oracle's SQORAS32 reads the list without looking.
-    let args = [hwnd, (req as u32 - 1) % 3 + 1, d, l];
-    let r = unsafe { odbcp_call(p, args.as_ptr(), 4) };
+    let args = [hwnd, (req as usize - 1) % 3 + 1, d, l];
+    // (A BOOL.)
+    let r = unsafe { odbcp_call(p, args.as_ptr(), 4) } as i32;
     set_mode(was);
     unsafe { FreeLibrary(h) };
     if r == 0 && ERRORS.with(|e| e.is_empty()) {
@@ -415,20 +421,20 @@ pub fn config_dsn(hwnd: u32, req: u16, driver: Option<W>, attrs: Vec<W>) -> i32 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SQLConfigDataSource(hwnd: u32, req: u16, driver: *const u8, attrs: *const u8) -> i32 {
+pub unsafe extern "stdcall" fn SQLConfigDataSource(hwnd: usize, req: u16, driver: *const u8, attrs: *const u8) -> i32 {
     begin("SQLConfigDataSource");
     config_dsn(hwnd, req, from_a(driver), list_a(attrs))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SQLConfigDataSourceW(hwnd: u32, req: u16, driver: *const u16, attrs: *const u16) -> i32 {
+pub unsafe extern "stdcall" fn SQLConfigDataSourceW(hwnd: usize, req: u16, driver: *const u16, attrs: *const u16) -> i32 {
     begin("SQLConfigDataSourceW");
     config_dsn(hwnd, req, from_w(driver), list_w(attrs))
 }
 
 /// Request 3 sets the driver's CPTimeout here; the others are the setup
 /// DLL's ConfigDriver.
-fn config_driver(hwnd: u32, req: u16, driver: Option<W>, args: Option<W>, out: Give) -> i32 {
+fn config_driver(hwnd: usize, req: u16, driver: Option<W>, args: Option<W>, out: Give) -> i32 {
     let Some(driver) = driver.filter(|d| !d.is_empty()) else { return fail(INVALID_NAME) };
     if req == 0 {
         return fail(INVALID_REQUEST_TYPE);
@@ -449,9 +455,9 @@ fn config_driver(hwnd: u32, req: u16, driver: Option<W>, args: Option<W>, out: G
     let (mut da, mut aa) = (w2a(&driver), w2a(&arg));
     da.push(0);
     aa.push(0);
-    let (d, a) = if wide { (dw.as_ptr() as u32, aw.as_ptr() as u32) } else { (da.as_ptr() as u32, aa.as_ptr() as u32) };
-    let v = [hwnd, req as u32, d, if args.is_some() { a } else { 0 }, msg.as_mut_ptr() as u32, 1024, &mut n as *mut u16 as u32];
-    let r = unsafe { odbcp_call(p, v.as_ptr(), 7) };
+    let (d, a) = if wide { (dw.as_ptr() as usize, aw.as_ptr() as usize) } else { (da.as_ptr() as usize, aa.as_ptr() as usize) };
+    let v = [hwnd, req as usize, d, if args.is_some() { a } else { 0 }, msg.as_mut_ptr() as usize, 1024, &mut n as *mut u16 as usize];
+    let r = unsafe { odbcp_call(p, v.as_ptr(), 7) } as i32;
     unsafe { FreeLibrary(h) };
     let text = if wide { from_w(msg.as_ptr()) } else { from_a(msg.as_ptr() as *const u8) };
     out(&text.unwrap_or_default());
@@ -462,13 +468,13 @@ fn config_driver(hwnd: u32, req: u16, driver: Option<W>, args: Option<W>, out: G
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SQLConfigDriver(hwnd: u32, req: u16, driver: *const u8, args: *const u8, msg: *mut u8, cap: u16, len: *mut u16) -> i32 {
+pub unsafe extern "stdcall" fn SQLConfigDriver(hwnd: usize, req: u16, driver: *const u8, args: *const u8, msg: *mut u8, cap: u16, len: *mut u16) -> i32 {
     begin("SQLConfigDriver");
     config_driver(hwnd, req, from_a(driver), from_a(args), &give_a(msg, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SQLConfigDriverW(hwnd: u32, req: u16, driver: *const u16, args: *const u16, msg: *mut u16, cap: u16, len: *mut u16) -> i32 {
+pub unsafe extern "stdcall" fn SQLConfigDriverW(hwnd: usize, req: u16, driver: *const u16, args: *const u16, msg: *mut u16, cap: u16, len: *mut u16) -> i32 {
     begin("SQLConfigDriverW");
     config_driver(hwnd, req, from_w(driver), from_w(args), &give_w(msg, cap, len))
 }

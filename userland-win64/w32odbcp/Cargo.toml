@@ -1,0 +1,16 @@
+[package]
+name = "w32odbcp"
+description = "The 64-bit W32ODBCP.DLL: userland/w32odbcp for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32odbcp/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

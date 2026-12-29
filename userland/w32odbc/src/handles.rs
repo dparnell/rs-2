@@ -13,15 +13,15 @@ use crate::util::*;
 use crate::*;
 
 /// A live handle by its address: its kind.
-static LIVE: Global<BTreeMap<u32, u32>> = Global::new(BTreeMap::new());
+static LIVE: Global<BTreeMap<usize, usize>> = Global::new(BTreeMap::new());
 
 pub struct Env {
     pub diag: Diag,
     /// SQL_ATTR_ODBC_VERSION: 2, 3 or 380; 0 not set yet.
-    pub ver: Cell<u32>,
+    pub ver: Cell<usize>,
     /// SQL_ATTR_CONNECTION_POOLING and SQL_ATTR_CP_MATCH.
-    pub pooling: Cell<u32>,
-    pub cp_match: Cell<u32>,
+    pub pooling: Cell<usize>,
+    pub cp_match: Cell<usize>,
     pub dbcs: Global<Vec<&'static Dbc>>,
     pub drivers: Global<Vec<&'static Driver>>,
     /// What SQLDataSources and SQLDrivers have still to tell.
@@ -40,7 +40,7 @@ pub enum Link {
 /// An attribute set before connecting.
 pub struct Attr {
     pub id: i32,
-    pub val: u32,
+    pub val: usize,
     /// A string's text (then `val` is nothing).
     pub text: Option<W>,
     pub len: i32,
@@ -51,14 +51,14 @@ pub struct Dbc {
     pub env: &'static Env,
     pub drv: Cell<Option<&'static Driver>>,
     /// The driver's connection.
-    pub h: Cell<u32>,
+    pub h: Cell<usize>,
     pub link: Cell<Link>,
     pub attrs: Global<Vec<Attr>>,
     pub stmts: Global<Vec<&'static Stmt>>,
     pub descs: Global<Vec<&'static Desc>>,
     /// SQL_ATTR_ODBC_CURSORS, SQL_ATTR_TRACE.
-    pub cursors: Cell<u32>,
-    pub trace: Cell<u32>,
+    pub cursors: Cell<usize>,
+    pub trace: Cell<usize>,
     pub trace_file: Global<W>,
     /// The program connected with the ANSI functions.
     pub ansi: Cell<bool>,
@@ -85,12 +85,12 @@ pub enum Cur {
 /// manager gives them to SQLExtendedFetch and SQLParamOptions.
 #[derive(Clone, Copy)]
 pub struct Rows {
-    pub array: u32,
-    pub status: u32,
-    pub fetched: u32,
-    pub bookmark: u32,
-    pub params: u32,
-    pub processed: u32,
+    pub array: usize,
+    pub status: usize,
+    pub fetched: usize,
+    pub bookmark: usize,
+    pub params: usize,
+    pub processed: usize,
 }
 
 pub struct Stmt {
@@ -98,7 +98,7 @@ pub struct Stmt {
     pub dbc: &'static Dbc,
     pub drv: &'static Driver,
     /// The driver's statement.
-    pub h: u32,
+    pub h: usize,
     pub run: Cell<Run>,
     pub prepared: Cell<bool>,
     pub cur: Cell<Cur>,
@@ -115,20 +115,20 @@ pub struct Desc {
     pub diag: Diag,
     pub dbc: &'static Dbc,
     pub drv: &'static Driver,
-    pub h: u32,
+    pub h: usize,
     /// The statement whose own it is, 0: made by the program.
-    pub of: u32,
+    pub of: usize,
 }
 
 /// A new handle.
-pub fn live<T>(kind: u32, v: T) -> &'static T {
+pub fn live<T>(kind: usize, v: T) -> &'static T {
     let r: &'static T = Box::leak(Box::new(v));
-    LIVE.with(|l| l.insert(r as *const T as u32, kind));
+    LIVE.with(|l| l.insert(r as *const T as usize, kind));
     r
 }
 
-pub fn id<T>(r: &T) -> u32 {
-    r as *const T as u32
+pub fn id<T>(r: &T) -> usize {
+    r as *const T as usize
 }
 
 /// The handle is gone.
@@ -138,29 +138,29 @@ pub fn dead<T>(r: &'static T) {
     }
 }
 
-fn get<T>(h: u32, kind: u32) -> Option<&'static T> {
+fn get<T>(h: usize, kind: usize) -> Option<&'static T> {
     LIVE.with(|l| l.get(&h) == Some(&kind)).then(|| unsafe { &*(h as *const T) })
 }
 
-pub fn env(h: u32) -> Option<&'static Env> {
+pub fn env(h: usize) -> Option<&'static Env> {
     get(h, H_ENV)
 }
 
-pub fn dbc(h: u32) -> Option<&'static Dbc> {
+pub fn dbc(h: usize) -> Option<&'static Dbc> {
     get(h, H_DBC)
 }
 
-pub fn stmt(h: u32) -> Option<&'static Stmt> {
+pub fn stmt(h: usize) -> Option<&'static Stmt> {
     get(h, H_STMT)
 }
 
-pub fn desc(h: u32) -> Option<&'static Desc> {
+pub fn desc(h: usize) -> Option<&'static Desc> {
     get(h, H_DESC)
 }
 
 /// The diagnostics of a handle, and where the driver's are: (the diag,
 /// driver, kind, the driver's handle, the program's ODBC version).
-pub fn diag_of(kind: u32, h: u32) -> Option<diag::Src> {
+pub fn diag_of(kind: usize, h: usize) -> Option<diag::Src> {
     let s = |diag, drv, dh, env: &Env| diag::Src { diag, drv, kind, h: dh, ver: env.ver.get() };
     Some(match kind {
         H_ENV => env(h).map(|e| s(&e.diag, None, 0, e))?,
@@ -171,7 +171,7 @@ pub fn diag_of(kind: u32, h: u32) -> Option<diag::Src> {
     })
 }
 
-fn new_env(ver: u32) -> u32 {
+fn new_env(ver: usize) -> usize {
     id(live(
         H_ENV,
         Env {
@@ -187,8 +187,8 @@ fn new_env(ver: u32) -> u32 {
     ))
 }
 
-fn alloc(kind: u32, parent: u32, out: u32, ver: u32) -> Ret {
-    put(out, 0u32);
+fn alloc(kind: usize, parent: usize, out: usize, ver: usize) -> Ret {
+    put(out, 0usize);
     match kind {
         H_ENV => {
             if out == 0 {
@@ -237,11 +237,11 @@ fn alloc(kind: u32, parent: u32, out: u32, ver: u32) -> Ret {
             if kind == H_DESC && !drv.v3 {
                 return d.diag.post("IM001");
             }
-            let mut h = 0u32;
+            let mut h = 0usize;
             let r = if drv.v3 {
-                drv.call(driver::ALLOC_HANDLE, &[kind, d.h.get(), &mut h as *mut u32 as u32])
+                drv.call(driver::ALLOC_HANDLE, &[kind, d.h.get(), &mut h as *mut usize as usize])
             } else {
-                drv.call(driver::ALLOC_STMT, &[d.h.get(), &mut h as *mut u32 as u32])
+                drv.call(driver::ALLOC_STMT, &[d.h.get(), &mut h as *mut usize as usize])
             };
             d.diag.from_driver(r);
             if !ok(r) {
@@ -259,7 +259,7 @@ fn alloc(kind: u32, parent: u32, out: u32, ver: u32) -> Ret {
     }
 }
 
-fn new_stmt(d: &'static Dbc, drv: &'static Driver, h: u32) -> u32 {
+fn new_stmt(d: &'static Dbc, drv: &'static Driver, h: usize) -> usize {
     let s = live(
         H_STMT,
         Stmt {
@@ -280,7 +280,7 @@ fn new_stmt(d: &'static Dbc, drv: &'static Driver, h: u32) -> u32 {
     id(s)
 }
 
-fn new_desc(d: &'static Dbc, drv: &'static Driver, h: u32, of: u32) -> u32 {
+fn new_desc(d: &'static Dbc, drv: &'static Driver, h: usize, of: usize) -> usize {
     let x = live(H_DESC, Desc { diag: Diag::new(), dbc: d, drv, h, of });
     d.descs.with(|l| l.push(x));
     id(x)
@@ -288,7 +288,7 @@ fn new_desc(d: &'static Dbc, drv: &'static Driver, h: u32, of: u32) -> u32 {
 
 /// The program's handle for the driver's descriptor `h`, which a
 /// statement uses: one it made, else one of the statement's own.
-pub fn desc_for(s: &Stmt, h: u32) -> u32 {
+pub fn desc_for(s: &Stmt, h: usize) -> usize {
     if h == 0 {
         return 0;
     }
@@ -310,7 +310,7 @@ pub fn forget(d: &Dbc) {
     }
 }
 
-pub fn free(kind: u32, h: u32) -> Ret {
+pub fn free(kind: usize, h: usize) -> Ret {
     match kind {
         H_ENV => {
             let Some(e) = env(h) else { return INVALID_HANDLE };
@@ -379,51 +379,51 @@ pub fn free(kind: u32, h: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLAllocHandle(kind: i16, parent: u32, out: u32) -> Ret {
-    driver::told("SQLAllocHandle", alloc(kind as u32, parent, out, 0))
+pub extern "stdcall" fn SQLAllocHandle(kind: i16, parent: usize, out: usize) -> Ret {
+    driver::told("SQLAllocHandle", alloc(kind as usize, parent, out, 0))
 }
 
 /// ODBC 3's headers map SQLAllocHandle to this with ODBC_STD: the
 /// environment's version is 3 at once.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLAllocHandleStd(kind: i16, parent: u32, out: u32) -> Ret {
-    driver::told("SQLAllocHandleStd", alloc(kind as u32, parent, out, 3))
+pub extern "stdcall" fn SQLAllocHandleStd(kind: i16, parent: usize, out: usize) -> Ret {
+    driver::told("SQLAllocHandleStd", alloc(kind as usize, parent, out, 3))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLAllocEnv(out: u32) -> Ret {
+pub extern "stdcall" fn SQLAllocEnv(out: usize) -> Ret {
     driver::told("SQLAllocEnv", alloc(H_ENV, 0, out, 2))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLAllocConnect(env: u32, out: u32) -> Ret {
+pub extern "stdcall" fn SQLAllocConnect(env: usize, out: usize) -> Ret {
     driver::told("SQLAllocConnect", alloc(H_DBC, env, out, 0))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLAllocStmt(dbc: u32, out: u32) -> Ret {
+pub extern "stdcall" fn SQLAllocStmt(dbc: usize, out: usize) -> Ret {
     driver::told("SQLAllocStmt", alloc(H_STMT, dbc, out, 0))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFreeHandle(kind: i16, h: u32) -> Ret {
-    driver::told("SQLFreeHandle", free(kind as u32, h))
+pub extern "stdcall" fn SQLFreeHandle(kind: i16, h: usize) -> Ret {
+    driver::told("SQLFreeHandle", free(kind as usize, h))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFreeEnv(h: u32) -> Ret {
+pub extern "stdcall" fn SQLFreeEnv(h: usize) -> Ret {
     driver::told("SQLFreeEnv", free(H_ENV, h))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFreeConnect(h: u32) -> Ret {
+pub extern "stdcall" fn SQLFreeConnect(h: usize) -> Ret {
     driver::told("SQLFreeConnect", free(H_DBC, h))
 }
 
 // ---- The environment's attributes ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetEnvAttr(h: u32, attr: i32, val: u32, _len: i32) -> Ret {
+pub extern "stdcall" fn SQLSetEnvAttr(h: usize, attr: i32, val: usize, _len: i32) -> Ret {
     // SQL_ATTR_CONNECTION_POOLING for the process: no pooling here.
     if h == 0 && attr == 201 {
         return SUCCESS;
@@ -457,7 +457,7 @@ pub extern "stdcall" fn SQLSetEnvAttr(h: u32, attr: i32, val: u32, _len: i32) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetEnvAttr(h: u32, attr: i32, val: u32, _cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetEnvAttr(h: usize, attr: i32, val: usize, _cap: i32, len: usize) -> Ret {
     let Some(e) = env(h) else { return INVALID_HANDLE };
     e.diag.clear();
     let v = match attr {
@@ -467,7 +467,8 @@ pub extern "stdcall" fn SQLGetEnvAttr(h: u32, attr: i32, val: u32, _cap: i32, le
         10001 => 1,
         _ => return e.diag.post("HY092"),
     };
-    put(val, v);
+    // (An SQLINTEGER in Win64 too.)
+    put(val, v as u32);
     put(len, 4u32);
     SUCCESS
 }

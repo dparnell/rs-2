@@ -31,25 +31,33 @@ const COMPAT: &[&str] = &["REGISTRY", "PMWIN", "PMGPI"];
 const WIN64: fn(&str) -> bool = |m| m.starts_with("W32");
 
 /// `link_name`s of the code for x86-64: those after `// w64: skip` on the
-/// line before are not taken.
+/// line before are not taken. Another DLL's file that one takes in with
+/// `#[path]` counts too.
 fn scan(dir: &Path, out: &mut BTreeSet<String>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
         if p.is_dir() {
             scan(&p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
-            println!("cargo:rerun-if-changed={}", p.display());
-            let text = std::fs::read_to_string(&p).unwrap();
-            let mut last = "";
-            for line in text.lines() {
-                if let Some(n) = line.trim_start().strip_prefix("#[link_name = \"").and_then(|r| r.split('"').next()) {
-                    if n.contains('.') && !last.contains("w64: skip") {
-                        out.insert(n.to_string());
-                    }
-                }
-                last = line;
+            scan_file(&p, out);
+        }
+    }
+}
+
+fn scan_file(p: &Path, out: &mut BTreeSet<String>) {
+    println!("cargo:rerun-if-changed={}", p.display());
+    let text = std::fs::read_to_string(p).unwrap();
+    let mut last = "";
+    for line in text.lines() {
+        if let Some(n) = line.trim_start().strip_prefix("#[link_name = \"").and_then(|r| r.split('"').next()) {
+            if n.contains('.') && !last.contains("w64: skip") {
+                out.insert(n.to_string());
             }
         }
+        if let Some(n) = line.trim_start().strip_prefix("#[path = \"../../w32").and_then(|r| r.split('"').next()) {
+            scan_file(&p.parent().unwrap().join(format!("../../w32{n}")), out);
+        }
+        last = line;
     }
 }
 

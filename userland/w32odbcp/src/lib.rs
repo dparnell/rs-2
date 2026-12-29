@@ -20,8 +20,12 @@ extern crate os2;
 mod dialogs;
 mod install;
 mod profile;
+#[cfg(target_arch = "x86")]
 mod thunks;
 pub mod util;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -29,7 +33,7 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use util::*;
 
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
