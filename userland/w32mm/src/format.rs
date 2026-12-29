@@ -32,7 +32,7 @@ impl Format {
     }
 
     /// WAVEFORMATEX (or the shorter PCMWAVEFORMAT) at `p`.
-    pub fn read(p: u32) -> Option<Format> {
+    pub fn read(p: usize) -> Option<Format> {
         if p == 0 {
             return None;
         }
@@ -118,7 +118,7 @@ pub fn kernel_volume(v: u32) -> u32 {
 
 /// MMTIME at `t` for a position of `bytes` in format `f`; the type asked
 /// for stays when there is an answer in it, else becomes TIME_BYTES.
-pub fn put_time(t: u32, f: &WaveFormat, bytes: u64) {
+pub fn put_time(t: usize, f: &WaveFormat, bytes: u64) {
     let frames = || match f.tag {
         2 | 0x11 => bytes * f.samples_per_block() as u64 / f.block_align.max(1) as u64,
         _ => bytes / f.block_align.max(1) as u64,

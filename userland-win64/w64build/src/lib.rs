@@ -26,7 +26,7 @@ const SYSV: &[&str] = &["DOSCALLS", "VIOCALLS", "KBDCALLS", "MSG", "NLS", "SESMG
 /// 32-bit OS/2 DLLs, called in compatibility mode, with 32-bit arguments;
 /// loaded at the first call. (There is a 64-bit PMWIN, but only by name
 /// and without the calls the Win32 DLLs use.)
-const COMPAT: &[&str] = &["REGISTRY", "PMWIN", "PMGPI"];
+const COMPAT: &[&str] = &["REGISTRY", "PMWIN", "PMGPI", "PMSHAPI", "MDM"];
 /// The other 64-bit Win32 DLLs.
 const WIN64: fn(&str) -> bool = |m| m.starts_with("W32");
 

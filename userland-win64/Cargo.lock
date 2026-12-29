@@ -48,6 +48,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "midi"
+version = "0.1.0"
+
+[[package]]
+name = "mmfmt"
+version = "0.1.0"
+
+[[package]]
 name = "object"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -142,6 +150,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32mm"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "midi",
+ "mmfmt",
+ "os2",
+ "w64build",
+ "winmci",
+]
+
+[[package]]
 name = "w32ntdll"
 version = "0.1.0"
 dependencies = [
@@ -219,6 +239,10 @@ version = "0.1.0"
 dependencies = [
  "ar_archive_writer",
 ]
+
+[[package]]
+name = "winmci"
+version = "0.1.0"
 
 [[package]]
 name = "winunwind"

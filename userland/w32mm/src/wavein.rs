@@ -16,9 +16,9 @@ const WIM_CLOSE: u32 = 0x3bf;
 const WIM_DATA: u32 = 0x3c0;
 
 struct Buffer {
-    hdr: u32,
-    token: u32,
-    data: u32,
+    hdr: usize,
+    token: usize,
+    data: usize,
     len: u32,
     got: u32,
 }
@@ -47,7 +47,8 @@ fn finish(b: &Buffer) {
     give_back(b.hdr);
 }
 
-extern "stdcall" fn run(h: u32) -> u32 {
+extern "stdcall" fn run(h: usize) -> u32 {
+    let h = h as u32;
     urgent();
     loop {
         let step = INS.with(|v| {
@@ -64,7 +65,7 @@ extern "stdcall" fn run(h: u32) -> u32 {
                 if let Some(b) = o.bufs.front_mut() {
                     let mut n = 0;
                     // What there is, without waiting.
-                    unsafe { Rs2AudioRead(o.stream, (b.data + b.got) as *mut u8, b.len - b.got, 0, &mut n) };
+                    unsafe { Rs2AudioRead(o.stream, (b.data + b.got as usize) as *mut u8, b.len - b.got, 0, &mut n) };
                     b.got += n;
                     o.total += n as u64;
                     if b.len - b.got < o.fmt.dev.block_align as u32 {
@@ -97,7 +98,7 @@ fn device(id: u32) -> bool {
     waveInGetNumDevs() != 0 && (id == 0 || id == WAVE_MAPPER) || with(id, |_| ()).is_some()
 }
 
-fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
+fn caps(id: u32, p: usize, cb: u32, wide: bool) -> u32 {
     if !device(id) {
         return err::BADDEVICEID;
     }
@@ -108,16 +109,16 @@ fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInGetDevCapsA(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, false)
+pub extern "stdcall" fn waveInGetDevCapsA(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInGetDevCapsW(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, true)
+pub extern "stdcall" fn waveInGetDevCapsW(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, true)
 }
 
-pub fn open(ph: *mut u32, id: u32, fmt: u32, cb: Callback, flags: u32) -> u32 {
+pub fn open(ph: *mut usize, id: u32, fmt: usize, cb: Callback, flags: u32) -> u32 {
     if waveInGetNumDevs() == 0 || id != 0 && id != WAVE_MAPPER {
         return if waveInGetNumDevs() == 0 && id == WAVE_MAPPER { err::NODRIVER } else { err::BADDEVICEID };
     }
@@ -141,19 +142,19 @@ pub fn open(ph: *mut u32, id: u32, fmt: u32, cb: Callback, flags: u32) -> u32 {
     let h = new_handle();
     let o = In { id: h, fmt: f, cb, stream, wake: Event::new(), started: false, closed: false, bufs: VecDeque::new(), total: 0 };
     INS.with(|v| v.push(Box::new(o)));
-    if !spawn(run, h) {
+    if !spawn(run, h as usize) {
         INS.with(|v| v.retain(|o| o.id != h));
         unsafe { Rs2AudioClose(stream) };
         return err::NOMEM;
     }
     trace!("waveInOpen {:?} -> {h:x}", f.app);
-    unsafe { ph.write_unaligned(h) };
+    unsafe { ph.write_unaligned(crate::handle(h)) };
     cb.tell(h, WIM_OPEN, 0, 0);
     0
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn waveInOpen(ph: *mut u32, id: u32, fmt: u32, cb: u32, inst: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn waveInOpen(ph: *mut usize, id: u32, fmt: usize, cb: usize, inst: usize, flags: u32) -> u32 {
     open(ph, id, fmt, Callback::new(cb, inst, flags & !CALL16), flags)
 }
 
@@ -178,16 +179,16 @@ pub extern "stdcall" fn waveInClose(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInPrepareHeader(h: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveInPrepareHeader(h: u32, p: usize, cb: u32) -> u32 {
     prepare(with(h, |_| ()).is_some(), p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInUnprepareHeader(h: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveInUnprepareHeader(h: u32, p: usize, cb: u32) -> u32 {
     unprepare(with(h, |_| ()).is_some(), p, cb)
 }
 
-pub fn add(h: u32, p: u32, token: u32, data: u32) -> u32 {
+pub fn add(h: u32, p: usize, token: usize, data: usize) -> u32 {
     with(h, |o| {
         let f = rd(p, HDR_FLAGS);
         if f & WHDR_PREPARED == 0 {
@@ -210,11 +211,11 @@ pub fn add(h: u32, p: u32, token: u32, data: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInAddBuffer(h: u32, p: u32, cb: u32) -> u32 {
-    if p == 0 || cb < 32 {
+pub extern "stdcall" fn waveInAddBuffer(h: u32, p: usize, cb: u32) -> u32 {
+    if p == 0 || cb < HDR_SIZE {
         return err::INVALPARAM;
     }
-    add(h, p, p, rd(p, HDR_DATA))
+    add(h, p, p, rdp(p, HDR_DATA))
 }
 
 #[unsafe(no_mangle)]
@@ -266,7 +267,7 @@ pub extern "stdcall" fn waveInReset(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInGetPosition(h: u32, t: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveInGetPosition(h: u32, t: usize, cb: u32) -> u32 {
     if t == 0 || cb < 8 {
         return err::INVALPARAM;
     }
@@ -282,16 +283,16 @@ pub extern "stdcall" fn waveInGetID(h: u32, p: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInMessage(_h: u32, _m: u32, _a: u32, _b: u32) -> u32 {
+pub extern "stdcall" fn waveInMessage(_h: u32, _m: u32, _a: usize, _b: usize) -> u32 {
     err::NOTSUPPORTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInGetErrorTextA(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn waveInGetErrorTextA(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveInGetErrorTextW(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn waveInGetErrorTextW(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, true)
 }

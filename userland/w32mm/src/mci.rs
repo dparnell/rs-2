@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use winmci::{err as e, *};
 
+use crate::handle;
 use crate::host::{flat, host16, HOST_WINDOW};
 use crate::sys::*;
 use crate::trace;
@@ -47,9 +48,27 @@ mod os2 {
     pub const VIDEO_HWND: u32 = 0x100;
 }
 
+#[cfg(target_arch = "x86")]
 type SendCommand = extern "C" fn(dev: u32, msg: u32, flags: u32, p: u32, user: u32) -> u32;
 
+/// MDM is a 32-bit DLL, and `p` a block of 32-bit fields, for a 64-bit
+/// program too (w64build's compat.rs calls it).
+#[cfg(target_arch = "x86_64")]
+fn mdm(dev: u32, msg: u32, flags: u32, p: &mut [u32; 20], user: u32) -> Result<(), u32> {
+    unsafe extern "C" {
+        #[link_name = "MDM.mciSendCommand"]
+        fn send(dev: u32, msg: u32, flags: u32, p: *mut u32, user: u32) -> u32;
+    }
+    match unsafe { send(dev, msg, flags, p.as_mut_ptr(), user) } & 0xffff {
+        0 => Ok(()),
+        // It could not be loaded.
+        120 => Err(e::CANNOT_LOAD_DRIVER),
+        r => Err(error_of(r)),
+    }
+}
+
 /// A command to MDM; it is loaded with the first.
+#[cfg(target_arch = "x86")]
 fn mdm(dev: u32, msg: u32, flags: u32, p: &mut [u32; 20], user: u32) -> Result<(), u32> {
     static F: AtomicU32 = AtomicU32::new(0);
     let mut f = F.load(Ordering::Acquire);
@@ -140,7 +159,7 @@ struct Device {
     element: String,
     format: u32,
     creator: u32,
-    yielder: (u32, u32),
+    yielder: (usize, u32),
     /// A video's window: the program's, or made here (`own`); where in it
     /// the picture goes.
     window: u32,
@@ -200,6 +219,11 @@ mod pm {
     #[repr(C)]
     #[derive(Default)]
     pub struct QMsg(pub [u32; 8]);
+    #[cfg(target_arch = "x86")]
+    pub type Proc = extern "C" fn(u32, u32, u32, u32) -> u32;
+    /// The gate into 64-bit code.
+    #[cfg(target_arch = "x86_64")]
+    pub type Proc = u32;
     unsafe extern "C" {
         #[link_name = "PMWIN.763"]
         pub fn WinInitialize(fl: u32) -> u32;
@@ -210,7 +234,7 @@ mod pm {
         #[link_name = "PMWIN.912"]
         pub fn WinDispatchMsg(hab: u32, q: *const QMsg) -> u32;
         #[link_name = "PMWIN.926"]
-        pub fn WinRegisterClass(hab: u32, name: *const u8, f: extern "C" fn(u32, u32, u32, u32) -> u32, style: u32, words: u32) -> u32;
+        pub fn WinRegisterClass(hab: u32, name: *const u8, f: Proc, style: u32, words: u32) -> u32;
         #[link_name = "PMWIN.909"]
         pub fn WinCreateWindow(parent: u32, class: *const u8, text: *const u8, style: u32, x: i32, y: i32, cx: i32, cy: i32, owner: u32, behind: u32, id: u32, ctl: *const u8, pres: *const u8) -> u32;
         #[link_name = "PMWIN.911"]
@@ -226,7 +250,7 @@ fn post(hwnd: u32, win16: bool, code: u32, id: u32) {
     } else if win16 {
         host16(HOST_WINDOW, hwnd, MM_MCINOTIFY, code, id, 0, 0);
     } else {
-        unsafe { PostMessageA(hwnd, MM_MCINOTIFY, code, id) };
+        unsafe { PostMessageA(hwnd, MM_MCINOTIFY, code as usize, id as usize) };
     }
 }
 
@@ -253,12 +277,16 @@ extern "C" fn notify_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
 static WINDOW_READY: AtomicU32 = AtomicU32::new(0);
 static NOTIFY_WINDOW: AtomicU32 = AtomicU32::new(0);
 
-extern "stdcall" fn notify_thread(_: u32) -> u32 {
+extern "stdcall" fn notify_thread(_: usize) -> u32 {
     unsafe {
         let hab = pm::WinInitialize(0);
         let q = pm::WinCreateMsgQueue(hab, 0);
         let class = c"W32MmNotify".as_ptr() as *const u8;
-        pm::WinRegisterClass(hab, class, notify_proc, 0, 0);
+        #[cfg(target_arch = "x86")]
+        let f = notify_proc;
+        #[cfg(target_arch = "x86_64")]
+        let f = crate::callback::to32(notify_proc);
+        pm::WinRegisterClass(hab, class, f, 0, 0);
         // HWND_OBJECT; HWND_TOP.
         let w = if q == 0 { 0 } else { pm::WinCreateWindow(2, class, c"".as_ptr() as _, 0, 0, 0, 0, 0, 0, 3, 0, core::ptr::null(), core::ptr::null()) };
         NOTIFY_WINDOW.store(w, Ordering::Release);
@@ -307,28 +335,58 @@ enum Mode {
     W,
     /// A 16-bit program's: the pointers in it are far.
     Win16,
+    /// Made here from a string: double words, and ANSI texts.
+    Own,
 }
 
 struct Call {
     mode: Mode,
+    msg: u32,
     flags: u32,
-    p: u32,
+    p: usize,
+}
+
+/// The slots of a command's block that are 8 bytes in Win64 (pointers,
+/// handles, DWORD_PTRs); dwCallback is in all of them.
+fn wide_slots(msg: u32) -> u32 {
+    1 | match msg {
+        OPEN => 1 << 2 | 1 << 3 | 1 << 4 | 1 << 6,
+        STATUS | INFO | SYSINFO | SAVE | LOAD => 1 << 1,
+        WINDOW => 1 << 1 | 1 << 3,
+        _ => 0,
+    }
 }
 
 impl Call {
-    fn get(&self, slot: u32) -> u32 {
-        if self.p == 0 { 0 } else { rd(self.p, slot * 4) }
+    /// Where a slot is in the block, and whether it is 8 bytes. (The
+    /// blocks are packed.)
+    fn slot(&self, n: u32) -> (usize, bool) {
+        if crate::PTR == 4 || self.mode == Mode::Own {
+            return (n as usize * 4, false);
+        }
+        let w = wide_slots(self.msg);
+        ((n + (w & ((1 << n) - 1)).count_ones()) as usize * 4, w >> n & 1 != 0)
     }
 
-    fn set(&self, slot: u32, v: u32) {
+    fn get(&self, slot: u32) -> u32 {
+        if self.p == 0 { 0 } else { rd(self.p, self.slot(slot).0) }
+    }
+
+    fn set(&self, slot: u32, v: usize) {
         if self.p != 0 {
-            wr(self.p, slot * 4, v);
+            match self.slot(slot) {
+                (at, true) => wrp(self.p, at, v),
+                (at, false) => wr(self.p, at, v as u32),
+            }
         }
     }
 
-    fn pointer(&self, slot: u32) -> u32 {
-        let v = self.get(slot);
-        if self.mode == Mode::Win16 { flat(v) } else { v }
+    fn pointer(&self, slot: u32) -> usize {
+        match self.slot(slot) {
+            (at, true) if self.p != 0 => rdp(self.p, at),
+            _ if self.mode == Mode::Win16 => flat(self.get(slot)) as usize,
+            _ => self.get(slot) as usize,
+        }
     }
 
     fn text(&self, slot: u32) -> String {
@@ -348,15 +406,15 @@ impl Call {
     /// RECT at double word 1: left, top, then width and height (as MCI
     /// has it), from longs or words.
     fn rect(&self) -> [i32; 4] {
-        core::array::from_fn(|i| if self.mode == Mode::Win16 { rd16(self.p, 4 + 2 * i as u32) as i16 as i32 } else { self.get(1 + i as u32) as i32 })
+        core::array::from_fn(|i| if self.mode == Mode::Win16 { rd16(self.p, 4 + 2 * i) as i16 as i32 } else { self.get(1 + i as u32) as i32 })
     }
 
     fn set_rect(&self, r: [i32; 4]) {
         for (i, v) in r.into_iter().enumerate() {
             if self.mode == Mode::Win16 {
-                wr16(self.p, 4 + 2 * i as u32, v as u32);
+                wr16(self.p, 4 + 2 * i, v as u32);
             } else {
-                self.set(1 + i as u32, v as u32);
+                self.set(1 + i as u32, v as u32 as usize);
             }
         }
     }
@@ -473,7 +531,7 @@ fn open(c: &Call) -> Result<(), u32> {
         let style = if c.has(0x1_0000) { c.get(5) } else { 0x00cf_0000 };
         make_window(id, style, if c.has(0x2_0000) { c.word(6) } else { 0 });
     }
-    if c.mode == Mode::Win16 { wr16(c.p, 4, id) } else { c.set(1, id) }
+    if c.mode == Mode::Win16 { wr16(c.p, 4, id) } else { c.set(1, id as usize) }
     Ok(())
 }
 
@@ -500,7 +558,7 @@ fn close(id: u32) -> Result<(), u32> {
 mod win {
     unsafe extern "stdcall" {
         #[link_name = "W32USER.CreateWindowExA"]
-        pub fn CreateWindowExA(ex: u32, class: *const u8, name: *const u8, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: u32, menu: u32, inst: u32, p: u32) -> u32;
+        pub fn CreateWindowExA(ex: u32, class: *const u8, name: *const u8, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: u32, menu: u32, inst: usize, p: usize) -> u32;
         #[link_name = "W32USER.DestroyWindow"]
         pub fn DestroyWindow(h: u32) -> u32;
         #[link_name = "W32USER.ShowWindow"]
@@ -741,7 +799,8 @@ fn ask(id: u32, d: &Device, c: &Call) -> Result<(), u32> {
         (0x4022 | 0x4023, VIDEO) => 0,
         _ => return Err(e::UNSUPPORTED_FUNCTION),
     };
-    c.set(1, v);
+    // The window is a handle.
+    c.set(1, if (c.get(2), d.typ) == (0x4001, VIDEO) { handle(v) } else { v as usize });
     Ok(())
 }
 
@@ -757,7 +816,7 @@ fn capability(typ: u32, c: &Call) -> Result<(), u32> {
         (2, _) | (8, _) => true,
         (3, _) => typ == VIDEO,
         (4, _) => {
-            c.set(1, typ);
+            c.set(1, typ as usize);
             return Ok(());
         }
         (5 | 6, _) => typ != CD,
@@ -768,7 +827,7 @@ fn capability(typ: u32, c: &Call) -> Result<(), u32> {
         (0x4002 | 0x4004..=0x4009, VIDEO) => false,
         _ => return Err(e::UNSUPPORTED_FUNCTION),
     };
-    c.set(1, v as u32);
+    c.set(1, v as usize);
     Ok(())
 }
 
@@ -791,7 +850,7 @@ fn info(id: u32, d: &Device, c: &Call) -> Result<(), u32> {
         let buf = [0u8; 256];
         (b[1], b[2]) = (buf.as_ptr() as u32, 256);
         mdm(id, os2::INFO, if c.has(0x400) { 0x2_0000 } else { 0x1_0000 } | WAIT, &mut b, 0)?;
-        text_a(buf.as_ptr() as u32)
+        text_a(buf.as_ptr() as usize)
     } else if c.flags & 0x1_0000 != 0 && d.typ == VIDEO {
         String::from(d.element.rsplit('\\').next().unwrap_or(""))
     } else if c.flags & 0x4_0000 != 0 {
@@ -944,8 +1003,8 @@ fn sysinfo(typ: u32, name: Option<&str>, c: &Call) -> Result<Result<u32, String>
     Err(e::MISSING_PARAMETER)
 }
 
-fn send_command(id: u32, msg: u32, flags: u32, p: u32, mode: Mode) -> u32 {
-    let c = Call { mode, flags, p };
+fn send_command(id: u32, msg: u32, flags: u32, p: usize, mode: Mode) -> u32 {
+    let c = Call { mode, msg, flags, p };
     let r = match msg {
         OPEN => open(&c).map(|_| {
             if c.has(NOTIFY) {
@@ -982,19 +1041,20 @@ fn send_command(id: u32, msg: u32, flags: u32, p: u32, mode: Mode) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciSendCommandA(id: u32, msg: u32, flags: u32, p: u32) -> u32 {
-    send_command(id, msg, flags, p, Mode::A)
+pub extern "stdcall" fn mciSendCommandA(id: u32, msg: u32, flags: usize, p: usize) -> u32 {
+    send_command(id, msg, flags as u32, p, Mode::A)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciSendCommandW(id: u32, msg: u32, flags: u32, p: u32) -> u32 {
-    send_command(id, msg, flags, p, Mode::W)
+pub extern "stdcall" fn mciSendCommandW(id: u32, msg: u32, flags: usize, p: usize) -> u32 {
+    send_command(id, msg, flags as u32, p, Mode::W)
 }
 
 /// A 16-bit program's: `p` is flat, what it points at not.
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MmMciCommand16(id: u32, msg: u32, flags: u32, p: u32) -> u32 {
-    send_command(id, msg, flags, p, Mode::Win16)
+    send_command(id, msg, flags, p as usize, Mode::Win16)
 }
 
 /// A string: its text (all of it) and error.
@@ -1030,10 +1090,10 @@ fn send_string(s: &str, hwnd: u32, win16: bool) -> Result<String, u32> {
     if c.msg == INFO {
         (c.block[1], c.block[2]) = (buf.as_ptr() as u32, 512);
     }
-    let call = Call { mode: Mode::A, flags: c.flags & !NOTIFY, p: c.block.as_mut_ptr() as u32 };
+    let call = Call { mode: Mode::Own, msg: c.msg, flags: c.flags & !NOTIFY, p: c.block.as_mut_ptr() as usize };
     let with_notify = Call { flags: c.flags, ..call };
     let notify = c.flags & NOTIFY != 0;
-    // (The block is always the 32-bit kind; the window's kind is not.)
+    // (The block is always `Own`; the window's kind is not.)
     let tell = |id: u32| {
         if notify {
             post(hwnd, win16, 1, id);
@@ -1051,7 +1111,7 @@ fn send_string(s: &str, hwnd: u32, win16: bool) -> Result<String, u32> {
         return Ok(sysinfo(t, Some(&c.device), &call)?.map_or_else(|t| t, |n| alloc::format!("{n}")));
     }
     if c.device.eq_ignore_ascii_case("all") {
-        let r = send_command(ALL, c.msg, c.flags & !NOTIFY, call.p, Mode::A) & 0xffff;
+        let r = send_command(ALL, c.msg, c.flags & !NOTIFY, call.p, Mode::Own) & 0xffff;
         return if r == 0 { Ok(String::new()) } else { Err(r) };
     }
     if c.msg == GETDEVCAPS && by_name(&c.device).is_none() {
@@ -1077,7 +1137,7 @@ fn send_string(s: &str, hwnd: u32, win16: bool) -> Result<String, u32> {
             let n = z(&c.device);
             let mut b = [0u32; 16];
             b[2] = n.as_ptr() as u32;
-            open(&Call { mode: Mode::A, flags: 0x2000, p: b.as_mut_ptr() as u32 })?;
+            open(&Call { mode: Mode::Own, msg: OPEN, flags: 0x2000, p: b.as_mut_ptr() as usize })?;
             (b[1], true)
         }
     };
@@ -1099,7 +1159,7 @@ fn send_string(s: &str, hwnd: u32, win16: bool) -> Result<String, u32> {
     }
     Ok(match c.msg {
         STATUS | GETDEVCAPS => reply_text(c.msg, item, call.get(1), format),
-        INFO => text_a(buf.as_ptr() as u32),
+        INFO => text_a(buf.as_ptr() as usize),
         WHERE => alloc::format!("{} {} {} {}", call.get(1), call.get(2), call.get(3), call.get(4)),
         _ => String::new(),
     })
@@ -1112,10 +1172,10 @@ fn play_notify16(id: u32, msg: u32, c: &Call, hwnd: u32) -> Result<(), u32> {
         *v = c.get(i as u32);
     }
     b[0] = hwnd & 0xffff;
-    command(id, msg, &Call { mode: Mode::Win16, flags: c.flags, p: b.as_mut_ptr() as u32 }, false)
+    command(id, msg, &Call { mode: Mode::Win16, msg, flags: c.flags, p: b.as_mut_ptr() as usize }, false)
 }
 
-fn string(s: &str, ret: u32, cc: u32, hwnd: u32, wide: bool, win16: bool) -> u32 {
+fn string(s: &str, ret: usize, cc: u32, hwnd: u32, wide: bool, win16: bool) -> u32 {
     let r = send_string(s, hwnd, win16);
     trace!("mciSendString({s:?}) -> {r:?}");
     let (t, r) = match r {
@@ -1129,24 +1189,25 @@ fn string(s: &str, ret: u32, cc: u32, hwnd: u32, wide: bool, win16: bool) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciSendStringA(s: u32, ret: u32, cc: u32, hwnd: u32) -> u32 {
+pub extern "stdcall" fn mciSendStringA(s: usize, ret: usize, cc: u32, hwnd: u32) -> u32 {
     string(&text_a(s), ret, cc, hwnd, false, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciSendStringW(s: u32, ret: u32, cc: u32, hwnd: u32) -> u32 {
+pub extern "stdcall" fn mciSendStringW(s: usize, ret: usize, cc: u32, hwnd: u32) -> u32 {
     string(&text_w(s), ret, cc, hwnd, true, false)
 }
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MmMciString16(s: u32, ret: u32, cc: u32, hwnd: u32) -> u32 {
-    string(&text_a(s), ret, cc, hwnd, false, true)
+    string(&text_a(s as usize), ret as usize, cc, hwnd, false, true)
 }
 
 /// mciExecute: a string, and a beep if it fails (Windows shows a message
 /// box).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciExecute(s: u32) -> u32 {
+pub extern "stdcall" fn mciExecute(s: usize) -> u32 {
     let ok = string(&text_a(s), 0, 0, 0, false, false) == 0;
     if !ok {
         unsafe { MessageBeep(0x10) };
@@ -1155,7 +1216,7 @@ pub extern "stdcall" fn mciExecute(s: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetErrorStringA(err: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn mciGetErrorStringA(err: u32, p: usize, cc: u32) -> u32 {
     let t = error_text(err & 0xffff);
     if let Some(t) = t {
         give(p, cc, t, false);
@@ -1164,7 +1225,7 @@ pub extern "stdcall" fn mciGetErrorStringA(err: u32, p: u32, cc: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetErrorStringW(err: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn mciGetErrorStringW(err: u32, p: usize, cc: u32) -> u32 {
     let t = error_text(err & 0xffff);
     if let Some(t) = t {
         give(p, cc, t, true);
@@ -1177,40 +1238,40 @@ fn find(n: &str) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetDeviceIDA(name: u32) -> u32 {
+pub extern "stdcall" fn mciGetDeviceIDA(name: usize) -> u32 {
     find(&text_a(name))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetDeviceIDW(name: u32) -> u32 {
+pub extern "stdcall" fn mciGetDeviceIDW(name: usize) -> u32 {
     find(&text_w(name))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetDeviceIDFromElementIDA(_element: u32, _typ: u32) -> u32 {
+pub extern "stdcall" fn mciGetDeviceIDFromElementIDA(_element: u32, _typ: usize) -> u32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetDeviceIDFromElementIDW(_element: u32, _typ: u32) -> u32 {
+pub extern "stdcall" fn mciGetDeviceIDFromElementIDW(_element: u32, _typ: usize) -> u32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetCreatorTask(id: u32) -> u32 {
-    device(id).map_or(0, |d| d.creator)
+pub extern "stdcall" fn mciGetCreatorTask(id: u32) -> usize {
+    device(id).map_or(0, |d| handle(d.creator))
 }
 
 /// Kept, but not called: a command that waits lets the other threads
 /// run.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciSetYieldProc(id: u32, f: u32, data: u32) -> u32 {
+pub extern "stdcall" fn mciSetYieldProc(id: u32, f: usize, data: u32) -> u32 {
     change(id, |d| d.yielder = (f, data));
     device(id).is_ok() as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mciGetYieldProc(id: u32, data: *mut u32) -> u32 {
+pub extern "stdcall" fn mciGetYieldProc(id: u32, data: *mut u32) -> usize {
     let y = device(id).map_or((0, 0), |d| d.yielder);
     if !data.is_null() {
         unsafe { data.write_unaligned(y.1) };
