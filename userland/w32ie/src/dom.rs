@@ -493,7 +493,7 @@ pub fn invoke(b: &Browser, page: u32, handle: u32, id: i32, flags: u32, params: 
 /// Every method of every interface (dom_gen.rs's thunks): `args` is the
 /// stack (this first), `code` the interface's number << 16 | the slot.
 #[cfg(target_arch = "x86")]
-pub extern "C" fn typed_call(args: *const usize, code: u32) -> u32 {
+pub(crate) extern "C" fn typed_call(args: *const usize, code: u32) -> u32 {
     typed(args, code, core::ptr::null())
 }
 
@@ -501,7 +501,7 @@ pub extern "C" fn typed_call(args: *const usize, code: u32) -> u32 {
 /// `xmm` has the registers XMM1 to XMM3 (a float or double among the four
 /// is there).
 #[cfg(target_arch = "x86_64")]
-pub extern "C" fn typed_call(args: *const usize, code: u32, xmm: *const usize) -> u32 {
+pub(crate) extern "C" fn typed_call(args: *const usize, code: u32, xmm: *const usize) -> u32 {
     typed(args, code, xmm)
 }
 
