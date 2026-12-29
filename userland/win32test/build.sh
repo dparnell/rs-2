@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -109,4 +109,12 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/ODBCAD32.EXE" "$dir/odbcad32.c" -lodbccp32
 else
     echo "win32test: MinGW-w64 (i686-w64-mingw32-gcc) not found: no MinGW programs"
+fi
+
+# HELLO64W: a 64-bit program (docs/WIN64.md); its __try functions need clang.
+if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 && command -v clang >/dev/null 2>&1; then
+    clang --target=x86_64-w64-windows-gnu -O1 -ffreestanding -fms-extensions -c "$dir/hello64s.c" -o "$dir/obj/hello64s.o"
+    x86_64-w64-mingw32-g++ -O1 -static -s -o "$dir/bin/HELLO64W.EXE" "$dir/hello64w.cpp" "$dir/obj/hello64s.o"
+else
+    echo "win32test: x86_64-w64-mingw32-g++ or clang not found: no HELLO64W"
 fi

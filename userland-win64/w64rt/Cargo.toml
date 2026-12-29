@@ -1,0 +1,9 @@
+[package]
+name = "w64rt"
+description = "What rs2's 64-bit Win32 DLLs share: import libraries, the kernel's calls, the TEB, a heap"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[build-dependencies]
+ar_archive_writer = "0.5.5"

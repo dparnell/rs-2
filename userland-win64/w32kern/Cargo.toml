@@ -1,0 +1,13 @@
+[package]
+name = "w32kern"
+description = "The 64-bit W32KERN.DLL, stage 0 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+w64rt = { path = "../w64rt" }
+

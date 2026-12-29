@@ -1004,6 +1004,10 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     files.extend(userland);
     files.extend(win16_tests());
     files.extend(win32_tests());
+    if !o.dist {
+        let Some(win64) = build_win64() else { return Some(None) };
+        files.extend(win64);
+    }
     let Some(four) = four_os2(o.dist) else { return Some(None) };
     files.extend(four);
     // Programs built elsewhere (on rs2) instead of these.
@@ -2150,6 +2154,30 @@ fn win32_tests() -> image::FileList {
         }
     }
     v
+}
+
+/// The 64-bit Win32 DLLs (userland-win64/, docs/WIN64.md), in development
+/// images only so far: PE32+ files with their 32-bit builds' names, in
+/// C:\\RS2\\DLL64. Without the Rust target for them the image goes without.
+fn build_win64() -> Option<image::FileList> {
+    const TARGET: &str = "x86_64-pc-windows-gnullvm";
+    let libdir = Command::new("rustc").args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;
+    if !Path::new(String::from_utf8_lossy(&libdir.stdout).trim()).is_dir() {
+        eprintln!("no 64-bit Win32 DLLs: rustup target add {TARGET}");
+        return Some(Vec::new());
+    }
+    let dir = root().join("userland-win64");
+    let status = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(&dir)
+        .args(["build", "--release"])
+        .env_remove("CARGO_TARGET_DIR")
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let dll = |n: &str| (dir.join("target").join(TARGET).join("release").join(format!("{n}.dll")), format!("RS2\\DLL64\\{}.DLL", n.to_uppercase()));
+    Some(["w32ntdll", "w32kern", "w32crt"].map(dll).into())
 }
 
 /// 4OS2 (JP Software's command processor, open source since 2002) as

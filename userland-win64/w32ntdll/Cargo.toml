@@ -1,0 +1,13 @@
+[package]
+name = "w32ntdll"
+description = "The 64-bit W32NTDLL.DLL, stage 0 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+w64rt = { path = "../w64rt" }
+winunwind = { path = "../../crates/winunwind" }
