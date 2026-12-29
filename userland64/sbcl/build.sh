@@ -53,14 +53,15 @@ mkdir -p "$dir/gr"
 sh "$here/cc.sh" -Isrc/runtime -DMSG_EOR=0 -DMSG_TRUNC=0 -o "$dir/gr/headers.exe" tools-for-build/grovel-headers.c
 sbcl --script "$here/grovel.lisp" "$dir/gr"
 for f in sb-posix sb-bsd-sockets; do sh "$here/cc.sh" -w -DMSG_EOR=0 -DMSG_TRUNC=0 -o "$dir/gr/$f.exe" "$dir/gr/$f.c"; done
-printf 'E:\necho begin\nheaders.exe\necho end\n' > "$dir/gr.cmd"
+printf 'E:\necho begin\nheaders.exe > headers.txt\necho end\n' > "$dir/gr.cmd"
 echo "$dir/gr/headers.exe -> headers.exe" > "$dir/gr.man"
 vm sbcl-gr 32 "$dir/gr.cmd" < "$dir/gr.man"
-sed -n '/^;;;; This is an auto/,/^end/p' "$t/out" | grep -v '^end$' > output/stuff-groveled-from-headers.lisp
-grep -q 'defconstant rtld-now' output/stuff-groveled-from-headers.lisp || { cat "$t/out" >&2; exit 1; }
+(cd "$root" && cargo xtask diskget "$t/d.img" headers.txt -o "$dir/gr") > /dev/null 2>&1 || true
+[ -f "$dir/gr/headers.txt" ] && grep -q 'defconstant rtld-now' "$dir/gr/headers.txt" || { cat "$t/out" >&2; echo "build.sh: no constants from rs2's headers" >&2; exit 1; }
+tr -d '\r' < "$dir/gr/headers.txt" > output/stuff-groveled-from-headers.lisp
 
 echo "SBCL: cross-compiling it"
-quiet "$dir/host2.log" sh make-host-2.sh
+quiet "$dir/host2.log" sh make-host-2.sh < /dev/null
 [ -f output/cold-sbcl.core ] || { tail -20 "$dir/host2.log" >&2; exit 1; }
 
 # The tree for the disk: sources and what was made here, not for whom.
@@ -119,7 +120,13 @@ sb-gmp
 sb-mpfr sb-gmp.fasl
 sb-capstone
 sb-simple-streams sb-posix.fasl sb-bsd-sockets.fasl
-sb-simd'
+sb-simd
+sb-manual sb-cltl2.fasl sb-introspect.fasl
+'
+for m in sb-aclrepl sb-bsd-sockets sb-concurrency sb-cover sb-grovel sb-introspect sb-md5 sb-posix sb-queue sb-rotate-byte sb-simd sb-simple-streams sb-sprof; do
+    mods="$mods
+$m-manual $m.fasl sb-manual.fasl"
+done
 s='..\..\sbcl.exe --noinform --core ..\..\output\sbcl.core --lose-on-corruption --disable-debugger --no-sysinit --no-userinit'
 {
     printf 'E:\nSET HOME=E:/\nSET SBCL_HOME=E:/SBCL/obj/sbcl-home\nSET SBCL_TOP=../../\nSET SBCL_GROVELERS=E:/gr\n'
@@ -128,7 +135,10 @@ s='..\..\sbcl.exe --noinform --core ..\..\output\sbcl.core --lose-on-corruption 
         printf '%s' "$s --eval \"(setf (sb-ext:readtable-base-char-preference *readtable*) :both)\""
         echo " --eval \"(compile-file (parse-namestring \\\"SYS:CONTRIB;ASDF;$f.LISP\\\") :print nil :output-file \\\"E:/SBCL/obj/sbcl-home/contrib/$f.fasl\\\")\" --quit < nul"
     done
-    echo "$mods" | while read -r c deps; do printf 'cd \\SBCL\\contrib\\%s\n%s --load ../make-contrib.lisp %s %s < nul\n' "$c" "$s" "$c" "$deps"; done
+    echo "$mods" | while read -r c deps; do
+        case $c in sb-manual) d=$c ;; *) d=${c%-manual} ;; esac
+        printf 'cd \\SBCL\\contrib\\%s\n%s --load ../make-contrib.lisp %s %s < nul\n' "$d" "$s" "$c" "$deps"
+    done
     echo 'echo end'
 } > "$dir/contrib.cmd"
 { disk; for f in sb-posix sb-bsd-sockets; do echo "$dir/gr/$f.exe -> gr\\$f.exe"; done; } > "$dir/contrib.man"

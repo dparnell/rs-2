@@ -504,7 +504,8 @@ ASDF, sb-posix, sb-bsd-sockets, sb-cltl2, sb-introspect and sb-md5.
 - ASDF reads LOCALAPPDATA, APPDATA and ALLUSERSPROFILE. W32KERN gives
   every program them now, when nothing else has set them: SHGetFolderPath's
   folders.
-- It is on the developer disk ([LISP.md](LISP.md)), now as 2.7.0.
+- The developer disk had it, as 2.7.0, until SBCL was ported to rs2
+  ([LISP.md](LISP.md)).
 - Not tried: its MSI with rs2's MSIEXEC, a socket connection, GUI
   programs, Quicklisp.
 - A Win64 program cannot call PM or other OS/2 DLLs.

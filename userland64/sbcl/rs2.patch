@@ -210,7 +210,7 @@ index f8375fa..243850c 100644
   #-win32 "netinet/tcp.h"
   #-win32 "sys/mman.h"
 diff --git a/make-config.sh b/make-config.sh
-index 3780e37..e4d66f5 100755
+index 3780e37..680fba7 100755
 --- a/make-config.sh
 +++ b/make-config.sh
 @@ -400,6 +400,9 @@ remove_dir_safely() {
@@ -245,14 +245,19 @@ index 3780e37..e4d66f5 100755
      haiku)
          printf ' :unix :haiku :elf :int4-breakpoints' >> $ltf
          link_or_copy Config.$sbcl_arch-haiku Config
-@@ -825,6 +834,7 @@ if [ "$sbcl_os" = darwin -a  "$sbcl_arch" = arm64 ]
+@@ -821,7 +830,11 @@ case "$sbcl_arch" in
+     ;;
+ esac
+ 
+-if [ "$sbcl_os" = darwin -a  "$sbcl_arch" = arm64 ]
++if [ "$sbcl_os" = rs2 ]
++then
++    # (What the build machine has does not matter.)
++    echo ' :little-endian' >> $ltf
++elif [ "$sbcl_os" = darwin -a  "$sbcl_arch" = arm64 ]
  then
      # Launching new executables is pretty slow on macOS, but this configuration is pretty uniform
      echo ' :little-endian :os-provides-dlopen :os-provides-dladdr' >> $ltf
-+    if [ "$sbcl_os" = rs2 ]; then sed -i.bak 's/ :os-provides-dladdr//' $ltf; rm -f $ltf.bak; fi
-     echo ' :os-provides-posix-spawn' >> $ltf
- else
-     # Use a little C program to try to guess the endianness.  Ware
 diff --git a/src/code/rs2-os.lisp b/src/code/rs2-os.lisp
 new file mode 100644
 index 0000000..277948f
@@ -708,10 +713,10 @@ index a9fae20..acfc386 100644
  #endif
 diff --git a/src/runtime/rs2-os.c b/src/runtime/rs2-os.c
 new file mode 100644
-index 0000000..1628065
+index 0000000..39c1a43
 --- /dev/null
 +++ b/src/runtime/rs2-os.c
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,853 @@
 +/* rs2: 64-bit OS/2 programs (docs/API64.md, docs/LIBC64.md of rs2).
 + *
 + * Signals. SBCL wants Unix's: handlers that get the interrupted context,
@@ -1148,6 +1153,36 @@ index 0000000..1628065
 +    v->it_interval.tv_sec = timer_every / 1000000; v->it_interval.tv_usec = timer_every % 1000000;
 +}
 +
++/* ITIMER_PROF, for sb-sprof: SIGPROF at every interval for each thread that
++ * runs Lisp code then. (One in a foreign call mostly waits there.) */
++static volatile long prof_every;
++static void *prof_thread(void __attribute__((unused)) *x)
++{
++    long us;
++    while ((us = prof_every)) {
++        struct timespec t = { us / 1000000, us % 1000000 * 1000 };
++        nanosleep(&t, 0);
++        if (!prof_every) break;
++        mutex_acquire(&all_threads_lock);
++        for (struct thread *th = all_threads; th; th = th->next)
++            if (th->os_thread && !csp_around_foreign_call(th)) rs2_thread_kill((pthread_t)th->os_thread, SIGPROF);
++        mutex_release(&all_threads_lock);
++    }
++    return 0;
++}
++static int set_prof_timer(const struct itimerval *v)
++{
++    static pthread_t th;
++    static int running;
++    pthread_mutex_lock(&timer_lock);
++    prof_every = 0;
++    if (running) pthread_join(th, 0);
++    prof_every = v->it_interval.tv_sec * 1000000L + v->it_interval.tv_usec;
++    running = prof_every && !pthread_create(&th, 0, prof_thread, 0);
++    pthread_mutex_unlock(&timer_lock);
++    return 0;
++}
++
 +int rs2_getitimer(int which, struct itimerval *v)
 +{
 +    if (which != ITIMER_REAL) { errno = EINVAL; return -1; }
@@ -1160,6 +1195,10 @@ index 0000000..1628065
 +int rs2_setitimer(int which, const struct itimerval *v, struct itimerval *old)
 +{
 +    static int started;
++    if (which == ITIMER_PROF) {
++        if (old) memset(old, 0, sizeof *old);
++        return set_prof_timer(v);
++    }
 +    if (which != ITIMER_REAL) { errno = EINVAL; return -1; }
 +    pthread_mutex_lock(&timer_lock);
 +    if (old) timer_value(old);
