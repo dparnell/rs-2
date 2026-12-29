@@ -148,6 +148,8 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/ADV64.EXE" "$dir/adv32.c" "$dir/obj/x64/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP64.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/VAR64.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
+    # SIG64: SIG32 (CRYPT32, WINTRUST).
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SIG64.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
     # GUI64: GUI32 for x64.
     (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32

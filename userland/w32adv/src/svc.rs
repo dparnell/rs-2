@@ -18,9 +18,9 @@
 //! MSTask, creates and starts its service.)
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{Global, fail, from_wide, to_wide, wstr, FALSE, TRUE};
+use crate::{Global, PTR, at, fail, from_wide, to_wide, wstr, FALSE, TRUE};
 
 /// The handle of the service control manager.
 const MANAGER: u32 = 0x5c4d_0004;
@@ -100,16 +100,16 @@ fn key(name: &[u16], create: bool) -> Option<u32> {
     let mut path: Vec<u16> = "System\\CurrentControlSet\\Services\\".encode_utf16().collect();
     path.extend_from_slice(name);
     path.push(0);
-    let mut k = 0u32;
+    let mut k = 0usize;
     let r = unsafe {
         if create {
             let mut disp = 0u32;
-            crate::reg::RegCreateKeyExW(HKLM, path.as_ptr() as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, &mut k as *mut u32 as usize, &mut disp as *mut u32 as usize)
+            crate::reg::RegCreateKeyExW(HKLM, path.as_ptr() as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, &mut k as *mut usize as usize, &mut disp as *mut u32 as usize)
         } else {
-            crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut k as *mut u32 as usize)
+            crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut k as *mut usize as usize)
         }
     };
-    (r == 0).then_some(k)
+    (r == 0).then_some(k as u32)
 }
 
 fn close(k: u32) {
@@ -426,7 +426,7 @@ pub unsafe extern "stdcall" fn ChangeServiceConfigW(h: u32, ty: u32, start: u32,
 
 /// Strings laid out after a fixed part, narrowed for the A forms; their
 /// addresses go in `ptrs`.
-fn pack(fixed: usize, strings: &[Vec<u16>], multi_last: &[bool], wide: bool, buf: *mut u8, size: u32, needed: *mut u32, ptrs: &mut [u32]) -> Result<(), ()> {
+fn pack(fixed: usize, strings: &[Vec<u16>], multi_last: &[bool], wide: bool, buf: *mut u8, size: u32, needed: *mut u32, ptrs: &mut [usize]) -> Result<(), ()> {
     let enc: Vec<Vec<u8>> = strings
         .iter()
         .zip(multi_last)
@@ -444,11 +444,11 @@ fn pack(fixed: usize, strings: &[Vec<u16>], multi_last: &[bool], wide: bool, buf
     if buf.is_null() || (size as usize) < need {
         return Err(());
     }
-    let mut at = fixed;
+    let mut end = fixed;
     for (i, b) in enc.iter().enumerate() {
-        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(at), b.len()) };
-        ptrs[i] = buf as u32 + at as u32;
-        at += (b.len() + 1) & !1;
+        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(end), b.len()) };
+        ptrs[i] = buf as usize + end;
+        end += (b.len() + 1) & !1;
     }
     Ok(())
 }
@@ -461,12 +461,17 @@ unsafe fn query_config(h: u32, buf: *mut u32, size: u32, needed: *mut u32, wide:
     let strings = [get_str(k, "ImagePath"), get_str(k, "Group"), get_str(k, "DependOnService"), get_str(k, "ObjectName"), get_str(k, "DisplayName")];
     let nums = [get_dword(k, "Type").unwrap_or(0x10), get_dword(k, "Start").unwrap_or(3), get_dword(k, "ErrorControl").unwrap_or(1)];
     close(k);
-    let mut ptrs = [0u32; 5];
-    if pack(36, &strings, &[false, false, true, false, false], wide, buf as *mut u8, size, needed, &mut ptrs).is_err() {
+    let mut ptrs = [0usize; 5];
+    if pack(at(36, 64), &strings, &[false, false, true, false, false], wide, buf as *mut u8, size, needed, &mut ptrs).is_err() {
         return fail(ERROR_INSUFFICIENT_BUFFER, FALSE);
     }
-    let f = [nums[0], nums[1], nums[2], ptrs[0], ptrs[1], 0, ptrs[2], ptrs[3], ptrs[4]];
-    unsafe { core::ptr::copy_nonoverlapping(f.as_ptr(), buf, 9) };
+    unsafe {
+        core::ptr::copy_nonoverlapping(nums.as_ptr(), buf, 3);
+        let p = (buf as *mut u8).add(at(12, 16)) as *mut usize;
+        for (i, v) in [ptrs[0], ptrs[1], 0, ptrs[2], ptrs[3], ptrs[4]].into_iter().enumerate() {
+            p.add(i).write_unaligned(v);
+        }
+    }
     crate::set_error(0);
     TRUE
 }
@@ -557,9 +562,11 @@ fn start(h: u32) -> i32 {
         set_dword(k, "Rs2Control", 0);
         let var = wz("RS2_SERVICE");
         let val = z(&name);
-        let mut si = [0u32; 17];
-        si[0] = 68;
-        let mut pi = [0u32; 4];
+        // STARTUPINFO (its size first); PROCESS_INFORMATION: two handles,
+        // the process's and the thread's number.
+        let mut si = [0usize; at(68, 104) / PTR];
+        si[0] = at(68, 104);
+        let mut pi = [0usize; 4];
         unsafe { SetEnvironmentVariableW(var.as_ptr(), val.as_ptr()) };
         let ok = unsafe { CreateProcessW(0, cmd.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, si.as_ptr() as usize, pi.as_mut_ptr() as usize) };
         unsafe { SetEnvironmentVariableW(var.as_ptr(), core::ptr::null()) };
@@ -567,10 +574,10 @@ fn start(h: u32) -> i32 {
             set_dword(k, "Rs2State", STOPPED);
             return FALSE;
         }
-        set_dword(k, "Rs2Pid", pi[2]);
+        set_dword(k, "Rs2Pid", unsafe { *(pi.as_ptr().add(2) as *const u32) });
         unsafe {
-            CloseHandle(pi[0]);
-            CloseHandle(pi[1]);
+            CloseHandle(pi[0] as u32);
+            CloseHandle(pi[1] as u32);
         }
         crate::set_error(0);
         TRUE
@@ -620,13 +627,13 @@ unsafe fn enum_status(manager: u32, ty: u32, state: u32, buf: *mut u8, size: u32
     }
     let mut found: Vec<(Vec<u16>, Vec<u16>, [u32; 7])> = Vec::new();
     let path = wz("System\\CurrentControlSet\\Services");
-    let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as usize) } == 0 {
+    let mut root = 0usize;
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut usize as usize) } == 0 {
         let mut i = 0;
         loop {
             let mut n = [0u16; 260];
             let mut len = 260u32;
-            if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
+            if unsafe { crate::reg::RegEnumKeyExW(root as u32, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
                 break;
             }
             i += 1;
@@ -642,37 +649,38 @@ unsafe fn enum_status(manager: u32, ty: u32, state: u32, buf: *mut u8, size: u32
                 found.push((name, display, s));
             }
         }
-        unsafe { crate::reg::RegCloseKey(root) };
+        unsafe { crate::reg::RegCloseKey(root as u32) };
     }
     let start = if resume.is_null() { 0 } else { (unsafe { *resume }) as usize };
     let rest = found.get(start..).unwrap_or(&[]);
-    // As many as fit, each 36 bytes and its strings at the end.
+    // As many as fit, each ENTRY bytes and its strings at the end.
+    const ENTRY: usize = at(36, 48);
     let unit = if wide { 2 } else { 1 };
     let mut fit = 0;
     let mut total = 0usize;
     for (n, d, _) in rest {
-        let need = 36 + (n.len() + 1 + d.len() + 1) * unit * 3;
+        let need = ENTRY + (n.len() + 1 + d.len() + 1) * unit * 3;
         if total + need > size as usize {
             break;
         }
         total += need;
         fit += 1;
     }
-    let all: usize = rest.iter().map(|(n, d, _)| 36 + (n.len() + 1 + d.len() + 1) * unit * 3).sum();
+    let all: usize = rest.iter().map(|(n, d, _)| ENTRY + (n.len() + 1 + d.len() + 1) * unit * 3).sum();
     let mut tail = size as usize;
     for (j, (n, d, s)) in rest[..fit].iter().enumerate() {
-        let mut ptrs = [0u32; 2];
+        let mut ptrs = [0usize; 2];
         for (m, text) in [n, d].iter().enumerate() {
             let b: Vec<u8> = if wide { text.iter().flat_map(|c| c.to_le_bytes()).chain([0, 0]).collect() } else { from_wide(text).into_iter().chain([0]).collect() };
             tail = (tail - b.len()) & !1;
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(tail), b.len()) };
-            ptrs[m] = buf as u32 + tail as u32;
+            ptrs[m] = buf as usize + tail;
         }
-        let e = unsafe { buf.add(j * 36) } as *mut u32;
+        let e = unsafe { buf.add(j * ENTRY) } as *mut usize;
         unsafe {
             *e = ptrs[0];
             *e.add(1) = ptrs[1];
-            core::ptr::copy_nonoverlapping(s.as_ptr(), e.add(2), 7);
+            core::ptr::copy_nonoverlapping(s.as_ptr(), e.add(2) as *mut u32, 7);
         }
     }
     unsafe {
@@ -734,7 +742,8 @@ unsafe fn lock_status(manager: u32, status: *mut u32, size: u32, needed: *mut u3
         return fail(ERROR_INVALID_HANDLE, FALSE);
     }
     // fIsLocked, lpLockOwner (an empty string after the struct), dwLockDuration.
-    let need = 12 + 4;
+    const SIZE: usize = at(12, 24);
+    let need = SIZE as u32 + 4;
     unsafe {
         if !needed.is_null() {
             *needed = need;
@@ -742,10 +751,8 @@ unsafe fn lock_status(manager: u32, status: *mut u32, size: u32, needed: *mut u3
         if status.is_null() || size < need {
             return fail(ERROR_INSUFFICIENT_BUFFER, FALSE);
         }
-        *status = 0;
-        *status.add(1) = status.add(3) as u32;
-        *status.add(2) = 0;
-        *status.add(3) = 0;
+        core::ptr::write_bytes(status as *mut u8, 0, need as usize);
+        (status as *mut usize).add(1).write_unaligned(status as usize + SIZE);
     }
     TRUE
 }
@@ -772,8 +779,8 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
         return Ok(if d.is_empty() { what.to_vec() } else { d });
     }
     let path = wz("System\\CurrentControlSet\\Services");
-    let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as usize) } != 0 {
+    let mut root = 0usize;
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut usize as usize) } != 0 {
         return Err(ERROR_SERVICE_DOES_NOT_EXIST);
     }
     let mut i = 0;
@@ -781,7 +788,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
     loop {
         let mut n = [0u16; 260];
         let mut len = 260u32;
-        if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
+        if unsafe { crate::reg::RegEnumKeyExW(root as u32, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
             break;
         }
         i += 1;
@@ -795,7 +802,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
             }
         }
     }
-    unsafe { crate::reg::RegCloseKey(root) };
+    unsafe { crate::reg::RegCloseKey(root as u32) };
     out
 }
 
@@ -854,10 +861,10 @@ pub unsafe extern "stdcall" fn GetServiceDisplayNameW(manager: u32, name: *const
 
 /// The service this process was started as (RS2_SERVICE), its control
 /// handler (and whether it is the Ex kind, with its context).
-static HANDLER: AtomicU32 = AtomicU32::new(0);
-static HANDLER_EX: AtomicU32 = AtomicU32::new(0);
-static HANDLER_CTX: AtomicU32 = AtomicU32::new(0);
-static MAIN: AtomicU32 = AtomicU32::new(0);
+static HANDLER: AtomicUsize = AtomicUsize::new(0);
+static HANDLER_EX: AtomicUsize = AtomicUsize::new(0);
+static HANDLER_CTX: AtomicUsize = AtomicUsize::new(0);
+static MAIN: AtomicUsize = AtomicUsize::new(0);
 static NAME: Global<Vec<u16>> = Global::new(Vec::new());
 
 fn own_name() -> Option<Vec<u16>> {
@@ -868,10 +875,10 @@ fn own_name() -> Option<Vec<u16>> {
 }
 
 /// ServiceMain's thread: argv is the service's name alone.
-extern "stdcall" fn service_thread(_p: u32) -> u32 {
+extern "stdcall" fn service_thread(_p: usize) -> u32 {
     let name = NAME.with(|n| z(n));
-    let argv = [name.as_ptr() as u32, 0];
-    let f: extern "stdcall" fn(u32, *const u32) = unsafe { core::mem::transmute(MAIN.load(Ordering::Relaxed) as usize) };
+    let argv = [name.as_ptr() as usize, 0];
+    let f: extern "stdcall" fn(u32, *const usize) = unsafe { core::mem::transmute(MAIN.load(Ordering::Relaxed)) };
     f(1, argv.as_ptr());
     0
 }
@@ -879,7 +886,7 @@ extern "stdcall" fn service_thread(_p: u32) -> u32 {
 /// StartServiceCtrlDispatcher: the table's first service (this process's
 /// own) runs on a thread; controls asked of it are passed to its handler
 /// until it reports SERVICE_STOPPED.
-fn dispatcher(entry_name: Vec<u16>, main: u32) -> i32 {
+fn dispatcher(entry_name: Vec<u16>, main: usize) -> i32 {
     let Some(name) = own_name() else { return fail(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, FALSE) };
     let _ = entry_name;
     NAME.with(|n| *n = name.clone());
@@ -902,10 +909,10 @@ fn dispatcher(entry_name: Vec<u16>, main: u32) -> i32 {
             let ex = HANDLER_EX.load(Ordering::Relaxed);
             let h = HANDLER.load(Ordering::Relaxed);
             if ex != 0 {
-                let f: extern "stdcall" fn(u32, u32, u32, u32) -> u32 = unsafe { core::mem::transmute(ex as usize) };
+                let f: extern "stdcall" fn(u32, u32, usize, usize) -> u32 = unsafe { core::mem::transmute(ex) };
                 f(c, 0, 0, HANDLER_CTX.load(Ordering::Relaxed));
             } else if h != 0 {
-                let f: extern "stdcall" fn(u32) = unsafe { core::mem::transmute(h as usize) };
+                let f: extern "stdcall" fn(u32) = unsafe { core::mem::transmute(h) };
                 f(c);
             }
         }
@@ -916,7 +923,7 @@ fn dispatcher(entry_name: Vec<u16>, main: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherA(table: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherA(table: *const usize) -> i32 {
     if own_name().is_none() {
         return fail(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, FALSE);
     }
@@ -927,7 +934,7 @@ pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherA(table: *const u32) ->
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherW(table: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherW(table: *const usize) -> i32 {
     if own_name().is_none() {
         return fail(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, FALSE);
     }
@@ -937,7 +944,7 @@ pub unsafe extern "stdcall" fn StartServiceCtrlDispatcherW(table: *const u32) ->
     unsafe { dispatcher(wstr(*table as *const u16).to_vec(), *table.add(1)) }
 }
 
-fn register(handler: u32, ex: bool, ctx: u32) -> u32 {
+fn register(handler: usize, ex: bool, ctx: usize) -> u32 {
     if own_name().is_none() {
         return fail(ERROR_SERVICE_DOES_NOT_EXIST, 0);
     }
@@ -953,22 +960,22 @@ fn register(handler: u32, ex: bool, ctx: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegisterServiceCtrlHandlerA(_name: usize, handler: usize) -> usize {
-    crate::handle(register(handler as u32, false, 0))
+    crate::handle(register(handler, false, 0))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegisterServiceCtrlHandlerW(_name: usize, handler: usize) -> usize {
-    crate::handle(register(handler as u32, false, 0))
+    crate::handle(register(handler, false, 0))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegisterServiceCtrlHandlerExA(_name: usize, handler: usize, ctx: usize) -> usize {
-    crate::handle(register(handler as u32, true, ctx as u32))
+    crate::handle(register(handler, true, ctx))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegisterServiceCtrlHandlerExW(_name: usize, handler: usize, ctx: usize) -> usize {
-    crate::handle(register(handler as u32, true, ctx as u32))
+    crate::handle(register(handler, true, ctx))
 }
 
 /// SetServiceStatus: the state, controls accepted and exit code, for
@@ -991,7 +998,7 @@ pub unsafe extern "stdcall" fn SetServiceStatus(h: u32, status: *const u32) -> i
 
 /// ChangeServiceConfig2: the description (level 1) kept, the failure
 /// actions accepted.
-unsafe fn config2(h: u32, level: u32, info: *const u32, wide: bool) -> i32 {
+unsafe fn config2(h: u32, level: u32, info: *const usize, wide: bool) -> i32 {
     let Some(name) = service(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
     if level == 1 && !info.is_null() && unsafe { *info } != 0 {
         let p = unsafe { *info };
@@ -1007,12 +1014,12 @@ unsafe fn config2(h: u32, level: u32, info: *const u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ChangeServiceConfig2W(h: u32, level: u32, info: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn ChangeServiceConfig2W(h: u32, level: u32, info: *const usize) -> i32 {
     unsafe { config2(h, level, info, true) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ChangeServiceConfig2A(h: u32, level: u32, info: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn ChangeServiceConfig2A(h: u32, level: u32, info: *const usize) -> i32 {
     unsafe { config2(h, level, info, false) }
 }
 
@@ -1022,7 +1029,8 @@ pub unsafe extern "stdcall" fn QueryServiceConfig2W(h: u32, level: u32, buf: *mu
     if service(h).is_none() {
         return fail(ERROR_INVALID_HANDLE, FALSE);
     }
-    let n = if level == 2 { 20 } else { 4 };
+    // SERVICE_FAILURE_ACTIONS, SERVICE_DESCRIPTION
+    let n = if level == 2 { at(20, 40) } else { PTR } as u32;
     unsafe { *needed = n };
     if size < n || buf.is_null() {
         return fail(crate::err::INSUFFICIENT_BUFFER, FALSE);
