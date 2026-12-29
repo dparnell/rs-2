@@ -62,6 +62,7 @@ DLLS = [
     ("OLEPRO32", "olepro32"), ("IMAGEHLP", "imagehlp"),
     # Network DDE (Office 2000's SQLSTR.DLL refuses to load without it).
     ("NDDEAPI", "nddeapi"),
+    ("BCRYPT", "bcrypt"), ("DWMAPI", "dwmapi"), ("PROPSYS", "propsys"),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,

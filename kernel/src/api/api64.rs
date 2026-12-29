@@ -123,6 +123,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (448, 0b1),        // Rs2W64Init(pfnDispatcher) (api/win64.rs)
     (449, 0),          // Rs2W64Continue(pContext): any address
     (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
+    (452, 0b10),       // Rs2W32FilePath(hf, pBuf, cb)
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
     (300, 0),          // Rs2AudioQuery(pulDevices) (api/audio.rs: any address)
     (301, 0),          // Rs2AudioOpen(rate, channels, bits, phStream)

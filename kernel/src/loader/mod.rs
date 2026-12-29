@@ -1359,6 +1359,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // System DLLs rs2 has no DLL for yet: every import of them is one of
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
+    ("BCRYPT", "W32ADV"),
+    ("DWMAPI", "W32USER"),
+    ("PROPSYS", STUB_DLL),
     ("OLEDLG", STUB_DLL),
     ("WINHTTP", STUB_DLL),
     ("CLUSAPI", STUB_DLL),

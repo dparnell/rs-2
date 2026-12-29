@@ -17,6 +17,31 @@ unsafe extern "stdcall" {
     fn GetProcAddress(h: usize, name: *const u8) -> usize;
 }
 
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.Rs2W32QueryDirectory"]
+    fn Rs2W32QueryDirectory(h: u32, buf: *mut u8, size: u32, class: u32, single: i32, pattern: *const u16, restart: i32, done: *mut u32) -> u32;
+    #[link_name = "W32KERN.SetEvent"]
+    fn SetEvent(h: u32) -> i32;
+}
+
+/// NtQueryDirectoryFile(directory, event, APC, its context, status block,
+/// buffer, length, class, single, pattern, restart): W32KERN's. No APCs.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQueryDirectoryFile(h: u32, event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: *mut u8, size: u32, class: u32, single: u8, pattern: *const Counted, restart: u8) -> u32 {
+    let p: Vec<u16> = if pattern.is_null() { Vec::new() } else { unsafe { (*pattern).wide() } };
+    let spec = if p.len() > 1 { p.as_ptr() } else { core::ptr::null() };
+    let mut n = 0;
+    let r = unsafe { Rs2W32QueryDirectory(h, buf, size, class, single as i32, spec, restart as i32, &mut n) };
+    unsafe {
+        *(iosb as *mut u32) = r;
+        *iosb.add(1) = n as usize;
+        if event != 0 {
+            SetEvent(event);
+        }
+    }
+    r
+}
+
 const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
 const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xC000_007A;
 
