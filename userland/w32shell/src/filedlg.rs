@@ -28,6 +28,8 @@ const IID_IOLEWINDOW: [u8; 16] = mkguid(0x00000114, 0, 0, [0xc0, 0, 0, 0, 0, 0, 
 const IID_ISHELLITEM: [u8; 16] = mkguid(0x43826d1e, 0xe718, 0x42ee, [0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe]);
 const IID_ISHELLITEMARRAY: [u8; 16] = mkguid(0xb63ea76d, 0x1f85, 0x456f, [0xa1, 0x9c, 0x48, 0x15, 0x9e, 0xfa, 0x85, 0x8b]);
 const IID_IENUMSHELLITEMS: [u8; 16] = mkguid(0x70629033, 0xe363, 0x4a28, [0xa5, 0x67, 0x0d, 0xb7, 0x80, 0x06, 0xe6, 0xd7]);
+const FOLDERID_COMPUTER: [u8; 16] = mkguid(0x0ac0837c, 0xbbf8, 0x452a, [0x85, 0x0d, 0x79, 0xd0, 0x8e, 0x66, 0x7c, 0xa7]);
+const FOLDERID_NETWORK: [u8; 16] = mkguid(0xd20beec4, 0x5ca8, 0x4905, [0xae, 0x3b, 0xbf, 0x25, 0x1e, 0xa0, 0x9b, 0x53]);
 const BHID_SFOBJECT: [u8; 16] = mkguid(0x3981e224, 0xf559, 0x11d3, [0x8e, 0x3a, 0x00, 0xc0, 0x4f, 0x68, 0x37, 0xd5]);
 
 /// HRESULT_FROM_WIN32(ERROR_CANCELLED).
@@ -446,6 +448,18 @@ pub unsafe extern "stdcall" fn SHCreateItemInKnownFolder(id: *const u8, flags: u
         return E_POINTER;
     }
     unsafe { *out = 0 };
+    if id.is_null() {
+        return E_INVALIDARG;
+    }
+    // Those that are no directories.
+    let virt = match guid(id as usize) {
+        FOLDERID_COMPUTER => Some(Item::Computer),
+        FOLDERID_NETWORK => Some(Item::Network),
+        _ => None,
+    };
+    if let Some(v) = virt.filter(|_| name.is_null()) {
+        return hand(new_item(alloc::vec![v]), Rs2SiQueryInterface, riid, out);
+    }
     let mut dir = core::ptr::null_mut();
     let r = unsafe { SHGetKnownFolderPath(id, flags, 0, &mut dir) };
     if r != S_OK {
@@ -911,13 +925,20 @@ pub extern "stdcall" fn Rs2FdGetOptions(this: usize, out: *mut u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2FdSetDefaultFolder(this: usize, item: usize) -> u32 {
-    let Some(p) = item_path(item) else { return E_INVALIDARG };
-    dlg(this).default_folder = Some(p);
+    if item == 0 {
+        return E_INVALIDARG;
+    }
+    dlg(this).default_folder = item_path(item);
     S_OK
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2FdSetFolder(this: usize, item: usize) -> u32 {
-    let Some(p) = item_path(item) else { return E_INVALIDARG };
+    if item == 0 {
+        return E_INVALIDARG;
+    }
+    // (One that is no directory, the computer: the dialog starts where it
+    // does without.)
+    let Some(p) = item_path(item) else { return S_OK };
     let h = dlg(this).hwnd;
     if h != 0 {
         let z = zw(&p);

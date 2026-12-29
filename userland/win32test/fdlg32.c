@@ -24,6 +24,8 @@ static void check(int ok, const char *what)
 static const GUID OPEN = { 0xdc1c5a9c, 0xe88a, 0x4dde, { 0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7 } };
 static const GUID SAVE = { 0xc0b4e2f3, 0xba21, 0x4773, { 0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b } };
 
+static const GUID COMPUTER = { 0x0ac0837c, 0xbbf8, 0x452a, { 0x85, 0x0d, 0x79, 0xd0, 0x8e, 0x66, 0x7c, 0xa7 } };
+
 static WCHAR base[MAX_PATH];
 
 /* What the sink does when the dialog is there. */
@@ -200,6 +202,14 @@ int main(void)
         check(IFileOpenDialog_GetResults(d, &l) != S_OK && !l, "... no results before it was shown");
         void *s = (void *)1;
         check(IFileOpenDialog_QueryInterface(d, &IID_IFileSaveDialog, &s) == E_NOINTERFACE && !s, "... it is no IFileSaveDialog");
+        IShellItem *pc = 0;
+        WCHAR *n = 0;
+        check(SHCreateItemInKnownFolder(&COMPUTER, 0, 0, &IID_IShellItem, (void **)&pc) == S_OK && pc, "the computer as an item");
+        if (pc) {
+            check(IShellItem_GetDisplayName(pc, SIGDN_FILESYSPATH, &n) != S_OK && !n, "... which has no path");
+            check(IFileOpenDialog_SetFolder(d, pc) == S_OK, "... and may be the dialog's folder (Java's)");
+            IShellItem_Release(pc);
+        }
         check(IFileOpenDialog_Release(d) == 0, "... released");
     }
     DeleteFileW(file);
