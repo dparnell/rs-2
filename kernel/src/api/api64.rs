@@ -157,6 +157,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
     (730, 0),          // Rs2SyncFile(pv, cb)
     (731, 0),          // Rs2UnmapFile(pv, cb)
+    (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     (454, 0),          // Rs2W32NoAccess(addr, cb, fOn)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
@@ -654,9 +655,23 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     let r = if win64 && high_heaps() {
         c.space().alloc64(cb as u64, flags & !(pag::OBJ_ANY | pag::OBJ_TILE))
     } else if win64 {
-        // Windows programs' memory stays below 4 GB for now: their DLLs
-        // pass much of it to code that knows no other (docs/WIN64.md).
-        c.space().alloc(cb, flags, SegKind::Data, None).map(|b| b as u64)
+        // Windows programs' memory stays below 4 GB while there is room:
+        // PM reads much of it (docs/WIN64.md). OBJ_ANY: from 512 MB up
+        // first, and above 4 GB when all below is taken.
+        let any = flags & pag::OBJ_ANY != 0;
+        let low = flags & !pag::OBJ_ANY;
+        let mut s = c.space();
+        let mut r = Err(vm::VmError::NoMemory);
+        if any {
+            r = s.alloc_high(cb, low).or_else(|_| s.alloc_stack64(cb, low)).map(|b| b as u64);
+        }
+        if r.is_err() {
+            r = s.alloc(cb, low, SegKind::Data, None).map(|b| b as u64);
+        }
+        if any && r.is_err() {
+            r = s.alloc64(cb as u64, low);
+        }
+        r
     } else if flags & pag::OBJ_ANY != 0 && c.process.is64() {
         c.space().alloc64(cb as u64, flags & !pag::OBJ_ANY)
     } else {
@@ -786,7 +801,7 @@ pub fn vm_reserve(c: &mut Ctx) -> u32 {
 pub fn vm_query(c: &mut Ctx) -> u32 {
     let at = c.arg64(0);
     let r = {
-        let s = c.space();
+        let mut s = c.space();
         s.query64(at, u64::MAX).map(|(n, f)| (n, f, s.object64(at).unwrap_or((0, f))))
     };
     let Some((n, f, (base, first))) = r else { return err::INVALID_ADDRESS };

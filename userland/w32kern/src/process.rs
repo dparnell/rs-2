@@ -493,7 +493,12 @@ pub(crate) fn system_dll(name: &[u8]) -> Option<Vec<u8>> {
     if !dir[..dir.len() - sub.len()].strip_suffix(b"\\")?.eq_ignore_ascii_case(&win) {
         return None;
     }
-    let m = win32_module(base)?;
+    // (One there are only stubs for is W32STUB. MAPI32 is a mail
+    // client's.)
+    if base.eq_ignore_ascii_case(b"MAPI32.DLL") {
+        return None;
+    }
+    let m = win32_module(base).or_else(|| (stub_index(base) != 0).then_some(b"W32STUB"))?;
     let mut st = [0u8; 24];
     if unsafe { os2::DosQueryPathInfo(z(name).as_ptr(), 1, st.as_mut_ptr(), 24) } == 0 {
         return None;
@@ -924,7 +929,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     match &b[..] {
         b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
         b"WINMM" => Some(b"W32MM"),
-        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
+        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
@@ -946,7 +951,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" | b"VCRUNTIME140" | b"VCRUNTIME140_1" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
@@ -993,32 +998,41 @@ fn w32stub() -> u32 {
 
 /// The pseudo handle of a system DLL rs2 has only stubs for.
 pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
+    match stub_index(name) {
+        0 => None,
+        i => Some(crate::facade::handle(w32stub(), i, &base_name(name))),
+    }
+}
+
+/// The number W32STUB knows a system DLL by; 0: no such DLL.
+fn stub_index(name: &[u8]) -> u32 {
     let hm = w32stub();
     let mut pfn = 0usize;
     if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDll\0".as_ptr(), &mut pfn) } != 0 {
-        return None;
+        return 0;
     }
     let f: unsafe extern "C" fn(*const u8) -> u32 = unsafe { core::mem::transmute(pfn) };
-    let b = z(&base_name(name));
-    match unsafe { f(b.as_ptr()) } {
-        0 => None,
-        i => Some(crate::facade::handle(hm, i, &b[..b.len() - 1])),
-    }
+    unsafe { f(z(&base_name(name)).as_ptr()) }
 }
 
 /// The stub of function `name` of the DLL of a pseudo handle.
 fn stub_proc(h: u32, name: *const u8) -> u32 {
+    match stub_dll_name(crate::facade::find(h).map_or(0, |x| x.stub)) {
+        Some(dll) if name as usize >= 0x10000 => stub_named(dll, name),
+        _ => fail(err::PROC_NOT_FOUND, 0),
+    }
+}
+
+/// The name of the system DLL W32STUB knows by number `i` (from 1).
+fn stub_dll_name(i: u32) -> Option<&'static [u8]> {
     let hm = w32stub();
     let mut pfn = 0usize;
-    if hm == 0 || (name as usize) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
-        return fail(err::PROC_NOT_FOUND, 0);
+    if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
+        return None;
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
-    let dll = unsafe { f(crate::facade::find(h).map_or(0, |x| x.stub)) };
-    if dll.is_null() {
-        return fail(err::PROC_NOT_FOUND, 0);
-    }
-    stub_named(unsafe { cstr(dll) }, name)
+    let dll = unsafe { f(i) };
+    (!dll.is_null()).then(|| unsafe { cstr(dll) })
 }
 
 /// W32STUB's stub "DLL.name", or 0 (PROC_NOT_FOUND).
@@ -1431,6 +1445,11 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usiz
             let p = stub_named(b"WS2_32", name);
             let p = if p != 0 { p } else { stub_named(b"WSOCK32", name) };
             return if p != 0 { p as usize } else { stub_named(b"IPHLPAPI", name) as usize };
+        }
+        // W32STUB by its own path (what Java makes of
+        // <system>\winhttp.dll): the function of whichever DLL has it.
+        if is_module(hmte, b"W32STUB\0") {
+            return (1..).map_while(stub_dll_name).map(|d| stub_named(d, name) as usize).find(|&p| p != 0).unwrap_or(0);
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }

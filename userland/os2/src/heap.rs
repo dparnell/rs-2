@@ -178,8 +178,8 @@ impl Heap {
                     cur = (*cur).next;
                 }
                 // Grow by one chunk.
-                let mut p: *mut u8 = null_mut();
-                if DosAllocMem(&mut p, CHUNK as u32, PAG_READ | PAG_WRITE | PAG_COMMIT) != 0 {
+                let p = object(CHUNK);
+                if p.is_null() {
                     return null_mut();
                 }
                 self.insert(p as usize, CHUNK);

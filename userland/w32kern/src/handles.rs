@@ -229,6 +229,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
 fn close(h: u32) -> i32 {
     crate::dirwatch::closed(h);
     crate::win8::job_closed(h as usize);
+    crate::dirwatch::closed(h);
     match remove(h) {
         Some(Obj::File { hf }) => {
             // The standard handles stay open (programs close them at

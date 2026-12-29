@@ -290,6 +290,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 729) => super::api64::map_file,
         (8, 730) => super::api64::sync_file,
         (8, 731) => super::api64::unmap_file,
+        (8, 732) => super::fslog::rs2_fs_changes,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,

@@ -203,6 +203,11 @@ fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
 /// The version resource of a file (a path, or a name found as
 /// LoadLibrary would).
 fn version_of(name: &[u8]) -> Option<Vec<u8>> {
+    // (A system DLL by its path in Windows' directory is rs2's file.)
+    let system = |f: &[u8]| crate::process::system_dll(f).map(|_| made_version(&crate::process::base_name(f), ".dll"));
+    if let Some(v) = system(name) {
+        return Some(v);
+    }
     if name.contains(&b'\\') || name.contains(&b':') {
         if let Some(mut f) = File::open(name) {
             return pe_version(&mut f);
@@ -211,8 +216,9 @@ fn version_of(name: &[u8]) -> Option<Vec<u8>> {
     let mut buf = [0u8; 300];
     let n = unsafe { crate::file::SearchPathA(core::ptr::null(), crate::z(name).as_ptr(), b".dll\0".as_ptr(), 300, buf.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     if n > 0 && n < buf.len() {
-        if let Some(mut f) = File::open(&buf[..n]) {
-            return pe_version(&mut f);
+        // (One of rs2's own has none: made below.)
+        if let Some(v) = File::open(&buf[..n]).and_then(|mut f| pe_version(&mut f)) {
+            return Some(v);
         }
     }
     let base = crate::process::base_name(name);

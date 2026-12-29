@@ -169,6 +169,11 @@ pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u3
             if rc != 0 && any != 0 {
                 rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit) };
             }
+            // (A 64-bit program has more room, if need be above 4 GB.)
+            #[cfg(target_arch = "x86_64")]
+            if rc != 0 {
+                rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit | os2::OBJ_ANY) };
+            }
             if rc != 0 {
                 return fail(err::NOT_ENOUGH_MEMORY, 0);
             }

@@ -27,17 +27,36 @@ fn s32(s: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn socket(af: i32, ty: i32, proto: i32) -> usize {
+    if af == crate::unix::AF_UNIX {
+        let s = crate::unix::socket(ty, proto);
+        return if s < 0 { handle(INVALID_SOCKET) } else { s as usize };
+    }
     let s = ret(sock::socket(af, ty, proto));
     if s < 0 { handle(INVALID_SOCKET) } else { s as usize }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn bind(s: u32, addr: *const u8, len: i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::bind(s, addr, len) };
+    }
     ret(unsafe { sock::bind(s32(s), addr, len) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn connect(s: u32, addr: *const u8, len: i32) -> i32 {
+    let unix;
+    let (addr, len) = if crate::unix::is(s) {
+        match unsafe { crate::unix::target(s, addr, len) } {
+            Ok(a) => {
+                unix = a;
+                (unix.as_ptr(), 16)
+            }
+            Err(e) => return fail(e),
+        }
+    } else {
+        (addr, len)
+    };
     let r = ret(unsafe { sock::connect(s32(s), addr, len) });
     if r < 0 && WSAGetLastError() == WSAEINPROGRESS {
         // A non-blocking connect: FD_CONNECT when it is done. (Windows'
@@ -62,10 +81,18 @@ pub extern "stdcall" fn listen(s: u32, backlog: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> usize {
-    let r = ret(unsafe { sock::accept(ABI, s32(s), addr, len) });
+    let local = crate::unix::is(s);
+    let r = if local {
+        ret(unsafe { sock::accept(ABI, s32(s), null_mut(), null_mut()) })
+    } else {
+        ret(unsafe { sock::accept(ABI, s32(s), addr, len) })
+    };
     crate::events::rearm(s, crate::events::FD_ACCEPT);
     if r < 0 {
         return handle(INVALID_SOCKET);
+    }
+    if local {
+        unsafe { crate::unix::accepted(s, r as u32, addr, len) };
     }
     // A socket accepted from one with WSAAsyncSelect has the same.
     crate::events::inherit(s, r as u32);
@@ -75,6 +102,7 @@ pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> u
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn closesocket(s: u32) -> i32 {
     crate::events::forget(s);
+    crate::unix::forget(s);
     ret(sock::soclose(s32(s)))
 }
 
@@ -122,11 +150,17 @@ pub unsafe extern "stdcall" fn recvfrom(s: u32, buf: *mut u8, len: i32, flags: i
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getpeername(s: u32, addr: *mut u8, len: *mut i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::name(s, true, addr, len) };
+    }
     ret(unsafe { sock::getname(ABI, s32(s), true, addr, len) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getsockname(s: u32, addr: *mut u8, len: *mut i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::name(s, false, addr, len) };
+    }
     ret(unsafe { sock::getname(ABI, s32(s), false, addr, len) })
 }
 
