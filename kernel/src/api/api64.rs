@@ -667,7 +667,7 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
 /// `w64high` on the kernel's command line: what a 64-bit Windows program
 /// and its DLLs allocate (heaps, VirtualAlloc) goes above 4 GB, so that a
 /// pointer cut to 32 bits faults at once (docs/WIN64.md). For finding
-/// those; programs do not run with it yet.
+/// those. (Images and stacks stay below.)
 fn high_heaps() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
     static ON: AtomicU8 = AtomicU8::new(2);
