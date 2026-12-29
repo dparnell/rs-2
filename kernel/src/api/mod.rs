@@ -64,6 +64,7 @@ pub mod viowin;
 pub mod win16;
 pub mod win32;
 pub mod win64;
+mod xstate;
 pub mod wlan;
 pub mod keychain;
 pub mod xproc;

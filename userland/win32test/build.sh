@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -60,6 +60,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
         && i686-w64-mingw32-windres adv32com.rc -o adv32res.o)
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP32.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
+    i686-w64-mingw32-gcc -O1 -msse2 -static -o "$dir/bin/AVX32.EXE" "$dir/avx.c"
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/VAR32.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # GDIP32: GDIPLUS and WINDOWSCODECS (W32GDIP, W32WIC).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/GDIP32.EXE" "$dir/gdip64.c" -lgdiplus -lwindowscodecs -lole32 -luuid -lgdi32
@@ -152,6 +153,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
         && x86_64-w64-mingw32-windres adv32com.rc -o adv32res.o)
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/ADV64.EXE" "$dir/adv32.c" "$dir/obj/x64/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP64.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
+    x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/AVX64.EXE" "$dir/avx.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/VAR64.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # HLINK64: HLINK32 for x64.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/HLINK64.EXE" "$dir/hlink32.c" -lole32 -luuid

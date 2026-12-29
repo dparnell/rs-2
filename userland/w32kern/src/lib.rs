@@ -69,6 +69,7 @@ mod version;
 mod thunks;
 #[path = "../../w32ntdll/src/pe.rs"]
 mod pe;
+mod xstate;
 
 #[cfg(target_arch = "x86_64")]
 include!(concat!(env!("OUT_DIR"), "/w64.rs"));

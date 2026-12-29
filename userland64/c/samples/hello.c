@@ -52,6 +52,32 @@ static ULONG handler(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg,
     return XCPT_CONTINUE_SEARCH;
 }
 
+/* The YMM registers over an exception whose handler uses them. */
+static float avx_in[16], avx_out[16], avx_junk[8] = {9, 9, 9, 9, 9, 9, 9, 9};
+
+static ULONG avx_handler(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d) {
+    __asm__ volatile("vmovups %0, %%ymm1\n vmovups %0, %%ymm15" : : "m"(avx_junk) : "xmm1", "xmm15");
+    return handler(r, reg, c, d);
+}
+
+static int have_avx(void) {
+    ULONG a = 1, b, c, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    return (c >> 27 & 3) == 3;
+}
+
+static int avx_kept(void) {
+    for (int i = 0; i < 16; i++)
+        avx_in[i] = i + 0.5f;
+    __asm__ volatile("vmovups (%0), %%ymm1\n vmovups 32(%0), %%ymm15\n movb $1, (%2)\n"
+                     "vmovups %%ymm1, (%1)\n vmovups %%ymm15, 32(%1)\n vzeroupper"
+                     : : "r"(avx_in), "r"(avx_out), "r"(sparse + 0x8000) : "memory", "xmm1", "xmm15");
+    for (int i = 0; i < 16; i++)
+        if (avx_out[i] != avx_in[i])
+            return 0;
+    return 1;
+}
+
 int main(int argc, char **argv) {
     out("Hello from 64-bit OS/2, in C!\r\n");
     for (int i = 0; i < argc; i++) {
@@ -107,6 +133,13 @@ int main(int argc, char **argv) {
     sparse[0x4321] = 42;
     check("exception handler (sparse memory)", sparse[0x4321] == 42);
     DosUnsetExceptionHandler(&rec);
+    if (have_avx()) {
+        EXCEPTIONREGISTRATIONRECORD arec = {0, avx_handler};
+        DosSetExceptionHandler(&arec);
+        check("AVX registers over an exception", avx_kept());
+        DosUnsetExceptionHandler(&arec);
+    } else
+        out("no AVX\r\n");
     DosFreeMem(sparse);
 
     out(failures ? "CHELLO64: tests failed\r\n" : "CHELLO64: all tests passed\r\n");

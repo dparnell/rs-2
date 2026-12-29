@@ -154,7 +154,7 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, code: u32, info: Vec<u64>) 
         crate::trace!("    win64 exception {code:x} {info:x?} at {:x} rsp {:x}", cf.rip, f.rsp);
     }
     // Below the red zone of rs2's own (System V) code.
-    let context = (f.rsp.wrapping_sub(256) & !15).wrapping_sub(CONTEXT_SIZE as u64);
+    let context = (f.rsp.wrapping_sub(256) & !15).wrapping_sub((CONTEXT_SIZE + super::xstate::room()) as u64);
     let record = context.wrapping_sub(RECORD_SIZE as u64) & !15;
     let mut r = alloc::vec![0u8; RECORD_SIZE];
     put(&mut r, 0, &code.to_le_bytes());
@@ -163,7 +163,13 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, code: u32, info: Vec<u64>) 
     for (i, v) in info.iter().take(15).enumerate() {
         put(&mut r, 32 + i * 8, &v.to_le_bytes());
     }
-    let cx = save_context(&mut cf, &live_fpu());
+    let mut cx = save_context(&mut cf, &live_fpu());
+    let ext = super::xstate::save(context, CONTEXT_SIZE);
+    if !ext.is_empty() {
+        let flags = get32(&cx, ctx::FLAGS) | super::xstate::FLAG;
+        put(&mut cx, ctx::FLAGS, &flags.to_le_bytes());
+        cx.extend_from_slice(&ext);
+    }
     // As if called: a return address (none) and room for four arguments.
     let sp = record.wrapping_sub(0x28);
     {
@@ -272,14 +278,23 @@ pub fn thread_context(c: &mut Ctx, tid: u32, pctx: u64, set: bool) -> u32 {
     if set {
         load_registers(&b, t.user_frame());
         if get32(&b, ctx::FLAGS) & ctx::FLOATING_POINT & !ctx::AMD64 != 0 {
-            load_float(&b, fpu);
-            t.fpu_cpu.store(0, Ordering::Relaxed);
+            load_float(&b, &mut fpu.fx);
+            fpu.set_used(3);
         }
+        if get32(&b, ctx::FLAGS) & super::xstate::FLAG != 0 {
+            super::xstate::set(pctx, CONTEXT_SIZE, fpu, &mut |a, b| c.uread(a, b));
+        }
+        t.fpu_cpu.store(0, Ordering::Relaxed);
         return 0;
     }
     let mut f = *t.user_frame();
-    let mut full = save_context(&mut f, fpu);
+    let mut full = save_context(&mut f, &fpu.fx);
     let want = get32(&b, ctx::FLAGS);
+    if want & super::xstate::FLAG != 0 {
+        if let Some((at, a)) = super::xstate::get(pctx, CONTEXT_SIZE, fpu, &mut |a, b| c.uread(a, b)) {
+            c.uwrite(at, &a);
+        }
+    }
     full[ctx::FLAGS..ctx::FLAGS + 4].copy_from_slice(&want.to_le_bytes());
     if c.uwrite(pctx, &full) { 0 } else { super::err::INVALID_ADDRESS }
 }
@@ -287,10 +302,14 @@ pub fn thread_context(c: &mut Ctx, tid: u32, pctx: u64, set: bool) -> u32 {
 /// Rs2W64Continue(pContext)
 pub fn cont(c: &mut Ctx) -> u32 {
     let mut b = alloc::vec![0u8; CONTEXT_SIZE];
-    if !c.uread(c.uptr(0), &mut b) {
+    let at = c.uptr(0);
+    if !c.uread(at, &mut b) {
         return super::err::INVALID_ADDRESS;
     }
     load_context(&b, c.f);
+    if get32(&b, ctx::FLAGS) & super::xstate::FLAG != 0 {
+        super::xstate::load(at, CONTEXT_SIZE, &mut |a, b| c.uread(a, b));
+    }
     c.no_return = true;
     0
 }

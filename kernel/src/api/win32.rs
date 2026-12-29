@@ -248,7 +248,7 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
         crate::trace!("    win32 exception {code:x} {info:x?} at {address:x} esp {:x}", f.rsp);
     }
     let esp = (f.rsp as u32).wrapping_sub(512) & !15;
-    let context = esp.wrapping_sub(CONTEXT_SIZE) & !15;
+    let context = esp.wrapping_sub(CONTEXT_SIZE + super::xstate::room() as u32) & !15;
     let record = context.wrapping_sub(RECORD_SIZE) & !15;
     let mut r = alloc::vec![0u8; RECORD_SIZE as usize];
     put(&mut r, 0, code);
@@ -261,6 +261,12 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
     }
     let mut cx = save_context(&cf);
     save_float(&mut cx, &live_fpu());
+    let ext = super::xstate::save(context as u64, CONTEXT_SIZE as usize);
+    if !ext.is_empty() {
+        let flags = get(&cx, ctx::FLAGS);
+        put(&mut cx, ctx::FLAGS, flags | super::xstate::FLAG);
+        cx.extend_from_slice(&ext);
+    }
     let sp = record.wrapping_sub(12);
     let mut args = alloc::vec![0u8; 12];
     put(&mut args, 4, record);
@@ -380,13 +386,17 @@ fn load_context(b: &[u8], f: &mut TrapFrame) {
 /// Rs2W32Continue(pContext)
 pub fn cont(c: &mut Ctx) -> u32 {
     let mut b = alloc::vec![0u8; CONTEXT_SIZE as usize];
-    if !c.read(c.arg(0), &mut b) {
+    let at = c.arg(0);
+    if !c.read(at, &mut b) {
         return super::err::INVALID_ADDRESS;
     }
     load_context(&b, c.f);
     let mut fx = live_fpu();
     if load_float(&b, &mut fx) {
         unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
+    }
+    if get(&b, ctx::FLAGS) & super::xstate::FLAG != 0 {
+        super::xstate::load(at as u64, CONTEXT_SIZE as usize, &mut |a, b| c.read(a as u32, b));
     }
     c.no_return = true;
     0
@@ -444,13 +454,24 @@ pub fn thread_context(c: &mut Ctx) -> u32 {
     }
     if set {
         load_context(&b, t.user_frame());
-        load_float(&b, unsafe { &mut *t.fpu.get() });
+        let fpu = unsafe { &mut *t.fpu.get() };
+        load_float(&b, &mut fpu.fx);
+        fpu.set_used(3);
+        if want & super::xstate::FLAG != 0 {
+            super::xstate::set(pctx as u64, CONTEXT_SIZE as usize, fpu, &mut |a, b| c.read(a as u32, b));
+        }
         t.fpu_cpu.store(0, core::sync::atomic::Ordering::Relaxed);
         return 0;
     }
     let f = *t.user_frame();
     let mut full = save_context(&f);
-    save_float(&mut full, unsafe { &*t.fpu.get() });
+    let fpu = unsafe { &*t.fpu.get() };
+    save_float(&mut full, &fpu.fx);
+    if want & super::xstate::FLAG != 0 {
+        if let Some((at, a)) = super::xstate::get(pctx as u64, CONTEXT_SIZE as usize, fpu, &mut |a, b| c.read(a as u32, b)) {
+            c.write(at as u32, &a);
+        }
+    }
     let mut part = |flag: u32, from: usize, to: usize| {
         if want & flag != 0 {
             b[from..to].copy_from_slice(&full[from..to]);

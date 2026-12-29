@@ -111,6 +111,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     smp::init_bsp();
     bootdiag::stage("smp::init_bsp");
     arch::idt::init();
+    arch::NO_AVX.store(info.cmdline().split_whitespace().any(|w| w == "noavx"), core::sync::atomic::Ordering::Relaxed);
     arch::init_fpu();
     bootdiag::stage("idt, fpu");
     mm::init(info);

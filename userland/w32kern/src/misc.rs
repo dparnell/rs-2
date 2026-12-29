@@ -197,13 +197,6 @@ pub unsafe extern "stdcall" fn GetNativeSystemInfo(si: *mut u32) {
     unsafe { GetSystemInfo(si) };
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn IsProcessorFeaturePresent(f: u32) -> i32 {
-    // PF_FLOATING_POINT_PRECISION_ERRATA 0 no; MMX 3, XMMI 6, RDTSC 8,
-    // XMMI64 10 (SSE2) yes.
-    matches!(f, 3 | 6 | 8 | 10) as i32
-}
-
 /// The Windows directory (and system directory): the one the WINDIR or
 /// SystemRoot variable names (as Windows sets them), otherwise \WIN32 on
 /// the boot drive; made when first asked for. Programs keep INI files

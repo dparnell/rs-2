@@ -176,13 +176,16 @@ fn load_context(sp: &mut AddressSpace, at: u64, f: &mut TrapFrame) {
         fx.0[27] = 0;
         unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
     }
+    if g32(ctx::FLAGS) as u32 & super::xstate::FLAG != 0 {
+        super::xstate::load(at, CONTEXT_SIZE as usize, &mut |a, b| sp.read_bytes64(a, b));
+    }
 }
 
 /// Build the report and context records below `stack` (past the red
 /// zone); returns their addresses.
 fn build_records(sp: &mut AddressSpace, f: &TrapFrame, stack: u64, code: u32, flags: u32, info: &[u64], address: u64) -> Option<(u64, u64)> {
     let base = stack.wrapping_sub(256) & !15;
-    let context = base.wrapping_sub(CONTEXT_SIZE as u64) & !15;
+    let context = base.wrapping_sub(CONTEXT_SIZE as u64 + super::xstate::room() as u64) & !15;
     let report = context.wrapping_sub(REPORT_SIZE as u64) & !15;
     let mut r = alloc::vec![0u8; REPORT_SIZE as usize];
     r[0..4].copy_from_slice(&code.to_le_bytes());
@@ -196,6 +199,10 @@ fn build_records(sp: &mut AddressSpace, f: &TrapFrame, stack: u64, code: u32, fl
         return None;
     }
     save_context(sp, context, f);
+    let ext = super::xstate::save(context, CONTEXT_SIZE as usize);
+    if !ext.is_empty() && sp.write_bytes64(context + CONTEXT_SIZE as u64, &ext) {
+        sp.write_bytes64(context + ctx::FLAGS as u64, &(CONTEXT_FULL | super::xstate::FLAG).to_le_bytes());
+    }
     Some((report, context))
 }
 

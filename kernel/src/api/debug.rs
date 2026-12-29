@@ -1553,7 +1553,7 @@ fn thread_command(c: &Ctx, p: &Arc<Process>, u: &mut Udb, cmd: i32, tid: u32, ti
             // not loaded yet on top).
             let mut fx = alloc::boxed::Box::new(crate::task::thread::FpuState([0; 512]));
             let pending = with(p.pid, |d| d.fpu_pending.iter().find(|x| x.0 == tid).map(|x| x.1 .0)).flatten();
-            fx.0 = pending.unwrap_or_else(|| unsafe { (*t.fpu.get()).0 });
+            fx.0 = pending.unwrap_or_else(|| unsafe { (*t.fpu.get()).fx.0 });
             if cmd == cmd::READ_CO_REGS {
                 let s = fsave_from_fxsave(&fx.0);
                 if !c.write(u.get(udb::BUFFER), &s) {

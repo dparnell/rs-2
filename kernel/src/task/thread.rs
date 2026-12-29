@@ -60,6 +60,31 @@ impl FpuState {
     }
 }
 
+/// A thread's saved registers: FXSAVE's area, XSAVE's header (its first
+/// 8 bytes: the parts in use, 1 x87, 2 SSE, 4 AVX) and the upper halves of
+/// the YMM registers. Without AVX only the first is used.
+#[repr(C, align(64))]
+pub struct ThreadFpu {
+    pub fx: FpuState,
+    header: [u8; 64],
+    pub ymm: [u8; 256],
+}
+
+impl ThreadFpu {
+    pub fn initial() -> Box<ThreadFpu> {
+        Box::new(ThreadFpu { fx: *FpuState::initial(), header: [0; 64], ymm: [0; 256] })
+    }
+
+    pub fn used(&self) -> u64 {
+        u64::from_le_bytes(self.header[..8].try_into().unwrap())
+    }
+
+    /// The parts of `mask` were written here: XRSTOR is to load them.
+    pub fn set_used(&mut self, mask: u8) {
+        self.header[0] |= mask;
+    }
+}
+
 pub struct Thread {
     /// System-wide unique id.
     pub id: u32,
@@ -96,7 +121,7 @@ pub struct Thread {
     /// DLL init/term routines running on this thread.
     pub init_run: crate::sync::SpinLock<Option<crate::api::module::InitRun>>,
     /// Saved FPU/SSE state while the thread is switched out.
-    pub fpu: UnsafeCell<Box<FpuState>>,
+    pub fpu: UnsafeCell<Box<ThreadFpu>>,
     /// Mutexes this thread holds, for lock-order checks (lockdep.rs).
     pub mutexes: UnsafeCell<crate::lockdep::Held>,
     /// Kernel threads: the function to run (taken when the thread starts)
@@ -193,7 +218,7 @@ impl Thread {
             exit_requested: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
             xcpt: crate::sync::SpinLock::new(alloc::vec::Vec::new()),
-            fpu: UnsafeCell::new(FpuState::initial()),
+            fpu: UnsafeCell::new(ThreadFpu::initial()),
             mutexes: UnsafeCell::new(crate::lockdep::Held::new()),
             init_run: crate::sync::SpinLock::new(None),
             kentry: crate::sync::SpinLock::new(None),

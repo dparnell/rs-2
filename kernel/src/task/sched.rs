@@ -590,18 +590,18 @@ pub fn schedule() {
         prepare_switch(&me, &next);
         let save = me.rsp_slot();
         let target = unsafe { *next.rsp_slot() };
-        // FPU/SSE state: always saved when a program's thread leaves, so
+        // FPU, SSE and AVX state: always saved when a program's thread leaves, so
         // it may go on on any CPU. The kernel itself never uses the FPU:
         // its own threads (idle above all) leave the registers as they
         // are, and a thread that comes back to them needs no restore.
         let here = c.index() as u32 + 1;
         if me.process_cpu.is_some() {
-            unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) (*me.fpu.get()).0.as_mut_ptr(), options(nostack)) };
+            arch::fpu_save(unsafe { &mut *me.fpu.get() });
             me.fpu_cpu.store(here, Ordering::Relaxed);
         }
         if next.process_cpu.is_some() {
             if c.fpu_owner.load(Ordering::Relaxed) != next.id || next.fpu_cpu.load(Ordering::Relaxed) != here {
-                unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) (*next.fpu.get()).0.as_ptr(), options(nostack)) };
+                arch::fpu_restore(unsafe { &*next.fpu.get() });
             }
             c.fpu_owner.store(next.id, Ordering::Relaxed);
         }
