@@ -40,11 +40,12 @@ fn ptr(v: &[u8]) -> *const u8 {
 /// Signal an OVERLAPPED's event: the operations here are synchronous, so
 /// done when they return.
 unsafe fn overlapped_done(ov: *mut u32) {
+    let ov = ov as *mut usize;
     if !ov.is_null() {
         unsafe {
             *ov = 0;
             *ov.add(1) = 0;
-            let ev = *ov.add(4);
+            let ev = *ov.add(2 + 8 / size_of::<usize>()) as u32;
             if ev != 0 {
                 crate::sync::SetEvent(ev);
             }
@@ -55,9 +56,9 @@ unsafe fn overlapped_done(ov: *mut u32) {
 // ---- Named pipes ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, _sa: u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, _sa: usize) -> usize {
     let Some(n) = (!name.is_null()).then(|| pipe_name(unsafe { cstr(name) })).flatten() else {
-        return fail(err::INVALID_NAME, INVALID_HANDLE_VALUE);
+        return fail(err::INVALID_NAME, crate::handle(INVALID_HANDLE_VALUE));
     };
     // PIPE_ACCESS_INBOUND 1, OUTBOUND 2, DUPLEX 3 are OS/2's 0, 1, 2;
     // FILE_FLAG_WRITE_THROUGH is NP_NOWRITEBEHIND.
@@ -82,14 +83,14 @@ pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32,
     let mut hf = 0;
     let rc = unsafe { os2::DosCreateNPipe(crate::z(&n).as_ptr(), &mut hf, om, pm, out_size, in_size, timeout) };
     if rc != 0 {
-        return fail(crate::win_error(rc), INVALID_HANDLE_VALUE);
+        return fail(crate::win_error(rc), crate::handle(INVALID_HANDLE_VALUE));
     }
     crate::set_error(0);
-    handles::add(Obj::File { hf })
+    crate::handle(handles::add(Obj::File { hf }))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateNamedPipeW(name: *const u16, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, sa: u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateNamedPipeW(name: *const u16, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, sa: usize) -> usize {
     let n = a(name);
     unsafe { CreateNamedPipeA(ptr(&n), open_mode, pipe_mode, max, out_size, in_size, timeout, sa) }
 }
@@ -222,7 +223,7 @@ pub unsafe extern "stdcall" fn GetNamedPipeHandleStateW(h: u32, state: *mut u32,
 /// SetNamedPipeHandleState: the read mode and wait mode (the collection
 /// settings do not apply here).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetNamedPipeHandleState(h: u32, mode: *const u32, _max_coll: u32, _timeout: u32) -> i32 {
+pub unsafe extern "stdcall" fn SetNamedPipeHandleState(h: u32, mode: *const u32, _max_coll: usize, _timeout: usize) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if mode.is_null() {
         return TRUE;
@@ -264,17 +265,17 @@ pub unsafe extern "stdcall" fn GetNamedPipeInfo(h: u32, flags: *mut u32, out_siz
 // ---- Mailslots: OS/2 has none ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMailslotA(_name: *const u8, _max: u32, _timeout: u32, _sa: u32) -> u32 {
-    fail(err::NOT_SUPPORTED, INVALID_HANDLE_VALUE)
+pub extern "stdcall" fn CreateMailslotA(_name: *const u8, _max: u32, _timeout: u32, _sa: usize) -> usize {
+    fail(err::NOT_SUPPORTED, crate::handle(INVALID_HANDLE_VALUE))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMailslotW(_name: *const u16, _max: u32, _timeout: u32, _sa: u32) -> u32 {
-    fail(err::NOT_SUPPORTED, INVALID_HANDLE_VALUE)
+pub extern "stdcall" fn CreateMailslotW(_name: *const u16, _max: u32, _timeout: u32, _sa: usize) -> usize {
+    fail(err::NOT_SUPPORTED, crate::handle(INVALID_HANDLE_VALUE))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMailslotInfo(_h: u32, _max: u32, _next: u32, _count: u32, _timeout: u32) -> i32 {
+pub extern "stdcall" fn GetMailslotInfo(_h: u32, _max: usize, _next: usize, _count: usize, _timeout: usize) -> i32 {
     fail(err::INVALID_HANDLE, FALSE)
 }
 
@@ -321,31 +322,31 @@ fn new_timer(manual: bool, name: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateWaitableTimerA(_sa: u32, manual: i32, name: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn CreateWaitableTimerA(_sa: usize, manual: i32, name: *const u8) -> usize {
     let n = if name.is_null() { &[][..] } else { unsafe { cstr(name) } };
-    new_timer(manual != 0, n)
+    crate::handle(new_timer(manual != 0, n))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateWaitableTimerW(sa: u32, manual: i32, name: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn CreateWaitableTimerW(sa: usize, manual: i32, name: *const u16) -> usize {
     let n = a(name);
     unsafe { CreateWaitableTimerA(sa, manual, ptr(&n)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenWaitableTimerA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn OpenWaitableTimerA(_access: u32, _inherit: i32, name: *const u8) -> usize {
     if name.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }
     let n = unsafe { cstr(name) };
     match NAMES.with(|t| t.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|x| x.1.clone())) {
-        Some(ev) => handles::add(Obj::Wait(ev)),
+        Some(ev) => crate::handle(handles::add(Obj::Wait(ev))),
         None => fail(err::FILE_NOT_FOUND, 0),
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenWaitableTimerW(access: u32, inherit: i32, name: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn OpenWaitableTimerW(access: u32, inherit: i32, name: *const u16) -> usize {
     let n = a(name);
     unsafe { OpenWaitableTimerA(access, inherit, ptr(&n)) }
 }
@@ -384,7 +385,7 @@ extern "stdcall" fn timer_thread(p: u32) -> u32 {
 /// SetWaitableTimer: `due` in 100 ns units, negative from now, else a
 /// UTC FILETIME; `period` in milliseconds (0: once).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period: i32, _routine: u32, _arg: u32, _resume: i32) -> i32 {
+pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period: i32, _routine: usize, _arg: usize, _resume: i32) -> i32 {
     let Some(ev) = timer_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if due.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
@@ -411,12 +412,12 @@ pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period:
     });
     let run = Box::into_raw(Box::new(Run { ev, generation, first, period: period.max(0) as u32 }));
     let mut tid = 0;
-    let th = crate::sync::CreateThread(0, 0, timer_thread as *const () as u32, run as u32, 0, &mut tid);
+    let th = crate::sync::CreateThread(0, 0, (timer_thread as *const () as u32) as usize, (run as u32) as usize, 0, &mut tid);
     if th == 0 {
         drop(unsafe { Box::from_raw(run) });
         return FALSE;
     }
-    crate::handles::CloseHandle(th);
+    crate::handles::CloseHandle(th as u32);
     TRUE
 }
 

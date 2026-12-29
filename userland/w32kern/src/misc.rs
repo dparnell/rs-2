@@ -70,7 +70,12 @@ pub fn app_arguments(args: &[u8]) -> Option<&'static [u8]> {
     (oracle && crate::version::program_string("InternalName")? == b"Setup Launcher").then_some(b" /s")
 }
 
-const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 3", sp: (3, 0) };
+/// What a program is told when no layer says otherwise: Windows XP, and a
+/// 64-bit one Windows 7 (there was hardly a 64-bit XP).
+#[cfg(target_arch = "x86")]
+const DEFAULT: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 3", sp: (3, 0) };
+#[cfg(target_arch = "x86_64")]
+const DEFAULT: WinVer = WinVer { major: 6, minor: 1, build: 7601, platform: 2, csd: "Service Pack 1", sp: (1, 0) };
 
 /// The layer chosen (LAYERS' index + 1; 0 none), read once.
 static LAYER: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -90,7 +95,7 @@ pub fn winver() -> &'static WinVer {
             .map_or(0, |i| i as u32 + 1);
         LAYER.store(l, Ordering::Relaxed);
     }
-    if l == 0 { &XP } else { &LAYERS[l as usize - 1].1 }
+    if l == 0 { &DEFAULT } else { &LAYERS[l as usize - 1].1 }
 }
 
 #[unsafe(no_mangle)]
@@ -155,6 +160,12 @@ pub unsafe extern "stdcall" fn GetVersionExW(info: *mut u32) -> i32 {
     TRUE
 }
 
+/// The highest address a program can use.
+#[cfg(target_arch = "x86")]
+const MAX_ADDRESS: usize = 0x7ffe_ffff;
+#[cfg(target_arch = "x86_64")]
+const MAX_ADDRESS: usize = 0x7ff_fffe_ffff;
+
 /// SYSTEM_INFO.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetSystemInfo(si: *mut u32) {
@@ -163,15 +174,21 @@ pub unsafe extern "stdcall" fn GetSystemInfo(si: *mut u32) {
     unsafe { os2::DosQuerySysInfo(26, 26, &mut cpus, 4) };
     let cpus = cpus.max(1);
     unsafe {
-        *si = 0; // PROCESSOR_ARCHITECTURE_INTEL
+        // PROCESSOR_ARCHITECTURE_AMD64 or _INTEL.
+        *si = if cfg!(target_arch = "x86_64") { 9 } else { 0 };
         *si.add(1) = 4096;
-        *si.add(2) = 0x1_0000;
-        *si.add(3) = 0x7ffe_ffff;
-        *si.add(4) = if cpus >= 32 { u32::MAX } else { (1 << cpus) - 1 };
-        *si.add(5) = cpus;
-        *si.add(6) = 586; // PROCESSOR_INTEL_PENTIUM
-        *si.add(7) = 0x1_0000;
-        *si.add(8) = 6; // wProcessorLevel 6, wProcessorRevision 0
+        // The lowest and highest addresses and the processor mask are as
+        // wide as pointers.
+        let p = si.add(2) as *mut usize;
+        *p = 0x1_0000;
+        *p.add(1) = MAX_ADDRESS;
+        *p.add(2) = if cpus >= 32 { u32::MAX as usize } else { (1 << cpus) - 1 };
+        let q = p.add(3) as *mut u32;
+        *q = cpus;
+        // PROCESSOR_AMD_X8664 or PROCESSOR_INTEL_PENTIUM.
+        *q.add(1) = if cfg!(target_arch = "x86_64") { 8664 } else { 586 };
+        *q.add(2) = 0x1_0000;
+        *q.add(3) = 6; // wProcessorLevel 6, wProcessorRevision 0
     }
 }
 
@@ -318,7 +335,7 @@ pub unsafe extern "stdcall" fn GetComputerNameExW(kind: u32, buf: *mut u16, size
 
 /// The working set is not limited: Windows' default figures.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetProcessWorkingSetSize(_process: u32, min: *mut u32, max: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetProcessWorkingSetSize(_process: u32, min: *mut usize, max: *mut usize) -> i32 {
     if min.is_null() || max.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -330,7 +347,7 @@ pub unsafe extern "stdcall" fn GetProcessWorkingSetSize(_process: u32, min: *mut
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetProcessWorkingSetSize(_process: u32, _min: u32, _max: u32) -> i32 {
+pub extern "stdcall" fn SetProcessWorkingSetSize(_process: u32, _min: usize, _max: usize) -> i32 {
     TRUE
 }
 
@@ -348,7 +365,7 @@ pub extern "stdcall" fn ConvertDefaultLocale(l: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsDebuggerPresent() -> i32 {
     // The PEB's BeingDebugged, which the kernel keeps.
-    let peb = crate::teb_get(crate::TEB_PEB);
+    let peb = crate::teb_ptr(crate::TEB_PEB);
     unsafe { ((peb + 2) as *const u8).read_volatile() as i32 }
 }
 
@@ -385,7 +402,7 @@ pub extern "stdcall" fn GetErrorMode() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetUnhandledExceptionFilter(f: u32) -> u32 {
+pub extern "stdcall" fn SetUnhandledExceptionFilter(f: usize) -> usize {
     unsafe { crate::Rs2W32SetUnhandledFilter(f) }
 }
 
@@ -396,10 +413,10 @@ pub extern "stdcall" fn SetUnhandledExceptionFilter(f: u32) -> u32 {
 /// Delphi program's outermost handler shows the exception and ends with
 /// runtime error 217).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnhandledExceptionFilter(ep: u32) -> i32 {
+pub extern "stdcall" fn UnhandledExceptionFilter(ep: usize) -> i32 {
     const EXECUTE_HANDLER: i32 = 1;
     let f = unsafe { crate::Rs2W32QueryUnhandledFilter() };
-    if f != 0 && f != UnhandledExceptionFilter as *const () as u32 {
+    if f != 0 && f != (UnhandledExceptionFilter as *const () as u32) as usize {
         let r = crate::call(f, ep, 0, 0, 0) as i32;
         if r != 0 {
             return r;
@@ -458,12 +475,12 @@ pub fn module_message(h: u32, id: u32, lang: u32) -> Option<Vec<u8>> {
 /// FormatMessage's arguments: an array of words with
 /// FORMAT_MESSAGE_ARGUMENT_ARRAY, else the address of a `va_list` (on
 /// i386 the address of the arguments, so an array too).
-pub unsafe fn insert_args(flags: u32, args: *const u32) -> *const u32 {
+pub unsafe fn insert_args(flags: u32, args: *const usize) -> *const usize {
     const ARGUMENT_ARRAY: u32 = 0x2000;
     if args.is_null() || flags & ARGUMENT_ARRAY != 0 {
         args
     } else {
-        unsafe { *(args as *const *const u32) }
+        unsafe { *(args as *const *const usize) }
     }
 }
 
@@ -479,12 +496,14 @@ pub struct Spec {
     prec: Option<usize>,
     /// h (narrow) or l/w (wide) before a string conversion.
     pub size: u8,
+    /// I64, ll, or I: as wide as a pointer (64-bit programs).
+    pub long: bool,
     pub conv: u8,
 }
 
 impl Spec {
     pub fn parse(f: &[u8]) -> Spec {
-        let mut sp = Spec { left: false, zero: false, plus: false, space: false, alt: false, width: 0, prec: None, size: 0, conv: b's' };
+        let mut sp = Spec { left: false, zero: false, plus: false, space: false, alt: false, width: 0, prec: None, size: 0, long: false, conv: b's' };
         let mut i = 0;
         while let Some(&c) = f.get(i) {
             match c {
@@ -512,9 +531,17 @@ impl Spec {
         }
         while let Some(&c) = f.get(i).filter(|c| matches!(c, b'h' | b'l' | b'w' | b'I' | b'L')) {
             if matches!(c, b'h' | b'l' | b'w') {
+                sp.long |= c == b'l' && sp.size == b'l';
                 sp.size = c;
             }
             i += 1;
+            // I64 and I32.
+            if c == b'I' {
+                sp.long = !f[i..].starts_with(b"32");
+                if f[i..].starts_with(b"32") || f[i..].starts_with(b"64") {
+                    i += 2;
+                }
+            }
         }
         if let Some(&c) = f.get(i) {
             sp.conv = c;
@@ -527,16 +554,24 @@ impl Spec {
     }
 
     /// A number's text, padded (ASCII).
-    pub fn number(&self, v: u32) -> Vec<u8> {
+    pub fn number(&self, v: usize) -> Vec<u8> {
+        // 32 bits unless it is a pointer or has the I64 (or ll) prefix.
+        let v = if self.long || self.conv == b'p' { v } else { v as u32 as usize };
         let (sign, digits) = match self.conv {
+            b'd' | b'i' if self.long => {
+                let n = v as isize;
+                let sign = if n < 0 { "-" } else if self.plus { "+" } else if self.space { " " } else { "" };
+                (sign, alloc::format!("{}", (n as i64).unsigned_abs()))
+            }
             b'd' | b'i' => {
-                let n = v as i32;
+                let n = v as u32 as i32;
                 let sign = if n < 0 { "-" } else if self.plus { "+" } else if self.space { " " } else { "" };
                 (sign, alloc::format!("{}", (n as i64).unsigned_abs()))
             }
             b'x' => (if self.alt && v != 0 { "0x" } else { "" }, alloc::format!("{v:x}")),
             b'X' => (if self.alt && v != 0 { "0X" } else { "" }, alloc::format!("{v:X}")),
             b'o' => (if self.alt && v != 0 { "0" } else { "" }, alloc::format!("{v:o}")),
+            b'p' => ("", alloc::format!("{v:0w$X}", w = 2 * size_of::<usize>())),
             b'c' => return self.pad(alloc::vec![v as u8], b' '),
             _ => ("", alloc::format!("{v}")),
         };
@@ -578,7 +613,7 @@ impl Spec {
 /// !printf format!: strings unless it names a number), %n a line
 /// break, %0 the end without one, %% %. %! the character. `args` is an
 /// array of words (insert_args).
-pub unsafe fn format_inserts(s: &[u8], args: *const u32, ignore: bool) -> Vec<u8> {
+pub unsafe fn format_inserts(s: &[u8], args: *const usize, ignore: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < s.len() {
@@ -635,7 +670,7 @@ pub unsafe fn format_inserts(s: &[u8], args: *const u32, ignore: bool) -> Vec<u8
 /// FORMAT_MESSAGE_FROM_SYSTEM: Windows' text for the common codes,
 /// "Error n." for the rest.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u32, lang: u32, buf: *mut u8, size: u32, args: *const u32) -> u32 {
+pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u32, lang: u32, buf: *mut u8, size: u32, args: *const usize) -> u32 {
     const ALLOCATE: u32 = 0x100;
     const IGNORE_INSERTS: u32 = 0x200;
     const FROM_STRING: u32 = 0x400;
@@ -667,7 +702,7 @@ pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u3
         m
     };
     if flags & ALLOCATE != 0 {
-        let p = crate::mem::LocalAlloc(0x40, text.len() as u32 + 1) as *mut u8;
+        let p = crate::mem::LocalAlloc(0x40, (text.len() as u32 + 1) as usize) as *mut u8;
         if p.is_null() {
             return fail(err::NOT_ENOUGH_MEMORY, 0);
         }
@@ -760,27 +795,27 @@ pub unsafe extern "stdcall" fn GetThreadTimes(h: u32, c: *mut u32, e: *mut u32, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetProcessAffinityMask(_h: u32, process: *mut u32, system: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetProcessAffinityMask(_h: u32, process: *mut usize, system: *mut usize) -> i32 {
     let mut cpus = 1u32;
     unsafe { os2::DosQuerySysInfo(26, 26, &mut cpus, 4) };
     let m = if cpus >= 32 { u32::MAX } else { (1 << cpus.max(1)) - 1 };
     unsafe {
-        *process = m;
-        *system = m;
+        *process = m as usize;
+        *system = m as usize;
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetProcessAffinityMask(_h: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn SetProcessAffinityMask(_h: u32, _m: usize) -> i32 {
     TRUE
 }
 
 /// SetThreadAffinityMask: accepted (rs2 picks the processor); the old
 /// mask is every processor's. 0 for a mask naming none of them.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetThreadAffinityMask(_h: u32, m: u32) -> u32 {
-    let (mut p, mut sys) = (0u32, 0u32);
+pub extern "stdcall" fn SetThreadAffinityMask(_h: u32, m: usize) -> usize {
+    let (mut p, mut sys) = (0, 0);
     unsafe { GetProcessAffinityMask(0, &mut p, &mut sys) };
     if m & sys == 0 {
         return fail(err::INVALID_PARAMETER, 0);
@@ -978,7 +1013,7 @@ pub extern "stdcall" fn SetProcessShutdownParameters(_level: u32, _flags: u32) -
 
 /// HeapQueryInformation(HeapCompatibilityInformation): an ordinary heap.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn HeapQueryInformation(_h: u32, class: u32, buf: *mut u32, n: u32, ret: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn HeapQueryInformation(_h: u32, class: u32, buf: *mut u32, n: usize, ret: *mut usize) -> i32 {
     if class != 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -998,7 +1033,7 @@ pub unsafe extern "stdcall" fn HeapQueryInformation(_h: u32, class: u32, buf: *m
 pub extern "stdcall" fn DelayLoadFailureHook(_dll: *const u8, _function: *const u8) -> u32 {
     unsafe extern "stdcall" {
         #[link_name = "W32NTDLL.8"]
-        fn RaiseException(code: u32, flags: u32, n: u32, args: *const u32);
+        fn RaiseException(code: u32, flags: u32, n: u32, args: *const usize);
     }
     unsafe { RaiseException(0xc06d_007f, 0, 0, core::ptr::null()) };
     0

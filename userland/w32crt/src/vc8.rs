@@ -21,12 +21,12 @@ const TRUNCATE: usize = usize::MAX;
 
 /// `_encode_pointer`: the pointer itself (`_encoded_null` is 0 too).
 #[unsafe(no_mangle)]
-pub extern "C" fn _encode_pointer(p: u32) -> u32 {
+pub extern "C" fn _encode_pointer(p: usize) -> usize {
     p
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _decode_pointer(p: u32) -> u32 {
+pub extern "C" fn _decode_pointer(p: usize) -> usize {
     p
 }
 
@@ -439,12 +439,13 @@ pub extern "C" fn _callnewh(_n: usize) -> i32 {
 
 /// Visual C++ 2003's /GS failure: the stack is gone, so is the program.
 #[unsafe(no_mangle)]
-pub extern "C" fn __security_error_handler(_code: i32, _data: u32) {
+pub extern "C" fn __security_error_handler(_code: i32, _data: usize) {
     crate::start::abort()
 }
 
 /// `_local_unwind2(frame, level)`: run the `__finally` blocks out to
 /// `level` (a `return` or `goto` out of a `__try`).
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _local_unwind2(frame: *mut u32, stop: i32) {
     unsafe { crate::seh::local_unwind(frame, stop) }
@@ -469,7 +470,7 @@ pub extern "C" fn ___lc_handle_func() -> *const u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ___mb_cur_max_l_func(_locale: u32) -> i32 {
+pub extern "C" fn ___mb_cur_max_l_func(_locale: usize) -> i32 {
     1
 }
 
@@ -521,7 +522,7 @@ pub extern "C" fn _Gettnames() -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _Strftime(buf: *mut u8, max: usize, fmt: *const u8, tm: *const Tm, _names: u32) -> usize {
+pub unsafe extern "C" fn _Strftime(buf: *mut u8, max: usize, fmt: *const u8, tm: *const Tm, _names: usize) -> usize {
     unsafe { crate::time::strftime(buf, max, fmt, tm) }
 }
 
@@ -530,38 +531,39 @@ pub unsafe extern "C" fn _Strftime(buf: *mut u8, max: usize, fmt: *const u8, tm:
 // this DLL: which one calls shows in an argument that is a pointer in one
 // and flags (below 64 KB) in the other.
 
-fn is_ptr(a: u32) -> bool {
+fn is_ptr(a: usize) -> bool {
     a >= 0x10000
 }
 
 /// 2003: (lcid, flags, s1, n1, s2, n2, cp); 2005: a locale first.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __crtCompareStringA(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, _h: u32) -> i32 {
-    unsafe { if is_ptr(c) { k::CompareStringA(a, b, c, d as i32, e, f as i32) } else { k::CompareStringA(b, c, d, e as i32, f, g as i32) } }
+pub unsafe extern "C" fn __crtCompareStringA(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, _h: usize) -> i32 {
+    unsafe { if is_ptr(c) { k::CompareStringA(a as u32, b as u32, c as _, d as i32, e as _, f as i32) } else { k::CompareStringA(b as u32, c as u32, d as _, e as i32, f as _, g as i32) } }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __crtCompareStringW(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, _h: u32) -> i32 {
-    unsafe { if is_ptr(c) { k::CompareStringW(a, b, c, d as i32, e, f as i32) } else { k::CompareStringW(b, c, d, e as i32, f, g as i32) } }
+pub unsafe extern "C" fn __crtCompareStringW(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, _h: usize) -> i32 {
+    unsafe { if is_ptr(c) { k::CompareStringW(a as u32, b as u32, c as _, d as i32, e as _, f as i32) } else { k::CompareStringW(b as u32, c as u32, d as _, e as i32, f as _, g as i32) } }
 }
 
 /// 2003: (lcid, flags, src, n, dst, size, cp); 2005: a locale first.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __crtLCMapStringA(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, _cp: u32, _err: u32) -> i32 {
-    unsafe { if is_ptr(c) { k::LCMapStringA(a, b, c, d as i32, e, f as i32) } else { k::LCMapStringA(b, c, d, e as i32, f, g as i32) } }
+pub unsafe extern "C" fn __crtLCMapStringA(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, _cp: usize, _err: usize) -> i32 {
+    unsafe { if is_ptr(c) { k::LCMapStringA(a as u32, b as u32, c as _, d as i32, e as _, f as i32) } else { k::LCMapStringA(b as u32, c as u32, d as _, e as i32, f as _, g as i32) } }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __crtLCMapStringW(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, _cp: u32) -> i32 {
-    unsafe { if is_ptr(c) { k::LCMapStringW(a, b, c, d as i32, e, f as i32) } else { k::LCMapStringW(b, c, d, e as i32, f, g as i32) } }
+pub unsafe extern "C" fn __crtLCMapStringW(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, _cp: usize) -> i32 {
+    unsafe { if is_ptr(c) { k::LCMapStringW(a as u32, b as u32, c as _, d as i32, e as _, f as i32) } else { k::LCMapStringW(b as u32, c as u32, d as _, e as i32, f as _, g as i32) } }
 }
 
 /// 2003: (type, s, n, out, cp, lcid); 2005: a locale first.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __crtGetStringTypeW(a: u32, b: u32, c: u32, d: u32, e: u32, _f: u32, _g: u32) -> i32 {
-    unsafe { if is_ptr(b) { k::GetStringTypeW(a, b, c as i32, d) } else { k::GetStringTypeW(b, c, d as i32, e) } }
+pub unsafe extern "C" fn __crtGetStringTypeW(a: usize, b: usize, c: usize, d: usize, e: usize, _f: usize, _g: usize) -> i32 {
+    unsafe { if is_ptr(b) { k::GetStringTypeW(a as u32, b as _, c as i32, d as _) } else { k::GetStringTypeW(b as u32, c as _, d as i32, e as _) } }
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // std::bad_cast (2003's is ::bad_cast): an exception of its own type;
     // the constructors are thiscall, as exception's (cxxeh.rs). Each
@@ -591,12 +593,12 @@ core::arch::global_asm!(
 );
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _strlwr_l(s: *mut u8, _loc: u32) -> *mut u8 {
+pub unsafe extern "C" fn _strlwr_l(s: *mut u8, _loc: usize) -> *mut u8 {
     unsafe { crate::string::_strlwr(s) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _strupr_l(s: *mut u8, _loc: u32) -> *mut u8 {
+pub unsafe extern "C" fn _strupr_l(s: *mut u8, _loc: usize) -> *mut u8 {
     unsafe { crate::string::_strupr(s) }
 }
 
@@ -605,38 +607,39 @@ pub unsafe extern "C" fn _strupr_l(s: *mut u8, _loc: u32) -> *mut u8 {
 // first use.
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.InitializeCriticalSection"]
-    fn InitializeCriticalSection(cs: *mut u32);
+    fn InitializeCriticalSection(cs: *mut usize);
     #[link_name = "W32KERN.EnterCriticalSection"]
-    fn EnterCriticalSection(cs: *mut u32);
+    fn EnterCriticalSection(cs: *mut usize);
     #[link_name = "W32KERN.LeaveCriticalSection"]
-    fn LeaveCriticalSection(cs: *mut u32);
+    fn LeaveCriticalSection(cs: *mut usize);
 }
 
-struct Section(core::cell::UnsafeCell<[u32; 6]>);
+struct Section(core::cell::UnsafeCell<[usize; 6]>);
 unsafe impl Sync for Section {}
 static LOCKIT: Section = Section(core::cell::UnsafeCell::new([0; 6]));
 static LOCKIT_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[unsafe(no_mangle)]
-extern "C" fn rs2_lockit_enter() {
+pub extern "C" fn rs2_lockit_enter() {
     use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
     if LOCKIT_STATE.load(Acquire) != 2 {
         if LOCKIT_STATE.compare_exchange(0, 1, AcqRel, Acquire).is_ok() {
-            unsafe { InitializeCriticalSection(LOCKIT.0.get() as *mut u32) };
+            unsafe { InitializeCriticalSection(LOCKIT.0.get() as *mut usize) };
             LOCKIT_STATE.store(2, Release);
         }
         while LOCKIT_STATE.load(Acquire) != 2 {
             unsafe { os2::DosSleep(1) };
         }
     }
-    unsafe { EnterCriticalSection(LOCKIT.0.get() as *mut u32) };
+    unsafe { EnterCriticalSection(LOCKIT.0.get() as *mut usize) };
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rs2_lockit_leave() {
-    unsafe { LeaveCriticalSection(LOCKIT.0.get() as *mut u32) };
+pub extern "C" fn rs2_lockit_leave() {
+    unsafe { LeaveCriticalSection(LOCKIT.0.get() as *mut usize) };
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2_lockit_new", "rs2_lockit_new:", "push ecx", "call rs2_lockit_enter", "pop eax", "ret",
     ".globl rs2_lockit_del", "rs2_lockit_del:", "jmp rs2_lockit_leave",

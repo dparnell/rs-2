@@ -55,6 +55,15 @@ const PLAIN: &[u16] = &[
     661, 662, 663, 664, 665, 666, 667, 668,
 ];
 
+/// VIOCALLS and KBDCALLS entries 64-bit code may call (Win64's console):
+/// the 16-bit calls' arguments, each in a 64-bit register or stack slot,
+/// pointers flat. Their code reads them through `Ctx`, which knows no
+/// pointer above 4 GB.
+const VIO_KBD: &[(u8, u16)] = &[
+    (1, 7), (1, 9), (1, 10), (1, 13), (1, 15), (1, 19), (1, 21), (1, 22), (1, 24), (1, 26), (1, 27), (1, 32), (1, 47),
+    (1, 48), (1, 53), (2, 4), (2, 13), (2, 22),
+];
+
 /// The RS2API module (loader::gate's numbering).
 const RS2API: u8 = 8;
 
@@ -170,6 +179,9 @@ const PTR_OUT: &[(u16, usize)] = &[
 pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
     if module == RS2API {
         return RS2API_PTR_ARGS.iter().any(|p| p.0 == ordinal).then(|| super::doscalls::handler(module, ordinal)).flatten();
+    }
+    if VIO_KBD.contains(&(module, ordinal)) {
+        return super::doscalls::handler(module, ordinal);
     }
     if module != 0 {
         return None;
@@ -562,7 +574,12 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     }
     // (64-bit DLLs in a 32-bit program allocate below 4 GB: the program
     // gets pointers from them.)
-    let r = if flags & pag::OBJ_ANY != 0 && c.process.is64() {
+    let win64 = c.process.w64.load(core::sync::atomic::Ordering::Relaxed) != 0;
+    let r = if win64 {
+        // Windows programs' memory stays below 4 GB for now: their DLLs
+        // pass much of it to code that knows no other (docs/WIN64.md).
+        c.space().alloc(cb, flags, SegKind::Data, None).map(|b| b as u64)
+    } else if flags & pag::OBJ_ANY != 0 && c.process.is64() {
         c.space().alloc64(cb as u64, flags & !pag::OBJ_ANY)
     } else {
         c.space().alloc(cb, flags & !pag::OBJ_ANY, SegKind::Data, None).map(|b| b as u64)

@@ -32,7 +32,7 @@ conv = {}
 pat = re.compile(r'pub (?:unsafe )?extern "(stdcall|C)" fn (\w+)\s*\((.*?)\)\s*(?:->|\{|where)', re.S)
 for root, _, files in os.walk(os.path.join(crate, "src")):
     for f in sorted(files):
-        if f.endswith(".rs") and f != "thunks.rs":
+        if f.endswith(".rs") and f not in ("thunks.rs", "x64.rs"):
             text = open(os.path.join(root, f)).read()
             for cc, name, params in pat.findall(text):
                 if name == "_start" or name.startswith("rs2_"):

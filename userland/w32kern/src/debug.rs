@@ -438,12 +438,12 @@ fn shadow_file(image: &[u8], file: &[u8]) -> Option<Vec<u8>> {
     let z = crate::z(&path);
     // GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS.
     let h = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x4000_0000, 1, core::ptr::null(), 2, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE {
+    if h == handles::INVALID_HANDLE_VALUE as usize {
         return None;
     }
     let mut w = 0u32;
-    let ok = unsafe { crate::file::WriteFile(h, image.as_ptr(), image.len() as u32, &mut w, 0) } != 0 && w as usize == image.len();
-    handles::CloseHandle(h);
+    let ok = unsafe { crate::file::WriteFile(h as u32, image.as_ptr(), image.len() as u32, &mut w, 0) } != 0 && w as usize == image.len();
+    handles::CloseHandle(h as u32);
     ok.then_some(path)
 }
 
@@ -464,12 +464,12 @@ fn report_kernel32(pid: u32, tid: u32) {
         let z = crate::z(&path);
         // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
         let file = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-        let file = if file == handles::INVALID_HANDLE_VALUE { 0 } else { file };
+        let file = if file == handles::INVALID_HANDLE_VALUE as usize { 0 } else { file };
         let mut u = udb(pid, tid, DBG_C_READ_REG);
         let esp = if dos_debug(&mut u) == DBG_N_SUCCESS { u.esp } else { 0 };
         // Each name in its own place below the stack.
         let name = image_name_of(pid, esp.saturating_sub(0x200 * k as u32), &path);
-        deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[file, base, 0, 0, name, 0]));
+        deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[file as u32, base, 0, 0, name, 0]));
     }
 }
 
@@ -478,7 +478,7 @@ fn module_file(hmte: u32) -> u32 {
     let name = crate::z(&module_name(hmte));
     // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
     let h = unsafe { crate::file::CreateFileA(name.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE { 0 } else { h }
+    if h == handles::INVALID_HANDLE_VALUE as usize { 0 } else { h as u32 }
 }
 
 /// W32DBG=1 in the environment: the debug events and what is done about
@@ -1282,11 +1282,11 @@ pub fn terminate(pid: u32, code: u32) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadProcessMemory(h: u32, addr: u32, buf: *mut u8, n: u32, done: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadProcessMemory(h: u32, addr: usize, buf: *mut u8, n: usize, done: *mut usize) -> i32 {
     let Some(pid) = process_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let set = |d: u32| {
         if !done.is_null() {
-            unsafe { *done = d };
+            unsafe { *done = d as usize };
         }
     };
     if pid == 0 {
@@ -1295,10 +1295,10 @@ pub unsafe extern "stdcall" fn ReadProcessMemory(h: u32, addr: u32, buf: *mut u8
             return fail(ERROR_PARTIAL_COPY, FALSE);
         }
         unsafe { core::ptr::copy(addr as *const u8, buf, n as usize) };
-        set(n);
+        set(n as u32);
         return TRUE;
     }
-    other_process_memory(pid, addr, buf as u32, n, false, set)
+    other_process_memory(pid, addr as u32, buf as u32, n as u32, false, set)
 }
 
 unsafe extern "C" {
@@ -1333,11 +1333,11 @@ fn other_process_memory(pid: u32, addr: u32, buf: u32, n: u32, write: bool, set:
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteProcessMemory(h: u32, addr: u32, buf: *const u8, n: u32, done: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn WriteProcessMemory(h: u32, addr: usize, buf: *const u8, n: usize, done: *mut usize) -> i32 {
     let Some(pid) = process_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let set = |d: u32| {
         if !done.is_null() {
-            unsafe { *done = d };
+            unsafe { *done = d as usize };
         }
     };
     if pid == 0 {
@@ -1346,14 +1346,14 @@ pub unsafe extern "stdcall" fn WriteProcessMemory(h: u32, addr: u32, buf: *const
             return fail(ERROR_PARTIAL_COPY, FALSE);
         }
         unsafe { core::ptr::copy(buf, addr as *mut u8, n as usize) };
-        set(n);
+        set(n as u32);
         return TRUE;
     }
-    other_process_memory(pid, addr, buf as u32, n, true, set)
+    other_process_memory(pid, addr as u32, buf as u32, n as u32, true, set)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlushInstructionCache(_h: u32, _addr: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn FlushInstructionCache(_h: u32, _addr: usize, _n: usize) -> i32 {
     TRUE
 }
 
@@ -1375,7 +1375,7 @@ pub fn pe_image(pid: u32, base: u32) -> bool {
 /// VirtualQueryEx: another process's memory as its DosQueryMem has it
 /// (RS2API 437).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: u32, info: *mut crate::mem::MemoryBasicInformation, len: u32) -> u32 {
+pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: usize, info: *mut crate::mem::MemoryBasicInformation, len: usize) -> usize {
     let Some(pid) = process_of(h) else { return fail(err::INVALID_HANDLE, 0) };
     if pid == 0 {
         return unsafe { crate::mem::VirtualQuery(addr, info, len) };
@@ -1387,10 +1387,10 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: u32, info: *mut crat
         let (mut size, mut flags) = (u32::MAX, 0u32);
         (unsafe { Rs2W32QueryMemEx(pid, a, &mut size, &mut flags) } == 0).then_some((size, flags))
     };
-    if !crate::mem::describe(addr, unsafe { &mut *info }, &query, &|base| pe_image(pid, base)) {
+    if !crate::mem::describe(addr as u32, unsafe { &mut *info }, &query, &|base| pe_image(pid, base)) {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32
+    (core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32) as usize
 }
 
 /// VirtualProtectEx on a debuggee: PAGE_NOACCESS takes the program's
@@ -1399,7 +1399,7 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: u32, info: *mut crat
 /// DosDebug RS2_PROTECT). A debugger's own reads and writes ignore the
 /// protection, so other changes are not needed.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: u32, size: u32, prot: u32, old: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: usize, size: usize, prot: u32, old: *mut u32) -> i32 {
     let Some(pid) = process_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if pid == 0 {
         return unsafe { crate::mem::VirtualProtect(addr, size, prot, old) };
@@ -1411,13 +1411,13 @@ pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: u32, size: u32, pr
         session(pid, |s| s.pausing = true);
     }
     let mut u = udb(pid, 0, DBG_C_RS2_PROTECT);
-    u.addr = addr;
-    u.len = size;
+    u.addr = addr as u32;
+    u.len = size as u32;
     u.value = (prot & 0xff != PAGE_NOACCESS) as u32;
     if dos_debug(&mut u) != DBG_N_SUCCESS {
         // Not debugged: WriteProcessMemory writes there as it is.
         let (mut n, mut f) = (u32::MAX, 0);
-        if unsafe { Rs2W32QueryMemEx(pid, addr, &mut n, &mut f) } != 0 || f & 0x10 == 0 {
+        if unsafe { Rs2W32QueryMemEx(pid, addr as u32, &mut n, &mut f) } != 0 || f & 0x10 == 0 {
             return fail(err::INVALID_ADDRESS, FALSE);
         }
         u.value = f;

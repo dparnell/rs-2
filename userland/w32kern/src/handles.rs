@@ -133,7 +133,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32, _access: u32, _inherit: i32, options: u32) -> i32 {
+pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, _access: u32, _inherit: i32, options: u32) -> i32 {
     // For another process: its handle, by way of dup.rs.
     let me = crate::shared::pid();
     let other = |p: u32| match waitable(p).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
@@ -151,7 +151,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32,
         let v = if target == 0 { Some(add(o)) } else { crate::dup::give(&o, target) };
         let Some(v) = v else { return fail(err::NOT_SUPPORTED, FALSE) };
         if !out.is_null() {
-            unsafe { *out = v };
+            unsafe { *out = v as usize };
         }
         return TRUE;
     }
@@ -162,7 +162,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32,
         };
         let Some(v) = o.and_then(|o| crate::dup::give(&o, target)) else { return fail(err::NOT_SUPPORTED, FALSE) };
         if !out.is_null() {
-            unsafe { *out = v };
+            unsafe { *out = v as usize };
         }
         if options & 1 != 0 {
             CloseHandle(h);
@@ -186,7 +186,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32,
         x => x,
     };
     if !out.is_null() {
-        unsafe { *out = add(o) };
+        unsafe { *out = add(o) as usize };
     }
     // DUPLICATE_CLOSE_SOURCE
     if options & 1 != 0 {
@@ -209,10 +209,10 @@ fn std_index(n: u32) -> Option<usize> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetStdHandle(n: u32) -> u32 {
+pub extern "stdcall" fn GetStdHandle(n: u32) -> usize {
     match std_index(n) {
-        Some(i) => STD.with(|s| s[i]),
-        None => fail(err::INVALID_HANDLE, INVALID_HANDLE_VALUE),
+        Some(i) => crate::handle(STD.with(|s| s[i])),
+        None => fail(err::INVALID_HANDLE, crate::handle(INVALID_HANDLE_VALUE)),
     }
 }
 

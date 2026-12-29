@@ -2,9 +2,7 @@
 //! from NTDLL: interlocked lists, bitmaps, counted strings, the stack
 //! walk, the version mask, and NtQuerySystemInformation's few classes.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
-use crate::{teb, teb_u32};
+use crate::back_trace;
 
 unsafe extern "C" {
     #[link_name = "DOSCALLS.348"]
@@ -17,50 +15,74 @@ const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004;
 
 // ---- Interlocked singly linked lists ----
 //
-// SLIST_HEADER is eight bytes: the first entry, the depth (16 bits) and a
-// count of pushes (16 bits) that keeps a pop from taking a list that has
-// changed and changed back.
+// SLIST_HEADER: the first entry, the depth (16 bits) and a count of changes
+// that keeps a pop from taking a list that has changed and changed back.
+// Eight bytes for i386; sixteen (aligned) for x86-64, the depth and the
+// count in the first eight.
 
-fn slist<'a>(h: *mut u64) -> &'a AtomicU64 {
-    unsafe { AtomicU64::from_ptr(h) }
-}
+#[cfg(target_arch = "x86")]
+mod head {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    pub type Raw = u64;
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlInitializeSListHead(h: *mut u64) {
-    slist(h).store(0, Ordering::Release);
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RtlInterlockedPushEntrySList(h: *mut u64, entry: *mut u32) -> u32 {
-    let l = slist(h);
-    let mut old = l.load(Ordering::Acquire);
-    loop {
-        unsafe { entry.write_volatile(old as u32) };
-        let depth = (old >> 32) as u16;
-        let seq = (old >> 48) as u16;
-        let new = entry as u32 as u64 | (depth.wrapping_add(1) as u64) << 32 | (seq.wrapping_add(1) as u64) << 48;
-        match l.compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return old as u32,
-            Err(o) => old = o,
-        }
+    pub unsafe fn load(h: *mut Raw) -> Raw {
+        unsafe { AtomicU64::from_ptr(h) }.load(Ordering::Acquire)
+    }
+    pub unsafe fn swap(h: *mut Raw, old: Raw, new: Raw) -> Result<Raw, Raw> {
+        unsafe { AtomicU64::from_ptr(h) }.compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire)
+    }
+    pub fn first(v: Raw) -> usize {
+        v as u32 as usize
+    }
+    pub fn depth(v: Raw) -> u16 {
+        (v >> 32) as u16
+    }
+    /// The next state: this first entry and depth.
+    pub fn next(v: Raw, first: usize, depth: u16) -> Raw {
+        first as u64 | (depth as u64) << 32 | (((v >> 48) as u16).wrapping_add(1) as u64) << 48
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RtlInterlockedPopEntrySList(h: *mut u64) -> u32 {
-    let l = slist(h);
-    let mut old = l.load(Ordering::Acquire);
-    loop {
-        let first = old as u32;
-        if first == 0 {
-            return 0;
+#[cfg(target_arch = "x86_64")]
+mod head {
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    pub struct Raw(u64, u64);
+
+    pub unsafe fn load(h: *mut Raw) -> Raw {
+        // (Two halves of different times: the swap then fails.)
+        unsafe { (*h.cast::<core::sync::atomic::AtomicU64>()).load(core::sync::atomic::Ordering::Acquire); h.read_volatile() }
+    }
+    pub unsafe fn swap(h: *mut Raw, old: Raw, new: Raw) -> Result<Raw, Raw> {
+        let (mut a, mut d, ok): (u64, u64, u8);
+        // (RBX is the compiler's.)
+        unsafe {
+            core::arch::asm!(
+                "xchg {b}, rbx", "lock cmpxchg16b [{h}]", "sete {ok}", "mov rbx, {b}",
+                b = inout(reg) new.0 => _, h = in(reg) h, ok = out(reg_byte) ok,
+                in("rcx") new.1, inout("rax") old.0 => a, inout("rdx") old.1 => d, options(nostack)
+            );
         }
-        // (An entry another thread has popped and used is still readable;
-        // the exchange then fails.)
-        let next = unsafe { (first as *const u32).read_volatile() };
-        let depth = (old >> 32) as u16;
-        let new = next as u64 | (depth.wrapping_sub(1) as u64) << 32 | old & 0xffff_0000_0000_0000;
-        match l.compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire) {
+        if ok != 0 { Ok(old) } else { Err(Raw(a, d)) }
+    }
+    pub fn first(v: Raw) -> usize {
+        v.1 as usize
+    }
+    pub fn depth(v: Raw) -> u16 {
+        v.0 as u16
+    }
+    pub fn next(v: Raw, first: usize, depth: u16) -> Raw {
+        Raw((v.0 >> 16).wrapping_add(1) << 16 | depth as u64, first as u64)
+    }
+}
+
+/// Change a list with `f(first, depth)`: the first entry it had.
+unsafe fn change(h: *mut head::Raw, mut f: impl FnMut(usize, u16) -> Option<(usize, u16)>) -> usize {
+    let mut old = unsafe { head::load(h) };
+    loop {
+        let (first, depth) = (head::first(old), head::depth(old));
+        let Some((n, d)) = f(first, depth) else { return first };
+        match unsafe { head::swap(h, old, head::next(old, n, d)) } {
             Ok(_) => return first,
             Err(o) => old = o,
         }
@@ -68,47 +90,54 @@ pub unsafe extern "stdcall" fn RtlInterlockedPopEntrySList(h: *mut u64) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlInterlockedFlushSList(h: *mut u64) -> u32 {
-    let l = slist(h);
-    let mut old = l.load(Ordering::Acquire);
-    loop {
-        match l.compare_exchange_weak(old, old & 0xffff_0000_0000_0000, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return old as u32,
-            Err(o) => old = o,
-        }
+pub unsafe extern "stdcall" fn RtlInitializeSListHead(h: *mut head::Raw) {
+    unsafe { core::ptr::write_bytes(h, 0, 1) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlInterlockedPushEntrySList(h: *mut head::Raw, entry: *mut usize) -> usize {
+    unsafe {
+        change(h, |first, depth| {
+            entry.write_volatile(first);
+            Some((entry as usize, depth.wrapping_add(1)))
+        })
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlQueryDepthSList(h: *mut u64) -> u32 {
-    (slist(h).load(Ordering::Acquire) >> 32) as u16 as u32
+pub unsafe extern "stdcall" fn RtlInterlockedPopEntrySList(h: *mut head::Raw) -> usize {
+    // (An entry another thread has popped and used is still readable; the
+    // swap then fails.)
+    unsafe { change(h, |first, depth| (first != 0).then(|| ((first as *const usize).read_volatile(), depth.wrapping_sub(1)))) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlInterlockedFlushSList(h: *mut head::Raw) -> usize {
+    unsafe { change(h, |first, _| (first != 0).then_some((0, 0))) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlQueryDepthSList(h: *mut head::Raw) -> u32 {
+    head::depth(unsafe { head::load(h) }) as u32
 }
 
 // ---- The stack ----
 
 /// RtlCaptureStackBackTrace(skip, n, out, hash): the return addresses of
-/// the callers, along the EBP chain.
+/// the callers.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut u32, hash: *mut u32) -> u32 {
-    let mut ebp: u32;
-    unsafe { core::arch::asm!("mov {}, ebp", out(reg) ebp, options(nomem, nostack)) };
-    let base = unsafe { teb_u32(teb::STACK_BASE) };
+pub unsafe extern "stdcall" fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut usize, hash: *mut u32) -> u32 {
     let (mut got, mut sum, mut i) = (0u32, 0u32, 0u32);
-    while got < n && ebp & 3 == 0 && ebp != 0 && ebp < base.saturating_sub(8) {
-        let (next, ret) = unsafe { ((ebp as *const u32).read(), (ebp as *const u32).add(1).read()) };
-        if ret < 0x10000 {
-            break;
-        }
-        if i >= skip {
-            unsafe { out.add(got as usize).write(ret) };
-            sum = sum.wrapping_add(ret);
-            got += 1;
-        }
-        i += 1;
-        if next <= ebp {
-            break;
-        }
-        ebp = next;
+    if n != 0 {
+        back_trace(|ret| {
+            if i >= skip {
+                unsafe { out.add(got as usize).write(ret) };
+                sum = sum.wrapping_add(ret as u32);
+                got += 1;
+            }
+            i += 1;
+            got < n
+        });
     }
     if !hash.is_null() {
         unsafe { *hash = sum };
@@ -132,7 +161,7 @@ pub extern "stdcall" fn VerSetConditionMask(mask: u64, ty: u32, cond: u32) -> u6
 pub struct Counted {
     len: u16,
     max: u16,
-    text: u32,
+    text: usize,
 }
 
 impl Counted {
@@ -157,7 +186,7 @@ pub unsafe extern "stdcall" fn RtlInitUnicodeString(s: *mut Counted, text: *cons
         }
     }
     let max = if text.is_null() { 0 } else { n as u16 * 2 + 2 };
-    unsafe { s.write(Counted { len: n as u16 * 2, max, text: text as u32 }) };
+    unsafe { s.write(Counted { len: n as u16 * 2, max, text: text as usize }) };
 }
 
 #[unsafe(no_mangle)]
@@ -169,7 +198,7 @@ pub unsafe extern "stdcall" fn RtlInitAnsiString(s: *mut Counted, text: *const u
         }
     }
     let max = if text.is_null() { 0 } else { n as u16 + 1 };
-    unsafe { s.write(Counted { len: n as u16, max, text: text as u32 }) };
+    unsafe { s.write(Counted { len: n as u16, max, text: text as usize }) };
 }
 
 // ---- Bitmaps ----
@@ -305,12 +334,12 @@ pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u3
 
 /// NtQueryInformationProcess, NtQueryInformationThread: nothing known.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NtQueryInformationProcess(_h: u32, _class: u32, _buf: u32, _n: u32, _ret: u32) -> u32 {
+pub extern "stdcall" fn NtQueryInformationProcess(_h: u32, _class: u32, _buf: usize, _n: u32, _ret: usize) -> u32 {
     STATUS_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NtQueryInformationThread(_h: u32, _class: u32, _buf: u32, _n: u32, _ret: u32) -> u32 {
+pub extern "stdcall" fn NtQueryInformationThread(_h: u32, _class: u32, _buf: usize, _n: u32, _ret: usize) -> u32 {
     STATUS_NOT_IMPLEMENTED
 }
 
@@ -343,32 +372,32 @@ pub extern "stdcall" fn DbgPrompt(_prompt: *const u8, _response: *mut u8, _n: u3
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.HeapAlloc"]
-    fn HeapAlloc(heap: u32, flags: u32, n: u32) -> u32;
+    fn HeapAlloc(heap: usize, flags: u32, n: usize) -> usize;
     #[link_name = "W32KERN.HeapReAlloc"]
-    fn HeapReAlloc(heap: u32, flags: u32, p: u32, n: u32) -> u32;
+    fn HeapReAlloc(heap: usize, flags: u32, p: usize, n: usize) -> usize;
     #[link_name = "W32KERN.HeapFree"]
-    fn HeapFree(heap: u32, flags: u32, p: u32) -> i32;
+    fn HeapFree(heap: usize, flags: u32, p: usize) -> i32;
     #[link_name = "W32KERN.HeapSize"]
-    fn HeapSize(heap: u32, flags: u32, p: u32) -> u32;
+    fn HeapSize(heap: usize, flags: u32, p: usize) -> usize;
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlAllocateHeap(heap: u32, flags: u32, n: u32) -> u32 {
+pub extern "stdcall" fn RtlAllocateHeap(heap: usize, flags: u32, n: usize) -> usize {
     unsafe { HeapAlloc(heap, flags, n) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlReAllocateHeap(heap: u32, flags: u32, p: u32, n: u32) -> u32 {
+pub extern "stdcall" fn RtlReAllocateHeap(heap: usize, flags: u32, p: usize, n: usize) -> usize {
     unsafe { HeapReAlloc(heap, flags, p, n) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlFreeHeap(heap: u32, flags: u32, p: u32) -> i32 {
+pub extern "stdcall" fn RtlFreeHeap(heap: usize, flags: u32, p: usize) -> i32 {
     unsafe { HeapFree(heap, flags, p) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlSizeHeap(heap: u32, flags: u32, p: u32) -> u32 {
+pub extern "stdcall" fn RtlSizeHeap(heap: usize, flags: u32, p: usize) -> usize {
     unsafe { HeapSize(heap, flags, p) }
 }
 

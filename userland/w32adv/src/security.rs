@@ -9,7 +9,7 @@ use crate::{err, fail, from_wide, out_string, to_wide, FALSE, TRUE};
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LocalFree"]
-    fn LocalFree(h: u32) -> u32;
+    fn LocalFree(h: usize) -> usize;
 }
 
 /// The token every OpenProcessToken returns (CloseHandle of it fails
@@ -51,11 +51,11 @@ pub unsafe extern "stdcall" fn GetUserNameW(buf: *mut u16, size: *mut u32) -> i3
 // ---- Tokens ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: *mut usize) -> i32 {
     if h.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    unsafe { *h = TOKEN };
+    unsafe { *h = TOKEN as usize };
     TRUE
 }
 
@@ -63,15 +63,14 @@ pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: 
 /// RpcImpersonateClient in W32OLE sets it too): it is all there is to
 /// it, with one user.
 pub fn impersonate(on: bool) -> i32 {
-    unsafe { core::arch::asm!("mov fs:[0xf9c], {}", in(reg) on as u32, options(nostack, preserves_flags)) };
+    unsafe { crate::impersonating().write_volatile(on as u32) };
     TRUE
 }
 
 /// A thread has a token of its own while it impersonates.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self: i32, h: *mut u32) -> i32 {
-    let on: u32;
-    unsafe { core::arch::asm!("mov {}, fs:[0xf9c]", out(reg) on, options(nostack, readonly, preserves_flags)) };
+pub unsafe extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self: i32, h: *mut usize) -> i32 {
+    let on = unsafe { crate::impersonating().read_volatile() };
     if on == 0 {
         return fail(err::NO_TOKEN, FALSE);
     }
@@ -81,17 +80,17 @@ pub unsafe extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self
 /// SetThreadToken: one user, so every token is the thread's already.
 /// (Of another thread nothing is kept.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetThreadToken(thread: u32, token: u32) -> i32 {
+pub extern "stdcall" fn SetThreadToken(thread: usize, token: u32) -> i32 {
     if thread == 0 { impersonate(token != 0) } else { TRUE }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DuplicateToken(_token: u32, _level: u32, h: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn DuplicateToken(_token: u32, _level: u32, h: *mut usize) -> i32 {
     unsafe { OpenProcessToken(0, 0, h) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DuplicateTokenEx(_token: u32, _access: u32, _attrs: u32, _level: u32, _ty: u32, h: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn DuplicateTokenEx(_token: u32, _access: u32, _attrs: usize, _level: u32, _ty: u32, h: *mut usize) -> i32 {
     unsafe { OpenProcessToken(0, 0, h) }
 }
 
@@ -106,32 +105,56 @@ pub extern "stdcall" fn RevertToSelf() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetTokenInformation(_token: u32, _class: u32, _buf: u32, _len: u32) -> i32 {
+pub extern "stdcall" fn SetTokenInformation(_token: u32, _class: u32, _buf: usize, _len: u32) -> i32 {
     TRUE
 }
 
 /// Write a token information structure, the words `head` (SID0 - i
 /// stands for the address of SID i), with `sids` after it.
 unsafe fn with_sids(buf: *mut u8, len: u32, ret: *mut u32, head: &[u32], sids: &[&[u8]]) -> i32 {
-    let need = head.len() as u32 * 4 + sids.iter().map(|s| s.len() as u32).sum::<u32>();
+    // Where each word goes: pointers are aligned.
+    const PTR: usize = size_of::<usize>();
+    let mut end = 0usize;
+    let places: Vec<usize> = head
+        .iter()
+        .map(|&v| {
+            let size = if is_sid(v) { PTR } else { 4 };
+            let at = end.next_multiple_of(size);
+            end = at + size;
+            at
+        })
+        .collect();
+    if !sids.is_empty() {
+        end = end.next_multiple_of(PTR);
+    }
+    let need = end as u32 + sids.iter().map(|s| s.len() as u32).sum::<u32>();
     if !ret.is_null() {
         unsafe { *ret = need };
     }
     if buf.is_null() || len < need {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
     }
-    let mut at = head.len() * 4;
+    let mut at = end;
     let mut ptrs = Vec::new();
     for s in sids {
         unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), buf.add(at), s.len()) };
-        ptrs.push(buf as u32 + at as u32);
+        ptrs.push(buf as usize + at);
         at += s.len();
     }
-    for (i, &v) in head.iter().enumerate() {
-        let v = if v >= u32::MAX - 7 { ptrs[(u32::MAX - v) as usize] } else { v };
-        unsafe { (buf as *mut u32).add(i).write_unaligned(v) };
+    for (&v, &at) in head.iter().zip(&places) {
+        unsafe {
+            if is_sid(v) {
+                (buf.add(at) as *mut usize).write_unaligned(ptrs[(SID0 - v) as usize]);
+            } else {
+                (buf.add(at) as *mut u32).write_unaligned(v);
+            }
+        }
     }
     TRUE
+}
+
+fn is_sid(v: u32) -> bool {
+    v >= SID0 - 7
 }
 
 const SID0: u32 = u32::MAX;
@@ -216,7 +239,7 @@ pub unsafe extern "stdcall" fn LookupPrivilegeValueW(_system: *const u16, name: 
 
 /// AdjustTokenPrivileges: every privilege is held already.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn AdjustTokenPrivileges(_token: u32, _disable: i32, _new: u32, len: u32, prev: *mut u32, ret: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn AdjustTokenPrivileges(_token: u32, _disable: i32, _new: usize, len: u32, prev: *mut u32, ret: *mut u32) -> i32 {
     if !prev.is_null() && len >= 4 {
         unsafe { *prev = 0 };
     }
@@ -228,7 +251,7 @@ pub unsafe extern "stdcall" fn AdjustTokenPrivileges(_token: u32, _disable: i32,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn PrivilegeCheck(_token: u32, _set: u32, result: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn PrivilegeCheck(_token: u32, _set: usize, result: *mut i32) -> i32 {
     if !result.is_null() {
         unsafe { *result = TRUE };
     }
@@ -246,12 +269,12 @@ unsafe fn sid<'a>(p: *const u8) -> &'a [u8] {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn AllocateAndInitializeSid(auth: *const u8, count: u32, s0: u32, s1: u32, s2: u32, s3: u32, s4: u32, s5: u32, s6: u32, s7: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn AllocateAndInitializeSid(auth: *const u8, count: u32, s0: u32, s1: u32, s2: u32, s3: u32, s4: u32, s5: u32, s6: u32, s7: u32, out: *mut usize) -> i32 {
     let count = count as u8;
     if count > 8 || auth.is_null() || out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let p = unsafe { crate::LocalAlloc(0x40, sid_len(count)) } as *mut u8;
+    let p = unsafe { crate::LocalAlloc(0x40, sid_len(count) as usize) } as *mut u8;
     if p.is_null() {
         return fail(err::NOT_ENOUGH_MEMORY, FALSE);
     }
@@ -262,13 +285,13 @@ pub unsafe extern "stdcall" fn AllocateAndInitializeSid(auth: *const u8, count: 
         for (i, s) in [s0, s1, s2, s3, s4, s5, s6, s7].iter().take(count as usize).enumerate() {
             (p.add(8 + 4 * i) as *mut u32).write_unaligned(*s);
         }
-        *out = p as u32;
+        *out = p as usize;
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FreeSid(sid: u32) -> u32 {
+pub unsafe extern "stdcall" fn FreeSid(sid: usize) -> usize {
     unsafe { LocalFree(sid) };
     0
 }
@@ -372,7 +395,7 @@ fn sid_string(s: &[u8]) -> Vec<u8> {
 
 /// A LocalAlloc'd copy of `s` with a NUL (the caller LocalFrees it).
 unsafe fn local_copy<T: Copy + Default>(s: &[T]) -> *mut T {
-    let p = unsafe { crate::LocalAlloc(0x40, ((s.len() + 1) * core::mem::size_of::<T>()) as u32) } as *mut T;
+    let p = unsafe { crate::LocalAlloc(0x40, (((s.len() + 1) * core::mem::size_of::<T>()) as u32) as usize) } as *mut T;
     if !p.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len()) };
     }
@@ -572,14 +595,14 @@ pub unsafe extern "stdcall" fn AddAce(acl: *mut u8, _rev: u32, start: u32, list:
 
 /// GetAce(acl, index, &ace): where ACE `index` is.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetAce(acl: *const u8, index: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetAce(acl: *const u8, index: u32, out: *mut usize) -> i32 {
     if acl.is_null() || out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     let (v, _) = unsafe { aces(acl) };
     match v.get(index as usize) {
         Some(&(o, _)) => {
-            unsafe { *out = acl.add(o) as u32 };
+            unsafe { *out = acl.add(o) as usize };
             TRUE
         }
         None => fail(err::INVALID_PARAMETER, FALSE),
@@ -631,7 +654,7 @@ pub unsafe extern "stdcall" fn IsValidAcl(acl: *const u8) -> i32 {
 }
 
 /// SetEntriesInAcl: an empty ACL (LocalAlloc'd; the caller frees it).
-unsafe fn entries_in_acl(new: *mut u32) -> u32 {
+unsafe fn entries_in_acl(new: *mut usize) -> u32 {
     if new.is_null() {
         return err::INVALID_PARAMETER;
     }
@@ -641,33 +664,33 @@ unsafe fn entries_in_acl(new: *mut u32) -> u32 {
     }
     unsafe {
         InitializeAcl(p, 8, 2);
-        *new = p as u32;
+        *new = p as usize;
     }
     err::SUCCESS
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetEntriesInAclA(_n: u32, _entries: u32, _old: u32, new: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SetEntriesInAclA(_n: u32, _entries: usize, _old: usize, new: *mut usize) -> u32 {
     unsafe { entries_in_acl(new) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetEntriesInAclW(_n: u32, _entries: u32, _old: u32, new: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SetEntriesInAclW(_n: u32, _entries: usize, _old: usize, new: *mut usize) -> u32 {
     unsafe { entries_in_acl(new) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetFileSecurityA(_file: u32, _info: u32, _sd: u32) -> i32 {
+pub extern "stdcall" fn SetFileSecurityA(_file: usize, _info: u32, _sd: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetFileSecurityW(_file: u32, _info: u32, _sd: u32) -> i32 {
+pub extern "stdcall" fn SetFileSecurityW(_file: usize, _info: u32, _sd: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetKernelObjectSecurity(_h: u32, _info: u32, _sd: u32) -> i32 {
+pub extern "stdcall" fn SetKernelObjectSecurity(_h: u32, _info: u32, _sd: usize) -> i32 {
     TRUE
 }
 
@@ -850,62 +873,62 @@ unsafe fn grant(desired: u32, granted: *mut u32, status: *mut i32, on_close: *mu
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmA(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, desired: u32, _map: u32, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmA(_sub: usize, _id: usize, _ty: usize, _name: usize, _sd: usize, desired: u32, _map: usize, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
     unsafe { grant(desired, granted, status, on_close) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmW(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, desired: u32, _map: u32, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmW(_sub: usize, _id: usize, _ty: usize, _name: usize, _sd: usize, desired: u32, _map: usize, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
     unsafe { grant(desired, granted, status, on_close) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmA(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, _token: u32, _desired: u32, _granted: u32, _privs: u32, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmA(_sub: usize, _id: usize, _ty: usize, _name: usize, _sd: usize, _token: u32, _desired: u32, _granted: u32, _privs: usize, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
     unsafe { grant(0, core::ptr::null_mut(), core::ptr::null_mut(), on_close) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmW(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, _token: u32, _desired: u32, _granted: u32, _privs: u32, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmW(_sub: usize, _id: usize, _ty: usize, _name: usize, _sd: usize, _token: u32, _desired: u32, _granted: u32, _privs: usize, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
     unsafe { grant(0, core::ptr::null_mut(), core::ptr::null_mut(), on_close) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectCloseAuditAlarmA(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+pub extern "stdcall" fn ObjectCloseAuditAlarmA(_sub: usize, _id: usize, _on_close: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectCloseAuditAlarmW(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+pub extern "stdcall" fn ObjectCloseAuditAlarmW(_sub: usize, _id: usize, _on_close: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectDeleteAuditAlarmA(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+pub extern "stdcall" fn ObjectDeleteAuditAlarmA(_sub: usize, _id: usize, _on_close: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectDeleteAuditAlarmW(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+pub extern "stdcall" fn ObjectDeleteAuditAlarmW(_sub: usize, _id: usize, _on_close: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectPrivilegeAuditAlarmA(_sub: u32, _id: u32, _token: u32, _desired: u32, _privs: u32, _granted: i32) -> i32 {
+pub extern "stdcall" fn ObjectPrivilegeAuditAlarmA(_sub: usize, _id: usize, _token: u32, _desired: u32, _privs: usize, _granted: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ObjectPrivilegeAuditAlarmW(_sub: u32, _id: u32, _token: u32, _desired: u32, _privs: u32, _granted: i32) -> i32 {
+pub extern "stdcall" fn ObjectPrivilegeAuditAlarmW(_sub: usize, _id: usize, _token: u32, _desired: u32, _privs: usize, _granted: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrivilegedServiceAuditAlarmA(_sub: u32, _service: u32, _token: u32, _privs: u32, _granted: i32) -> i32 {
+pub extern "stdcall" fn PrivilegedServiceAuditAlarmA(_sub: usize, _service: usize, _token: u32, _privs: usize, _granted: i32) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrivilegedServiceAuditAlarmW(_sub: u32, _service: u32, _token: u32, _privs: u32, _granted: i32) -> i32 {
+pub extern "stdcall" fn PrivilegedServiceAuditAlarmW(_sub: usize, _service: usize, _token: u32, _privs: usize, _granted: i32) -> i32 {
     TRUE
 }
 
@@ -914,7 +937,7 @@ pub extern "stdcall" fn PrivilegedServiceAuditAlarmW(_sub: u32, _service: u32, _
 /// LogonUser: rs2 has one user and no passwords to check them against;
 /// another logon is refused (ERROR_LOGON_FAILURE).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LogonUserA(_user: u32, _domain: u32, _password: u32, _ty: u32, _provider: u32, token: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn LogonUserA(_user: usize, _domain: usize, _password: usize, _ty: u32, _provider: u32, token: *mut usize) -> i32 {
     if !token.is_null() {
         unsafe { *token = 0 };
     }
@@ -922,19 +945,19 @@ pub unsafe extern "stdcall" fn LogonUserA(_user: u32, _domain: u32, _password: u
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LogonUserW(user: u32, domain: u32, password: u32, ty: u32, provider: u32, token: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn LogonUserW(user: usize, domain: usize, password: usize, ty: u32, provider: u32, token: *mut usize) -> i32 {
     unsafe { LogonUserA(user, domain, password, ty, provider, token) }
 }
 
 /// InitiateSystemShutdown: programs do not shut rs2 down
 /// (ERROR_PRIVILEGE_NOT_HELD).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownA(_machine: u32, _msg: u32, _timeout: u32, _force: i32, reboot: i32) -> i32 {
+pub extern "stdcall" fn InitiateSystemShutdownA(_machine: usize, _msg: usize, _timeout: u32, _force: i32, reboot: i32) -> i32 {
     shutdown(reboot)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownW(_machine: u32, _msg: u32, _timeout: u32, _force: i32, reboot: i32) -> i32 {
+pub extern "stdcall" fn InitiateSystemShutdownW(_machine: usize, _msg: usize, _timeout: u32, _force: i32, reboot: i32) -> i32 {
     shutdown(reboot)
 }
 
@@ -950,12 +973,12 @@ fn shutdown(reboot: i32) -> i32 {
 
 /// AbortSystemShutdown: none is in progress (ERROR_NO_SHUTDOWN_IN_PROGRESS).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AbortSystemShutdownA(_machine: u32) -> i32 {
+pub extern "stdcall" fn AbortSystemShutdownA(_machine: usize) -> i32 {
     fail(1116, FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AbortSystemShutdownW(_machine: u32) -> i32 {
+pub extern "stdcall" fn AbortSystemShutdownW(_machine: usize) -> i32 {
     fail(1116, FALSE)
 }
 
@@ -964,18 +987,18 @@ pub extern "stdcall" fn AbortSystemShutdownW(_machine: u32) -> i32 {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateProcessA"]
-    fn k_CreateProcessA(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+    fn k_CreateProcessA(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
     #[link_name = "W32KERN.CreateProcessW"]
-    fn k_CreateProcessW(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+    fn k_CreateProcessW(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessAsUserA(_token: u32, app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessAsUserA(_token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
     unsafe { k_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessAsUserW(_token: u32, app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessAsUserW(_token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
     unsafe { k_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
 }
 
@@ -1099,7 +1122,7 @@ pub unsafe extern "stdcall" fn GetCurrentHwProfileW(info: *mut u8) -> i32 {
 /// AccessCheck: granted, as everything is; MAXIMUM_ALLOWED is all the
 /// object's rights (its GENERIC_MAPPING's last).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn AccessCheck(_sd: u32, _token: u32, desired: u32, map: *const u32, _privs: u32, _privs_len: u32, granted: *mut u32, status: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn AccessCheck(_sd: usize, _token: u32, desired: u32, map: *const u32, _privs: usize, _privs_len: usize, granted: *mut u32, status: *mut i32) -> i32 {
     let d = if desired & 0x0200_0000 != 0 && !map.is_null() { unsafe { *map.add(3) } } else { desired };
     unsafe { grant(d, granted, status, core::ptr::null_mut()) }
 }
@@ -1111,22 +1134,22 @@ pub extern "stdcall" fn ImpersonateNamedPipeClient(_pipe: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetNamedSecurityInfoA(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetNamedSecurityInfoA(_name: usize, _ty: u32, info: u32, owner: *mut usize, group: *mut usize, dacl: *mut usize, sacl: *mut usize, sd: *mut usize) -> u32 {
     unsafe { crate::sd::GetSecurityInfo(0, 0, info, owner, group, dacl, sacl, sd) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetNamedSecurityInfoW(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetNamedSecurityInfoW(_name: usize, _ty: u32, info: u32, owner: *mut usize, group: *mut usize, dacl: *mut usize, sacl: *mut usize, sd: *mut usize) -> u32 {
     unsafe { crate::sd::GetSecurityInfo(0, 0, info, owner, group, dacl, sacl, sd) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetNamedSecurityInfoA(_name: u32, _ty: u32, _info: u32, _owner: u32, _group: u32, _dacl: u32, _sacl: u32) -> u32 {
+pub extern "stdcall" fn SetNamedSecurityInfoA(_name: usize, _ty: u32, _info: u32, _owner: usize, _group: usize, _dacl: usize, _sacl: usize) -> u32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetNamedSecurityInfoW(_name: u32, _ty: u32, _info: u32, _owner: u32, _group: u32, _dacl: u32, _sacl: u32) -> u32 {
+pub extern "stdcall" fn SetNamedSecurityInfoW(_name: usize, _ty: u32, _info: u32, _owner: usize, _group: usize, _dacl: usize, _sacl: usize) -> u32 {
     0
 }
 
@@ -1138,11 +1161,11 @@ const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
 const STATUS_NO_MEMORY: u32 = 0xc000_0017;
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LsaOpenPolicy(_system: u32, _attrs: u32, _access: u32, h: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LsaOpenPolicy(_system: usize, _attrs: usize, _access: u32, h: *mut usize) -> u32 {
     if h.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    unsafe { *h = LSA_POLICY };
+    unsafe { *h = LSA_POLICY as usize };
     0
 }
 
@@ -1152,7 +1175,7 @@ pub extern "stdcall" fn LsaClose(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LsaFreeMemory(p: u32) -> u32 {
+pub unsafe extern "stdcall" fn LsaFreeMemory(p: usize) -> u32 {
     unsafe { LocalFree(p) };
     0
 }
@@ -1162,39 +1185,41 @@ pub unsafe extern "stdcall" fn LsaFreeMemory(p: u32) -> u32 {
 /// with no DNS names, PolicyAccountDomainInformation (5) the computer's
 /// own accounts. The strings are in the same block.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LsaQueryInformationPolicy(h: u32, class: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LsaQueryInformationPolicy(h: u32, class: u32, out: *mut usize) -> u32 {
     if h != LSA_POLICY {
         return STATUS_INVALID_HANDLE;
     }
     if out.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
+    const PTR: u32 = size_of::<usize>() as u32;
+    const UNICODE_STRING: u32 = 2 * PTR;
     let (name, head, sid): (Vec<u8>, u32, &[u8]) = match class {
-        3 => (b"WORKGROUP".to_vec(), 12, &[]),
-        12 => (b"WORKGROUP".to_vec(), 44, &[]),
+        3 => (b"WORKGROUP".to_vec(), UNICODE_STRING + PTR, &[]),
+        12 => (b"WORKGROUP".to_vec(), 3 * UNICODE_STRING + 16 + PTR, &[]),
         // The user's SID less the user: S-1-5-21-1-1-1.
-        5 => (computer_name(), 12, &SID_USER[..24]),
+        5 => (computer_name(), UNICODE_STRING + PTR, &SID_USER[..24]),
         _ => return STATUS_INVALID_PARAMETER,
     };
     let w = to_wide(&name);
     let n = w.len() as u32 * 2;
-    let p = unsafe { crate::LocalAlloc(0x40, head + sid.len() as u32 + n + 2) };
+    let p = unsafe { crate::LocalAlloc(0x40, (head + sid.len() as u32 + n + 2) as usize) };
     if p == 0 {
         return STATUS_NO_MEMORY;
     }
-    let at = p + head + sid.len() as u32;
+    let at = p + head as usize + (sid.len() as u32) as usize;
     unsafe {
         (p as *mut u16).write(n as u16);
         (p as *mut u16).add(1).write(n as u16 + 2);
-        (p as *mut u32).add(1).write(at);
+        (p as *mut usize).add(1).write(at);
         core::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, at as *mut u8, n as usize);
         if !sid.is_empty() {
-            let s = (p + head) as *mut u8;
+            let s = (p + head as usize) as *mut u8;
             core::ptr::copy_nonoverlapping(sid.as_ptr(), s, sid.len());
             s.add(1).write(4);
-            (p as *mut u32).add(2).write(s as u32);
+            (p as *mut usize).add(2).write(s as usize);
         }
-        *out = p;
+        *out = p as usize;
     }
     0
 }

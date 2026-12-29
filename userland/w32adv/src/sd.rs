@@ -18,33 +18,47 @@ const OWNER_DEFAULTED: u16 = 0x0001;
 const GROUP_DEFAULTED: u16 = 0x0002;
 const SELF_RELATIVE: u16 = 0x8000;
 
-// The parts' places in a descriptor.
-const OWNER: u32 = 4;
-const GROUP: u32 = 8;
-const SACL: u32 = 12;
-const DACL: u32 = 16;
+// The parts' places in a self-relative descriptor.
+const OWNER: usize = 4;
+const GROUP: usize = 8;
+const SACL: usize = 12;
+const DACL: usize = 16;
 
-unsafe fn control(sd: u32) -> u16 {
+/// Where an absolute descriptor has the address of part `at`: a pointer
+/// for each, in the same order.
+fn place(at: usize) -> usize {
+    const HEAD: usize = size_of::<usize>();
+    HEAD + (at / 4 - 1) * size_of::<usize>()
+}
+
+/// An absolute descriptor's size.
+const ABSOLUTE: usize = 5 * size_of::<usize>();
+
+unsafe fn control(sd: usize) -> u16 {
     unsafe { ((sd + 2) as *const u16).read_unaligned() }
 }
 
-unsafe fn set_control(sd: u32, clear: u16, set: u16) {
+unsafe fn set_control(sd: usize, clear: u16, set: u16) {
     unsafe { ((sd + 2) as *mut u16).write_unaligned(control(sd) & !clear | set) }
 }
 
 /// The address of a part, 0 for none.
-unsafe fn part(sd: u32, at: u32) -> u32 {
+unsafe fn part(sd: usize, at: usize) -> usize {
     unsafe {
-        let v = ((sd + at) as *const u32).read_unaligned();
-        if v != 0 && control(sd) & SELF_RELATIVE != 0 { sd + v } else { v }
+        if control(sd) & SELF_RELATIVE != 0 {
+            let v = ((sd + at) as *const u32).read_unaligned() as usize;
+            if v != 0 { sd + v } else { 0 }
+        } else {
+            ((sd + place(at)) as *const usize).read_unaligned()
+        }
     }
 }
 
-unsafe fn sid_bytes<'a>(p: u32) -> &'a [u8] {
+unsafe fn sid_bytes<'a>(p: usize) -> &'a [u8] {
     if p == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p as *const u8, 8 + 4 * *((p + 1) as *const u8) as usize) } }
 }
 
-unsafe fn acl_bytes<'a>(p: u32) -> &'a [u8] {
+unsafe fn acl_bytes<'a>(p: usize) -> &'a [u8] {
     if p == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p as *const u8, ((p + 2) as *const u16).read_unaligned() as usize) } }
 }
 
@@ -66,7 +80,7 @@ fn build(flags: u16, owner: &[u8], group: &[u8], sacl: &[u8], dacl: &[u8]) -> Ve
 }
 
 /// `sd`'s self-relative form.
-unsafe fn relative(sd: u32) -> Vec<u8> {
+unsafe fn relative(sd: usize) -> Vec<u8> {
     unsafe {
         let c = control(sd);
         let sacl = if c & SACL_PRESENT != 0 { acl_bytes(part(sd, SACL)) } else { &[] };
@@ -75,8 +89,8 @@ unsafe fn relative(sd: u32) -> Vec<u8> {
     }
 }
 
-unsafe fn local(b: &[u8]) -> u32 {
-    let p = unsafe { LocalAlloc(0x40, b.len() as u32) };
+unsafe fn local(b: &[u8]) -> usize {
+    let p = unsafe { LocalAlloc(0x40, (b.len() as u32) as usize) };
     if p != 0 {
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, b.len()) };
     }
@@ -89,20 +103,20 @@ pub unsafe extern "stdcall" fn InitializeSecurityDescriptor(sd: *mut u8, _rev: u
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     unsafe {
-        core::ptr::write_bytes(sd, 0, 20);
+        core::ptr::write_bytes(sd, 0, ABSOLUTE);
         *sd = 1;
     }
     TRUE
 }
 
 /// Set a part of an absolute descriptor.
-unsafe fn put(sd: u32, at: u32, v: u32, clear: u16, set: u16) -> i32 {
+unsafe fn put(sd: usize, at: usize, v: usize, clear: u16, set: u16) -> i32 {
     unsafe {
         if sd == 0 || control(sd) & SELF_RELATIVE != 0 {
             // ERROR_INVALID_SECURITY_DESCR
             return fail(1338, FALSE);
         }
-        ((sd + at) as *mut u32).write_unaligned(v);
+        ((sd + place(at)) as *mut usize).write_unaligned(v);
         set_control(sd, clear, set);
     }
     TRUE
@@ -113,32 +127,32 @@ fn on(flag: i32, bit: u16) -> u16 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetSecurityDescriptorDacl(sd: u32, present: i32, acl: u32, defaulted: i32) -> i32 {
+pub unsafe extern "stdcall" fn SetSecurityDescriptorDacl(sd: usize, present: i32, acl: usize, defaulted: i32) -> i32 {
     unsafe { put(sd, DACL, if present != 0 { acl } else { 0 }, DACL_PRESENT | DACL_DEFAULTED, on(present, DACL_PRESENT) | on(defaulted, DACL_DEFAULTED)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetSecurityDescriptorSacl(sd: u32, present: i32, acl: u32, defaulted: i32) -> i32 {
+pub unsafe extern "stdcall" fn SetSecurityDescriptorSacl(sd: usize, present: i32, acl: usize, defaulted: i32) -> i32 {
     unsafe { put(sd, SACL, if present != 0 { acl } else { 0 }, SACL_PRESENT | SACL_DEFAULTED, on(present, SACL_PRESENT) | on(defaulted, SACL_DEFAULTED)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetSecurityDescriptorOwner(sd: u32, sid: u32, defaulted: i32) -> i32 {
+pub unsafe extern "stdcall" fn SetSecurityDescriptorOwner(sd: usize, sid: usize, defaulted: i32) -> i32 {
     unsafe { put(sd, OWNER, sid, OWNER_DEFAULTED, on(defaulted, OWNER_DEFAULTED)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetSecurityDescriptorGroup(sd: u32, sid: u32, defaulted: i32) -> i32 {
+pub unsafe extern "stdcall" fn SetSecurityDescriptorGroup(sd: usize, sid: usize, defaulted: i32) -> i32 {
     unsafe { put(sd, GROUP, sid, GROUP_DEFAULTED, on(defaulted, GROUP_DEFAULTED)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SetSecurityDescriptorControl(sd: u32, mask: u16, bits: u16) -> i32 {
+pub unsafe extern "stdcall" fn SetSecurityDescriptorControl(sd: usize, mask: u16, bits: u16) -> i32 {
     unsafe { set_control(sd, mask, bits & mask) };
     TRUE
 }
 
-unsafe fn get_acl(sd: u32, at: u32, flags: (u16, u16), present: *mut i32, acl: *mut u32, defaulted: *mut i32) -> i32 {
+unsafe fn get_acl(sd: usize, at: usize, flags: (u16, u16), present: *mut i32, acl: *mut usize, defaulted: *mut i32) -> i32 {
     if sd == 0 {
         return fail(1338, FALSE);
     }
@@ -159,31 +173,31 @@ unsafe fn get_acl(sd: u32, at: u32, flags: (u16, u16), present: *mut i32, acl: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorDacl(sd: u32, present: *mut i32, acl: *mut u32, defaulted: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorDacl(sd: usize, present: *mut i32, acl: *mut usize, defaulted: *mut i32) -> i32 {
     unsafe { get_acl(sd, DACL, (DACL_PRESENT, DACL_DEFAULTED), present, acl, defaulted) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorSacl(sd: u32, present: *mut i32, acl: *mut u32, defaulted: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorSacl(sd: usize, present: *mut i32, acl: *mut usize, defaulted: *mut i32) -> i32 {
     unsafe { get_acl(sd, SACL, (SACL_PRESENT, SACL_DEFAULTED), present, acl, defaulted) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorOwner(sd: u32, sid: *mut u32, defaulted: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorOwner(sd: usize, sid: *mut usize, defaulted: *mut i32) -> i32 {
     unsafe { get_acl(sd, OWNER, (0xffff, OWNER_DEFAULTED), core::ptr::null_mut(), core::ptr::null_mut(), defaulted) };
     unsafe { *sid = part(sd, OWNER) };
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorGroup(sd: u32, sid: *mut u32, defaulted: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorGroup(sd: usize, sid: *mut usize, defaulted: *mut i32) -> i32 {
     unsafe { get_acl(sd, GROUP, (0xffff, GROUP_DEFAULTED), core::ptr::null_mut(), core::ptr::null_mut(), defaulted) };
     unsafe { *sid = part(sd, GROUP) };
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorControl(sd: u32, bits: *mut u16, revision: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorControl(sd: usize, bits: *mut u16, revision: *mut u32) -> i32 {
     unsafe {
         *bits = control(sd);
         *revision = 1;
@@ -192,17 +206,17 @@ pub unsafe extern "stdcall" fn GetSecurityDescriptorControl(sd: u32, bits: *mut 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn IsValidSecurityDescriptor(sd: u32) -> i32 {
+pub unsafe extern "stdcall" fn IsValidSecurityDescriptor(sd: usize) -> i32 {
     (sd != 0 && unsafe { *(sd as *const u8) } == 1) as i32
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorLength(sd: u32) -> u32 {
+pub unsafe extern "stdcall" fn GetSecurityDescriptorLength(sd: usize) -> u32 {
     if sd == 0 { 0 } else { unsafe { relative(sd) }.len() as u32 }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MakeSelfRelativeSD(sd: u32, out: *mut u8, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn MakeSelfRelativeSD(sd: usize, out: *mut u8, len: *mut u32) -> i32 {
     let v = unsafe { relative(sd) };
     let room = unsafe { len.replace(v.len() as u32) } as usize;
     if room < v.len() || out.is_null() {
@@ -213,7 +227,7 @@ pub unsafe extern "stdcall" fn MakeSelfRelativeSD(sd: u32, out: *mut u8, len: *m
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MakeAbsoluteSD(sd: u32, out: *mut u8, len: *mut u32, dacl: *mut u8, dacl_len: *mut u32, sacl: *mut u8, sacl_len: *mut u32, owner: *mut u8, owner_len: *mut u32, group: *mut u8, group_len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn MakeAbsoluteSD(sd: usize, out: *mut u8, len: *mut u32, dacl: *mut u8, dacl_len: *mut u32, sacl: *mut u8, sacl_len: *mut u32, owner: *mut u8, owner_len: *mut u32, group: *mut u8, group_len: *mut u32) -> i32 {
     unsafe {
         let parts = [
             (DACL, acl_bytes(part(sd, DACL)), dacl, dacl_len),
@@ -221,20 +235,20 @@ pub unsafe extern "stdcall" fn MakeAbsoluteSD(sd: u32, out: *mut u8, len: *mut u
             (OWNER, sid_bytes(part(sd, OWNER)), owner, owner_len),
             (GROUP, sid_bytes(part(sd, GROUP)), group, group_len),
         ];
-        let mut fits = len.replace(20) >= 20 && !out.is_null();
+        let mut fits = len.replace(ABSOLUTE as u32) as usize >= ABSOLUTE && !out.is_null();
         for (_, b, to, n) in &parts {
             fits &= n.replace(b.len() as u32) as usize >= b.len() && (b.is_empty() || !to.is_null());
         }
         if !fits {
             return fail(err::INSUFFICIENT_BUFFER, FALSE);
         }
-        core::ptr::write_bytes(out, 0, 20);
+        core::ptr::write_bytes(out, 0, ABSOLUTE);
         *out = 1;
         (out.add(2) as *mut u16).write_unaligned(control(sd) & !SELF_RELATIVE);
         for (at, b, to, _) in parts {
             if !b.is_empty() {
                 core::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len());
-                (out.add(at as usize) as *mut u32).write_unaligned(to as u32);
+                (out.add(place(at)) as *mut usize).write_unaligned(to as usize);
             }
         }
     }
@@ -458,7 +472,7 @@ fn show_acl(a: &[u8], flags: u16) -> String {
     t
 }
 
-unsafe fn show(sd: u32, info: u32) -> String {
+unsafe fn show(sd: usize, info: u32) -> String {
     let mut t = String::new();
     unsafe {
         let c = control(sd);
@@ -480,7 +494,7 @@ unsafe fn show(sd: u32, info: u32) -> String {
     t
 }
 
-unsafe fn from_sddl(s: &str, out: *mut u32, len: *mut u32) -> i32 {
+unsafe fn from_sddl(s: &str, out: *mut usize, len: *mut u32) -> i32 {
     // ERROR_INVALID_ACL
     let Some(v) = parse(s) else { return fail(1336, FALSE) };
     unsafe {
@@ -493,7 +507,7 @@ unsafe fn from_sddl(s: &str, out: *mut u32, len: *mut u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorA(s: *const u8, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorA(s: *const u8, _rev: u32, out: *mut usize, len: *mut u32) -> i32 {
     if s.is_null() || out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -501,14 +515,14 @@ pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescript
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: *const u16, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: *const u16, _rev: u32, out: *mut usize, len: *mut u32) -> i32 {
     if s.is_null() || out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     unsafe { from_sddl(&String::from_utf16_lossy(crate::wstr(s)), out, len) }
 }
 
-unsafe fn to_sddl(sd: u32, info: u32, out: *mut u32, len: *mut u32, wide: bool) -> i32 {
+unsafe fn to_sddl(sd: usize, info: u32, out: *mut usize, len: *mut u32, wide: bool) -> i32 {
     if sd == 0 || out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -525,16 +539,16 @@ unsafe fn to_sddl(sd: u32, info: u32, out: *mut u32, len: *mut u32, wide: bool) 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertSecurityDescriptorToStringSecurityDescriptorA(sd: u32, _rev: u32, info: u32, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertSecurityDescriptorToStringSecurityDescriptorA(sd: usize, _rev: u32, info: u32, out: *mut usize, len: *mut u32) -> i32 {
     unsafe { to_sddl(sd, info, out, len, false) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertSecurityDescriptorToStringSecurityDescriptorW(sd: u32, _rev: u32, info: u32, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertSecurityDescriptorToStringSecurityDescriptorW(sd: usize, _rev: u32, info: u32, out: *mut usize, len: *mut u32) -> i32 {
     unsafe { to_sddl(sd, info, out, len, true) }
 }
 
-unsafe fn string_sid(s: &str, out: *mut u32) -> i32 {
+unsafe fn string_sid(s: &str, out: *mut usize) -> i32 {
     // ERROR_INVALID_SID
     let Some(v) = parse_sid(s) else { return fail(1337, FALSE) };
     unsafe { *out = local(&v) };
@@ -542,12 +556,12 @@ unsafe fn string_sid(s: &str, out: *mut u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSidToSidA(s: *const u8, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertStringSidToSidA(s: *const u8, out: *mut usize) -> i32 {
     unsafe { string_sid(&String::from_utf8_lossy(crate::cstr(s)), out) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSidToSidW(s: *const u16, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ConvertStringSidToSidW(s: *const u16, out: *mut usize) -> i32 {
     unsafe { string_sid(&String::from_utf16_lossy(crate::wstr(s)), out) }
 }
 
@@ -576,7 +590,7 @@ pub unsafe extern "stdcall" fn GetKernelObjectSecurity(_h: u32, info: u32, sd: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityInfo(_h: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetSecurityInfo(_h: u32, _ty: u32, info: u32, owner: *mut usize, group: *mut usize, dacl: *mut usize, sacl: *mut usize, sd: *mut usize) -> u32 {
     let p = unsafe { local(&object(info)) };
     if p == 0 {
         return err::NOT_ENOUGH_MEMORY;
@@ -593,7 +607,7 @@ pub unsafe extern "stdcall" fn GetSecurityInfo(_h: u32, _ty: u32, info: u32, own
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSecurityInfo(_h: u32, _ty: u32, _info: u32, _owner: u32, _group: u32, _dacl: u32, _sacl: u32) -> u32 {
+pub extern "stdcall" fn SetSecurityInfo(_h: u32, _ty: u32, _info: u32, _owner: usize, _group: usize, _dacl: usize, _sacl: usize) -> u32 {
     0
 }
 
@@ -603,7 +617,7 @@ pub unsafe extern "stdcall" fn QueryServiceObjectSecurity(h: u32, info: u32, sd:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetServiceObjectSecurity(_h: u32, _info: u32, _sd: u32) -> i32 {
+pub extern "stdcall" fn SetServiceObjectSecurity(_h: u32, _info: u32, _sd: usize) -> i32 {
     TRUE
 }
 
@@ -616,39 +630,48 @@ pub unsafe extern "stdcall" fn MapGenericMask(mask: *mut u32, map: *const u32) {
     }
 }
 
+#[repr(C)]
+pub struct Trustee {
+    multiple: usize,
+    operation: u32,
+    form: u32,
+    ty: u32,
+    name: usize,
+}
+
 /// BuildTrusteeWithSid: a TRUSTEE (TRUSTEE_IS_SID) of a SID.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildTrusteeWithSidW(t: *mut u32, who: u32) {
-    unsafe { (t as *mut [u32; 5]).write([0, 0, 0, 0, who]) };
+pub unsafe extern "stdcall" fn BuildTrusteeWithSidW(t: *mut Trustee, who: usize) {
+    unsafe { t.write(Trustee { multiple: 0, operation: 0, form: 0, ty: 0, name: who }) };
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildTrusteeWithSidA(t: *mut u32, who: u32) {
+pub unsafe extern "stdcall" fn BuildTrusteeWithSidA(t: *mut Trustee, who: usize) {
     unsafe { BuildTrusteeWithSidW(t, who) };
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildTrusteeWithNameW(t: *mut u32, name: u32) {
-    unsafe { (t as *mut [u32; 5]).write([0, 0, 1, 0, name]) };
+pub unsafe extern "stdcall" fn BuildTrusteeWithNameW(t: *mut Trustee, name: usize) {
+    unsafe { t.write(Trustee { multiple: 0, operation: 0, form: 1, ty: 0, name }) };
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildTrusteeWithNameA(t: *mut u32, name: u32) {
+pub unsafe extern "stdcall" fn BuildTrusteeWithNameA(t: *mut Trustee, name: usize) {
     unsafe { BuildTrusteeWithNameW(t, name) };
 }
 
 /// EXPLICIT_ACCESS: the permissions, the mode, the inheritance, the
 /// trustee's name.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildExplicitAccessWithNameW(e: *mut u32, name: u32, access: u32, mode: u32, inherit: u32) {
+pub unsafe extern "stdcall" fn BuildExplicitAccessWithNameW(e: *mut u32, name: usize, access: u32, mode: u32, inherit: u32) {
     unsafe {
         (e as *mut [u32; 3]).write([access, mode, inherit]);
-        BuildTrusteeWithNameW(e.add(3), name);
+        BuildTrusteeWithNameW((e as *mut u8).add(12usize.next_multiple_of(size_of::<usize>())) as *mut Trustee, name);
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BuildExplicitAccessWithNameA(e: *mut u32, name: u32, access: u32, mode: u32, inherit: u32) {
+pub unsafe extern "stdcall" fn BuildExplicitAccessWithNameA(e: *mut u32, name: usize, access: u32, mode: u32, inherit: u32) {
     unsafe { BuildExplicitAccessWithNameW(e, name, access, mode, inherit) };
 }
 
@@ -659,7 +682,7 @@ pub unsafe extern "stdcall" fn RegGetKeySecurity(h: u32, info: u32, sd: *mut u8,
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegSetKeySecurity(_h: u32, _info: u32, _sd: u32) -> u32 {
+pub extern "stdcall" fn RegSetKeySecurity(_h: u32, _info: u32, _sd: usize) -> u32 {
     0
 }
 
@@ -680,16 +703,16 @@ pub extern "stdcall" fn IsTokenRestricted(_token: u32) -> i32 {
 
 /// A restricted token is the token: rs2 has the one user.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateRestrictedToken(token: u32, _flags: u32, _nsid: u32, _sids: u32, _npriv: u32, _privs: u32, _nrsid: u32, _rsids: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateRestrictedToken(token: u32, _flags: u32, _nsid: u32, _sids: usize, _npriv: u32, _privs: usize, _nrsid: u32, _rsids: usize, out: *mut usize) -> i32 {
     unsafe { crate::security::DuplicateToken(token, 2, out) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownExW(machine: u32, msg: u32, timeout: u32, force: i32, reboot: i32, _reason: u32) -> i32 {
+pub extern "stdcall" fn InitiateSystemShutdownExW(machine: usize, msg: usize, timeout: u32, force: i32, reboot: i32, _reason: u32) -> i32 {
     crate::security::InitiateSystemShutdownW(machine, msg, timeout, force, reboot)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownExA(machine: u32, msg: u32, timeout: u32, force: i32, reboot: i32, _reason: u32) -> i32 {
+pub extern "stdcall" fn InitiateSystemShutdownExA(machine: usize, msg: usize, timeout: u32, force: i32, reboot: i32, _reason: u32) -> i32 {
     crate::security::InitiateSystemShutdownA(machine, msg, timeout, force, reboot)
 }

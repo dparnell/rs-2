@@ -15,10 +15,10 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use crate::handles::{self, Obj, CURRENT_THREAD};
-use crate::{err, fail, teb_get, teb_set, Global, Lock, FALSE, TEB_TID, TEB_TLS_SLOTS, TRUE};
+use crate::{err, fail, teb_get, Global, Lock, FALSE, TEB_TID, TEB_TLS_SLOTS, TRUE};
 
 pub const INFINITE: u32 = 0xffff_ffff;
 pub const WAIT_OBJECT_0: u32 = 0;
@@ -299,8 +299,8 @@ fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) ->
 /// count and the OVERLAPPED.
 struct Apc {
     tid: u32,
-    func: u32,
-    args: [u32; 3],
+    func: usize,
+    args: [usize; 3],
     completion: bool,
 }
 
@@ -320,8 +320,8 @@ fn queue_apc(a: Apc) {
 
 /// A completion routine's call, for the calling thread's next alertable
 /// wait.
-pub fn queue_completion(func: u32, error: u32, n: u32, ov: u32) {
-    queue_apc(Apc { tid: tid(), func, args: [error, n, ov], completion: true });
+pub fn queue_completion(func: usize, error: u32, n: u32, ov: usize) {
+    queue_apc(Apc { tid: tid(), func, args: [error as usize, n as usize, ov], completion: true });
 }
 
 /// Run the calling thread's.
@@ -336,10 +336,10 @@ fn run_apcs() {
         };
         unsafe {
             if a.completion {
-                let f: extern "stdcall" fn(u32, u32, u32) = core::mem::transmute(a.func as usize);
-                f(a.args[0], a.args[1], a.args[2]);
+                let f: extern "stdcall" fn(u32, u32, usize) = core::mem::transmute(a.func);
+                f(a.args[0] as u32, a.args[1] as u32, a.args[2]);
             } else {
-                let f: extern "stdcall" fn(u32) = core::mem::transmute(a.func as usize);
+                let f: extern "stdcall" fn(usize) = core::mem::transmute(a.func);
                 f(a.args[0]);
             }
         }
@@ -347,7 +347,7 @@ fn run_apcs() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn QueueUserAPC(func: u32, thread: u32, data: u32) -> u32 {
+pub extern "stdcall" fn QueueUserAPC(func: usize, thread: u32, data: usize) -> u32 {
     let t = objects(&[thread]).and_then(|o| {
         o[0].read(|k| match k {
             Kind::Thread { tid, done: false, .. } => Some(*tid),
@@ -403,21 +403,13 @@ fn trace_wait(what: &str, a: u32) {
     if ON.load(Relaxed) == 0 {
         return;
     }
-    let mut ebp: u32;
-    let esp: u32;
-    unsafe { core::arch::asm!("mov {}, ebp", "mov {}, esp", out(reg) ebp, out(reg) esp) };
-    let mut rets = [0u32; 10];
-    let mut n = 0;
-    while n < rets.len() && ebp > esp && ebp < esp + 0x100000 && ebp & 3 == 0 {
-        rets[n] = unsafe { *((ebp + 4) as *const u32) };
-        n += 1;
-        let next = unsafe { *(ebp as *const u32) };
-        if next <= ebp {
-            break;
-        }
-        ebp = next;
+    unsafe extern "stdcall" {
+        #[link_name = "W32NTDLL.RtlCaptureStackBackTrace"]
+        fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut usize, hash: *mut u32) -> u32;
     }
-    let sig = rets[..n].iter().fold(a ^ what.len() as u32, |h, &r| h.rotate_left(5) ^ r);
+    let mut rets = [0usize; 10];
+    let n = unsafe { RtlCaptureStackBackTrace(0, rets.len() as u32, rets.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+    let sig = rets[..n].iter().fold(a ^ what.len() as u32, |h, &r| h.rotate_left(5) ^ r as u32);
     if LAST.swap(sig, Relaxed) == sig {
         let r = REPEAT.fetch_add(1, Relaxed) + 1;
         if r % 500 != 0 {
@@ -479,18 +471,18 @@ pub extern "stdcall" fn WaitForSingleObjectEx(h: u32, timeout: u32, alertable: i
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32) -> u32 {
+pub unsafe extern "stdcall" fn WaitForMultipleObjects(n: u32, hs: *const usize, all: i32, timeout: u32) -> u32 {
     unsafe { WaitForMultipleObjectsEx(n, hs, all, timeout, FALSE) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WaitForMultipleObjectsEx(n: u32, hs: *const u32, all: i32, timeout: u32, alertable: i32) -> u32 {
+pub unsafe extern "stdcall" fn WaitForMultipleObjectsEx(n: u32, hs: *const usize, all: i32, timeout: u32, alertable: i32) -> u32 {
     if n == 0 || n > 64 || hs.is_null() {
         return fail(err::INVALID_PARAMETER, WAIT_FAILED);
     }
-    let hs = unsafe { core::slice::from_raw_parts(hs, n as usize) };
+    let hs: Vec<u32> = unsafe { core::slice::from_raw_parts(hs, n as usize) }.iter().map(|&h| h as u32).collect();
     trace_wait("WaitForMultipleObjects", hs[0]);
-    let Some(o) = objects(hs) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
+    let Some(o) = objects(&hs) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
     wait_for(&o, all != 0, timeout, alertable != 0)
 }
 
@@ -557,8 +549,8 @@ fn name_ptr(v: &[u8]) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEventA(_sa: u32, manual: i32, initial: i32, name: *const u8) -> u32 {
-    named(
+pub extern "stdcall" fn CreateEventA(_sa: usize, manual: i32, initial: i32, name: *const u8) -> usize {
+    crate::handle(named(
         name,
         crate::shared::EVENT,
         |e| {
@@ -566,22 +558,22 @@ pub extern "stdcall" fn CreateEventA(_sa: u32, manual: i32, initial: i32, name: 
             e.state = (initial != 0) as i32;
         },
         || Waitable::new(Kind::Event { manual: manual != 0, signaled: initial != 0 }),
-    )
+    ))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEventW(sa: u32, manual: i32, initial: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn CreateEventW(sa: usize, manual: i32, initial: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     CreateEventA(sa, manual, initial, name_ptr(&n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenEventA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name, crate::shared::EVENT)
+pub extern "stdcall" fn OpenEventA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+    crate::handle(open_named(name, crate::shared::EVENT))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     OpenEventA(access, inherit, name_ptr(&n))
 }
@@ -631,7 +623,7 @@ pub extern "stdcall" fn PulseEvent(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMutexA(_sa: u32, owned: i32, name: *const u8) -> u32 {
+pub extern "stdcall" fn CreateMutexA(_sa: usize, owned: i32, name: *const u8) -> usize {
     let me = tid();
     let pid = crate::shared::pid();
     let h = named(
@@ -646,22 +638,22 @@ pub extern "stdcall" fn CreateMutexA(_sa: u32, owned: i32, name: *const u8) -> u
         },
         || Waitable::new(Kind::Mutex { owner: if owned != 0 { me } else { 0 }, count: (owned != 0) as u32 }),
     );
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMutexW(sa: u32, owned: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn CreateMutexW(sa: usize, owned: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     CreateMutexA(sa, owned, name_ptr(&n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenMutexA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name, crate::shared::MUTEX)
+pub extern "stdcall" fn OpenMutexA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+    crate::handle(open_named(name, crate::shared::MUTEX))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     OpenMutexA(access, inherit, name_ptr(&n))
 }
@@ -703,11 +695,11 @@ pub extern "stdcall" fn ReleaseMutex(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateSemaphoreA(_sa: u32, initial: i32, max: i32, name: *const u8) -> u32 {
+pub extern "stdcall" fn CreateSemaphoreA(_sa: usize, initial: i32, max: i32, name: *const u8) -> usize {
     if max <= 0 || initial < 0 || initial > max {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    named(
+    crate::handle(named(
         name,
         crate::shared::SEMAPHORE,
         |e| {
@@ -715,22 +707,22 @@ pub extern "stdcall" fn CreateSemaphoreA(_sa: u32, initial: i32, max: i32, name:
             e.max = max;
         },
         || Waitable::new(Kind::Semaphore { count: initial, max }),
-    )
+    ))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateSemaphoreW(sa: u32, initial: i32, max: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn CreateSemaphoreW(sa: usize, initial: i32, max: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     CreateSemaphoreA(sa, initial, max, name_ptr(&n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenSemaphoreA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name, crate::shared::SEMAPHORE)
+pub extern "stdcall" fn OpenSemaphoreA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+    crate::handle(open_named(name, crate::shared::SEMAPHORE))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenSemaphoreW(access: u32, inherit: i32, name: *const u16) -> u32 {
+pub extern "stdcall" fn OpenSemaphoreW(access: u32, inherit: i32, name: *const u16) -> usize {
     let n = wide_name(name);
     OpenSemaphoreA(access, inherit, name_ptr(&n))
 }
@@ -779,12 +771,12 @@ pub extern "stdcall" fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32 
 /// first needed), SpinCount.
 #[repr(C)]
 pub struct CriticalSection {
-    debug: u32,
+    debug: usize,
     lock_count: AtomicI32,
     recursion: u32,
-    owner: AtomicU32,
-    sem: AtomicU32,
-    spin: u32,
+    owner: AtomicUsize,
+    sem: AtomicUsize,
+    spin: usize,
 }
 
 fn cs_sem(cs: &CriticalSection) -> Arc<Waitable> {
@@ -794,7 +786,7 @@ fn cs_sem(cs: &CriticalSection) -> Arc<Waitable> {
         return unsafe { Arc::from_raw(p as *const Waitable) };
     }
     let w = Waitable::new(Kind::Semaphore { count: 0, max: i32::MAX });
-    let raw = Arc::into_raw(w.clone()) as u32;
+    let raw = Arc::into_raw(w.clone()) as usize;
     match cs.sem.compare_exchange(0, raw, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => w,
         Err(other) => {
@@ -808,21 +800,21 @@ fn cs_sem(cs: &CriticalSection) -> Arc<Waitable> {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn InitializeCriticalSection(cs: *mut CriticalSection) {
     unsafe {
-        cs.write(CriticalSection { debug: 0, lock_count: AtomicI32::new(-1), recursion: 0, owner: AtomicU32::new(0), sem: AtomicU32::new(0), spin: 0 });
+        cs.write(CriticalSection { debug: 0, lock_count: AtomicI32::new(-1), recursion: 0, owner: AtomicUsize::new(0), sem: AtomicUsize::new(0), spin: 0 });
     }
 }
 
 /// The spin count there was.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetCriticalSectionSpinCount(cs: *mut CriticalSection, spin: u32) -> u32 {
-    unsafe { core::mem::replace(&mut (*cs).spin, spin) }
+    unsafe { core::mem::replace(&mut (*cs).spin, spin as usize) as u32 }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn InitializeCriticalSectionAndSpinCount(cs: *mut CriticalSection, spin: u32) -> i32 {
     unsafe {
         InitializeCriticalSection(cs);
-        (*cs).spin = spin;
+        (*cs).spin = spin as usize;
     }
     TRUE
 }
@@ -841,14 +833,14 @@ pub unsafe extern "stdcall" fn EnterCriticalSection(cs: *mut CriticalSection) {
     let c = unsafe { &mut *cs };
     let me = tid();
     if c.lock_count.fetch_add(1, Ordering::AcqRel) != -1 {
-        if c.owner.load(Ordering::Acquire) == me {
+        if c.owner.load(Ordering::Acquire) == me as usize {
             c.recursion += 1;
             return;
         }
         let s = cs_sem(c);
         wait(core::slice::from_ref(&s), false, INFINITE);
     }
-    c.owner.store(me, Ordering::Release);
+    c.owner.store(me as usize, Ordering::Release);
     c.recursion = 1;
 }
 
@@ -857,11 +849,11 @@ pub unsafe extern "stdcall" fn TryEnterCriticalSection(cs: *mut CriticalSection)
     let c = unsafe { &mut *cs };
     let me = tid();
     if c.lock_count.compare_exchange(-1, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        c.owner.store(me, Ordering::Release);
+        c.owner.store(me as usize, Ordering::Release);
         c.recursion = 1;
         return TRUE;
     }
-    if c.owner.load(Ordering::Acquire) == me {
+    if c.owner.load(Ordering::Acquire) == me as usize {
         c.lock_count.fetch_add(1, Ordering::AcqRel);
         c.recursion += 1;
         return TRUE;
@@ -921,6 +913,7 @@ pub unsafe extern "stdcall" fn InterlockedCompareExchange(p: *const AtomicI32, v
 
 // ---- TLS slots (TlsAlloc) ----
 
+const PTR: usize = size_of::<usize>();
 const TLS_SLOTS: u32 = 64;
 pub const TLS_OUT_OF_INDEXES: u32 = 0xffff_ffff;
 static TLS_USED: AtomicU32 = AtomicU32::new(0);
@@ -936,7 +929,7 @@ pub extern "stdcall" fn TlsAlloc() -> u32 {
         let bit = 1 << (i % 32);
         if tls_word(i).fetch_or(bit, Ordering::AcqRel) & bit == 0 {
             // A new slot starts as NULL in every thread.
-            for_each_thread_teb(|teb| unsafe { ((teb + TEB_TLS_SLOTS as u32 + i * 4) as *mut u32).write_volatile(0) });
+            for_each_thread_teb(|teb| unsafe { ((teb + TEB_TLS_SLOTS + i as usize * PTR) as *mut usize).write_volatile(0) });
             return i;
         }
     }
@@ -956,35 +949,33 @@ pub extern "stdcall" fn TlsFree(i: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TlsGetValue(i: u32) -> u32 {
+pub extern "stdcall" fn TlsGetValue(i: u32) -> usize {
     if i >= TLS_SLOTS {
         return fail(err::INVALID_PARAMETER, 0);
     }
     crate::set_error(0);
-    teb_get(TEB_TLS_SLOTS + i as usize * 4)
+    crate::teb_ptr(TEB_TLS_SLOTS + i as usize * PTR)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TlsSetValue(i: u32, v: u32) -> i32 {
+pub extern "stdcall" fn TlsSetValue(i: u32, v: usize) -> i32 {
     if i >= TLS_SLOTS {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    teb_set(TEB_TLS_SLOTS + i as usize * 4, v);
+    crate::teb_set_ptr(TEB_TLS_SLOTS + i as usize * PTR, v);
     TRUE
 }
 
-/// Call `f` with the TEB address of each thread of the process (the TEBs
-/// are a page apart from the PEB, thread n's at page n).
-fn for_each_thread_teb(f: impl Fn(u32)) {
-    let peb = teb_get(crate::TEB_PEB);
+/// Call `f` with the TEB address of each thread of the process.
+fn for_each_thread_teb(f: impl Fn(usize)) {
     THREADS.with(|ts| {
         for t in ts.iter() {
             if let Some(tid) = t.read(|k| if let Kind::Thread { tid, done: false, .. } = k { Some(*tid) } else { None }) {
-                f(peb + tid * 0x1000);
+                f(crate::teb_of(tid));
             }
         }
     });
-    f(peb + 0x1000);
+    f(crate::teb_of(1));
 }
 
 // ---- Threads ----
@@ -994,11 +985,12 @@ fn for_each_thread_teb(f: impl Fn(u32)) {
 static THREADS: Global<Vec<Arc<Waitable>>> = Global::new(Vec::new());
 
 struct Start {
-    func: u32,
-    param: u32,
+    func: usize,
+    param: usize,
     obj: Arc<Waitable>,
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // The thread's first code (DosCreateThread): realign the stack for
     // Rust, then thread_main(param).
@@ -1010,6 +1002,22 @@ core::arch::global_asm!(
     "push eax",
     "call rs2_w32_thread_main",
     "ud2",
+);
+
+// (The kernel calls with the parameter in RDI.)
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".globl rs2_w32_thread_entry",
+    ".def rs2_w32_thread_entry; .scl 2; .type 32; .endef",
+    ".seh_proc rs2_w32_thread_entry",
+    "rs2_w32_thread_entry:",
+    "sub rsp, 40",
+    ".seh_stackalloc 40",
+    ".seh_endprologue",
+    "mov ecx, edi",
+    "call rs2_w32_thread_main",
+    "ud2",
+    ".seh_endproc",
 );
 
 unsafe extern "C" {
@@ -1048,7 +1056,7 @@ pub fn current_thread_object() -> Option<Arc<Waitable>> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateThread(_sa: u32, stack: u32, func: u32, param: u32, flags: u32, ptid: *mut u32) -> u32 {
+pub extern "stdcall" fn CreateThread(_sa: usize, stack: usize, func: usize, param: usize, flags: u32, ptid: *mut u32) -> usize {
     let obj = Waitable::new(Kind::Thread { tid: 0, done: false, code: STILL_ACTIVE });
     let start = Box::into_raw(Box::new(Start { func, param, obj: obj.clone() }));
     // The stack: a megabyte unless the program asks for more
@@ -1061,7 +1069,7 @@ pub extern "stdcall" fn CreateThread(_sa: u32, stack: u32, func: u32, param: u32
     let entry: os2::ThreadFn = unsafe { core::mem::transmute(rs2_w32_thread_entry as *const ()) };
     // The new thread may look itself up before the list has it.
     let rc = THREADS.with(|ts| {
-        let rc = unsafe { os2::DosCreateThread(&mut t, entry, start as u32, os2flags, size) };
+        let rc = unsafe { os2::DosCreateThread(&mut t, entry, start as u32, os2flags, size as u32) };
         if rc == 0 {
             obj.update(|k| {
                 if let Kind::Thread { tid, .. } = k {
@@ -1081,12 +1089,12 @@ pub extern "stdcall" fn CreateThread(_sa: u32, stack: u32, func: u32, param: u32
     if !ptid.is_null() {
         unsafe { *ptid = t };
     }
-    handles::add(Obj::Wait(obj))
+    crate::handle(handles::add(Obj::Wait(obj)))
 }
 
 /// CreateRemoteThread: only in the calling process.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateRemoteThread(process: u32, sa: u32, stack: u32, func: u32, param: u32, flags: u32, ptid: *mut u32) -> u32 {
+pub extern "stdcall" fn CreateRemoteThread(process: u32, sa: usize, stack: usize, func: usize, param: usize, flags: u32, ptid: *mut u32) -> usize {
     if crate::process::GetProcessId(process) != crate::process::GetCurrentProcessId() {
         return fail(err::NOT_SUPPORTED, 0);
     }
@@ -1190,7 +1198,7 @@ pub extern "stdcall" fn SuspendThread(h: u32) -> u32 {
     // Not in one of this DLL's locks, which the caller may need before it
     // resumes the thread (.NET's garbage collector stops threads anywhere;
     // Windows has those locks in its kernel).
-    let held = (teb_get(crate::TEB_PEB) + t * 0x1000 + crate::TEB_BUSY as u32) as *const u32;
+    let held = (crate::teb_of(t) + crate::TEB_BUSY) as *const u32;
     let mut tries = 0;
     loop {
         let prev = suspend_count(t, 0);
@@ -1225,8 +1233,8 @@ pub extern "stdcall" fn GetCurrentThreadId() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCurrentThread() -> u32 {
-    CURRENT_THREAD
+pub extern "stdcall" fn GetCurrentThread() -> usize {
+    crate::handle(CURRENT_THREAD)
 }
 
 #[unsafe(no_mangle)]
@@ -1240,7 +1248,7 @@ pub extern "stdcall" fn SetThreadPriority(_h: u32, _p: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DisableThreadLibraryCalls(_h: u32) -> i32 {
+pub extern "stdcall" fn DisableThreadLibraryCalls(_h: usize) -> i32 {
     TRUE
 }
 
@@ -1253,7 +1261,7 @@ pub extern "stdcall" fn SetThreadDescription(_h: u32, _name: *const u16) -> u32 
 // Fiber-local storage: a thread's FLS is its TLS (a fiber's own it is
 // not), with the slots' callbacks run for the values a thread ends with.
 
-static FLS_CALLBACKS: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+static FLS_CALLBACKS: Global<Vec<(u32, usize)>> = Global::new(Vec::new());
 
 /// The callbacks of the ending thread's values.
 fn fls_detach() {
@@ -1267,7 +1275,7 @@ fn fls_detach() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlsAlloc(callback: u32) -> u32 {
+pub extern "stdcall" fn FlsAlloc(callback: usize) -> u32 {
     let i = TlsAlloc();
     if i != 0xffff_ffff && callback != 0 {
         FLS_CALLBACKS.with(|v| v.push((i, callback)));
@@ -1282,12 +1290,12 @@ pub extern "stdcall" fn FlsFree(i: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlsGetValue(i: u32) -> u32 {
+pub extern "stdcall" fn FlsGetValue(i: u32) -> usize {
     TlsGetValue(i)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlsSetValue(i: u32, v: u32) -> i32 {
+pub extern "stdcall" fn FlsSetValue(i: u32, v: usize) -> i32 {
     TlsSetValue(i, v)
 }
 

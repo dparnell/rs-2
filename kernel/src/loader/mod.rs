@@ -314,15 +314,20 @@ impl Module {
                 Pending::target(&module_name(module), ImportBy::Name(name))
             }
             Some(Export::ForwardOrdinal { module, ordinal }) if depth < 8 => {
-                let m = load_global(module)?;
+                let m = self.forwarded(module)?;
                 m.resolve_ordinal(*ordinal, depth + 1)
             }
             Some(Export::ForwardName { module, name }) if depth < 8 => {
-                let m = load_global(module)?;
+                let m = self.forwarded(module)?;
                 m.resolve_name(name, depth + 1)
             }
             _ => Err(err::INVALID_ORDINAL),
         }
+    }
+
+    /// The module a forwarder of this one names: a 64-bit DLL's is one too.
+    fn forwarded(&self, module: &str) -> Result<Arc<Module>, u32> {
+        if self.format == Format::Pe64 { load_for64(module, None) } else { load_global(module) }
     }
 
     pub fn resolve_name(&self, name: &str, depth: u32) -> Result<Target, u32> {
@@ -1259,6 +1264,7 @@ pub fn win16_import(name: &str) -> (String, u32) {
 /// rs2 DLLs that implement them (exporting Windows' names).
 pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("KERNEL32", "W32KERN"),
+    ("KERNELBASE", "W32KERN"),
     ("NTDLL", "W32NTDLL"),
     ("USER32", "W32USER"),
     ("GDI32", "W32USER"),
@@ -1280,6 +1286,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSVCR110", "W32CRT"),
     ("MSVCR120", "W32CRT"),
     ("UCRTBASE", "W32CRT"),
+    // Visual C++ 2015's and later: exceptions and the memory functions.
+    ("VCRUNTIME140", "W32CRT"),
+    ("VCRUNTIME140_1", "W32CRT"),
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
@@ -1404,16 +1413,20 @@ pub fn prefer_installed(name: &str) -> Option<&'static str> {
 /// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
     let m = module_name(name);
-    m.starts_with("API-MS-WIN-CRT-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
+    m.starts_with("API-MS-WIN-CRT-") || m.starts_with("API-MS-WIN-CORE-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
 }
 
 /// The module an import of `name` by a Win32 module loads: an rs2 Win32
 /// DLL for the system DLLs (the UCRT's API sets, `api-ms-win-crt-*`, are
-/// W32CRT), else the module name.
+/// W32CRT, KERNEL32's, `api-ms-win-core-*`, W32KERN), else the module
+/// name.
 pub fn win32_import(name: &str) -> String {
     let m = module_name(name);
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
+    }
+    if m.starts_with("API-MS-WIN-CORE-") {
+        return String::from("W32KERN");
     }
     match WIN32_MODULES.iter().find(|(n, _)| *n == m) {
         Some(&(_, rs2)) => String::from(rs2),

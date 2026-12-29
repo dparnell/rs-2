@@ -48,12 +48,12 @@ pub unsafe extern "stdcall" fn CopyFileW(from: *const u16, to: *const u16, fail_
 
 /// CopyFileEx: no progress callbacks; COPY_FILE_FAIL_IF_EXISTS kept.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CopyFileExW(from: *const u16, to: *const u16, _progress: u32, _data: u32, _cancel: *const i32, flags: u32) -> i32 {
+pub unsafe extern "stdcall" fn CopyFileExW(from: *const u16, to: *const u16, _progress: usize, _data: usize, _cancel: *const i32, flags: u32) -> i32 {
     unsafe { CopyFileW(from, to, (flags & 1) as i32) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CopyFileExA(from: *const u8, to: *const u8, _progress: u32, _data: u32, _cancel: *const i32, flags: u32) -> i32 {
+pub unsafe extern "stdcall" fn CopyFileExA(from: *const u8, to: *const u8, _progress: usize, _data: usize, _cancel: *const i32, flags: u32) -> i32 {
     unsafe { CopyFileA(from, to, (flags & 1) as i32) }
 }
 
@@ -148,27 +148,27 @@ pub unsafe extern "stdcall" fn GetVolumePathNameW(file: *const u16, buf: *mut u1
 
 /// FindFirstFileEx: the standard information level, no filters.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindFirstFileExA(name: *const u8, _level: u32, data: *mut u8, _op: u32, _filter: u32, _flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn FindFirstFileExA(name: *const u8, _level: u32, data: *mut u8, _op: u32, _filter: usize, _flags: u32) -> usize {
     unsafe { FindFirstFileA(name, data) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindFirstFileExW(name: *const u16, _level: u32, data: *mut u8, _op: u32, _filter: u32, _flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn FindFirstFileExW(name: *const u16, _level: u32, data: *mut u8, _op: u32, _filter: usize, _flags: u32) -> usize {
     unsafe { FindFirstFileW(name, data) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateHardLinkW(_new: *const u16, _old: *const u16, _sa: u32) -> i32 {
+pub extern "stdcall" fn CreateHardLinkW(_new: *const u16, _old: *const u16, _sa: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateHardLinkA(_new: *const u8, _old: *const u8, _sa: u32) -> i32 {
+pub extern "stdcall" fn CreateHardLinkA(_new: *const u8, _old: *const u8, _sa: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReadDirectoryChangesW(_h: u32, _buf: u32, _n: u32, _sub: i32, _filter: u32, _ret: u32, _ov: u32, _done: u32) -> i32 {
+pub extern "stdcall" fn ReadDirectoryChangesW(_h: u32, _buf: usize, _n: u32, _sub: i32, _filter: u32, _ret: usize, _ov: usize, _done: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
@@ -178,32 +178,32 @@ pub extern "stdcall" fn CancelIo(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BackupRead(_h: u32, _buf: u32, _n: u32, _read: *mut u32, _abort: i32, _sec: i32, _ctx: u32) -> i32 {
+pub extern "stdcall" fn BackupRead(_h: u32, _buf: usize, _n: u32, _read: *mut u32, _abort: i32, _sec: i32, _ctx: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BackupSeek(_h: u32, _lo: u32, _hi: u32, _slo: *mut u32, _shi: *mut u32, _ctx: u32) -> i32 {
+pub extern "stdcall" fn BackupSeek(_h: u32, _lo: u32, _hi: u32, _slo: *mut u32, _shi: *mut u32, _ctx: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeviceIoControl(_h: u32, _code: u32, _inb: u32, _inn: u32, _outb: u32, _outn: u32, _ret: *mut u32, _ov: u32) -> i32 {
+pub extern "stdcall" fn DeviceIoControl(_h: u32, _code: u32, _inb: usize, _inn: u32, _outb: usize, _outn: u32, _ret: *mut u32, _ov: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
 // ---- Pipes ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreatePipe(read: *mut u32, write: *mut u32, _sa: u32, size: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, _sa: usize, size: u32) -> i32 {
     let (mut r, mut w) = (0u32, 0u32);
     let rc = unsafe { os2::DosCreatePipe(&mut r, &mut w, if size == 0 { 4096 } else { size }) };
     if rc != 0 {
         return fail(crate::win_error(rc), FALSE);
     }
     unsafe {
-        *read = handles::add(Obj::File { hf: r });
-        *write = handles::add(Obj::File { hf: w });
+        *read = crate::handle(handles::add(Obj::File { hf: r }));
+        *write = crate::handle(handles::add(Obj::File { hf: w }));
     }
     TRUE
 }
@@ -243,7 +243,7 @@ pub unsafe extern "stdcall" fn PeekNamedPipe(h: u32, buf: *mut u8, size: u32, re
 
 /// GetModuleHandleEx: by name, or (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)
 /// the module holding an address.
-fn module_ex(flags: u32, name: *const u8, out: *mut u32) -> i32 {
+fn module_ex(flags: u32, name: *const u8, out: *mut usize) -> i32 {
     if out.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -272,9 +272,9 @@ fn module_ex(flags: u32, name: *const u8, out: *mut u32) -> i32 {
         }
         best
     } else {
-        unsafe { crate::process::GetModuleHandleA(name) }
+        unsafe { crate::process::GetModuleHandleA(name) as u32 }
     };
-    unsafe { *out = h };
+    unsafe { *out = h as usize };
     if h == 0 { fail(err::MOD_NOT_FOUND, FALSE) } else { TRUE }
 }
 
@@ -284,12 +284,12 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetModuleHandleExA(flags: u32, name: *const u8, out: *mut u32) -> i32 {
+pub extern "stdcall" fn GetModuleHandleExA(flags: u32, name: *const u8, out: *mut usize) -> i32 {
     module_ex(flags, name, out)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut usize) -> i32 {
     if flags & 4 != 0 || name.is_null() {
         return module_ex(flags, name as *const u8, out);
     }
@@ -300,9 +300,9 @@ pub unsafe extern "stdcall" fn GetModuleHandleExW(flags: u32, name: *const u16, 
 // ---- Threads ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenThread(_access: u32, _inherit: i32, id: u32) -> u32 {
+pub extern "stdcall" fn OpenThread(_access: u32, _inherit: i32, id: u32) -> usize {
     match crate::sync::thread_object(id) {
-        Some(o) => handles::add(Obj::Wait(o)),
+        Some(o) => crate::handle(handles::add(Obj::Wait(o))),
         None => fail(err::INVALID_PARAMETER, 0),
     }
 }
@@ -312,29 +312,29 @@ pub extern "stdcall" fn OpenThread(_access: u32, _inherit: i32, id: u32) -> u32 
 /// EncodePointer and DecodePointer: the same pointer (they need only be
 /// each other's inverse).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EncodePointer(p: u32) -> u32 {
+pub extern "stdcall" fn EncodePointer(p: usize) -> usize {
     p
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DecodePointer(p: u32) -> u32 {
+pub extern "stdcall" fn DecodePointer(p: usize) -> usize {
     p
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EncodeSystemPointer(p: u32) -> u32 {
+pub extern "stdcall" fn EncodeSystemPointer(p: usize) -> usize {
     p
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DecodeSystemPointer(p: u32) -> u32 {
+pub extern "stdcall" fn DecodeSystemPointer(p: usize) -> usize {
     p
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapSetInformation(_h: u32, _class: u32, _info: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn HeapSetInformation(_h: u32, _class: u32, _info: usize, _n: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapWalk(_h: u32, _entry: u32) -> i32 {
+pub extern "stdcall" fn HeapWalk(_h: u32, _entry: usize) -> i32 {
     fail(err::NO_MORE_ITEMS, FALSE)
 }
 
@@ -344,8 +344,7 @@ pub unsafe extern "stdcall" fn GlobalMemoryStatusEx(m: *mut u32) -> i32 {
     if m.is_null() || unsafe { *m } < 64 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let mut s = [0u32; 8];
-    unsafe { crate::mem::GlobalMemoryStatus(s.as_mut_ptr()) };
+    let s = crate::mem::memory_status();
     unsafe {
         *m.add(1) = s[1];
         let q = m.add(2) as *mut u64;
@@ -454,7 +453,7 @@ pub extern "stdcall" fn GetSystemDefaultUILanguage() -> u16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetConsoleWindow() -> u32 {
+pub extern "stdcall" fn GetConsoleWindow() -> usize {
     0
 }
 
@@ -470,7 +469,7 @@ pub extern "stdcall" fn GetSystemWow64DirectoryW(_buf: *mut u16, _n: u32) -> u32
 
 /// EnumSystemLocales: US English, the one locale rs2's Win32 layer has.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumSystemLocalesA(proc_: u32, _flags: u32) -> i32 {
+pub extern "stdcall" fn EnumSystemLocalesA(proc_: usize, _flags: u32) -> i32 {
     if proc_ == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -480,7 +479,7 @@ pub extern "stdcall" fn EnumSystemLocalesA(proc_: u32, _flags: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumSystemLocalesW(proc_: u32, _flags: u32) -> i32 {
+pub extern "stdcall" fn EnumSystemLocalesW(proc_: usize, _flags: u32) -> i32 {
     if proc_ == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -494,7 +493,7 @@ pub extern "stdcall" fn EnumSystemLocalesW(proc_: u32, _flags: u32) -> i32 {
 /// narrow) with %n inserts filled from wide strings (or numbers for
 /// !d! !u! !x!).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u32, lang: u32, buf: *mut u16, size: u32, args: *const u32) -> u32 {
+pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u32, lang: u32, buf: *mut u16, size: u32, args: *const usize) -> u32 {
     const ALLOCATE: u32 = 0x100;
     const IGNORE_INSERTS: u32 = 0x200;
     const FROM_STRING: u32 = 0x400;
@@ -559,7 +558,7 @@ pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u
         i += 1;
     }
     if flags & ALLOCATE != 0 {
-        let p = crate::mem::LocalAlloc(0x40, (out.len() as u32 + 1) * 2) as *mut u16;
+        let p = crate::mem::LocalAlloc(0x40, ((out.len() as u32 + 1) * 2) as usize) as *mut u16;
         if p.is_null() {
             return fail(err::NOT_ENOUGH_MEMORY, 0);
         }
@@ -692,13 +691,13 @@ fn put_w(buf: *mut u16, size: u32) -> impl FnOnce(&[u8]) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindFirstVolumeA(buf: *mut u8, size: u32) -> u32 {
-    first_volume(put_a(buf, size))
+pub extern "stdcall" fn FindFirstVolumeA(buf: *mut u8, size: u32) -> usize {
+    crate::handle(first_volume(put_a(buf, size)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindFirstVolumeW(buf: *mut u16, size: u32) -> u32 {
-    first_volume(put_w(buf, size))
+pub extern "stdcall" fn FindFirstVolumeW(buf: *mut u16, size: u32) -> usize {
+    crate::handle(first_volume(put_w(buf, size)))
 }
 
 #[unsafe(no_mangle)]
@@ -725,11 +724,11 @@ pub extern "stdcall" fn FindVolumeClose(h: u32) -> i32 {
 /// EnumUILanguages(callback, flags, parameter): the one there is, as a
 /// number ("0409") or its name ("en-US", MUI_LANGUAGE_NAME 8).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumUILanguagesW(f: usize, flags: u32, param: u32) -> i32 {
+pub extern "stdcall" fn EnumUILanguagesW(f: usize, flags: u32, param: usize) -> i32 {
     if f == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let f: unsafe extern "stdcall" fn(*const u16, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    let f: unsafe extern "stdcall" fn(*const u16, usize) -> i32 = unsafe { core::mem::transmute(f) };
     let mut s = to_wide(if flags & 8 != 0 { b"en-US" } else { b"0409" });
     s.push(0);
     unsafe { f(s.as_ptr(), param) };
@@ -737,11 +736,11 @@ pub extern "stdcall" fn EnumUILanguagesW(f: usize, flags: u32, param: u32) -> i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumUILanguagesA(f: usize, flags: u32, param: u32) -> i32 {
+pub extern "stdcall" fn EnumUILanguagesA(f: usize, flags: u32, param: usize) -> i32 {
     if f == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let f: unsafe extern "stdcall" fn(*const u8, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    let f: unsafe extern "stdcall" fn(*const u8, usize) -> i32 = unsafe { core::mem::transmute(f) };
     unsafe { f(if flags & 8 != 0 { b"en-US\0".as_ptr() } else { b"0409\0".as_ptr() }, param) };
     TRUE
 }
@@ -771,15 +770,15 @@ unsafe extern "C" {
 /// pages already reserved there, with its protection, does nothing: they
 /// are committed from the start).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: u32, size: u32, ty: u32, prot: u32) -> u32 {
+pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: usize, size: usize, ty: u32, prot: u32) -> usize {
     match crate::debug::process_of(h) {
         Some(0) => crate::mem::VirtualAlloc(addr, size, ty, prot),
         Some(_) if ty & 0x2000 == 0 && addr != 0 => addr,
         Some(pid) => {
             let mut base = 0;
             let size = (addr % 0x10000 + size).next_multiple_of(0x1000);
-            match unsafe { Rs2W32AllocMemEx(pid, addr & !0xffff, size, crate::mem::os2_prot(prot) | os2::PAG_COMMIT, &mut base) } {
-                0 => base,
+            match unsafe { Rs2W32AllocMemEx(pid, (addr & !0xffff) as u32, size as u32, crate::mem::os2_prot(prot) | os2::PAG_COMMIT, &mut base) } {
+                0 => base as usize,
                 _ => fail(err::INVALID_ADDRESS, 0),
             }
         }
@@ -788,11 +787,11 @@ pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: u32, size: u32, ty: u32, pr
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualFreeEx(h: u32, addr: u32, size: u32, ty: u32) -> i32 {
+pub extern "stdcall" fn VirtualFreeEx(h: u32, addr: usize, size: usize, ty: u32) -> i32 {
     match crate::debug::process_of(h) {
         Some(0) => crate::mem::VirtualFree(addr, size, ty),
         Some(_) if ty & 0x8000 == 0 => TRUE,
-        Some(pid) => match unsafe { Rs2W32AllocMemEx(pid, addr, 0, 0, core::ptr::null_mut()) } {
+        Some(pid) => match unsafe { Rs2W32AllocMemEx(pid, addr as u32, 0, 0, core::ptr::null_mut()) } {
             0 => TRUE,
             _ => fail(err::INVALID_ADDRESS, FALSE),
         },
@@ -803,7 +802,7 @@ pub extern "stdcall" fn VirtualFreeEx(h: u32, addr: u32, size: u32, ty: u32) -> 
 /// ReplaceFile(replaced, replacement, backup or NULL, flags...): the
 /// replacement takes the other's name, which is kept as the backup.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReplaceFileA(to: *const u8, from: *const u8, backup: *const u8, _flags: u32, _a: u32, _b: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReplaceFileA(to: *const u8, from: *const u8, backup: *const u8, _flags: u32, _a: usize, _b: usize) -> i32 {
     if to.is_null() || from.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -820,7 +819,7 @@ pub unsafe extern "stdcall" fn ReplaceFileA(to: *const u8, from: *const u8, back
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReplaceFileW(to: *const u16, from: *const u16, backup: *const u16, flags: u32, a: u32, b: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReplaceFileW(to: *const u16, from: *const u16, backup: *const u16, flags: u32, a: usize, b: usize) -> i32 {
     let n = |p: *const u16| (!p.is_null()).then(|| crate::z(&from_wide(unsafe { crate::wstr(p) })));
     let (to, from, backup) = (n(to), n(from), n(backup));
     let p = |v: &Option<Vec<u8>>| v.as_ref().map_or(core::ptr::null(), |v| v.as_ptr());

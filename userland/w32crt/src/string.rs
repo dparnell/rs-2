@@ -88,7 +88,7 @@ pub extern "C" fn _isctype(c: i32, mask: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _isctype_l(c: i32, mask: i32, _l: u32) -> i32 {
+pub extern "C" fn _isctype_l(c: i32, mask: i32, _l: usize) -> i32 {
     _isctype(c, mask)
 }
 
@@ -554,6 +554,7 @@ pub extern "C" fn _strerror(_s: *const u8) -> *const u8 {
 
 // ---- Wide strings ----
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcslen(s: *const u16) -> usize {
     unsafe { wstr(s) }.len()
@@ -1244,12 +1245,12 @@ unsafe fn swap(a: *mut u8, b: *mut u8, n: usize) {
 /// qsort: a heap sort (no recursion, no extra memory); the comparison
 /// is the program's cdecl function.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qsort(base: *mut u8, n: usize, size: usize, cmp: u32) {
+pub unsafe extern "C" fn qsort(base: *mut u8, n: usize, size: usize, cmp: usize) {
     if n < 2 || size == 0 {
         return;
     }
     let at = |i: usize| unsafe { base.add(i * size) };
-    let less = |a: usize, b: usize| (crate::call(cmp, at(a) as u32, at(b) as u32, 0, 0) as i32) < 0;
+    let less = |a: usize, b: usize| (crate::call(cmp, (at(a) as u32) as usize, (at(b) as u32) as usize, 0, 0) as i32) < 0;
     let sift = |mut root: usize, end: usize| {
         loop {
             let mut child = 2 * root + 1;
@@ -1277,7 +1278,7 @@ pub unsafe extern "C" fn qsort(base: *mut u8, n: usize, size: usize, cmp: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qsort_s(base: *mut u8, n: usize, size: usize, cmp: u32, ctx: u32) {
+pub unsafe extern "C" fn qsort_s(base: *mut u8, n: usize, size: usize, cmp: usize, ctx: usize) {
     if n < 2 || size == 0 {
         return;
     }
@@ -1285,7 +1286,7 @@ pub unsafe extern "C" fn qsort_s(base: *mut u8, n: usize, size: usize, cmp: u32,
     // Insertion sort: qsort_s is rare.
     for i in 1..n {
         let mut j = i;
-        while j > 0 && (crate::call(cmp, ctx, at(j - 1) as u32, at(j) as u32, 0) as i32) > 0 {
+        while j > 0 && (crate::call(cmp, ctx, (at(j - 1) as u32) as usize, (at(j) as u32) as usize, 0) as i32) > 0 {
             unsafe { swap(at(j - 1), at(j), size) };
             j -= 1;
         }
@@ -1293,12 +1294,12 @@ pub unsafe extern "C" fn qsort_s(base: *mut u8, n: usize, size: usize, cmp: u32,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bsearch(key: *const u8, base: *const u8, n: usize, size: usize, cmp: u32) -> *const u8 {
+pub unsafe extern "C" fn bsearch(key: *const u8, base: *const u8, n: usize, size: usize, cmp: usize) -> *const u8 {
     let (mut lo, mut hi) = (0usize, n);
     while lo < hi {
         let mid = (lo + hi) / 2;
         let p = unsafe { base.add(mid * size) };
-        let r = crate::call(cmp, key as u32, p as u32, 0, 0) as i32;
+        let r = crate::call(cmp, (key as u32) as usize, (p as u32) as usize, 0, 0) as i32;
         if r == 0 {
             return p;
         }
@@ -1312,10 +1313,10 @@ pub unsafe extern "C" fn bsearch(key: *const u8, base: *const u8, n: usize, size
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _lfind(key: *const u8, base: *const u8, n: *const u32, size: u32, cmp: u32) -> *const u8 {
+pub unsafe extern "C" fn _lfind(key: *const u8, base: *const u8, n: *const u32, size: u32, cmp: usize) -> *const u8 {
     for i in 0..unsafe { *n } {
         let p = unsafe { base.add((i * size) as usize) };
-        if crate::call(cmp, key as u32, p as u32, 0, 0) == 0 {
+        if crate::call(cmp, (key as u32) as usize, (p as u32) as usize, 0, 0) == 0 {
             return p;
         }
     }

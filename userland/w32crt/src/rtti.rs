@@ -2,7 +2,7 @@
 //! (`__RTDynamicCast`), `typeid` (`__RTtypeid`), `dynamic_cast<void *>`
 //! (`__RTCastToVoid`) and `type_info`'s members.
 //!
-//! The compiler's tables, 32-bit layout: an object's vtable has, just
+//! The compiler's tables (on x64 their pointers are offsets in the image): an object's vtable has, just
 //! before its first entry, its complete object locator (signature,
 //! offset of this vtable in the complete object, constructor
 //! displacement offset, the complete class's type descriptor, its class
@@ -26,8 +26,24 @@ struct Locator {
     signature: u32,
     offset: i32,
     cd_offset: i32,
+    /// The tables' pointers are 32 bits: addresses, or on x64 offsets in
+    /// the image (`at`).
     type_desc: u32,
-    hierarchy: *const Hierarchy,
+    hierarchy: u32,
+    /// x64: this locator's own offset in the image.
+    #[cfg(target_arch = "x86_64")]
+    own: u32,
+}
+
+impl Locator {
+    /// The address a table's pointer means (null stays null).
+    fn at(&self, p: u32) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        let base = self as *const Locator as usize - self.own as usize;
+        #[cfg(target_arch = "x86")]
+        let base = 0;
+        if p == 0 { 0 } else { base + p as usize }
+    }
 }
 
 #[repr(C)]
@@ -35,7 +51,7 @@ struct Hierarchy {
     signature: u32,
     attributes: u32,
     count: u32,
-    bases: *const *const Base,
+    bases: u32,
 }
 
 #[repr(C)]
@@ -58,7 +74,7 @@ unsafe fn complete(p: *const u8) -> Option<(*const u8, &'static Locator)> {
         return None;
     }
     unsafe {
-        let vtable = *(p as *const *const u32);
+        let vtable = *(p as *const *const usize);
         if vtable.is_null() {
             return None;
         }
@@ -88,11 +104,11 @@ unsafe fn base_offset(obj: *const u8, b: &Base) -> isize {
 }
 
 /// A type descriptor's decorated name.
-unsafe fn raw(t: u32) -> &'static [u8] {
+unsafe fn raw(t: usize) -> &'static [u8] {
     if t == 0 {
         return b"";
     }
-    let p = (t + 8) as *const u8;
+    let p = (t + 2 * size_of::<usize>()) as *const u8;
     let mut n = 0;
     while unsafe { *p.add(n) } != 0 {
         n += 1;
@@ -101,7 +117,7 @@ unsafe fn raw(t: u32) -> &'static [u8] {
 }
 
 /// Two type descriptors for the same type (DLLs each have their own).
-unsafe fn same(a: u32, b: u32) -> bool {
+unsafe fn same(a: usize, b: usize) -> bool {
     a == b || (a != 0 && b != 0 && unsafe { raw(a) == raw(b) })
 }
 
@@ -114,19 +130,19 @@ fn bad(what: &[u8]) -> ! {
 /// `__RTDynamicCast(object, vfdelta, source type, target type, is
 /// reference)`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __RTDynamicCast(p: *const u8, _vfdelta: i32, _src: u32, dst: u32, is_ref: i32) -> *const u8 {
+pub unsafe extern "C" fn __RTDynamicCast(p: *const u8, _vfdelta: i32, _src: usize, dst: usize, is_ref: i32) -> *const u8 {
     let Some((obj, loc)) = (unsafe { complete(p) }) else {
         if !p.is_null() && is_ref != 0 {
             bad(b"w32crt: dynamic_cast: no RTTI data");
         }
         return core::ptr::null();
     };
-    let h = loc.hierarchy;
+    let h = loc.at(loc.hierarchy) as *const Hierarchy;
     if !h.is_null() {
         let h = unsafe { &*h };
         for i in 0..h.count as usize {
-            let b = unsafe { &**h.bases.add(i) };
-            if (i == 0 || b.attributes & NOT_VISIBLE == 0) && unsafe { same(b.type_desc, dst) } {
+            let b = unsafe { &*(loc.at(*(loc.at(h.bases) as *const u32).add(i)) as *const Base) };
+            if (i == 0 || b.attributes & NOT_VISIBLE == 0) && unsafe { same(loc.at(b.type_desc), dst) } {
                 return unsafe { obj.offset(base_offset(obj, b)) };
             }
         }
@@ -139,9 +155,9 @@ pub unsafe extern "C" fn __RTDynamicCast(p: *const u8, _vfdelta: i32, _src: u32,
 
 /// `__RTtypeid(object)`: its complete class's `type_info`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __RTtypeid(p: *const u8) -> u32 {
+pub unsafe extern "C" fn __RTtypeid(p: *const u8) -> usize {
     match unsafe { complete(p) } {
-        Some((_, loc)) => loc.type_desc,
+        Some((_, loc)) => loc.at(loc.type_desc),
         None => bad(b"w32crt: typeid: no object or no RTTI data"),
     }
 }
@@ -159,25 +175,25 @@ pub unsafe extern "C" fn __RTCastToVoid(p: *const u8) -> *const u8 {
 // ---- type_info's members (thiscall: the type_info in ECX) ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rs2_rtti_eq(a: u32, b: u32) -> i32 {
+pub unsafe extern "C" fn rs2_rtti_eq(a: usize, b: usize) -> i32 {
     unsafe { same(a, b) as i32 }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rs2_rtti_before(a: u32, b: u32) -> i32 {
+pub unsafe extern "C" fn rs2_rtti_before(a: usize, b: usize) -> i32 {
     unsafe { (raw(a) < raw(b)) as i32 }
 }
 
 /// `type_info::name`: the undecorated name ("class Foo",
 /// "struct ns::Bar"), made once and kept in the descriptor's spare word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rs2_rtti_name(a: u32) -> u32 {
-    let cache = (a + 4) as *mut u32;
+pub unsafe extern "C" fn rs2_rtti_name(a: usize) -> usize {
+    let cache = (a + size_of::<usize>()) as *mut usize;
     unsafe {
         if *cache == 0 {
             let mut s = undecorate(raw(a)).into_bytes();
             s.push(0);
-            *cache = s.leak().as_ptr() as u32;
+            *cache = s.leak().as_ptr() as usize;
         }
         *cache
     }
@@ -209,6 +225,7 @@ fn undecorate(d: &[u8]) -> String {
     s
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // int type_info::operator==(const type_info &) const
     ".globl rs2_rtti_ti_eq",

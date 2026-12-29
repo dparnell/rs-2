@@ -86,7 +86,7 @@ fn allocation_base_in(a: u32, query: &dyn Fn(u32) -> Option<(u32, u32)>) -> Opti
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualAlloc(addr: u32, size: u32, ty: u32, prot: u32) -> u32 {
+pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u32) -> usize {
     if size == 0 {
         return fail(err::INVALID_PARAMETER, 0);
     }
@@ -97,9 +97,9 @@ pub extern "stdcall" fn VirtualAlloc(addr: u32, size: u32, ty: u32, prot: u32) -
             let mut p: *mut u8 = core::ptr::null_mut();
             // Large reservations may go above 512 MB.
             let any = if size >= 0x100_0000 { os2::OBJ_ANY } else { 0 };
-            let mut rc = unsafe { os2::DosAllocMem(&mut p, size, flags | commit | any) };
+            let mut rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit | any) };
             if rc != 0 && any != 0 {
-                rc = unsafe { os2::DosAllocMem(&mut p, size, flags | commit) };
+                rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit) };
             }
             if rc != 0 {
                 return fail(err::NOT_ENOUGH_MEMORY, 0);
@@ -108,24 +108,24 @@ pub extern "stdcall" fn VirtualAlloc(addr: u32, size: u32, ty: u32, prot: u32) -
         } else {
             let base = addr & !0xffff;
             let len = (addr + size - base).next_multiple_of(0x1000);
-            let rc = unsafe { crate::Rs2W32AllocAt(base, len, flags | commit) };
+            let rc = unsafe { crate::Rs2W32AllocAt(base as u32, len as u32, flags | commit) };
             if rc != 0 {
                 return fail(err::INVALID_ADDRESS, 0);
             }
-            base
+            base as u32
         };
-        return a;
+        return a as usize;
     }
     // Commit pages of a reservation.
     let start = addr & !0xfff;
     let end = (addr + size).next_multiple_of(0x1000);
     let mut p = start;
     while p < end {
-        let Some((n, f)) = query(p) else { return fail(err::INVALID_ADDRESS, 0) };
+        let Some((n, f)) = query(p as u32) else { return fail(err::INVALID_ADDRESS, 0) };
         if f & PAG_FREE != 0 {
             return fail(err::INVALID_ADDRESS, 0);
         }
-        let n = n.min(end - p).max(0x1000);
+        let n = n.min((end - p) as u32).max(0x1000);
         let rc = if f & PAG_COMMIT != 0 {
             unsafe { os2::DosSetMem(p as *mut u8, n, flags) }
         } else {
@@ -134,13 +134,13 @@ pub extern "stdcall" fn VirtualAlloc(addr: u32, size: u32, ty: u32, prot: u32) -
         if rc != 0 {
             return fail(err::INVALID_ADDRESS, 0);
         }
-        p += n;
+        p += n as usize;
     }
     start
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualFree(addr: u32, size: u32, ty: u32) -> i32 {
+pub extern "stdcall" fn VirtualFree(addr: usize, size: usize, ty: u32) -> i32 {
     if ty & MEM_RELEASE != 0 {
         if size != 0 {
             return fail(err::INVALID_PARAMETER, FALSE);
@@ -153,20 +153,20 @@ pub extern "stdcall" fn VirtualFree(addr: u32, size: u32, ty: u32) -> i32 {
     if ty & MEM_DECOMMIT != 0 {
         let start = addr & !0xfff;
         let len = if size == 0 {
-            let Some(b) = allocation_base(addr) else { return fail(err::INVALID_ADDRESS, FALSE) };
+            let Some(b) = allocation_base(addr as u32) else { return fail(err::INVALID_ADDRESS, FALSE) };
             let Some((n, _)) = query(b) else { return fail(err::INVALID_ADDRESS, FALSE) };
-            b + n - start
+            b + n - start as u32
         } else {
-            (addr + size).next_multiple_of(0x1000) - start
+            ((addr + size).next_multiple_of(0x1000) - start) as u32
         };
         let mut p = start;
-        while p < start + len {
-            let Some((n, f)) = query(p) else { break };
-            let n = n.min(start + len - p);
+        while p < start + len as usize {
+            let Some((n, f)) = query(p as u32) else { break };
+            let n = n.min((start + len as usize - p) as u32);
             if f & PAG_COMMIT != 0 {
                 unsafe { os2::DosSetMem(p as *mut u8, n, PAG_DECOMMIT) };
             }
-            p += n.max(0x1000);
+            p += n.max(0x1000) as usize;
         }
         return TRUE;
     }
@@ -176,25 +176,26 @@ pub extern "stdcall" fn VirtualFree(addr: u32, size: u32, ty: u32) -> i32 {
 /// MEMORY_BASIC_INFORMATION.
 #[repr(C)]
 pub struct MemoryBasicInformation {
-    pub base: u32,
-    pub allocation_base: u32,
+    pub base: usize,
+    pub allocation_base: usize,
+    /// (On x64 a PartitionId and a gap follow.)
     pub allocation_protect: u32,
-    pub region_size: u32,
+    pub region_size: usize,
     pub state: u32,
     pub protect: u32,
     pub ty: u32,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInformation, len: u32) -> u32 {
+pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicInformation, len: usize) -> usize {
     if (len as usize) < core::mem::size_of::<MemoryBasicInformation>() {
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if !describe(addr, m, &query, &|base| crate::debug::pe_image(crate::process::GetCurrentProcessId(), base)) {
+    if !describe(addr as u32, m, &query, &|base| crate::debug::pe_image(crate::process::GetCurrentProcessId(), base)) {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    core::mem::size_of::<MemoryBasicInformation>() as u32
+    (core::mem::size_of::<MemoryBasicInformation>() as u32) as usize
 }
 
 /// MEMORY_BASIC_INFORMATION for `addr` from `query` (DosQueryMem, of this
@@ -202,8 +203,8 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
 pub fn describe(addr: u32, m: &mut MemoryBasicInformation, query: &dyn Fn(u32) -> Option<(u32, u32)>, image: &dyn Fn(u32) -> bool) -> bool {
     let page = addr & !0xfff;
     let Some((size, flags)) = query(page) else { return false };
-    m.base = page;
-    m.region_size = size;
+    m.base = page as usize;
+    m.region_size = size as usize;
     if flags & PAG_FREE != 0 {
         m.allocation_base = 0;
         m.allocation_protect = 0;
@@ -212,7 +213,7 @@ pub fn describe(addr: u32, m: &mut MemoryBasicInformation, query: &dyn Fn(u32) -
         m.ty = 0;
     } else {
         let base = allocation_base_in(page, query).unwrap_or(page);
-        m.allocation_base = base;
+        m.allocation_base = base as usize;
         m.allocation_protect = query(base).map_or(PAGE_READWRITE, |(_, f)| win_prot(f));
         m.state = if flags & PAG_COMMIT != 0 { MEM_COMMIT } else { MEM_RESERVE };
         m.protect = if flags & PAG_COMMIT != 0 { win_prot(flags) } else { 0 };
@@ -225,18 +226,18 @@ pub fn describe(addr: u32, m: &mut MemoryBasicInformation, query: &dyn Fn(u32) -
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VirtualProtect(addr: u32, size: u32, prot: u32, old: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn VirtualProtect(addr: usize, size: usize, prot: u32, old: *mut u32) -> i32 {
     let start = addr & !0xfff;
     let end = (addr + size.max(1)).next_multiple_of(0x1000);
-    let Some((_, f)) = query(start) else { return fail(err::INVALID_ADDRESS, FALSE) };
+    let Some((_, f)) = query(start as u32) else { return fail(err::INVALID_ADDRESS, FALSE) };
     if !old.is_null() {
         unsafe { *old = win_prot(f) };
     }
     // A system DLL's code: the process gets its own copy to patch.
-    if f & (PAG_WRITE | PAG_EXECUTE) == PAG_EXECUTE && unsafe { Rs2W32PatchCode(start, end - start, (os2_prot(prot) & PAG_WRITE != 0) as u32) } == 0 {
+    if f & (PAG_WRITE | PAG_EXECUTE) == PAG_EXECUTE && unsafe { Rs2W32PatchCode(start as u32, (end - start) as u32, (os2_prot(prot) & PAG_WRITE != 0) as u32) } == 0 {
         return TRUE;
     }
-    if unsafe { os2::DosSetMem(start as *mut u8, end - start, os2_prot(prot)) } != 0 {
+    if unsafe { os2::DosSetMem(start as *mut u8, (end - start) as u32, os2_prot(prot)) } != 0 {
         return fail(err::INVALID_ADDRESS, FALSE);
     }
     TRUE
@@ -248,12 +249,12 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualLock(_a: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn VirtualLock(_a: usize, _n: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn VirtualUnlock(_a: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn VirtualUnlock(_a: usize, _n: usize) -> i32 {
     TRUE
 }
 
@@ -278,26 +279,26 @@ fn accessible(a: u32, n: u32, need: u32) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadReadPtr(a: u32, n: u32) -> i32 {
-    (!accessible(a, n, PAG_READ)) as i32
+pub extern "stdcall" fn IsBadReadPtr(a: usize, n: usize) -> i32 {
+    (!accessible(a as u32, n as u32, PAG_READ)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadWritePtr(a: u32, n: u32) -> i32 {
-    (!accessible(a, n, PAG_WRITE)) as i32
+pub extern "stdcall" fn IsBadWritePtr(a: usize, n: usize) -> i32 {
+    (!accessible(a as u32, n as u32, PAG_WRITE)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadCodePtr(a: u32) -> i32 {
-    (!accessible(a, 1, PAG_READ)) as i32
+pub extern "stdcall" fn IsBadCodePtr(a: usize) -> i32 {
+    (!accessible(a as u32, 1, PAG_READ)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadStringPtrA(a: u32, max: u32) -> i32 {
+pub extern "stdcall" fn IsBadStringPtrA(a: usize, max: usize) -> i32 {
     let mut p = a;
     let mut n = 0;
     while n < max {
-        if !accessible(p, 1, PAG_READ) {
+        if !accessible(p as u32, 1, PAG_READ) {
             return TRUE;
         }
         if unsafe { *(p as *const u8) } == 0 {
@@ -404,20 +405,20 @@ fn heap_free(p: u32) -> bool {
 static PROCESS_HEAP: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetProcessHeap() -> u32 {
+pub extern "stdcall" fn GetProcessHeap() -> usize {
     let h = PROCESS_HEAP.load(core::sync::atomic::Ordering::Acquire);
     if h != 0 {
-        return h;
+        return crate::handle(h);
     }
     let h = HeapCreate(0, 0, 0);
-    match PROCESS_HEAP.compare_exchange(0, h, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire) {
+    match PROCESS_HEAP.compare_exchange(0, h as u32, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire) {
         Ok(_) => h,
-        Err(x) => x,
+        Err(x) => crate::handle(x),
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetProcessHeaps(n: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn GetProcessHeaps(n: u32, out: *mut usize) -> u32 {
     if n >= 1 && !out.is_null() {
         unsafe { *out = GetProcessHeap() };
     }
@@ -425,7 +426,7 @@ pub extern "stdcall" fn GetProcessHeaps(n: u32, out: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapCreate(flags: u32, _initial: u32, _max: u32) -> u32 {
+pub extern "stdcall" fn HeapCreate(flags: u32, _initial: usize, _max: usize) -> usize {
     let h = HEAPS.with(|hs| {
         let i = match hs.iter().position(|x| x.is_none()) {
             Some(i) => {
@@ -442,7 +443,7 @@ pub extern "stdcall" fn HeapCreate(flags: u32, _initial: u32, _max: u32) -> u32 
     if flags & HEAP_CREATE_ENABLE_EXECUTE != 0 {
         EXEC_HEAPS.with(|e| e.extend(heap_index(h)));
     }
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -467,35 +468,35 @@ pub extern "stdcall" fn HeapDestroy(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapAlloc(h: u32, flags: u32, n: u32) -> u32 {
+pub extern "stdcall" fn HeapAlloc(h: u32, flags: u32, n: usize) -> usize {
     let Some(i) = heap_index(h) else { return fail(err::INVALID_HANDLE, 0) };
     let p = heap_alloc(i, n as usize, flags & HEAP_ZERO_MEMORY != 0);
     if p == 0 {
         let _ = HEAP_GENERATE_EXCEPTIONS;
         return fail(err::NOT_ENOUGH_MEMORY, 0);
     }
-    p
+    p as usize
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapFree(_h: u32, _flags: u32, p: u32) -> i32 {
+pub extern "stdcall" fn HeapFree(_h: u32, _flags: u32, p: usize) -> i32 {
     if p == 0 {
         return TRUE;
     }
-    if heap_free(p) { TRUE } else { fail(err::INVALID_PARAMETER, FALSE) }
+    if heap_free(p as u32) { TRUE } else { fail(err::INVALID_PARAMETER, FALSE) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapReAlloc(h: u32, flags: u32, p: u32, n: u32) -> u32 {
-    let Some((_, old)) = block(p) else { return fail(err::INVALID_PARAMETER, 0) };
+pub extern "stdcall" fn HeapReAlloc(h: u32, flags: u32, p: usize, n: usize) -> usize {
+    let Some((_, old)) = block(p as u32) else { return fail(err::INVALID_PARAMETER, 0) };
     // A block that still fits stays where it is, as on Windows: Office
     // 97's MSSETUP shrinks its INF buffer with GlobalReAlloc and keeps
     // its end pointer.
-    if n as usize <= capacity(p) {
+    if n as usize <= capacity(p as u32) {
         if flags & HEAP_ZERO_MEMORY != 0 && n as usize > old {
             unsafe { core::ptr::write_bytes((p as usize + old) as *mut u8, 0, n as usize - old) };
         }
-        unsafe { ((p - HDR as u32) as *mut u32).add(2).write(n) };
+        unsafe { ((p - (HDR as u32) as usize) as *mut u32).add(2).write(n as u32) };
         return p;
     }
     if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
@@ -506,25 +507,25 @@ pub extern "stdcall" fn HeapReAlloc(h: u32, flags: u32, p: u32, n: u32) -> u32 {
         return 0;
     }
     unsafe { core::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, old.min(n as usize)) };
-    heap_free(p);
+    heap_free(p as u32);
     q
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapSize(_h: u32, _flags: u32, p: u32) -> u32 {
-    match block(p) {
-        Some((_, n)) => n as u32,
-        None => fail(err::INVALID_PARAMETER, 0xffff_ffff),
+pub extern "stdcall" fn HeapSize(_h: u32, _flags: u32, p: usize) -> usize {
+    match block(p as u32) {
+        Some((_, n)) => (n as u32) as usize,
+        None => fail(err::INVALID_PARAMETER, usize::MAX),
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapValidate(_h: u32, _flags: u32, p: u32) -> i32 {
-    (p == 0 || block(p).is_some()) as i32
+pub extern "stdcall" fn HeapValidate(_h: u32, _flags: u32, p: usize) -> i32 {
+    (p == 0 || block(p as u32).is_some()) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapCompact(_h: u32, _flags: u32) -> u32 {
+pub extern "stdcall" fn HeapCompact(_h: u32, _flags: u32) -> usize {
     0x10_0000
 }
 
@@ -568,82 +569,82 @@ fn zero_flag(flags: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalAlloc(flags: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GlobalAlloc(flags: u32, n: usize) -> usize {
     if flags & GMEM_MOVEABLE == 0 {
-        return HeapAlloc(GetProcessHeap(), zero_flag(flags), n.max(1));
+        return HeapAlloc(GetProcessHeap() as u32, zero_flag(flags), n.max(1));
     }
-    let data = if n == 0 { 0 } else { HeapAlloc(GetProcessHeap(), zero_flag(flags), n) };
+    let data = if n == 0 { 0 } else { HeapAlloc(GetProcessHeap() as u32, zero_flag(flags), n) };
     if n != 0 && data == 0 {
         return 0;
     }
     let c = unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(16, 16).unwrap()) } as *mut u32;
     if c.is_null() {
         if data != 0 {
-            heap_free(data);
+            heap_free(data as u32);
         }
         return fail(err::NOT_ENOUGH_MEMORY, 0);
     }
     unsafe {
         c.write(MOVE_MAGIC);
-        c.add(1).write(data);
+        c.add(1).write(data as u32);
     }
     let h = c as u32 + 4;
     MOVEABLE.with(|m| m.push(h));
-    h
+    h as usize
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalReAlloc(h: u32, n: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn GlobalReAlloc(h: usize, n: usize, flags: u32) -> usize {
     // GMEM_MODIFY: only the flags change.
     if flags & GMEM_MODIFY != 0 {
         return h;
     }
-    if let Some(c) = cell(h) {
+    if let Some(c) = cell(h as u32) {
         let data = unsafe { c.add(1).read() };
         let nd = match (data, n) {
             (0, 0) => 0,
-            (0, _) => HeapAlloc(GetProcessHeap(), zero_flag(flags), n),
+            (0, _) => HeapAlloc(GetProcessHeap() as u32, zero_flag(flags), n),
             (d, 0) => {
                 heap_free(d);
                 0
             }
-            (d, _) => HeapReAlloc(GetProcessHeap(), zero_flag(flags), d, n),
+            (d, _) => HeapReAlloc(GetProcessHeap() as u32, zero_flag(flags), d as usize, n),
         };
         if n != 0 && nd == 0 {
             return 0;
         }
-        unsafe { c.add(1).write(nd) };
+        unsafe { c.add(1).write(nd as u32) };
         return h;
     }
-    HeapReAlloc(GetProcessHeap(), zero_flag(flags), h, n.max(1))
+    HeapReAlloc(GetProcessHeap() as u32, zero_flag(flags), h, n.max(1))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalFree(h: u32) -> u32 {
-    if let Some(c) = cell(h) {
+pub extern "stdcall" fn GlobalFree(h: usize) -> usize {
+    if let Some(c) = cell(h as u32) {
         let data = unsafe { c.add(1).read() };
         if data != 0 {
             heap_free(data);
         }
-        MOVEABLE.with(|m| m.retain(|&x| x != h));
+        MOVEABLE.with(|m| m.retain(|&x| x != h as u32));
         unsafe {
             c.write(0);
             alloc::alloc::dealloc(c as *mut u8, Layout::from_size_align(16, 16).unwrap());
         }
         return 0;
     }
-    if h == 0 || heap_free(h) { 0 } else { fail(err::INVALID_HANDLE, h) }
+    if h == 0 || heap_free(h as u32) { 0 } else { fail(err::INVALID_HANDLE, h) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalLock(h: u32) -> u32 {
-    match cell(h) {
+pub extern "stdcall" fn GlobalLock(h: usize) -> usize {
+    match cell(h as u32) {
         Some(c) => unsafe {
             let data = c.add(1).read();
             if data != 0 {
                 c.add(2).write(c.add(2).read() + 1);
             }
-            data
+            data as usize
         },
         None => h,
     }
@@ -652,8 +653,8 @@ pub extern "stdcall" fn GlobalLock(h: u32) -> u32 {
 /// GlobalUnlock: TRUE while a moveable block stays locked, else FALSE
 /// (with no error, as Windows' when the count reaches 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalUnlock(h: u32) -> i32 {
-    match cell(h) {
+pub extern "stdcall" fn GlobalUnlock(h: usize) -> i32 {
+    match cell(h as u32) {
         Some(c) => unsafe {
             let n = c.add(2).read();
             if n == 0 {
@@ -670,30 +671,30 @@ pub extern "stdcall" fn GlobalUnlock(h: u32) -> i32 {
 /// GlobalHandle: the handle of a block's address (a moveable block's
 /// handle for its address).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalHandle(p: u32) -> u32 {
+pub extern "stdcall" fn GlobalHandle(p: usize) -> usize {
     if p != 0 {
-        let h = MOVEABLE.with(|m| m.iter().copied().find(|&h| unsafe { ((h - 4) as *const u32).add(1).read() } == p));
+        let h = MOVEABLE.with(|m| m.iter().copied().find(|&h| unsafe { ((h - 4) as *const u32).add(1).read() } == p as u32));
         if let Some(h) = h {
-            return h;
+            return h as usize;
         }
     }
     p
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalSize(h: u32) -> u32 {
-    let p = match cell(h) {
+pub extern "stdcall" fn GlobalSize(h: usize) -> usize {
+    let p = match cell(h as u32) {
         Some(c) => unsafe { c.add(1).read() },
-        None => h,
+        None => h as u32,
     };
-    block(p).map_or(0, |(_, n)| n as u32)
+    block(p).map_or(0, |(_, n)| (n as u32) as usize)
 }
 
 /// GlobalFlags: a moveable block's lock count, GMEM_DISCARDED (0x4000)
 /// for one with no memory.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalFlags(h: u32) -> u32 {
-    match cell(h) {
+pub extern "stdcall" fn GlobalFlags(h: usize) -> u32 {
+    match cell(h as u32) {
         Some(c) => unsafe {
             let locks = c.add(2).read().min(0xff);
             locks | if c.add(1).read() == 0 { 0x4000 } else { 0 }
@@ -703,67 +704,71 @@ pub extern "stdcall" fn GlobalFlags(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalAlloc(flags: u32, n: u32) -> u32 {
+pub extern "stdcall" fn LocalAlloc(flags: u32, n: usize) -> usize {
     GlobalAlloc(flags, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalReAlloc(h: u32, n: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn LocalReAlloc(h: usize, n: usize, flags: u32) -> usize {
     GlobalReAlloc(h, n, flags)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalFree(h: u32) -> u32 {
+pub extern "stdcall" fn LocalFree(h: usize) -> usize {
     GlobalFree(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalLock(h: u32) -> u32 {
+pub extern "stdcall" fn LocalLock(h: usize) -> usize {
     GlobalLock(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalUnlock(h: u32) -> i32 {
+pub extern "stdcall" fn LocalUnlock(h: usize) -> i32 {
     GlobalUnlock(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalSize(h: u32) -> u32 {
+pub extern "stdcall" fn LocalSize(h: usize) -> usize {
     GlobalSize(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalHandle(p: u32) -> u32 {
+pub extern "stdcall" fn LocalHandle(p: usize) -> usize {
     GlobalHandle(p)
 }
 
 /// MEMORYSTATUS.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GlobalMemoryStatus(m: *mut u32) {
+    let s = memory_status();
+    unsafe {
+        *m = (8 + 6 * size_of::<usize>()) as u32;
+        *m.add(1) = s[1];
+        for (i, &v) in s[2..].iter().enumerate() {
+            *(m.add(2) as *mut usize).add(i) = v as usize;
+        }
+    }
+}
+
+/// MEMORYSTATUS as a 32-bit program has it.
+pub fn memory_status() -> [u32; 8] {
     let mut v = [0u32; 3];
     // QSV_TOTPHYSMEM 17, QSV_TOTRESMEM 18, QSV_TOTAVAILMEM 19.
     unsafe { os2::DosQuerySysInfo(17, 19, v.as_mut_ptr(), 12) };
     let total = v[0];
     let avail = v[2].min(total);
-    unsafe {
-        *m = 32;
-        *m.add(1) = if total != 0 { 100 - (avail as u64 * 100 / total as u64) as u32 } else { 0 };
-        *m.add(2) = total;
-        *m.add(3) = avail;
-        *m.add(4) = total;
-        *m.add(5) = avail;
-        *m.add(6) = 0x7ffe_0000;
-        *m.add(7) = 0x6000_0000;
-    }
     let _ = (HEAP_NO_SERIALIZE, PAG_COMMIT);
+    let load = if total != 0 { 100 - (avail as u64 * 100 / total as u64) as u32 } else { 0 };
+    [32, load, total, avail, total, avail, 0x7ffe_0000, 0x6000_0000]
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadStringPtrW(a: u32, max: u32) -> i32 {
+pub extern "stdcall" fn IsBadStringPtrW(a: usize, max: usize) -> i32 {
     let mut p = a;
     let mut n = 0;
     while n < max {
-        if !accessible(p, 2, PAG_READ) {
+        if !accessible(p as u32, 2, PAG_READ) {
             return TRUE;
         }
         if unsafe { (p as *const u16).read_unaligned() } == 0 {
@@ -777,11 +782,11 @@ pub extern "stdcall" fn IsBadStringPtrW(a: u32, max: u32) -> i32 {
 
 /// The "huge" forms (16-bit Windows' over 64K) are the same on Win32.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadHugeReadPtr(a: u32, n: u32) -> i32 {
+pub extern "stdcall" fn IsBadHugeReadPtr(a: usize, n: usize) -> i32 {
     IsBadReadPtr(a, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsBadHugeWritePtr(a: u32, n: u32) -> i32 {
+pub extern "stdcall" fn IsBadHugeWritePtr(a: usize, n: usize) -> i32 {
     IsBadWritePtr(a, n)
 }

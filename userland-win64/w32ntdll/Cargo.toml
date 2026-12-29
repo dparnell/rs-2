@@ -1,13 +1,17 @@
 [package]
 name = "w32ntdll"
-description = "The 64-bit W32NTDLL.DLL, stage 0 (docs/WIN64.md)"
+description = "The 64-bit W32NTDLL.DLL: userland/w32ntdll for x86-64 (docs/WIN64.md)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [lib]
+path = "../../userland/w32ntdll/src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-w64rt = { path = "../w64rt" }
+os2 = { path = "../../userland/os2" }
 winunwind = { path = "../../crates/winunwind" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

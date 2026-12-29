@@ -118,3 +118,15 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 && command -v clang >/dev/n
 else
     echo "win32test: x86_64-w64-mingw32-g++ or clang not found: no HELLO64W"
 fi
+
+# The x64 builds of W32TEST, MTEST, MTESTM and MCPP: W32TST64, MTEST64,
+# MTESTM64, MCPP64.
+if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
+    x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
+    x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/W32TST64.EXE" "$dir/w32test.c" "$dir/obj/w32dll64.a"
+    x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/MTEST64.EXE" "$dir/mtest.c"
+    x86_64-w64-mingw32-gcc -O1 -static -nodefaultlibs -o "$dir/bin/MTESTM64.EXE" "$dir/mtest.c" \
+        -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt-os -lkernel32 -luser32 -ladvapi32 \
+        -lmingw32 -lgcc -lmingwex -lmsvcrt-os -lkernel32
+    x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
+fi

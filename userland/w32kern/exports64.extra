@@ -1,0 +1,12 @@
+; What KERNEL32 has on x64 only (userland-win64/w64build): forwarders to
+; W32NTDLL.
+RtlCaptureContext=W32NTDLL.RtlCaptureContext
+RtlRestoreContext=W32NTDLL.RtlRestoreContext
+RtlLookupFunctionEntry=W32NTDLL.RtlLookupFunctionEntry
+RtlVirtualUnwind=W32NTDLL.RtlVirtualUnwind
+RtlUnwindEx=W32NTDLL.RtlUnwindEx
+RtlAddFunctionTable=W32NTDLL.RtlAddFunctionTable
+RtlDeleteFunctionTable=W32NTDLL.RtlDeleteFunctionTable
+RtlInstallFunctionTableCallback=W32NTDLL.RtlInstallFunctionTableCallback
+RtlPcToFileHeader=W32NTDLL.RtlPcToFileHeader
+__C_specific_handler=W32NTDLL.__C_specific_handler

@@ -140,14 +140,14 @@ fn file_name(path: &[u8]) -> &[u8] {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> u32 {
-    let Some((procs, mods)) = query() else { return fail(err::NOT_ENOUGH_MEMORY, handles::INVALID_HANDLE_VALUE) };
+pub extern "stdcall" fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> usize {
+    let Some((procs, mods)) = query() else { return fail(err::NOT_ENOUGH_MEMORY, crate::handle(handles::INVALID_HANDLE_VALUE)) };
     let pid = if pid == 0 { crate::process::GetCurrentProcessId() } else { pid };
     if flags & TH32CS_SNAPMODULE != 0 && !procs.iter().any(|p| p.pid == pid) {
-        return fail(err::INVALID_PARAMETER, handles::INVALID_HANDLE_VALUE);
+        return fail(err::INVALID_PARAMETER, crate::handle(handles::INVALID_HANDLE_VALUE));
     }
     let s = Snapshot { flags, pid, procs, mods, at: Default::default() };
-    handles::add(Obj::Snapshot(Arc::new(s)))
+    crate::handle(handles::add(Obj::Snapshot(Arc::new(s))))
 }
 
 fn snapshot(h: u32) -> Option<Arc<Snapshot>> {
@@ -156,6 +156,9 @@ fn snapshot(h: u32) -> Option<Arc<Snapshot>> {
         _ => None,
     }
 }
+
+/// 64-bit programs' structures have wider pointers.
+const WIDE: bool = size_of::<usize>() == 8;
 
 unsafe fn put(p: *mut u8, o: usize, v: u32) {
     unsafe { (p.add(o) as *mut u32).write_unaligned(v) };
@@ -193,9 +196,16 @@ fn walk(h: u32, which: usize, first: bool, fill: impl FnOnce(&Snapshot, usize) -
     if fill(&s, i) { TRUE } else { fail(ERROR_NO_MORE_FILES, FALSE) }
 }
 
-/// PROCESSENTRY32 (A: 296 bytes, W: 556).
+/// PROCESSENTRY32 (A: 296 bytes, W: 556; in 64-bit programs 304 and 568,
+/// its heap ID being 8 bytes).
 fn process_entry(h: u32, e: *mut u8, first: bool, wide: bool) -> i32 {
-    let need = if wide { 556 } else { 296 };
+    let need = match (WIDE, wide) {
+        (false, false) => 296,
+        (false, true) => 556,
+        (true, false) => 304,
+        (true, true) => 568,
+    };
+    let k = if WIDE { 8 } else { 0 };
     if e.is_null() || unsafe { (e as *const u32).read_unaligned() } < need {
         return fail(ERROR_BAD_LENGTH, FALSE);
     }
@@ -208,10 +218,10 @@ fn process_entry(h: u32, e: *mut u8, first: bool, wide: bool) -> i32 {
         unsafe {
             core::ptr::write_bytes(e.add(4), 0, need as usize - 4);
             put(e, 8, p.pid);
-            put(e, 20, p.threads.len() as u32);
-            put(e, 24, p.ppid);
-            put(e, 28, 8);
-            put_str(e, 36, file_name(path), 260, wide);
+            put(e, 20 + k, p.threads.len() as u32);
+            put(e, 24 + k, p.ppid);
+            put(e, 28 + k, 8);
+            put_str(e, 36 + k, file_name(path), 260, wide);
         }
         true
     })
@@ -267,10 +277,16 @@ pub extern "stdcall" fn Thread32Next(h: u32, e: *mut u8) -> i32 {
     thread_entry(h, e, false)
 }
 
-/// MODULEENTRY32 (A: 548 bytes, W: 1064): the snapshot's process's
+/// MODULEENTRY32 (A: 548 bytes, W: 1064; in 64-bit programs 568 and 1080): the snapshot's process's
 /// modules.
 fn module_entry(h: u32, e: *mut u8, first: bool, wide: bool) -> i32 {
-    let need = if wide { 1064 } else { 548 };
+    let need = match (WIDE, wide) {
+        (false, false) => 548,
+        (false, true) => 1064,
+        (true, false) => 568,
+        (true, true) => 1080,
+    };
+    let (base, size, hmod, name) = if WIDE { (24, 32, 40, 48) } else { (20, 24, 28, 32) };
     if e.is_null() || unsafe { (e as *const u32).read_unaligned() } < need {
         return fail(ERROR_BAD_LENGTH, FALSE);
     }
@@ -287,11 +303,11 @@ fn module_entry(h: u32, e: *mut u8, first: bool, wide: bool) -> i32 {
             put(e, 8, s.pid);
             put(e, 12, 0xffff);
             put(e, 16, 0xffff);
-            put(e, 20, m.base);
-            put(e, 24, m.size);
-            put(e, 28, m.base);
-            put_str(e, 32, file_name(&m.path), 256, wide);
-            put_str(e, 32 + 256 * k, &m.path, 260, wide);
+            put(e, base, m.base);
+            put(e, size, m.size);
+            put(e, hmod, m.base);
+            put_str(e, name, file_name(&m.path), 256, wide);
+            put_str(e, name + 256 * k, &m.path, 260, wide);
         }
         true
     })
@@ -319,11 +335,11 @@ pub extern "stdcall" fn Module32NextW(h: u32, e: *mut u8) -> i32 {
 
 /// Toolhelp32ReadProcessMemory: ReadProcessMemory on a process ID.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Toolhelp32ReadProcessMemory(pid: u32, addr: u32, buf: *mut u8, n: u32, done: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn Toolhelp32ReadProcessMemory(pid: u32, addr: usize, buf: *mut u8, n: usize, done: *mut usize) -> i32 {
     let h = if pid == 0 || pid == crate::process::GetCurrentProcessId() {
         handles::CURRENT_PROCESS
     } else {
-        crate::process::OpenProcess(0, 0, pid)
+        crate::process::OpenProcess(0, 0, pid) as u32
     };
     let r = unsafe { crate::debug::ReadProcessMemory(h, addr, buf, n, done) };
     if h != handles::CURRENT_PROCESS {
@@ -368,13 +384,13 @@ pub unsafe extern "stdcall" fn EnumProcesses(out: *mut u32, cb: u32, needed: *mu
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumProcessModules(h: u32, out: *mut u32, cb: u32, needed: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn EnumProcessModules(h: u32, out: *mut usize, cb: u32, needed: *mut u32) -> i32 {
     let Some(ms) = modules_by_handle(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    for (i, m) in ms.iter().take(cb as usize / 4).enumerate() {
-        unsafe { put_n(out, i, m.0) };
+    for (i, m) in ms.iter().take(cb as usize / size_of::<usize>()).enumerate() {
+        unsafe { out.add(i).write_unaligned(m.0 as usize) };
     }
     if !needed.is_null() {
-        unsafe { *needed = ms.len() as u32 * 4 };
+        unsafe { *needed = (ms.len() * size_of::<usize>()) as u32 };
     }
     TRUE
 }
@@ -445,15 +461,15 @@ pub extern "stdcall" fn GetProcessImageFileNameW(h: u32, buf: *mut u8, n: u32) -
 
 /// MODULEINFO: base, size, entry point (0: not known here).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleInformation(h: u32, hm: u32, info: *mut u32, cb: u32) -> i32 {
-    if info.is_null() || cb < 12 {
+pub unsafe extern "stdcall" fn GetModuleInformation(h: u32, hm: u32, info: *mut usize, cb: u32) -> i32 {
+    if info.is_null() || (cb as usize) < 3 * size_of::<usize>() {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
     }
     let Some(m) = module_by_handle(h, hm) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
-        put_n(info, 0, m.0);
-        put_n(info, 1, m.1);
-        put_n(info, 2, m.2);
+        info.write_unaligned(m.0 as usize);
+        info.add(1).write_unaligned(m.1 as usize);
+        info.add(2).write_unaligned(m.2 as usize);
     }
     TRUE
 }
@@ -464,31 +480,31 @@ pub unsafe extern "stdcall" fn K32EnumProcesses(out: *mut u32, cb: u32, needed: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn K32EnumProcessModules(h: u32, out: *mut u32, cb: u32, needed: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn K32EnumProcessModules(h: u32, out: *mut usize, cb: u32, needed: *mut u32) -> i32 {
     unsafe { EnumProcessModules(h, out, cb, needed) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn K32GetModuleBaseNameA(h: u32, hm: u32, buf: *mut u8, n: u32) -> u32 {
-    base_name(h, hm, buf, n, false)
+pub extern "stdcall" fn K32GetModuleBaseNameA(h: u32, hm: usize, buf: *mut u8, n: u32) -> u32 {
+    base_name(h, hm as u32, buf, n, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn K32GetModuleBaseNameW(h: u32, hm: u32, buf: *mut u8, n: u32) -> u32 {
-    base_name(h, hm, buf, n, true)
+pub extern "stdcall" fn K32GetModuleBaseNameW(h: u32, hm: usize, buf: *mut u8, n: u32) -> u32 {
+    base_name(h, hm as u32, buf, n, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn K32GetModuleFileNameExA(h: u32, hm: u32, buf: *mut u8, n: u32) -> u32 {
-    file_name_ex(h, hm, buf, n, false)
+pub extern "stdcall" fn K32GetModuleFileNameExA(h: u32, hm: usize, buf: *mut u8, n: u32) -> u32 {
+    file_name_ex(h, hm as u32, buf, n, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn K32GetModuleFileNameExW(h: u32, hm: u32, buf: *mut u8, n: u32) -> u32 {
-    file_name_ex(h, hm, buf, n, true)
+pub extern "stdcall" fn K32GetModuleFileNameExW(h: u32, hm: usize, buf: *mut u8, n: u32) -> u32 {
+    file_name_ex(h, hm as u32, buf, n, true)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn K32GetModuleInformation(h: u32, hm: u32, info: *mut u32, cb: u32) -> i32 {
-    unsafe { GetModuleInformation(h, hm, info, cb) }
+pub unsafe extern "stdcall" fn K32GetModuleInformation(h: u32, hm: usize, info: *mut usize, cb: u32) -> i32 {
+    unsafe { GetModuleInformation(h, hm as u32, info, cb) }
 }

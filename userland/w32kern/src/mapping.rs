@@ -104,7 +104,7 @@ fn file_size(hf: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: usize, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> usize {
     if size_hi != 0 {
         return fail(err::NOT_ENOUGH_MEMORY, 0);
     }
@@ -128,13 +128,13 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
                 let m = shared_mapping(p, size_lo);
                 let r = handles::add(Obj::Mapping(Arc::new(m)));
                 crate::set_error(ERROR_ALREADY_EXISTS);
-                return r;
+                return crate::handle(r);
             }
             if unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags) } != 0 {
                 return fail(err::NOT_ENOUGH_MEMORY, 0);
             }
         }
-        return handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size_lo))));
+        return crate::handle(handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size_lo)))));
     }
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, 0) };
     let mut dup = 0xffff_ffffu32;
@@ -153,17 +153,17 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
         // ERROR_FILE_INVALID: an empty file cannot be mapped.
         return fail(1006, 0);
     }
-    handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0 })))
+    crate::handle(handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0 }))))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileMappingW(h: u32, sa: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn CreateFileMappingW(h: u32, sa: usize, prot: u32, size_hi: u32, size_lo: u32, name: *const u16) -> usize {
     let n = (!name.is_null()).then(|| crate::z(&crate::text::from_wide(unsafe { crate::wstr(name) })));
     unsafe { CreateFileMappingA(h, sa, prot, size_hi, size_lo, n.as_ref().map_or(core::ptr::null(), |v| v.as_ptr())) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, name: *const u8) -> usize {
     if name.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }
@@ -176,11 +176,11 @@ pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, nam
     let mut size = 0xffff_ffffu32;
     let mut fl = 0u32;
     unsafe { os2::DosQueryMem(p, &mut size, &mut fl) };
-    handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size))))
+    crate::handle(handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size)))))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> usize {
     if name.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }
@@ -189,7 +189,7 @@ pub unsafe extern "stdcall" fn OpenFileMappingW(access: u32, inherit: i32, name:
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32, off_lo: u32, n: u32, _addr: u32) -> u32 {
+pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize, _addr: usize) -> usize {
     let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, 0) };
     if off_hi != 0 || off_lo >= m.size {
         return fail(err::INVALID_PARAMETER, 0);
@@ -201,9 +201,9 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
             Err(e) => return fail(e, 0),
         };
         VIEWS.with(|v| v.push(View { addr, map: m, offset: 0, len, write: false }));
-        return addr;
+        return addr as usize;
     }
-    let len = if n == 0 { m.size - off_lo } else { n.min(m.size - off_lo) };
+    let len = if n == 0 { m.size - off_lo } else { (n.min((m.size - off_lo) as usize)) as u32 };
     // (FILE_MAP_ALL_ACCESS has FILE_MAP_COPY's bit too: only that alone
     // is a copy.)
     let write = access & FILE_MAP_WRITE != 0;
@@ -231,11 +231,11 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
         crate::trace(alloc::format!("w32: MapViewOfFile {h:#x} {off_lo:#x}+{len:#x} of {:#x} file {} -> {addr:#x}", m.size, m.hf.is_some()).as_bytes());
     }
     VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write }));
-    addr
+    addr as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MapViewOfFile(h: u32, access: u32, off_hi: u32, off_lo: u32, n: u32) -> u32 {
+pub unsafe extern "stdcall" fn MapViewOfFile(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize) -> usize {
     unsafe { MapViewOfFileEx(h, access, off_hi, off_lo, n, 0) }
 }
 
@@ -270,19 +270,19 @@ pub(crate) fn write_all_back() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlushViewOfFile(addr: u32, n: u32) -> i32 {
+pub extern "stdcall" fn FlushViewOfFile(addr: usize, n: usize) -> i32 {
     let found = VIEWS.with(|vs| {
-        let v = vs.iter().find(|v| addr >= v.addr && addr < v.addr + v.len.max(1))?;
-        write_back(v, addr, if n == 0 { v.len } else { n });
+        let v = vs.iter().find(|v| addr >= v.addr as usize && addr < (v.addr + v.len.max(1)) as usize)?;
+        write_back(v, addr as u32, if n == 0 { v.len } else { n as u32 });
         Some(())
     });
     if found.is_some() { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnmapViewOfFile(addr: u32) -> i32 {
+pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
     let v = VIEWS.with(|vs| {
-        let i = vs.iter().position(|v| addr >= v.addr && addr < v.addr + v.len.max(1))?;
+        let i = vs.iter().position(|v| addr >= v.addr as usize && addr < (v.addr + v.len.max(1)) as usize)?;
         Some(vs.remove(i))
     });
     let Some(v) = v else { return fail(err::INVALID_ADDRESS, FALSE) };

@@ -1,8 +1,7 @@
 //! Microsoft C's structured exception handling (`__try`/`__except`/
 //! `__finally` as Visual C++ 6 compiles them) and other runtime pieces
 //! programs built with it import: `_except_handler3`, `_XcptFilter`,
-//! `_seh_longjmp_unwind`, `_ftol`, `_adjust_fdiv`, `_sys_errlist`,
-//! `_sys_nerr`, `_mktemp`.
+//! `_seh_longjmp_unwind`, `_ftol`.
 //!
 //! A function with `__try` blocks keeps an extended registration on its
 //! stack below its frame pointer (EBP):
@@ -77,7 +76,7 @@ unsafe extern "C" {
 
 unsafe extern "stdcall" {
     #[link_name = "W32NTDLL.RtlUnwind"]
-    fn RtlUnwind(target: u32, ip: u32, rec: u32, ret: u32) -> u32;
+    fn RtlUnwind(target: usize, ip: usize, rec: usize, ret: usize) -> u32;
 }
 
 /// Run the `__finally` blocks of registration `frame` from its try
@@ -128,7 +127,7 @@ pub unsafe extern "C" fn _except_handler3(rec: *mut u32, frame: *mut u32, ctx: u
                 if r > 0 {
                     // The frames above go (their __finally blocks run),
                     // then this one's inner levels; then its __except.
-                    RtlUnwind(frame as u32, 0, rec as u32, 0);
+                    RtlUnwind((frame as u32) as usize, 0, (rec as u32) as usize, 0);
                     local_unwind(frame, level);
                     frame.add(3).write(e.read());
                     rs2_crt_jump_except(e.add(2).read(), ebp);
@@ -150,98 +149,5 @@ pub unsafe extern "stdcall" fn _seh_longjmp_unwind(buf: *const u32) {
         if !frame.is_null() {
             local_unwind(frame, buf.add(7).read() as i32);
         }
-    }
-}
-
-/// The startup code's filter: rs2 has no "unhandled exception" filter
-/// chain of its own here, so the search goes on (to the system's).
-#[unsafe(no_mangle)]
-pub extern "C" fn _XcptFilter(_code: u32, _pointers: u32) -> i32 {
-    0
-}
-
-/// Set when the Pentium FDIV workaround is needed: never.
-#[unsafe(no_mangle)]
-pub static mut _adjust_fdiv: i32 = 0;
-
-#[repr(transparent)]
-pub struct Msg(*const u8);
-unsafe impl Sync for Msg {}
-
-macro_rules! errlist {
-    ($($s:literal),* $(,)?) => { [$(Msg(concat!($s, "\0").as_ptr())),*] };
-}
-
-/// The messages of the errno values (strerror's).
-#[unsafe(no_mangle)]
-pub static _sys_errlist: [Msg; 43] = errlist![
-    "No error", "Operation not permitted", "No such file or directory", "No such process", "Interrupted function call",
-    "Input/output error", "No such device or address", "Arg list too long", "Exec format error", "Bad file descriptor",
-    "No child processes", "Resource temporarily unavailable", "Not enough space", "Permission denied", "Bad address",
-    "Unknown error", "Resource device", "File exists", "Improper link", "No such device", "Not a directory",
-    "Is a directory", "Invalid argument", "Too many open files in system", "Too many open files",
-    "Inappropriate I/O control operation", "Unknown error", "File too large", "No space left on device", "Invalid seek",
-    "Read-only file system", "Too many links", "Broken pipe", "Domain error", "Result too large", "Unknown error",
-    "Resource deadlock avoided", "Unknown error", "Filename too long", "No locks available", "Function not implemented",
-    "Directory not empty", "Illegal byte sequence",
-];
-
-#[unsafe(no_mangle)]
-pub static mut _sys_nerr: i32 = 43;
-
-/// _mktemp(template): the trailing "XXXXXX" become a letter and the
-/// process id (5 digits); the first letter from 'a' that names no file.
-/// NULL when there is no such template or every letter is taken.
-/// _wmktemp: _mktemp's wide form.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _wmktemp(t: *mut u16) -> *mut u16 {
-    unsafe {
-        if t.is_null() {
-            return t;
-        }
-        let mut n = 0;
-        while *t.add(n) != 0 {
-            n += 1;
-        }
-        if n < 6 || (n - 6..n).any(|i| *t.add(i) != b'X' as u16) {
-            return core::ptr::null_mut();
-        }
-        let mut pid = crate::k::GetCurrentProcessId() % 100_000;
-        for i in (n - 5..n).rev() {
-            *t.add(i) = (b'0' + (pid % 10) as u8) as u16;
-            pid /= 10;
-        }
-        for c in b'a'..=b'z' {
-            *t.add(n - 6) = c as u16;
-            if crate::k::GetFileAttributesW(t) == u32::MAX {
-                return t;
-            }
-        }
-        core::ptr::null_mut()
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _mktemp(t: *mut u8) -> *mut u8 {
-    unsafe {
-        if t.is_null() {
-            return t;
-        }
-        let n = crate::cstr(t).len();
-        if n < 6 || (n - 6..n).any(|i| *t.add(i) != b'X') {
-            return core::ptr::null_mut();
-        }
-        let mut pid = crate::k::GetCurrentProcessId() % 100_000;
-        for i in (n - 5..n).rev() {
-            *t.add(i) = b'0' + (pid % 10) as u8;
-            pid /= 10;
-        }
-        for c in b'a'..=b'z' {
-            *t.add(n - 6) = c;
-            if crate::k::GetFileAttributesA(t) == u32::MAX {
-                return t;
-            }
-        }
-        core::ptr::null_mut()
     }
 }

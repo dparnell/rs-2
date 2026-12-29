@@ -196,7 +196,7 @@ pub extern "C" fn _chdrive(d: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _fullpath(buf: *mut u8, rel: *const u8, n: u32) -> *mut u8 {
+pub unsafe extern "C" fn _fullpath(buf: *mut u8, rel: *const u8, n: usize) -> *mut u8 {
     let mut out = [0u8; 260];
     let len = unsafe { k::GetFullPathNameA(rel, 260, out.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     if len == 0 || len >= 260 {
@@ -446,11 +446,14 @@ macro_rules! stat_fns {
     };
 }
 
-// The old runtime's _stat has 32-bit times and size.
-stat_fns!(_stat, _wstat, _fstat, false, false);
+/// The plain time_t is 64 bits on x64.
+const T64: bool = size_of::<usize>() == 8;
+
+// The old runtime's _stat has 32-bit times (on i386) and size.
+stat_fns!(_stat, _wstat, _fstat, T64, false);
 stat_fns!(_stat32, _wstat32, _fstat32, false, false);
 stat_fns!(_stat64i32, _wstat64i32, _fstat64i32, true, false);
-stat_fns!(_stati64, _wstati64, _fstati64, false, true);
+stat_fns!(_stati64, _wstati64, _fstati64, T64, true);
 stat_fns!(_stat32i64, _wstat32i64, _fstat32i64, false, true);
 stat_fns!(_stat64, _wstat64, _fstat64, true, true);
 
@@ -502,7 +505,7 @@ unsafe fn find_fill(out: *mut u8, fd: &[u8; 320], kind: u32) {
     }
 }
 
-unsafe fn find_first(spec: *const u8, out: *mut u8, kind: u32) -> i32 {
+unsafe fn find_first(spec: *const u8, out: *mut u8, kind: u32) -> isize {
     let mut fd = [0u8; 320];
     let h = unsafe { k::FindFirstFileA(spec, fd.as_mut_ptr()) };
     if h == 0xffff_ffff {
@@ -510,10 +513,10 @@ unsafe fn find_first(spec: *const u8, out: *mut u8, kind: u32) -> i32 {
         return -1;
     }
     unsafe { find_fill(out, &fd, kind) };
-    h as i32
+    h as i32 as isize
 }
 
-unsafe fn find_next(h: i32, out: *mut u8, kind: u32) -> i32 {
+unsafe fn find_next(h: isize, out: *mut u8, kind: u32) -> i32 {
     let mut fd = [0u8; 320];
     if unsafe { k::FindNextFileA(h as u32, fd.as_mut_ptr()) } == 0 {
         set_errno(ENOENT);
@@ -524,67 +527,67 @@ unsafe fn find_next(h: i32, out: *mut u8, kind: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirst(spec: *const u8, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findfirst(spec: *const u8, out: *mut u8) -> isize {
+    unsafe { find_first(spec, out, T64 as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _findfirst32(spec: *const u8, out: *mut u8) -> isize {
     unsafe { find_first(spec, out, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirst32(spec: *const u8, out: *mut u8) -> i32 {
-    unsafe { find_first(spec, out, 0) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirst64i32(spec: *const u8, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findfirst64i32(spec: *const u8, out: *mut u8) -> isize {
     unsafe { find_first(spec, out, 1) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirsti64(spec: *const u8, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findfirsti64(spec: *const u8, out: *mut u8) -> isize {
+    unsafe { find_first(spec, out, 2 + T64 as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _findfirst32i64(spec: *const u8, out: *mut u8) -> isize {
     unsafe { find_first(spec, out, 2) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirst32i64(spec: *const u8, out: *mut u8) -> i32 {
-    unsafe { find_first(spec, out, 2) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findfirst64(spec: *const u8, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findfirst64(spec: *const u8, out: *mut u8) -> isize {
     unsafe { find_first(spec, out, 3) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnext(h: i32, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findnext(h: isize, out: *mut u8) -> i32 {
+    unsafe { find_next(h, out, T64 as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _findnext32(h: isize, out: *mut u8) -> i32 {
     unsafe { find_next(h, out, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnext32(h: i32, out: *mut u8) -> i32 {
-    unsafe { find_next(h, out, 0) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnext64i32(h: i32, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findnext64i32(h: isize, out: *mut u8) -> i32 {
     unsafe { find_next(h, out, 1) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnexti64(h: i32, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findnexti64(h: isize, out: *mut u8) -> i32 {
+    unsafe { find_next(h, out, 2 + T64 as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _findnext32i64(h: isize, out: *mut u8) -> i32 {
     unsafe { find_next(h, out, 2) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnext32i64(h: i32, out: *mut u8) -> i32 {
-    unsafe { find_next(h, out, 2) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _findnext64(h: i32, out: *mut u8) -> i32 {
+pub unsafe extern "C" fn _findnext64(h: isize, out: *mut u8) -> i32 {
     unsafe { find_next(h, out, 3) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _findclose(h: i32) -> i32 {
+pub extern "C" fn _findclose(h: isize) -> i32 {
     ok_or_errno(unsafe { k::FindClose(h as u32) } != 0)
 }
 

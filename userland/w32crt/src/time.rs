@@ -6,6 +6,9 @@ use timezone::Zone;
 
 use crate::{cstr, k};
 
+/// time_t of the functions that do not say its size: 32 bits, 64 on x64.
+pub type TimeT = isize;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Tm {
@@ -109,15 +112,17 @@ unsafe fn put_time<T: TryFrom<i64>>(p: *mut T, t: i64) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn time(p: *mut i32) -> i32 {
+pub unsafe extern "C" fn time(p: *mut TimeT) -> TimeT {
     let t = now();
     unsafe { put_time(p, t) };
-    t as i32
+    t as TimeT
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _time32(p: *mut i32) -> i32 {
-    unsafe { time(p) }
+    let t = now();
+    unsafe { put_time(p, t) };
+    t as i32
 }
 
 #[unsafe(no_mangle)]
@@ -209,6 +214,10 @@ unsafe fn read_t32(p: *const i32) -> i64 {
     if p.is_null() { 0 } else { (unsafe { p.read_unaligned() }) as i64 }
 }
 
+unsafe fn read_t(p: *const TimeT) -> i64 {
+    if p.is_null() { 0 } else { (unsafe { p.read_unaligned() }) as i64 }
+}
+
 unsafe fn read_t64(p: *const i64) -> i64 {
     if p.is_null() { 0 } else { unsafe { p.read_unaligned() } }
 }
@@ -223,8 +232,8 @@ fn local_in(z: &Zone, t: i64) -> Tm {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn localtime(p: *const i32) -> *mut Tm {
-    static_tm(local(unsafe { read_t32(p) }))
+pub unsafe extern "C" fn localtime(p: *const TimeT) -> *mut Tm {
+    static_tm(local(unsafe { read_t(p) }))
 }
 
 #[unsafe(no_mangle)]
@@ -250,8 +259,8 @@ pub unsafe extern "C" fn _localtime64_s(out: *mut Tm, p: *const i64) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gmtime(p: *const i32) -> *mut Tm {
-    static_tm(to_tm(unsafe { read_t32(p) }))
+pub unsafe extern "C" fn gmtime(p: *const TimeT) -> *mut Tm {
+    static_tm(to_tm(unsafe { read_t(p) }))
 }
 
 #[unsafe(no_mangle)]
@@ -277,13 +286,13 @@ pub unsafe extern "C" fn _gmtime64_s(out: *mut Tm, p: *const i64) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mktime(tm: *mut Tm) -> i32 {
-    make(unsafe { &mut *tm }) as i32
+pub unsafe extern "C" fn mktime(tm: *mut Tm) -> TimeT {
+    make(unsafe { &mut *tm }) as TimeT
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _mktime32(tm: *mut Tm) -> i32 {
-    unsafe { mktime(tm) }
+    make(unsafe { &mut *tm }) as i32
 }
 
 #[unsafe(no_mangle)]
@@ -292,8 +301,8 @@ pub unsafe extern "C" fn _mktime64(tm: *mut Tm) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _mkgmtime(tm: *mut Tm) -> i32 {
-    from_tm(unsafe { &mut *tm }) as i32
+pub unsafe extern "C" fn _mkgmtime(tm: *mut Tm) -> TimeT {
+    from_tm(unsafe { &mut *tm }) as TimeT
 }
 
 #[unsafe(no_mangle)]
@@ -307,7 +316,7 @@ pub unsafe extern "C" fn _mkgmtime64(tm: *mut Tm) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn difftime(a: i32, b: i32) -> f64 {
+pub extern "C" fn difftime(a: isize, b: isize) -> f64 {
     a as f64 - b as f64
 }
 
@@ -369,13 +378,13 @@ pub unsafe extern "C" fn asctime(tm: *const Tm) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ctime(p: *const i32) -> *mut u8 {
-    static_str(&asc(&local(unsafe { read_t32(p) })))
+pub unsafe extern "C" fn ctime(p: *const TimeT) -> *mut u8 {
+    static_str(&asc(&local(unsafe { read_t(p) })))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _ctime32(p: *const i32) -> *mut u8 {
-    unsafe { ctime(p) }
+    static_str(&asc(&local(unsafe { read_t32(p) })))
 }
 
 #[unsafe(no_mangle)]
@@ -481,13 +490,19 @@ pub unsafe extern "C" fn wcsftime(buf: *mut u16, max: usize, fmt: *const u16, tm
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _strftime_l(buf: *mut u8, max: usize, fmt: *const u8, tm: *const Tm, _l: u32) -> usize {
+pub unsafe extern "C" fn _strftime_l(buf: *mut u8, max: usize, fmt: *const u8, tm: *const Tm, _l: usize) -> usize {
     unsafe { strftime(buf, max, fmt, tm) }
 }
 
-/// _timeb: time (32-bit), millitm, timezone, dstflag.
+/// _timeb: the plain time_t's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _ftime(tb: *mut u8) {
+    unsafe { if size_of::<TimeT>() == 8 { _ftime64(tb) } else { _ftime32(tb) } }
+}
+
+/// __timeb32: time (32-bit), millitm, timezone, dstflag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _ftime32(tb: *mut u8) {
     let mut ft = 0u64;
     unsafe { k::GetSystemTimeAsFileTime(&mut ft) };
     let z = zone();
@@ -497,11 +512,6 @@ pub unsafe extern "C" fn _ftime(tb: *mut u8) {
         (tb.add(6) as *mut i16).write_unaligned((z.west / 60) as i16);
         (tb.add(8) as *mut i16).write_unaligned(z.offset(crate::fs::ft_to_time(ft)).1 as i16);
     }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _ftime32(tb: *mut u8) {
-    unsafe { _ftime(tb) }
 }
 
 /// __timeb64: time (64-bit), millitm, timezone, dstflag.

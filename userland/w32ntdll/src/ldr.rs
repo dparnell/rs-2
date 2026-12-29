@@ -8,13 +8,13 @@ use crate::rtl::Counted;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryExW"]
-    fn LoadLibraryExW(name: *const u16, file: u32, flags: u32) -> u32;
+    fn LoadLibraryExW(name: *const u16, file: u32, flags: u32) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32KERN.GetModuleHandleW"]
-    fn GetModuleHandleW(name: *const u16) -> u32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
 }
 
 const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
@@ -23,7 +23,7 @@ const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xC000_007A;
 /// LdrLoadDll(path, flags, name, handle). The search path is the
 /// process's own.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LdrLoadDll(_path: *const u16, flags: *const u32, name: *const Counted, h: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LdrLoadDll(_path: *const u16, flags: *const u32, name: *const Counted, h: *mut usize) -> u32 {
     let n: Vec<u16> = unsafe { (*name).wide() };
     let f = if flags.is_null() { 0 } else { unsafe { *flags } };
     // LDRP's "do not call DllMain" (2) is DONT_RESOLVE_DLL_REFERENCES.
@@ -33,13 +33,13 @@ pub unsafe extern "stdcall" fn LdrLoadDll(_path: *const u16, flags: *const u32, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LdrUnloadDll(h: u32) -> u32 {
+pub unsafe extern "stdcall" fn LdrUnloadDll(h: usize) -> u32 {
     if unsafe { FreeLibrary(h) } == 0 { STATUS_DLL_NOT_FOUND } else { 0 }
 }
 
 /// LdrGetDllHandle(path, flags, name, handle).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LdrGetDllHandle(_path: *const u16, _flags: *const u32, name: *const Counted, h: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LdrGetDllHandle(_path: *const u16, _flags: *const u32, name: *const Counted, h: *mut usize) -> u32 {
     let n: Vec<u16> = unsafe { (*name).wide() };
     let m = unsafe { GetModuleHandleW(n.as_ptr()) };
     unsafe { *h = m };
@@ -48,7 +48,7 @@ pub unsafe extern "stdcall" fn LdrGetDllHandle(_path: *const u16, _flags: *const
 
 /// LdrGetProcedureAddress(module, ANSI_STRING name, ordinal, address).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LdrGetProcedureAddress(h: u32, name: *const Counted, ordinal: u32, p: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LdrGetProcedureAddress(h: usize, name: *const Counted, ordinal: u32, p: *mut usize) -> u32 {
     let f = if name.is_null() {
         unsafe { GetProcAddress(h, ordinal as *const u8) }
     } else {

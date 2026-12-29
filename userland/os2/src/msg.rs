@@ -9,6 +9,7 @@
 
 use crate::APIRET;
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".section .text.rs2_call_msgseg,\"ax\"",
     ".globl rs2_call_msgseg",
@@ -35,12 +36,14 @@ core::arch::global_asm!(
     "    ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_call_msgseg(entry: usize, args: *const u32, n: u32, msgseg: u32) -> u32;
     #[link_name = "MSG.6"]
     fn DosTrueGetMessage();
 }
 
+#[cfg(target_arch = "x86")]
 /// DosGetMessage with a bound message segment (`msgseg` points at an
 /// `FF "MSGSEG32"` header, or is null).
 ///
@@ -60,6 +63,7 @@ pub unsafe fn DosGetMessageSeg(
     unsafe { rs2_call_msgseg(DosTrueGetMessage as *const () as usize, args.as_ptr(), 7, msgseg as u32) }
 }
 
+#[cfg(target_arch = "x86")]
 /// DosGetMessage: a message from a message file.
 ///
 /// # Safety

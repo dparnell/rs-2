@@ -12,6 +12,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "authenticode"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "cryptoapi",
+ "rs2crypto",
+]
+
+[[package]]
+name = "cfb"
+version = "0.1.0"
+
+[[package]]
+name = "cryptoapi"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -27,29 +47,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "os2"
+version = "0.1.0"
+dependencies = [
+ "timezone",
+]
+
+[[package]]
+name = "peres"
+version = "0.1.0"
+
+[[package]]
+name = "rs2crypto"
+version = "0.1.0"
+
+[[package]]
+name = "sfntname"
+version = "0.1.0"
+
+[[package]]
+name = "szdd"
+version = "0.1.0"
+
+[[package]]
+name = "timezone"
+version = "0.1.0"
+
+[[package]]
+name = "w32adv"
+version = "0.1.0"
+dependencies = [
+ "authenticode",
+ "cryptoapi",
+ "os2",
+ "rs2crypto",
+ "w64build",
+]
+
+[[package]]
 name = "w32crt"
 version = "0.1.0"
 dependencies = [
- "w64rt",
+ "os2",
+ "timezone",
+ "w64build",
 ]
 
 [[package]]
 name = "w32kern"
 version = "0.1.0"
 dependencies = [
- "w64rt",
+ "os2",
+ "peres",
+ "sfntname",
+ "szdd",
+ "timezone",
+ "w64build",
 ]
 
 [[package]]
 name = "w32ntdll"
 version = "0.1.0"
 dependencies = [
- "w64rt",
+ "os2",
+ "w64build",
  "winunwind",
 ]
 
 [[package]]
-name = "w64rt"
+name = "w32stub"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "w64build",
+]
+
+[[package]]
+name = "w64build"
 version = "0.1.0"
 dependencies = [
  "ar_archive_writer",

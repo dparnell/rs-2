@@ -82,7 +82,7 @@ unsafe fn wide_time(s: *const u8) -> *mut u16 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _wctime(t: *const i32) -> *mut u16 {
+pub unsafe extern "C" fn _wctime(t: *const crate::time::TimeT) -> *mut u16 {
     unsafe { wide_time(crate::time::ctime(t)) }
 }
 
@@ -128,14 +128,14 @@ pub unsafe extern "C" fn _ecvt_s(buf: *mut u8, size: usize, v: f64, count: i32, 
 /// __unDName: C++ names are given as they are (nothing here takes them
 /// apart): copied to the caller's buffer, or to a new one.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __unDName(out: *mut u8, name: *const u8, max: i32, alloc_fn: u32, _free_fn: u32, _flags: u32) -> *mut u8 {
+pub unsafe extern "C" fn __unDName(out: *mut u8, name: *const u8, max: i32, alloc_fn: usize, _free_fn: usize, _flags: u32) -> *mut u8 {
     let n = unsafe { cstr(name) };
     let (p, room) = if out.is_null() {
         if alloc_fn == 0 {
             return core::ptr::null_mut();
         }
-        let f: unsafe extern "C" fn(u32) -> *mut u8 = unsafe { core::mem::transmute(alloc_fn) };
-        (unsafe { f(n.len() as u32 + 1) }, n.len() + 1)
+        let f: unsafe extern "C" fn(usize) -> *mut u8 = unsafe { core::mem::transmute(alloc_fn) };
+        (unsafe { f(n.len() + 1) }, n.len() + 1)
     } else {
         (out, max.max(0) as usize)
     };
@@ -152,6 +152,7 @@ pub unsafe extern "C" fn __unDName(out: *mut u8, name: *const u8, max: i32, allo
 
 // _ftol2: the x87's top as a 64-bit integer in EDX:EAX, cut off;
 // _ftol2_sse is the same for processors with SSE.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl _ftol2",
     "_ftol2:",

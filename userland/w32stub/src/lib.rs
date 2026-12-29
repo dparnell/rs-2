@@ -15,9 +15,12 @@
 //! call is logged to the kernel log ("w32stub: OLE32.CoInitialize").
 
 #![no_std]
-#![no_main]
+#![cfg_attr(target_arch = "x86", no_main)]
 
 extern crate os2;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -29,13 +32,18 @@ pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
 
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn DllMain(_h: usize, _reason: u32, _: usize) -> i32 {
+    1
+}
+
 unsafe extern "C" {
     #[link_name = "RS2API.4"]
     fn Rs2DebugTrace(psz: *const u8) -> u32;
 }
 
 const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
-const TEB_LAST_ERROR: u32 = 0x34;
 
 /// The stubs called so far (each is logged once).
 static CALLED: [AtomicU32; table::COUNT.div_ceil(32)] = [const { AtomicU32::new(0) }; table::COUNT.div_ceil(32)];
@@ -102,17 +110,35 @@ extern "C" fn called(id: u32) -> u64 {
         unsafe { Rs2DebugTrace(b.as_ptr()) };
     }
     unsafe {
-        let teb: u32;
-        core::arch::asm!("mov {}, fs:[0x18]", out(reg) teb, options(nostack, readonly, preserves_flags));
-        ((teb + TEB_LAST_ERROR) as *mut u32).write_volatile(ERROR_CALL_NOT_IMPLEMENTED);
+        // The TEB's last error.
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("mov fs:[0x34], {:e}", in(reg) ERROR_CALL_NOT_IMPLEMENTED, options(nostack, preserves_flags));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("mov gs:[0x68], {:e}", in(reg) ERROR_CALL_NOT_IMPLEMENTED, options(nostack, preserves_flags));
     }
     let value = table::VALUES[table::RET[id] as usize];
     let args = table::ARGS[id] as u32 * 4;
     (args as u64) << 32 | value as u64
 }
 
+/// The same on x64, where the caller has the arguments to remove.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub extern "C" fn common() {
+    core::arch::naked_asm!(
+        "sub rsp, 40",
+        "mov ecx, eax",
+        "call {f}",
+        "mov eax, eax",
+        "add rsp, 40",
+        "ret",
+        f = sym called,
+    );
+}
+
 // The common stub, entered from __sN with N in eax and the caller's
 // return address and arguments on the (4-byte aligned) stack.
+#[cfg(target_arch = "x86")]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub extern "C" fn common() {

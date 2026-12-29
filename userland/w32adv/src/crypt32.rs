@@ -36,9 +36,9 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, attr: u32, tpl: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, attr: u32, tpl: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.SetFilePointer"]
     fn SetFilePointer(h: u32, lo: i32, hi: *mut i32, how: u32) -> u32;
     #[link_name = "W32KERN.GetFileSize"]
@@ -55,11 +55,11 @@ unsafe extern "C" {
     #[link_name = "REGISTRY.RegOpenKeyExW"]
     fn RegOpenKeyExW(k: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegCreateKeyExW"]
-    fn RegCreateKeyExW(k: u32, sub: *const u16, r: u32, class: u32, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: u32) -> u32;
+    fn RegCreateKeyExW(k: u32, sub: *const u16, r: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut u32, disp: usize) -> u32;
     #[link_name = "REGISTRY.RegEnumKeyExW"]
-    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, r: u32, class: u32, cn: u32, t: u32) -> u32;
+    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, r: usize, class: usize, cn: usize, t: usize) -> u32;
     #[link_name = "REGISTRY.RegQueryValueExW"]
-    fn RegQueryValueExW(k: u32, name: *const u16, r: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(k: u32, name: *const u16, r: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegSetValueExW"]
     fn RegSetValueExW(k: u32, name: *const u16, r: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "REGISTRY.RegDeleteKeyW"]
@@ -306,9 +306,9 @@ unsafe fn cert_of<'a>(p: u32) -> Option<&'a Cert> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertCreateCertificateContext(_encoding: u32, d: *const u8, n: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertCreateCertificateContext(_encoding: u32, d: *const u8, n: u32) -> usize {
     match Cert::parse(unsafe { slice(d, n) }) {
-        Some(c) => context(c, 0),
+        Some(c) => context(c, 0) as usize,
         None => fail(CRYPT_E_ASN1_BADTAG, 0),
     }
 }
@@ -318,7 +318,7 @@ unsafe fn slice<'a>(d: *const u8, n: u32) -> &'a [u8] {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertDuplicateCertificateContext(p: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertDuplicateCertificateContext(p: usize) -> usize {
     if p != 0 {
         unsafe { (*(p as *mut Context)).refs += 1 };
     }
@@ -326,7 +326,7 @@ pub unsafe extern "stdcall" fn CertDuplicateCertificateContext(p: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertFreeCertificateContext(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn CertFreeCertificateContext(p: usize) -> i32 {
     if p != 0 {
         unsafe {
             let c = p as *mut Context;
@@ -342,8 +342,8 @@ pub unsafe extern "stdcall" fn CertFreeCertificateContext(p: u32) -> i32 {
 /// The certificate's properties that follow from it: its SHA-1 (3) and
 /// MD5 (4) hashes, its key's (25: in the signed sense; 15: the issuer's).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetCertificateContextProperty(p: u32, id: u32, data: *mut u8, cb: *mut u32) -> i32 {
-    let Some(c) = (unsafe { cert_of(p) }) else { return fail(E_INVALIDARG, FALSE) };
+pub unsafe extern "stdcall" fn CertGetCertificateContextProperty(p: usize, id: u32, data: *mut u8, cb: *mut u32) -> i32 {
+    let Some(c) = (unsafe { cert_of(p as u32) }) else { return fail(E_INVALIDARG, FALSE) };
     let v = match id {
         3 => Hash::Sha1.digest(&c.raw),
         4 => Hash::Md5.digest(&c.raw),
@@ -355,12 +355,12 @@ pub unsafe extern "stdcall" fn CertGetCertificateContextProperty(p: u32, id: u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CertSetCertificateContextProperty(_p: u32, _id: u32, _flags: u32, _data: u32) -> i32 {
+pub extern "stdcall" fn CertSetCertificateContextProperty(_p: usize, _id: u32, _flags: u32, _data: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CertEnumCertificateContextProperties(_p: u32, last: u32) -> u32 {
+pub extern "stdcall" fn CertEnumCertificateContextProperties(_p: usize, last: u32) -> u32 {
     if last == 0 { 3 } else { 0 }
 }
 
@@ -485,13 +485,13 @@ unsafe fn name_string(p: u32, ty: u32, flags: u32, para: u32) -> Vec<u16> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetNameStringW(p: u32, ty: u32, flags: u32, para: u32, out: *mut u16, n: u32) -> u32 {
-    unsafe { text(&name_string(p, ty, flags, para), out, n) }
+pub unsafe extern "stdcall" fn CertGetNameStringW(p: usize, ty: u32, flags: u32, para: usize, out: *mut u16, n: u32) -> u32 {
+    unsafe { text(&name_string(p as u32, ty, flags, para as u32), out, n) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetNameStringA(p: u32, ty: u32, flags: u32, para: u32, out: *mut u8, n: u32) -> u32 {
-    unsafe { text(&from_wide(&name_string(p, ty, flags, para)), out, n) }
+pub unsafe extern "stdcall" fn CertGetNameStringA(p: usize, ty: u32, flags: u32, para: usize, out: *mut u8, n: u32) -> u32 {
+    unsafe { text(&from_wide(&name_string(p as u32, ty, flags, para as u32)), out, n) }
 }
 
 /// A { size, data }.
@@ -663,7 +663,7 @@ unsafe fn store<'a>(h: u32) -> Option<&'a mut Store> {
 /// CertOpenStore: memory (2), a message (1), a PKCS #7 or a serialized
 /// file's certificates (5, 6, 8), the system's (9, 10).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertOpenStore(provider: u32, _encoding: u32, _prov: u32, flags: u32, para: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertOpenStore(provider: usize, _encoding: u32, _prov: usize, flags: u32, para: usize) -> usize {
     let machine = flags >> 16 & 0xff == 2;
     let system = |name: String| {
         let root = if machine { HKLM } else { HKCU };
@@ -678,37 +678,37 @@ pub unsafe extern "stdcall" fn CertOpenStore(provider: u32, _encoding: u32, _pro
         },
     };
     match provider {
-        2 | 11 => new_store(Vec::new(), None),
-        1 => match unsafe { message(para) }.and_then(|m| m.signed.as_ref()) {
-            Some(s) => new_store(s.certs.clone(), None),
+        2 | 11 => crate::handle(new_store(Vec::new(), None)),
+        1 => match unsafe { message(para as u32) }.and_then(|m| m.signed.as_ref()) {
+            Some(s) => crate::handle(new_store(s.certs.clone(), None)),
             None => fail(E_INVALIDARG, 0),
         },
         5 => match Signed::parse(unsafe { blob(para as *const u32) }) {
-            Some(s) => new_store(s.certs, None),
+            Some(s) => crate::handle(new_store(s.certs, None)),
             None => fail(CRYPT_E_ASN1_BADTAG, 0),
         },
-        9 => system(unsafe { cstr(para as *const u8) }.iter().map(|&b| b as char).collect()),
-        10 | 13 => system(String::from_utf16_lossy(unsafe { wstr(para as *const u16) })),
+        9 => crate::handle(system(unsafe { cstr(para as *const u8) }.iter().map(|&b| b as char).collect())),
+        10 | 13 => crate::handle(system(String::from_utf16_lossy(unsafe { wstr(para as *const u16) }))),
         _ => fail(ERROR_FILE_NOT_FOUND, 0),
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertOpenSystemStoreW(_prov: u32, name: *const u16) -> u32 {
-    unsafe { CertOpenStore(10, 0, 0, 1 << 16, name as u32) }
+pub unsafe extern "stdcall" fn CertOpenSystemStoreW(_prov: usize, name: *const u16) -> usize {
+    unsafe { CertOpenStore(10, 0, 0, 1 << 16, name as usize) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertOpenSystemStoreA(_prov: u32, name: *const u8) -> u32 {
-    unsafe { CertOpenStore(9, 0, 0, 1 << 16, name as u32) }
+pub unsafe extern "stdcall" fn CertOpenSystemStoreA(_prov: usize, name: *const u8) -> usize {
+    unsafe { CertOpenStore(9, 0, 0, 1 << 16, crate::handle(name as u32)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertDuplicateStore(h: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertDuplicateStore(h: u32) -> usize {
     if let Some(s) = unsafe { store(h) } {
         s.refs += 1;
     }
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -729,7 +729,7 @@ unsafe fn after(h: u32, prev: u32, want: &dyn Fn(&Cert) -> bool) -> u32 {
         Some(c) => s.certs.iter().position(|x| x == c).map_or(s.certs.len(), |i| i + 1),
         None => 0,
     };
-    unsafe { CertFreeCertificateContext(prev) };
+    unsafe { CertFreeCertificateContext(prev as usize) };
     match s.certs[from..].iter().find(|c| want(c)) {
         Some(c) => context(c.clone(), h),
         None => fail(CRYPT_E_NOT_FOUND, 0),
@@ -737,47 +737,47 @@ unsafe fn after(h: u32, prev: u32, want: &dyn Fn(&Cert) -> bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertEnumCertificatesInStore(h: u32, prev: u32) -> u32 {
-    unsafe { after(h, prev, &|_| true) }
+pub unsafe extern "stdcall" fn CertEnumCertificatesInStore(h: u32, prev: usize) -> usize {
+    unsafe { after(h, prev as u32, &|_| true) as usize }
 }
 
 /// CertFindCertificateInStore, by what Windows' callers use: any, hash,
 /// name, part of a name, subject and issuer of CERT_INFOs.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertFindCertificateInStore(h: u32, _encoding: u32, _flags: u32, ty: u32, para: u32, prev: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertFindCertificateInStore(h: u32, _encoding: u32, _flags: u32, ty: u32, para: usize, prev: usize) -> usize {
     let lower = |v: Vec<u16>| String::from_utf16_lossy(&v).to_lowercase();
     unsafe {
-        let name = |issuer: bool, t: String| after(h, prev, &|c: &Cert| lower(name_text(if issuer { &c.issuer } else { &c.subject }, 1)).contains(&t));
+        let name = |issuer: bool, t: String| after(h, prev as u32, &|c: &Cert| lower(name_text(if issuer { &c.issuer } else { &c.subject }, 1)).contains(&t));
         match ty {
-            0 => after(h, prev, &|_| true),
+            0 => after(h, prev as u32, &|_| true) as usize,
             // CERT_FIND_SHA1_HASH, MD5_HASH
-            0x1_0000 => after(h, prev, &|c| Hash::Sha1.digest(&c.raw) == blob(para as *const u32)),
-            0x4_0000 => after(h, prev, &|c| Hash::Md5.digest(&c.raw) == blob(para as *const u32)),
+            0x1_0000 => (after(h, prev as u32, &|c| Hash::Sha1.digest(&c.raw) == blob(para as *const u32))) as usize,
+            0x4_0000 => (after(h, prev as u32, &|c| Hash::Md5.digest(&c.raw) == blob(para as *const u32))) as usize,
             // ..._SUBJECT_NAME, ISSUER_NAME
-            0x2_0007 => after(h, prev, &|c| c.subject == blob(para as *const u32)),
-            0x2_0004 => after(h, prev, &|c| c.issuer == blob(para as *const u32)),
-            0x7_0007 => name(false, String::from_utf8_lossy(cstr(para as *const u8)).to_lowercase()),
-            0x7_0004 => name(true, String::from_utf8_lossy(cstr(para as *const u8)).to_lowercase()),
-            0x8_0007 => name(false, lower(wstr(para as *const u16).to_vec())),
-            0x8_0004 => name(true, lower(wstr(para as *const u16).to_vec())),
+            0x2_0007 => (after(h, prev as u32, &|c| c.subject == blob(para as *const u32))) as usize,
+            0x2_0004 => (after(h, prev as u32, &|c| c.issuer == blob(para as *const u32))) as usize,
+            0x7_0007 => (name(false, String::from_utf8_lossy(cstr(para as *const u8)).to_lowercase())) as usize,
+            0x7_0004 => (name(true, String::from_utf8_lossy(cstr(para as *const u8)).to_lowercase())) as usize,
+            0x8_0007 => (name(false, lower(wstr(para as *const u16).to_vec()))) as usize,
+            0x8_0004 => (name(true, lower(wstr(para as *const u16).to_vec()))) as usize,
             // CERT_FIND_SUBJECT_CERT (a CERT_INFO), EXISTING, ISSUER_OF
-            0xb_0000 => after(h, prev, &|c| c.issuer == blob((para as *const u32).add(6)) && backwards(&c.serial) == blob((para as *const u32).add(1))),
-            0xd_0000 => after(h, prev, &|c| cert_of(para).is_some_and(|x| x == c)),
-            0xc_0000 => after(h, prev, &|c| cert_of(para).is_some_and(|x| x.issuer == c.subject)),
+            0xb_0000 => (after(h, prev as u32, &|c| c.issuer == blob((para as *const u32).add(6)) && backwards(&c.serial) == blob((para as *const u32).add(1)))) as usize,
+            0xd_0000 => (after(h, prev as u32, &|c| cert_of(para as u32).is_some_and(|x| x == c))) as usize,
+            0xc_0000 => (after(h, prev as u32, &|c| cert_of(para as u32).is_some_and(|x| x.issuer == c.subject))) as usize,
             _ => fail(CRYPT_E_NOT_FOUND, 0),
         }
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetSubjectCertificateFromStore(h: u32, encoding: u32, info: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertGetSubjectCertificateFromStore(h: u32, encoding: u32, info: usize) -> usize {
     unsafe { CertFindCertificateInStore(h, encoding, 0, 0xb_0000, info, 0) }
 }
 
 /// The issuer's certificate in a store; CRYPT_E_SELF_SIGNED for a root.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetIssuerCertificateFromStore(h: u32, subject: u32, prev: u32, flags: *mut u32) -> u32 {
-    let Some(c) = (unsafe { cert_of(subject) }) else { return fail(E_INVALIDARG, 0) };
+pub unsafe extern "stdcall" fn CertGetIssuerCertificateFromStore(h: u32, subject: usize, prev: usize, flags: *mut u32) -> usize {
+    let Some(c) = (unsafe { cert_of(subject as u32) }) else { return fail(E_INVALIDARG, 0) };
     if c.self_signed() {
         return fail(0x8009_2007, 0);
     }
@@ -786,14 +786,14 @@ pub unsafe extern "stdcall" fn CertGetIssuerCertificateFromStore(h: u32, subject
             // What is asked about and is not so stays: no revocation.
             *flags &= 4;
         }
-        after(h, prev, &|x| x.subject == c.issuer && c.signed_by(x))
+        (after(h, prev as u32, &|x| x.subject == c.issuer && c.signed_by(x))) as usize
     }
 }
 
 /// Dispositions: new only (1), use the old (2), replace (3), always (4)...
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertAddCertificateContextToStore(h: u32, p: u32, how: u32, out: *mut u32) -> i32 {
-    let (Some(s), Some(c)) = (unsafe { store(h) }, unsafe { cert_of(p) }) else { return fail(E_INVALIDARG, FALSE) };
+pub unsafe extern "stdcall" fn CertAddCertificateContextToStore(h: u32, p: usize, how: u32, out: *mut u32) -> i32 {
+    let (Some(s), Some(c)) = (unsafe { store(h) }, unsafe { cert_of(p as u32) }) else { return fail(E_INVALIDARG, FALSE) };
     if s.certs.contains(c) {
         if how == 1 {
             // CRYPT_E_EXISTS
@@ -818,14 +818,14 @@ pub unsafe extern "stdcall" fn CertAddEncodedCertificateToStore(h: u32, _encodin
     let Some(c) = Cert::parse(unsafe { slice(d, n) }) else { return fail(CRYPT_E_ASN1_BADTAG, FALSE) };
     let p = context(c, 0);
     unsafe {
-        let r = CertAddCertificateContextToStore(h, p, how, out);
-        CertFreeCertificateContext(p);
+        let r = CertAddCertificateContextToStore(h, p as usize, how, out);
+        CertFreeCertificateContext(p as usize);
         r
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertDeleteCertificateFromStore(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn CertDeleteCertificateFromStore(p: usize) -> i32 {
     unsafe {
         let c = p as *const Context;
         if c.is_null() {
@@ -843,7 +843,7 @@ pub unsafe extern "stdcall" fn CertDeleteCertificateFromStore(p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CertControlStore(_h: u32, _flags: u32, _ctrl: u32, _para: u32) -> i32 {
+pub extern "stdcall" fn CertControlStore(_h: u32, _flags: u32, _ctrl: u32, _para: usize) -> i32 {
     TRUE
 }
 
@@ -873,9 +873,9 @@ struct Chain {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: u32, cert: u32, time: *const u64, more: u32, para: *const u32, _flags: u32, _reserved: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: u32, cert: usize, time: *const u64, more: u32, para: *const u32, _flags: u32, _reserved: usize, out: *mut u32) -> i32 {
     unsafe {
-        let Some(c) = cert_of(cert) else { return fail(E_INVALIDARG, FALSE) };
+        let Some(c) = cert_of(cert as u32) else { return fail(E_INVALIDARG, FALSE) };
         let mut list: Vec<Cert> = store(more).map_or(Vec::new(), |s| s.certs.clone());
         if let Some(s) = store((*(cert as *const Context)).store) {
             list.extend(s.certs.iter().cloned());
@@ -929,7 +929,7 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: u32, cert: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertDuplicateCertificateChain(p: u32) -> u32 {
+pub unsafe extern "stdcall" fn CertDuplicateCertificateChain(p: usize) -> usize {
     if p != 0 {
         unsafe { (*(p as *mut Chain)).refs += 1 };
     }
@@ -937,7 +937,7 @@ pub unsafe extern "stdcall" fn CertDuplicateCertificateChain(p: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertFreeCertificateChain(p: u32) {
+pub unsafe extern "stdcall" fn CertFreeCertificateChain(p: usize) {
     if p == 0 {
         return;
     }
@@ -946,14 +946,14 @@ pub unsafe extern "stdcall" fn CertFreeCertificateChain(p: u32) {
         (*c).refs -= 1;
         if (*c).refs == 0 {
             for e in Box::from_raw(c).elements.iter() {
-                CertFreeCertificateContext(e[1]);
+                CertFreeCertificateContext((e[1]) as usize);
             }
         }
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertCreateCertificateChainEngine(_config: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CertCreateCertificateChainEngine(_config: usize, out: *mut u32) -> i32 {
     unsafe { *out = 1 << 16 };
     TRUE
 }
@@ -966,7 +966,7 @@ pub extern "stdcall" fn CertFreeCertificateChainEngine(_h: u32) {}
 /// Microsoft's root 7)? The answer is in the status; FALSE is for a
 /// policy that is not known.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertVerifyCertificateChainPolicy(policy: u32, chain: u32, para: *const u32, status: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CertVerifyCertificateChainPolicy(policy: usize, chain: usize, para: *const u32, status: *mut u32) -> i32 {
     if !(1..=7).contains(&policy) || chain == 0 || status.is_null() {
         return fail(ERROR_FILE_NOT_FOUND, FALSE);
     }
@@ -1023,8 +1023,8 @@ fn new_message(data: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CryptMsgOpenToDecode(_encoding: u32, _flags: u32, _ty: u32, _prov: u32, _recipient: u32, _stream: u32) -> u32 {
-    new_message(Vec::new())
+pub extern "stdcall" fn CryptMsgOpenToDecode(_encoding: u32, _flags: u32, _ty: u32, _prov: usize, _recipient: usize, _stream: usize) -> usize {
+    crate::handle(new_message(Vec::new()))
 }
 
 #[unsafe(no_mangle)]
@@ -1041,11 +1041,11 @@ pub unsafe extern "stdcall" fn CryptMsgUpdate(h: u32, d: *const u8, n: u32, last
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptMsgDuplicate(h: u32) -> u32 {
+pub unsafe extern "stdcall" fn CryptMsgDuplicate(h: u32) -> usize {
     if let Some(m) = unsafe { message(h) } {
         m.refs += 1;
     }
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -1160,7 +1160,7 @@ pub unsafe extern "stdcall" fn CryptMsgGetAndVerifySigner(h: u32, n: u32, stores
 /// data, or a file with a signature in it.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "stdcall" fn CryptQueryObject(ty: u32, object: u32, expected: u32, _format: u32, _flags: u32, encoding: *mut u32, content: *mut u32, format: *mut u32, hstore: *mut u32, hmsg: *mut u32, ctx: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptQueryObject(ty: u32, object: usize, expected: u32, _format: u32, _flags: u32, encoding: *mut u32, content: *mut u32, format: *mut u32, hstore: *mut u32, hmsg: *mut u32, ctx: *mut u32) -> i32 {
     const CERT: u32 = 1;
     const SIGNED: u32 = 8;
     const EMBEDDED: u32 = 10;
@@ -1254,14 +1254,14 @@ fn hash_of(alg: u32) -> Option<Hash> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptHashCertificate(_prov: u32, alg: u32, _flags: u32, d: *const u8, n: u32, hash: *mut u8, cb: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptHashCertificate(_prov: usize, alg: u32, _flags: u32, d: *const u8, n: u32, hash: *mut u8, cb: *mut u32) -> i32 {
     let Some(h) = hash_of(alg) else { return fail(0x8009_0008, FALSE) };
     unsafe { give(&|_| h.digest(slice(d, n)), hash, cb) }
 }
 
 /// The hash of a CERT_PUBLIC_KEY_INFO, as it is in a certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptHashPublicKeyInfo(_prov: u32, alg: u32, _flags: u32, _encoding: u32, info: *const u32, hash: *mut u8, cb: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptHashPublicKeyInfo(_prov: usize, alg: u32, _flags: u32, _encoding: u32, info: *const u32, hash: *mut u8, cb: *mut u32) -> i32 {
     let Some(h) = hash_of(alg) else { return fail(0x8009_0008, FALSE) };
     unsafe {
         let d = encode_key_info(info);
@@ -1300,7 +1300,7 @@ unsafe fn encode_key_info(p: *const u32) -> Vec<u8> {
 
 /// A certificate's key for ADVAPI32's calls.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptImportPublicKeyInfo(prov: u32, _encoding: u32, info: *const u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptImportPublicKeyInfo(prov: usize, _encoding: u32, info: *const u32, out: *mut usize) -> i32 {
     unsafe {
         let Some(b) = authenticode::key_blob(blob(info.add(3))) else { return fail(CRYPT_E_ASN1_BADTAG, FALSE) };
         crate::crypto::CryptImportKey(prov, b.as_ptr(), b.len() as u32, 0, 0, out)
@@ -1308,13 +1308,13 @@ pub unsafe extern "stdcall" fn CryptImportPublicKeyInfo(prov: u32, _encoding: u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptImportPublicKeyInfoEx(prov: u32, encoding: u32, info: *const u32, _alg: u32, _flags: u32, _aux: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptImportPublicKeyInfoEx(prov: usize, encoding: u32, info: *const u32, _alg: u32, _flags: u32, _aux: usize, out: *mut usize) -> i32 {
     unsafe { CryptImportPublicKeyInfo(prov, encoding, info, out) }
 }
 
 /// Is a certificate (an encoded one) signed by a CERT_PUBLIC_KEY_INFO?
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptVerifyCertificateSignature(_prov: u32, _encoding: u32, d: *const u8, n: u32, info: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptVerifyCertificateSignature(_prov: usize, _encoding: u32, d: *const u8, n: u32, info: *const u32) -> i32 {
     let Some(c) = Cert::parse(unsafe { slice(d, n) }) else { return fail(CRYPT_E_ASN1_BADTAG, FALSE) };
     let mut by = c.clone();
     by.key_info = unsafe { encode_key_info(info) };
@@ -1476,8 +1476,8 @@ unsafe fn type_name(ty: u32) -> Vec<u8> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptDecodeObject(_encoding: u32, ty: u32, d: *const u8, n: u32, _flags: u32, out: *mut u8, cb: *mut u32) -> i32 {
-    let t = unsafe { type_name(ty) };
+pub unsafe extern "stdcall" fn CryptDecodeObject(_encoding: u32, ty: usize, d: *const u8, n: u32, _flags: u32, out: *mut u8, cb: *mut u32) -> i32 {
+    let t = unsafe { type_name(ty as u32) };
     match decode(&t, unsafe { slice(d, n) }) {
         Some(f) => unsafe { give(&*f, out, cb) },
         None => {
@@ -1490,7 +1490,7 @@ pub unsafe extern "stdcall" fn CryptDecodeObject(_encoding: u32, ty: u32, d: *co
 /// With CRYPT_DECODE_ALLOC_FLAG (0x8000) in LocalAlloc's memory, or that
 /// of CRYPT_DECODE_PARA { size, alloc, free }.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptDecodeObjectEx(encoding: u32, ty: u32, d: *const u8, n: u32, flags: u32, para: *const u32, out: *mut u8, cb: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptDecodeObjectEx(encoding: u32, ty: usize, d: *const u8, n: u32, flags: u32, para: *const u32, out: *mut u8, cb: *mut u32) -> i32 {
     unsafe {
         if flags & 0x8000 == 0 {
             return CryptDecodeObject(encoding, ty, d, n, flags, out, cb);
@@ -1503,7 +1503,7 @@ pub unsafe extern "stdcall" fn CryptDecodeObjectEx(encoding: u32, ty: u32, d: *c
             let f: extern "stdcall" fn(u32) -> u32 = core::mem::transmute(*para.add(1));
             f(size)
         } else {
-            crate::LocalAlloc(0, size)
+            crate::LocalAlloc(0, size as usize) as u32
         };
         if p == 0 {
             return fail(err::NOT_ENOUGH_MEMORY, FALSE);
@@ -1665,18 +1665,18 @@ pub unsafe extern "stdcall" fn CryptStringToBinaryW(s: *const u16, n: u32, flags
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptMemAlloc(n: u32) -> u32 {
-    unsafe { crate::LocalAlloc(0, n) }
+pub unsafe extern "stdcall" fn CryptMemAlloc(n: u32) -> usize {
+    unsafe { crate::LocalAlloc(0, n as usize) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptMemFree(p: u32) {
+pub unsafe extern "stdcall" fn CryptMemFree(p: usize) {
     unsafe { LocalFree(p) };
 }
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LocalFree"]
-    fn LocalFree(p: u32) -> u32;
+    fn LocalFree(p: usize) -> usize;
 }
 
 // ---- CryptProtectData ----
@@ -1720,19 +1720,19 @@ fn check_of(key: &[u8], data: &[u8]) -> Vec<u8> {
 
 unsafe fn local(b: &[u8], out: *mut u32) -> i32 {
     unsafe {
-        let p = crate::LocalAlloc(0, b.len().max(1) as u32);
+        let p = crate::LocalAlloc(0, (b.len().max(1) as u32) as usize);
         if p == 0 {
             return fail(err::NOT_ENOUGH_MEMORY, FALSE);
         }
         core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, b.len());
         *out = b.len() as u32;
-        *out.add(1) = p;
+        *out.add(1) = p as u32;
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptProtectData(data: *const u32, description: *const u16, entropy: *const u32, _r: u32, _prompt: u32, _flags: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptProtectData(data: *const u32, description: *const u16, entropy: *const u32, _r: usize, _prompt: usize, _flags: u32, out: *mut u32) -> i32 {
     unsafe {
         let d = wstr(description);
         let mut p = (d.len() as u32).to_le_bytes().to_vec();
@@ -1750,7 +1750,7 @@ pub unsafe extern "stdcall" fn CryptProtectData(data: *const u32, description: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CryptUnprotectData(data: *const u32, description: *mut u32, entropy: *const u32, _r: u32, _prompt: u32, _flags: u32, out: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn CryptUnprotectData(data: *const u32, description: *mut u32, entropy: *const u32, _r: usize, _prompt: usize, _flags: u32, out: *mut u32) -> i32 {
     const ERROR_INVALID_DATA: u32 = 13;
     unsafe {
         let b = blob(data);

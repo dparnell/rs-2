@@ -18,9 +18,9 @@
 //! MSTask, creates and starts its service.)
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{fail, from_wide, to_wide, wstr, FALSE, TRUE};
+use crate::{Global, fail, from_wide, to_wide, wstr, FALSE, TRUE};
 
 /// The handle of the service control manager.
 const MANAGER: u32 = 0x5c4d_0004;
@@ -59,7 +59,7 @@ const SERVICE_WIN32: u32 = 0x30;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateProcessW"]
-    fn CreateProcessW(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+    fn CreateProcessW(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.OpenProcess"]
@@ -75,7 +75,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.ExpandEnvironmentStringsW"]
     fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.CreateThread"]
-    fn CreateThread(sa: u32, stack: u32, start: u32, param: u32, flags: u32, id: *mut u32) -> u32;
+    fn CreateThread(sa: usize, stack: usize, start: usize, param: usize, flags: u32, id: *mut u32) -> u32;
     #[link_name = "W32KERN.Sleep"]
     fn Sleep(ms: u32);
 }
@@ -104,9 +104,9 @@ fn key(name: &[u16], create: bool) -> Option<u32> {
     let r = unsafe {
         if create {
             let mut disp = 0u32;
-            crate::reg::RegCreateKeyExW(HKLM, path.as_ptr() as u32, 0, 0, 0, KEY_ALL_ACCESS, 0, &mut k as *mut u32 as u32, &mut disp as *mut u32 as u32)
+            crate::reg::RegCreateKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, (&mut k as *mut u32 as u32) as usize, (&mut disp as *mut u32 as u32) as usize)
         } else {
-            crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as u32, 0, KEY_ALL_ACCESS, &mut k as *mut u32 as u32)
+            crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut k as *mut u32 as u32) as usize)
         }
     };
     (r == 0).then_some(k)
@@ -120,11 +120,11 @@ fn get(k: u32, name: &str) -> Option<(u32, Vec<u8>)> {
     let n = wz(name);
     let mut ty = 0u32;
     let mut size = 0u32;
-    if unsafe { crate::reg::RegQueryValueExW(k, n.as_ptr() as u32, 0, &mut ty as *mut u32 as u32, 0, &mut size as *mut u32 as u32) } != 0 {
+    if unsafe { crate::reg::RegQueryValueExW(k, (n.as_ptr() as u32) as usize, 0, (&mut ty as *mut u32 as u32) as usize, 0, (&mut size as *mut u32 as u32) as usize) } != 0 {
         return None;
     }
     let mut v = alloc::vec![0u8; size as usize];
-    if unsafe { crate::reg::RegQueryValueExW(k, n.as_ptr() as u32, 0, &mut ty as *mut u32 as u32, v.as_mut_ptr() as u32, &mut size as *mut u32 as u32) } != 0 {
+    if unsafe { crate::reg::RegQueryValueExW(k, (n.as_ptr() as u32) as usize, 0, (&mut ty as *mut u32 as u32) as usize, (v.as_mut_ptr() as u32) as usize, (&mut size as *mut u32 as u32) as usize) } != 0 {
         return None;
     }
     v.truncate(size as usize);
@@ -147,7 +147,7 @@ fn get_str(k: u32, name: &str) -> Vec<u16> {
 
 fn set(k: u32, name: &str, ty: u32, data: &[u8]) {
     let n = wz(name);
-    unsafe { crate::reg::RegSetValueExW(k, n.as_ptr() as u32, 0, ty, data.as_ptr() as u32, data.len() as u32) };
+    unsafe { crate::reg::RegSetValueExW(k, (n.as_ptr() as u32) as usize, 0, ty, (data.as_ptr() as u32) as usize, data.len() as u32) };
 }
 
 fn set_dword(k: u32, name: &str, v: u32) {
@@ -185,29 +185,6 @@ unsafe fn multi(p: *const u16) -> Vec<u16> {
 }
 
 // ---- Handles ----
-
-/// Process-wide data behind a spin lock.
-pub struct Global<T> {
-    busy: AtomicBool,
-    v: core::cell::UnsafeCell<T>,
-}
-
-unsafe impl<T> Sync for Global<T> {}
-
-impl<T> Global<T> {
-    pub const fn new(v: T) -> Self {
-        Global { busy: AtomicBool::new(false), v: core::cell::UnsafeCell::new(v) }
-    }
-
-    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        while self.busy.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            unsafe { Sleep(0) };
-        }
-        let r = f(unsafe { &mut *self.v.get() });
-        self.busy.store(false, Ordering::Release);
-        r
-    }
-}
 
 static SLOTS: Global<Vec<Option<Vec<u16>>>> = Global::new(Vec::new());
 
@@ -264,15 +241,15 @@ fn status_of(k: u32) -> [u32; 7] {
 // ---- The manager ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenSCManagerA(_machine: u32, _db: u32, _access: u32) -> u32 {
+pub extern "stdcall" fn OpenSCManagerA(_machine: usize, _db: usize, _access: u32) -> usize {
     crate::set_error(0);
-    MANAGER
+    crate::handle(MANAGER)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenSCManagerW(_machine: u32, _db: u32, _access: u32) -> u32 {
+pub extern "stdcall" fn OpenSCManagerW(_machine: usize, _db: usize, _access: u32) -> usize {
     crate::set_error(0);
-    MANAGER
+    crate::handle(MANAGER)
 }
 
 #[unsafe(no_mangle)]
@@ -302,13 +279,13 @@ fn open(manager: u32, name: &[u16]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenServiceA(manager: u32, name: *const u8, _access: u32) -> u32 {
-    open(manager, &to_wide(unsafe { crate::cstr(name) }))
+pub unsafe extern "stdcall" fn OpenServiceA(manager: u32, name: *const u8, _access: u32) -> usize {
+    crate::handle(open(manager, &to_wide(unsafe { crate::cstr(name) })))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenServiceW(manager: u32, name: *const u16, _access: u32) -> u32 {
-    open(manager, unsafe { wstr(name) })
+pub unsafe extern "stdcall" fn OpenServiceW(manager: u32, name: *const u16, _access: u32) -> usize {
+    crate::handle(open(manager, unsafe { wstr(name) }))
 }
 
 /// A service's configuration, as CreateService and ChangeServiceConfig
@@ -402,22 +379,22 @@ fn multi_a(p: *const u8) -> Option<Vec<u16>> {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "stdcall" fn CreateServiceA(manager: u32, name: *const u8, display: *const u8, _access: u32, ty: u32, start: u32, error: u32, path: *const u8, group: *const u8, tag: *mut u32, deps: *const u8, user: *const u8, _password: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn CreateServiceA(manager: u32, name: *const u8, display: *const u8, _access: u32, ty: u32, start: u32, error: u32, path: *const u8, group: *const u8, tag: *mut u32, deps: *const u8, user: *const u8, _password: *const u8) -> usize {
     if !tag.is_null() {
         unsafe { *tag = 0 };
     }
     let c = Config { ty, start, error, path: opt_a(path), group: opt_a(group), deps: multi_a(deps), user: opt_a(user), display: opt_a(display) };
-    create(manager, &to_wide(unsafe { crate::cstr(name) }), c)
+    crate::handle(create(manager, &to_wide(unsafe { crate::cstr(name) }), c))
 }
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "stdcall" fn CreateServiceW(manager: u32, name: *const u16, display: *const u16, _access: u32, ty: u32, start: u32, error: u32, path: *const u16, group: *const u16, tag: *mut u32, deps: *const u16, user: *const u16, _password: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn CreateServiceW(manager: u32, name: *const u16, display: *const u16, _access: u32, ty: u32, start: u32, error: u32, path: *const u16, group: *const u16, tag: *mut u32, deps: *const u16, user: *const u16, _password: *const u16) -> usize {
     if !tag.is_null() {
         unsafe { *tag = 0 };
     }
     let c = Config { ty, start, error, path: opt_w(path), group: opt_w(group), deps: (!deps.is_null()).then(|| unsafe { multi(deps) }), user: opt_w(user), display: opt_w(display) };
-    create(manager, unsafe { wstr(name) }, c)
+    crate::handle(create(manager, unsafe { wstr(name) }, c))
 }
 
 fn change(h: u32, c: Config) -> i32 {
@@ -510,7 +487,7 @@ pub extern "stdcall" fn DeleteService(h: u32) -> i32 {
     let mut path: Vec<u16> = "System\\CurrentControlSet\\Services\\".encode_utf16().collect();
     path.extend_from_slice(&name);
     path.push(0);
-    if unsafe { crate::reg::RegDeleteKeyW(HKLM, path.as_ptr() as u32) } != 0 {
+    if unsafe { crate::reg::RegDeleteKeyW(HKLM, (path.as_ptr() as u32) as usize) } != 0 {
         return fail(ERROR_SERVICE_DOES_NOT_EXIST, FALSE);
     }
     crate::set_error(0);
@@ -584,7 +561,7 @@ fn start(h: u32) -> i32 {
         si[0] = 68;
         let mut pi = [0u32; 4];
         unsafe { SetEnvironmentVariableW(var.as_ptr(), val.as_ptr()) };
-        let ok = unsafe { CreateProcessW(0, cmd.as_mut_ptr() as u32, 0, 0, 0, 0, 0, 0, si.as_ptr() as u32, pi.as_mut_ptr() as u32) };
+        let ok = unsafe { CreateProcessW(0, (cmd.as_mut_ptr() as u32) as usize, 0, 0, 0, 0, 0, 0, (si.as_ptr() as u32) as usize, (pi.as_mut_ptr() as u32) as usize) };
         unsafe { SetEnvironmentVariableW(var.as_ptr(), core::ptr::null()) };
         if ok == 0 {
             set_dword(k, "Rs2State", STOPPED);
@@ -603,12 +580,12 @@ fn start(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn StartServiceA(h: u32, _n: u32, _args: u32) -> i32 {
+pub extern "stdcall" fn StartServiceA(h: u32, _n: u32, _args: usize) -> i32 {
     start(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn StartServiceW(h: u32, _n: u32, _args: u32) -> i32 {
+pub extern "stdcall" fn StartServiceW(h: u32, _n: u32, _args: usize) -> i32 {
     start(h)
 }
 
@@ -644,12 +621,12 @@ unsafe fn enum_status(manager: u32, ty: u32, state: u32, buf: *mut u8, size: u32
     let mut found: Vec<(Vec<u16>, Vec<u16>, [u32; 7])> = Vec::new();
     let path = wz("System\\CurrentControlSet\\Services");
     let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as u32, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as u32) } == 0 {
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut root as *mut u32 as u32) as usize) } == 0 {
         let mut i = 0;
         loop {
             let mut n = [0u16; 260];
             let mut len = 260u32;
-            if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as u32, &mut len as *mut u32 as u32, 0, 0, 0, 0) } != 0 {
+            if unsafe { crate::reg::RegEnumKeyExW(root, i, (n.as_mut_ptr() as u32) as usize, (&mut len as *mut u32 as u32) as usize, 0, 0, 0, 0) } != 0 {
                 break;
             }
             i += 1;
@@ -730,12 +707,12 @@ pub unsafe extern "stdcall" fn EnumServicesStatusW(manager: u32, ty: u32, state:
 
 /// No service depends on another here.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumDependentServicesA(h: u32, _state: u32, _buf: u32, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn EnumDependentServicesA(h: u32, _state: u32, _buf: usize, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
     unsafe { EnumDependentServicesW(h, 0, 0, 0, needed, returned) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumDependentServicesW(h: u32, _state: u32, _buf: u32, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn EnumDependentServicesW(h: u32, _state: u32, _buf: usize, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
     if service(h).is_none() {
         return fail(ERROR_INVALID_HANDLE, FALSE);
     }
@@ -796,7 +773,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
     }
     let path = wz("System\\CurrentControlSet\\Services");
     let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as u32, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as u32) } != 0 {
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut root as *mut u32 as u32) as usize) } != 0 {
         return Err(ERROR_SERVICE_DOES_NOT_EXIST);
     }
     let mut i = 0;
@@ -804,7 +781,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
     loop {
         let mut n = [0u16; 260];
         let mut len = 260u32;
-        if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as u32, &mut len as *mut u32 as u32, 0, 0, 0, 0) } != 0 {
+        if unsafe { crate::reg::RegEnumKeyExW(root, i, (n.as_mut_ptr() as u32) as usize, (&mut len as *mut u32 as u32) as usize, 0, 0, 0, 0) } != 0 {
             break;
         }
         i += 1;
@@ -910,7 +887,7 @@ fn dispatcher(entry_name: Vec<u16>, main: u32) -> i32 {
     let Some(k) = key(&name, false) else { return fail(ERROR_SERVICE_DOES_NOT_EXIST, FALSE) };
     set_dword(k, "Rs2Pid", unsafe { GetCurrentProcessId() });
     let mut id = 0u32;
-    if unsafe { CreateThread(0, 0, service_thread as *const () as u32, 0, 0, &mut id) } == 0 {
+    if unsafe { CreateThread(0, 0, (service_thread as *const () as u32) as usize, 0, 0, &mut id) } == 0 {
         close(k);
         return FALSE;
     }
@@ -975,23 +952,23 @@ fn register(handler: u32, ex: bool, ctx: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterServiceCtrlHandlerA(_name: u32, handler: u32) -> u32 {
-    register(handler, false, 0)
+pub extern "stdcall" fn RegisterServiceCtrlHandlerA(_name: usize, handler: usize) -> usize {
+    crate::handle(register(handler as u32, false, 0))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterServiceCtrlHandlerW(_name: u32, handler: u32) -> u32 {
-    register(handler, false, 0)
+pub extern "stdcall" fn RegisterServiceCtrlHandlerW(_name: usize, handler: usize) -> usize {
+    crate::handle(register(handler as u32, false, 0))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterServiceCtrlHandlerExA(_name: u32, handler: u32, ctx: u32) -> u32 {
-    register(handler, true, ctx)
+pub extern "stdcall" fn RegisterServiceCtrlHandlerExA(_name: usize, handler: usize, ctx: usize) -> usize {
+    crate::handle(register(handler as u32, true, ctx as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterServiceCtrlHandlerExW(_name: u32, handler: u32, ctx: u32) -> u32 {
-    register(handler, true, ctx)
+pub extern "stdcall" fn RegisterServiceCtrlHandlerExW(_name: usize, handler: usize, ctx: usize) -> usize {
+    crate::handle(register(handler as u32, true, ctx as u32))
 }
 
 /// SetServiceStatus: the state, controls accepted and exit code, for

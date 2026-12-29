@@ -30,7 +30,9 @@ extern crate os2;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_arch = "x86")]
 mod cxx;
+#[cfg(target_arch = "x86")]
 mod cxxeh;
 mod fmt;
 mod fs;
@@ -41,16 +43,25 @@ mod mem;
 mod mbs;
 mod misc;
 mod msvcrt6;
+#[cfg(target_arch = "x86")]
 mod seh;
 mod start;
 mod stdio;
 mod rtti;
 mod string;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod time;
+mod sys;
 mod vc10;
 mod vc8;
 mod vc9;
+mod vc14;
+#[cfg(target_arch = "x86_64")]
+mod x64;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
@@ -269,10 +280,19 @@ pub fn c_alloc_str(s: &[u8]) -> *mut u8 {
 
 /// Call C code: f(a, b, c, d) (cdecl or stdcall), keeping the registers
 /// and the stack whatever it does.
-pub fn call(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
-    unsafe { rs2_crt_call4(f, a, b, c, d) }
+#[cfg(target_arch = "x86")]
+pub fn call(f: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    unsafe { rs2_crt_call4(f as u32, a as u32, b as u32, c as u32, d as u32) as usize }
 }
 
+/// Call C code: f(a, b, c, d).
+#[cfg(target_arch = "x86_64")]
+pub fn call(f: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    let f: unsafe extern "C" fn(usize, usize, usize, usize) -> usize = unsafe { core::mem::transmute(f) };
+    unsafe { f(a, b, c, d) }
+}
+
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2_crt_call4",
     "rs2_crt_call4:",
@@ -296,6 +316,7 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_crt_call4(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32;
 }

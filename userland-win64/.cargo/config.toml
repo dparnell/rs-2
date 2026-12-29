@@ -1,8 +1,8 @@
 [build]
 target = "x86_64-pc-windows-gnullvm"
 
-# No toolchain for Windows is needed: rust-lld links, and w64rt's build
-# script makes the import libraries (and empty ones for those the target
+# No toolchain for Windows is needed: rust-lld links, and the DLLs' build
+# scripts (w64build) make the import libraries (and empty ones for those the target
 # always asks for).
 [target.x86_64-pc-windows-gnullvm]
 linker = "rust-lld"
@@ -11,4 +11,6 @@ rustflags = [
     "-C", "link-self-contained=no",
     "-C", "force-unwind-tables=yes",
     "-C", "link-arg=-eDllMain",
+    # The sources say "stdcall": for x64 that is the one convention.
+    "-A", "unsupported_calling_conventions",
 ]
