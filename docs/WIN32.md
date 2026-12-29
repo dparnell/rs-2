@@ -1788,6 +1788,20 @@ Not planned: patches (.msp), advertisement, rollback (an install that
 fails leaves what it did), services, COM+ and ODBC actions (logged and
 skipped).
 
+**Packages for x64.** The summary information's Template says what a
+package is for. The 32-bit MSI.DLL refuses one for x64 with 1633
+(ERROR_INSTALL_PLATFORM_UNSUPPORTED); the 64-bit one (MSIEX64.EXE) takes
+both. It gives VersionNT64, Msix64, MsiAMD64, ProgramFiles64Folder,
+CommonFiles64Folder and System64Folder, and an x64 package's
+ProgramFilesFolder is `C:\Program Files (x86)`. A 64-bit component's
+registry keys go to the 64-bit view and the others' to the 32-bit one
+(`VIEW64`, `VIEW32` in crates/msi). A test package, made on the host:
+
+    cd crates/msi
+    MSI_X64_OUT=T64.MSI MSI_X64_FILE=HELLO64.EXE cargo test x64_package
+
+(absolute paths; the file becomes `C:\Program Files\T64\T64.EXE`).
+
 **Status (December 2026).** The JDK's package installs with MSIEXEC
 (`MSIEXEC /i jdk1.8.0_191.msi /qn /l*v LOG INSTALLDIR=E:\JDK8\`, about
 ten minutes in QEMU) and the JDK works: `java -version`, javac, a Hello
