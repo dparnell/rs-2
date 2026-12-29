@@ -1,8 +1,8 @@
 # Win64
 
-Stages 0 to 2 are done ("What stage 0 showed" and so on): 64-bit console
-and GUI programs run, 7-Zip's file manager and PuTTY among them. The rest
-is a plan. It is for running 64-bit Windows programs (PE32+, x86-64) as rs2
+Stages 0 to 3 are done ("What stage 0 showed" and so on): 64-bit console
+and GUI programs run, 7-Zip's file manager and PuTTY among them, with OLE,
+MSI and the other DLLs there too. Stage 4 is a plan. This is for running 64-bit Windows programs (PE32+, x86-64) as rs2
 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
@@ -171,8 +171,8 @@ its strings and tables. For those:
   named objects, window messages, DDE and WM_COPYDATA work across.
 - COM across widths goes through local servers. A 64-bit program cannot
   load a 32-bit in-process server or control, as on Windows.
-- The registry gets `Wow6432Node` views for CLSID and SOFTWARE, with the
-  KEY_WOW64 flags. Before stage 3 there is one view.
+- The registry has a view of its own for 64-bit programs, with
+  `Wow6432Node` and the KEY_WOW64 flags ("What stage 3 showed").
 - IsWow64Process goes on answering no for 32-bit programs, so installers
   take rs2 for 32-bit Windows and install their 32-bit version, which is
   the better tested one. A `__COMPAT_LAYER`-like switch can say otherwise.
@@ -352,6 +352,71 @@ Left out:
 - PuTTY's serial connections (the COMM functions are stubs), GSSAPI, and
   password logins were not tried.
 - Programs without relocations do not load yet.
+
+### What stage 3 showed
+
+`C:\RS2\DLL64` has every Win32 DLL now but OpenGL's: W32OLE, W32XML, W32MSI
+(and MSIEX64.EXE), W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC,
+W32ODBCP and W32IE joined, whole, from the 32-bit sources.
+
+| Check | Result |
+|-------|--------|
+| An x64 MSI package (`crates/msi`'s test makes it: files, shortcut, registry) | installs and removes with MSIEX64 and with MSIEXEC; nothing is left |
+| COM between a 32- and a 64-bit program (`com_other_width`), both ways | passes: automation, events, structures, type libraries |
+| ADV64 (all of ADV32's checks but debugging, the registry's views too) | 0 failures |
+| VAR64, CLIP64, HLINK64, SIG64 | 0 failures |
+| GDIP64, 500 checks; MM64, 217 checks and the recorded sound | 0 failures |
+| ODBC64 (688 checks, with x64 drivers), IE64 | 0 failures |
+| 7-Zip's file manager and PuTTY; the live ISO by UEFI and BIOS | start as before |
+| The 32-bit builds of all these, and the earlier stages' checks | 0 failures |
+
+- **The registry's views** (`userland/registry/src/view.rs`) are the other
+  way round than on Windows: the 32-bit programs' keys stay where they
+  always were, in `HKLM\SOFTWARE`, and what 64-bit programs have for
+  themselves is in `HKLM\SOFTWARE64`. So existing installations need no
+  change, and 32-bit and OS/2 programs see none. A 64-bit program sees
+  its keys as `SOFTWARE` and the 32-bit ones as `SOFTWARE\Wow6432Node`,
+  or with KEY_WOW64_32KEY; a key opened in one view stays there. Classes,
+  Policies, `Microsoft\Windows` and `Windows NT` and some others are
+  common to both, but CLSID, Interface and Uninstall are not, as in
+  Windows 7. For a 32-bit program the KEY_WOW64 flags mean nothing: it is
+  told it runs on 32-bit Windows.
+- rs2's own classes (ShellLink, MSXML, the WebBrowser control...) are
+  copied to the 64-bit view when the first 64-bit program uses it.
+- **Directories.** GetSystemDirectory is `<windir>\SYSTEM64` in a 64-bit
+  program and GetSystemWow64Directory `<windir>\SYSTEM32`. PE32+ DLLs are
+  looked for in SYSTEM64, the Windows directory and PATH too. A program
+  that has `System32` written into it gets the 32-bit directory.
+- **MSIEXEC** gives x64 packages to MSIEX64, and MSIEX64 gives 32-bit
+  ones to MSIEXEC, so either can be started with any package.
+- **COM** looks up classes and interfaces in the other view too, except
+  an in-process server's DLL, which must have the program's own width.
+
+Bugs found on the way, in 32-bit programs too:
+
+- FlushFileBuffers on a pipe, and OS/2's DosResetBuffer, did not wait
+  until the other end had read; a server that answers and disconnects
+  could lose its answer.
+- An icon made from a DIB section missed what was drawn last.
+- Removing an MSI package left empty registry keys.
+
+And in 64-bit ones, VarBstrFromI8 wrote half of its result's address.
+
+Left out or not tried:
+
+- **No real x64 installer** was tried, only the test's package and 7-Zip's
+  and PuTTY's programs. 32-bit custom actions and self-registering 32-bit
+  DLLs in an x64 package fail: MSIEX64 cannot load them.
+- **Above 4 GB** (`w64high`): the registry (REGISTRY.DLL is 32-bit and
+  gets the lower half of an address) and what uses it (class lookups,
+  ODBC's data sources), windows, and MCI strings. Nothing is allocated
+  there without the switch.
+- `HKCU\Software\Classes` is common to both views.
+- W32STUB's stubs return 0 for arguments they do not look at; those that
+  give something back take 32-bit parameters.
+- Not tested in 64-bit programs: SAX, GDI+ on windows and printers and
+  its metafiles and effects, floating-point parameters and windows
+  through MSHTML's IDispatch.
 
 ## Risks
 

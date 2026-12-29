@@ -143,9 +143,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Win64
 
 64-bit Windows (PE32+) programs, on the Win32 DLLs built for x86-64
-(plan: docs/WIN64.md). Console and GUI programs run (stages 0 to 2). Left:
-OLE, XML, MSI and the other DLLs (stage 3), OpenGL, debugging and AVX
-(stage 4).
+(docs/WIN64.md). Console and GUI programs run, with OLE, MSI and the other
+DLLs and the registry's 64-bit view (stages 0 to 3). Left: OpenGL,
+debugging and AVX (stage 4); a real x64 installer has not been tried.
 
 ## Milestone 5: install media
 

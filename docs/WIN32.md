@@ -491,7 +491,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   a dialog in its resources. See "Stage 2 as built".
 - `LIB32.EXE` (`lib32.c`): Winsock, SHELL32, SHLWAPI and COMCTL32 where
   Win64's structures differ, and the exports' numbers; as LIB64 the same
-  for 64-bit programs (docs/WIN64.md).
+  for 64-bit programs (docs/WIN64.md). ADV64, CLIP64, VAR64, HLINK64,
+  SIG64, GDIP64, MM64, ODBC64 and IE64 are the 64-bit builds of the
+  programs below.
 - `ADV32.EXE`: stage 3's checks (`adv32.c`): ADVAPI32, OLE32 and
   OLEAUT32 (with type libraries and out-of-process COM,
   `com/adv32com.c`: `ADV32 comserver` is its local server), and the
