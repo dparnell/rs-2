@@ -44,8 +44,10 @@ programs unmodified, natively, on 64-bit PCs.
 - Windows programs without Windows: 16-bit Windows 3.x programs (NE) and
   32-bit Windows programs (PE) run natively as OS/2 processes on rs2's
   own Windows DLLs, written in Rust: Delphi 1.0 and 7, Office 2000 and
-  Visual Studio 2010 among them. See [Tested programs](#tested-programs)
-  and [Windows programs](#windows-programs).
+  Visual Studio 2010 among them. The first 64-bit ones (PE32+) run too:
+  7-Zip and PuTTY ([docs/WIN64.md](docs/WIN64.md)). See
+  [Tested programs](#tested-programs) and
+  [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
   its own live ISO there, which boots; see
   [Building rs2 on rs2](#building-rs2-on-rs2).

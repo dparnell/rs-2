@@ -264,7 +264,9 @@ fn step(cx: &mut Context, want: u8, d: &mut Dispatcher) -> Option<bool> {
         }
     }
     let (top, limit) = unsafe { (teb_ptr(teb::STACK_BASE), teb_ptr(teb::STACK_LIMIT)) };
-    if d.frame < limit || d.frame >= top || d.frame & 7 != 0 {
+    // (The kernel grows the stack without a word where it touches it first
+    // for a program: the TEB's limit can be some pages behind.)
+    if d.frame < limit.saturating_sub(0x1000_0000) || d.frame >= top || d.frame & 7 != 0 {
         return None;
     }
     cx.set(&r);

@@ -1004,10 +1004,8 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     files.extend(userland);
     files.extend(win16_tests());
     files.extend(win32_tests());
-    if !o.dist {
-        let Some(win64) = build_win64() else { return Some(None) };
-        files.extend(win64);
-    }
+    let Some(win64) = build_win64() else { return Some(None) };
+    files.extend(win64);
     let Some(four) = four_os2(o.dist) else { return Some(None) };
     files.extend(four);
     // Programs built elsewhere (on rs2) instead of these.
@@ -2196,9 +2194,8 @@ fn win32_tests() -> image::FileList {
     v
 }
 
-/// The 64-bit Win32 DLLs (userland-win64/, docs/WIN64.md), in development
-/// images only so far: PE32+ files with their 32-bit builds' names, in
-/// C:\\RS2\\DLL64. Without the Rust target for them the image goes without.
+/// The 64-bit Win32 DLLs (userland-win64/, docs/WIN64.md): PE32+ files with
+/// their 32-bit builds' names, in C:\\RS2\\DLL64. Without the Rust target for them the image goes without.
 fn build_win64() -> Option<image::FileList> {
     const TARGET: &str = "x86_64-pc-windows-gnullvm";
     let libdir = Command::new("rustc").args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;

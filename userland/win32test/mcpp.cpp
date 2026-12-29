@@ -1,5 +1,7 @@
 // MCPP: C++ in a MinGW-w64 program (static libstdc++): exceptions,
 // constructors of statics, the STL.
+#define NOMINMAX
+#include <windows.h>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -29,6 +31,28 @@ static int thrower(int x)
     if (x > 2)
         throw std::runtime_error("too big");
     return x;
+}
+
+/* Throws out of a window procedure, through USER32's SendMessage. */
+static int unwound;
+struct Unwound { ~Unwound() { unwound++; } };
+
+static LRESULT CALLBACK throwing(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    Unwound u;
+    if (m == WM_USER + 1)
+        throw std::runtime_error("from a window procedure");
+    return DefWindowProcA(h, m, w, l);
+}
+
+static bool thrown_through(HWND h)
+{
+    try {
+        SendMessageA(h, WM_USER + 1, 0, 0);
+    } catch (const std::exception &e) {
+        return std::string(e.what()) == "from a window procedure";
+    }
+    return false;
 }
 
 int main()
@@ -61,6 +85,16 @@ int main()
     check(n == 3 + 200, "exceptions in a loop");
     auto p = std::make_unique<std::string>("u");
     check(*p == "u", "unique_ptr");
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = throwing;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.lpszClassName = "Thrower";
+    RegisterClassA(&wc);
+    HWND h = CreateWindowA("Thrower", "", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
+    unwound = 0;
+    check(h && thrown_through(h) && unwound == 1, "an exception out of a window procedure");
+    check(thrown_through(h) && unwound == 2 && IsWindow(h), "... again");
+    DestroyWindow(h);
     std::printf("mcpp done: %d failure(s) in %d checks\n", fails, checks);
     return fails;
 }

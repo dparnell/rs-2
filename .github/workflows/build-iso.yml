@@ -278,7 +278,7 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal \
-            --target x86_64-unknown-uefi,x86_64-unknown-none,i686-unknown-linux-gnu,x86_64-unknown-linux-gnu \
+            --target x86_64-unknown-uefi,x86_64-unknown-none,i686-unknown-linux-gnu,x86_64-unknown-linux-gnu,x86_64-pc-windows-gnullvm \
             --component llvm-tools
           rustup default stable
 
@@ -295,6 +295,7 @@ jobs:
             userland -> target
             userland-std -> target
             userland64 -> target
+            userland-win64 -> target
           # Branches start from main's cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 

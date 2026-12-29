@@ -143,8 +143,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Win64
 
 64-bit Windows (PE32+) programs, on the Win32 DLLs built for x86-64
-(plan: docs/WIN64.md). Not started; stage 0 is a hello world that catches
-an exception.
+(plan: docs/WIN64.md). Console and GUI programs run (stages 0 to 2). Left:
+OLE, XML, MSI and the other DLLs (stage 3), OpenGL, debugging and AVX
+(stage 4).
 
 ## Milestone 5: install media
 

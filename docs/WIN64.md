@@ -1,8 +1,9 @@
 # Win64
 
-Stages 0 and 1 are done ("What stage 0 showed", "What stage 1 showed"):
-64-bit console programs run. The rest is a plan. It is for running 64-bit Windows
-programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
+Stages 0 to 2 are done ("What stage 0 showed" and so on): 64-bit console
+and GUI programs run, 7-Zip's file manager and PuTTY among them. The rest
+is a plan. It is for running 64-bit Windows programs (PE32+, x86-64) as rs2
+processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
 
@@ -292,6 +293,66 @@ Left out:
 - USER32's MessageBox writes to standard error until there is a W32USER.
 - No program compiled by Microsoft's own compiler except 7-Zip was tried.
 
+### What stage 2 showed
+
+`C:\RS2\DLL64` has W32USER (USER32, GDI32, COMDLG32, WINSPOOL), W32CCTL,
+W32SHELL, W32SHLW and W32SOCK too, whole, from the 32-bit sources. The
+64-bit DLLs (6.5 MB) are on the live ISO from this stage on.
+
+| Check | Result |
+|-------|--------|
+| GUI64 (GUI32: windows, dialogs, GDI, printing) | 364 checks, 0 failures |
+| LIB64 (new: Winsock, SHELL32, SHLWAPI, COMCTL32) | 103 checks, 0 failures |
+| SHLW64 (SHLW32) | 62 checks, 0 failures |
+| MCPP64, now with an exception thrown out of a window procedure | 9 checks, 0 failures |
+| 7-Zip 25.01 x64, `7zFM.exe` | browses, makes and extracts archives, properties, options |
+| PuTTY 0.85 x64 | connects by SSH with a key: host key dialog, colours, UTF-8, scrolling, maximizing |
+| The 32-bit builds of all these, and stage 1's checks | 0 failures |
+
+- **Handles stay 32 bits inside the DLLs** and are sign-extended where a
+  program gets them, as Windows does. Addresses, WPARAM, LPARAM, LRESULT,
+  window procedures and what a program stores (item data, lParams) are
+  `usize`. On i686 nothing changes.
+- **Ordinals.** COMCTL32, WS2_32, SHELL32 and SHLWAPI are imported by
+  number too. A DLL lists Windows' numbers in `exports.extra` (`NAME @N`);
+  w64build puts them in a table in the DLL (`Rs2Ordinals`), and the
+  kernel's loader gives those exports their numbers.
+- **PM stays 32-bit.** W32USER calls PMWIN and PMGPI in compatibility mode
+  on the caller's stack, and PM's window procedures enter 64-bit code by a
+  callback gate.
+- **The stack limit in the TEB can be behind**: 32-bit code and the kernel
+  grow the stack too. The unwinder allows for that; before, an exception
+  after PM had used the stack deeply was lost.
+- **Offsets written as numbers** (`p + 8` in a structure) are what the
+  type checker cannot find. One was left (TVM_INSERTITEM); LIB64 found it.
+- `w64high` is for programs without windows: PM takes no pointer above
+  4 GB. GUI64 and LIB64 fail with it. Without the switch nothing a Win64
+  program allocates is there.
+
+What the two programs needed, all of it missing for 32-bit programs too:
+
+- the PEB's ProcessParameters. Visual C++'s static runtime reads their
+  flags when a program ends (on x64 PuTTY ended in a trap);
+- WSAEWOULDBLOCK from a non-blocking `connect`, and FD_CONNECT for one
+  that is done at once;
+- CreateToolbarEx, CBEN_BEGINEDIT and CBEN_ENDEDIT, and a ComboBoxEx as
+  high as its field;
+- a caret made with a black bitmap does not show;
+- ExtTextOut with an advance for each character was one PM call for each;
+  characters with the font's own advances go together now (a line of 126:
+  2 to 3 ms, before 33 to 38 ms, in QEMU).
+
+Left out:
+
+- **Notepad++ was not tried.** No other GUI program was either.
+- OLE: drag and drop (7-Zip's RegisterDragDrop is a stub), and
+  CoCreateInstance finds no class (stage 3).
+- 7-Zip's editor (F4, F3) starts Notepad, which rs2 does not have; another
+  one can be set in its options. Large pages and file streams are stubs.
+- PuTTY's serial connections (the COMM functions are stubs), GSSAPI, and
+  password logins were not tried.
+- Programs without relocations do not load yet.
+
 ## Risks
 
 - **Unwinding** is unforgiving: one wrong unwind code shows as a crash
@@ -319,5 +380,5 @@ Left out:
 |----------|----------|
 | Windows version reported | Windows 7 SP1 |
 | 32-bit programs told they are on 64-bit Windows | no, with a switch |
-| Where the DLLs ship | on the live ISO from stage 2; a build option until then |
+| Where the DLLs ship | on the live ISO, since stage 2 |
 | Real programs to aim at | 7-Zip, PuTTY, Notepad++; others as wanted |
