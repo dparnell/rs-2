@@ -1011,6 +1011,13 @@ pub unsafe extern "stdcall" fn CreateProcessAsUserW(_token: u32, app: usize, cmd
     unsafe { k_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
 }
 
+/// CreateProcessWithTokenW(token, logon flags, program, command line,
+/// flags, environment, directory, startup, process): there is one user.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateProcessWithTokenW(_token: u32, _logon: u32, app: usize, cmd: usize, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
+    unsafe { k_CreateProcessW(app, cmd, 0, 0, 0, flags, env, dir, si, pi) }
+}
+
 /// CreateWellKnownSid: the well-known SIDs that need no domain (Everyone,
 /// the NT AUTHORITY ones, BUILTIN's groups). A domain's (WinAccount*)
 /// are refused (ERROR_INVALID_PARAMETER): rs2 has no domain.
