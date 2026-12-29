@@ -2072,15 +2072,31 @@ pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond], dx: &[(i3
         24 => y - asc,
         _ => y,
     };
+    // Characters whose advances are the font's own go in one call (a
+    // terminal's line is all of that kind; one call a character took ten
+    // times as long).
+    // (Under a mapping that scales each has its own place.)
+    let own = if map_scale(d).is_none() { widths_of(h, text, ex) } else { Vec::new() };
     let (mut cx, mut cy) = (x0, y0);
-    for (i, c) in text.iter().enumerate() {
-        match ex.iter().find(|e| e.0 == i) {
-            Some(e) => text_at_u(h, cx, cy, &[*c], &[(0, e.1)]),
-            None => text_at(h, cx, cy, &[*c]),
+    let mut i = 0;
+    while i < text.len() {
+        let from = i;
+        let (sx, sy) = (cx, cy);
+        loop {
+            let (ax, ay) = dx.get(i).copied().unwrap_or((0, 0));
+            cx += ax;
+            cy -= ay;
+            i += 1;
+            if i == text.len() || ay != 0 || own.get(i - 1) != Some(&ax) {
+                break;
+            }
         }
-        let (ax, ay) = dx.get(i).copied().unwrap_or((0, 0));
-        cx += ax;
-        cy -= ay;
+        let part: Vec<Beyond> = ex.iter().filter(|e| (from..i).contains(&e.0)).map(|e| (e.0 - from, e.1)).collect();
+        if part.is_empty() {
+            text_at(h, sx, sy, &text[from..i]);
+        } else {
+            text_at_u(h, sx, sy, &text[from..i], &part);
+        }
     }
     if align & 1 != 0 {
         if let Some(d) = dc(h) {

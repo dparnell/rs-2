@@ -2218,6 +2218,58 @@ static void mfc_sheet_checks(PROPSHEETHEADERA *s, PROPSHEETPAGEA *p)
     DestroyWindow(h);
 }
 
+/* ExtTextOut with the font's own advances draws what one call for each
+ * character does, and other advances are kept. */
+static void dx_checks(void)
+{
+    static const struct { const char *name; int h; } fonts[] = { { "Courier New", -13 }, { "Arial", -13 }, { "Times New Roman", -27 }, { "MS Sans Serif", -11 } };
+    static const char text[] = "Wave 0123, AVAToy fi~{}|";
+    int n = sizeof text - 1;
+    HDC sc = GetDC(0), dc = CreateCompatibleDC(sc);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = 500; bi.bmiHeader.biHeight = -40;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    DWORD *px;
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, 0, 0);
+    HGDIOBJ ob = SelectObject(dc, bm);
+    static DWORD one[500 * 40];
+    for (int k = 0; k < 8; k++) {
+        const char *name = fonts[k / 2].name;
+        HFONT f = CreateFontA(fonts[k / 2].h, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, name);
+        HGDIOBJ of = SelectObject(dc, f);
+        INT ex[64], dx[64];
+        SIZE z;
+        GetTextExtentExPointA(dc, text, n, 0, 0, ex, &z);
+        for (int i = 0; i < n; i++)
+            dx[i] = ex[i] - (i ? ex[i - 1] : 0) + (k & 1 ? i % 3 : 0);
+        SetBkMode(dc, TRANSPARENT);
+        PatBlt(dc, 0, 0, 500, 40, WHITENESS);
+        for (int i = 0, x = 3; i < n; x += dx[i++])
+            ExtTextOutA(dc, x, 2, 0, 0, text + i, 1, 0);
+        GdiFlush();
+        memcpy(one, px, sizeof one);
+        PatBlt(dc, 0, 0, 500, 40, WHITENESS);
+        ExtTextOutA(dc, 3, 2, 0, 0, text, n, dx);
+        GdiFlush();
+        int bad = 0, ink = 0;
+        for (int i = 0; i < 500 * 40; i++) {
+            bad += (px[i] ^ one[i]) << 8 != 0;
+            ink += px[i] << 8 != 0xffffff00;
+        }
+        char what[96];
+        snprintf(what, sizeof what, "ExtTextOut's advances (%s, %s)", name, k & 1 ? "some wider" : "the font's own");
+        checkv(what, !bad && ink > 100, bad ? bad : -ink);
+        SelectObject(dc, of);
+        DeleteObject(f);
+    }
+    SelectObject(dc, ob);
+    DeleteObject(bm);
+    DeleteDC(dc);
+    ReleaseDC(0, sc);
+}
+
 static void propsheet_checks(void)
 {
     PROPSHEETPAGEA p[2];
@@ -2331,6 +2383,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     dialog_checks();
     comdlg_checks();
     propsheet_checks();
+    dx_checks();
     mdi_checks();
     hook_checks();
     print_checks();
