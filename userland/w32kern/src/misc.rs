@@ -239,14 +239,17 @@ pub fn windows_dir() -> Vec<u8> {
     v
 }
 
+pub const SYSTEM: &[u8] = if cfg!(target_arch = "x86_64") { b"\\SYSTEM64" } else { b"\\SYSTEM32" };
+
 /// The system directory: SYSTEM32 in the Windows directory, as on
 /// Windows NT (programs find the Windows directory as its parent:
 /// Microsoft Agent's server its msagent\intl). Made on first use. DLLs
 /// are looked for there, then in the Windows directory (where rs2 put
-/// SystemFolder's files before).
+/// SystemFolder's files before). 64-bit programs' is SYSTEM64: 32-bit
+/// ones had SYSTEM32 first, and a DLL's two builds have one name.
 pub fn system_dir() -> Vec<u8> {
     let mut v = windows_dir();
-    v.extend_from_slice(b"\\SYSTEM32");
+    v.extend_from_slice(SYSTEM);
     static MADE: AtomicU32 = AtomicU32::new(0);
     if MADE.swap(1, Ordering::Relaxed) == 0 {
         let p = crate::z(&v);

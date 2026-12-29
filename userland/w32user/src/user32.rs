@@ -3266,6 +3266,12 @@ pub extern "stdcall" fn CreateIconIndirect(p: usize) -> usize {
         return 0;
     }
     let (mask, color) = (rd32(p, crate::at(12, 16)) as u16, rd32(p, crate::at(16, 24)) as u16);
+    // (What the program wrote into a DIB section's memory.)
+    for b in [mask, color] {
+        if crate::gdi32::section(b).is_some() {
+            crate::gdi32::upload(b);
+        }
+    }
     let Some((_, w, h, _)) = crate::bitmap::bitmap_of(mask) else { return 0 };
     // A monochrome icon has the mask over the image in one bitmap.
     let (and, xor, hh) = if color == 0 {

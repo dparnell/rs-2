@@ -1010,11 +1010,30 @@ pub fn reg_set(path: &str, name: &str, v: &[u16]) -> bool {
     r == 0
 }
 
+/// Open HKCR\`path` to read. What there is about a class or an interface
+/// only for the other width's programs (their registry view: REGISTRY's
+/// view.rs) serves too: their local servers, and what a container shows of
+/// an object. (Not their DLLs: com.rs's class_value.)
+fn open_class(path: &[u16], key: &mut usize) -> bool {
+    const HKEY_LOCAL_MACHINE: u32 = 0x8000_0002;
+    let mut open = |root: u32, p: &[u16]| unsafe { RegOpenKeyExW(root, p.as_ptr(), 0, KEY_READ, key) } == 0;
+    if open(HKEY_CLASSES_ROOT, &z(path)) {
+        return true;
+    }
+    let starts = |s: &str| path.len() > s.len() && s.bytes().zip(path).all(|(a, &b)| b < 128 && a.eq_ignore_ascii_case(&(b as u8)));
+    if !starts("CLSID\\") && !starts("Interface\\") {
+        return false;
+    }
+    let (root, at) = if PTR == 8 { (HKEY_CLASSES_ROOT, "Wow6432Node\\") } else { (HKEY_LOCAL_MACHINE, "SOFTWARE64\\Classes\\") };
+    let mut p = w(at);
+    p.extend_from_slice(path);
+    open(root, &z(&p))
+}
+
 /// HKCR\`path`'s string value `name`.
 pub fn reg_get(path: &[u16], name: &str) -> Option<Vec<u16>> {
-    let p = z(path);
     let mut key = 0;
-    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+    if !open_class(path, &mut key) {
         return None;
     }
     let mut buf = alloc::vec![0u16; 520];
@@ -1033,9 +1052,8 @@ pub fn reg_get(path: &[u16], name: &str) -> Option<Vec<u16>> {
 
 /// Whether HKCR\`path` exists.
 pub fn reg_exists(path: &[u16]) -> bool {
-    let p = z(path);
     let mut key = 0;
-    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+    if !open_class(path, &mut key) {
         return false;
     }
     unsafe { RegCloseKey(key as u32) };
@@ -1044,10 +1062,9 @@ pub fn reg_exists(path: &[u16]) -> bool {
 
 /// HKCR\`path`'s subkeys.
 pub fn reg_subkeys(path: &[u16]) -> Vec<Vec<u16>> {
-    let p = z(path);
     let mut key = 0;
     let mut out = Vec::new();
-    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+    if !open_class(path, &mut key) {
         return out;
     }
     for i in 0.. {

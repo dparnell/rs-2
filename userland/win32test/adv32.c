@@ -5380,6 +5380,161 @@ static void cabinets(void)
     DeleteFileA("C:\\ADV32CAB.TXT");
 }
 
+/* The registry as 64- and 32-bit programs see it (REGISTRY's view.rs). */
+#define VIEW_KEY "SOFTWARE\\rs2views"
+#define VIEW_CLASS "CLSID\\{5D0B8A11-1C6E-4B0C-9E7A-7A2B6C1D9E01}"
+
+static LONG view_put(HKEY root, const char *key, REGSAM sam, const char *text)
+{
+    HKEY k;
+    LONG e = RegCreateKeyExA(root, key, 0, NULL, 0, KEY_ALL_ACCESS | sam, NULL, &k, NULL);
+    if (e == ERROR_SUCCESS) {
+        e = RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)text, (DWORD)strlen(text) + 1);
+        RegCloseKey(k);
+    }
+    return e;
+}
+
+/* The key's text; "-" if there is no such key. */
+static const char *view_get(HKEY root, const char *key, REGSAM sam)
+{
+    static char b[4][260];
+    static int at;
+    char *r = b[at++ & 3];
+    DWORD n = 260;
+    HKEY k;
+    strcpy(r, "-");
+    if (RegOpenKeyExA(root, key, 0, KEY_READ | sam, &k) == ERROR_SUCCESS) {
+        *r = 0;
+        if (RegQueryValueExA(k, NULL, NULL, NULL, (BYTE *)r, &n) != ERROR_SUCCESS)
+            strcpy(r, "?");
+        RegCloseKey(k);
+    }
+    return r;
+}
+
+static void view_is(const char *what, const char *want, const char *got)
+{
+    char m[400];
+    snprintf(m, sizeof m, "%s: %s, not %s", what, got, want);
+    check(m, strcmp(want, got) == 0);
+}
+
+/* The other width's program, asked by registry_views: a bit for each key
+ * that is not as it must be. */
+static int view_child(void)
+{
+    const char *mine = sizeof(void *) == 8 ? "wide" : "narrow";
+    int bad = 0;
+    if (strcmp(view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0), mine)) bad |= 1;
+    if (strcmp(view_get(HKEY_CLASSES_ROOT, VIEW_CLASS, 0), mine)) bad |= 2;
+    if (strcmp(view_get(HKEY_CLASSES_ROOT, "rs2views.Test", 0), "both")) bad |= 4;
+    return bad;
+}
+
+static void registry_views(void)
+{
+    char dir[MAX_PATH] = "";
+    UINT n;
+#ifdef _WIN64
+    HKEY k, k2;
+    char name[260];
+    DWORD i, size, code = 99;
+    int classes = 0, own = 0, other = 0;
+    STARTUPINFOA si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    char line[] = "ADV32.EXE viewchild";
+    LONG e;
+
+    checkv("a key of 64-bit programs", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, 0, "wide") == 0, GetLastError());
+    view_is("which 32-bit ones have not", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    checkv("one of 32-bit programs", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY, "narrow") == 0, GetLastError());
+    view_is("no flag", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    view_is("KEY_WOW64_64KEY", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY));
+    view_is("KEY_WOW64_32KEY", "narrow", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    view_is("Wow6432Node", "narrow", view_get(HKEY_LOCAL_MACHINE, "Software\\Wow6432Node\\RS2VIEWS", 0));
+    view_put(HKEY_LOCAL_MACHINE, "SOFTWARE\\rs2narrow", KEY_WOW64_32KEY, "narrow");
+
+    /* From an open key. */
+    e = RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE", 0, KEY_READ, &k);
+    checkv("HKLM\\SOFTWARE", e == 0, e);
+    view_is("below HKLM\\SOFTWARE", "wide", view_get(k, "rs2views", 0));
+    view_is("below HKLM\\SOFTWARE, Wow6432Node", "narrow", view_get(k, "Wow6432Node\\rs2views", 0));
+    for (i = 0; size = sizeof name, RegEnumKeyExA(k, i, name, &size, NULL, NULL, NULL, NULL) == 0; i++) {
+        classes |= !_stricmp(name, "Classes");
+        own |= !_stricmp(name, "rs2views");
+        other |= !_stricmp(name, "rs2narrow");
+    }
+    check("HKLM\\SOFTWARE lists its own keys and the shared ones", classes && own && !other);
+    RegCloseKey(k);
+    e = RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE", 0, KEY_READ | KEY_WOW64_32KEY, &k);
+    checkv("HKLM\\SOFTWARE of 32-bit programs", e == 0, e);
+    view_is("below it", "narrow", view_get(k, "rs2views", 0));
+    RegCloseKey(k);
+
+    /* Classes: CLSID and Interface for each, the others for all. */
+    view_put(HKEY_CLASSES_ROOT, VIEW_CLASS, 0, "wide");
+    view_put(HKEY_CLASSES_ROOT, VIEW_CLASS, KEY_WOW64_32KEY, "narrow");
+    view_put(HKEY_CLASSES_ROOT, "rs2views.Test", 0, "both");
+    view_is("a class", "wide", view_get(HKEY_CLASSES_ROOT, VIEW_CLASS, 0));
+    view_is("the class by HKLM", "wide", view_get(HKEY_LOCAL_MACHINE, "SOFTWARE\\Classes\\" VIEW_CLASS, 0));
+    view_is("the class of 32-bit programs", "narrow", view_get(HKEY_CLASSES_ROOT, "Wow6432Node\\" VIEW_CLASS, 0));
+    view_is("a program's name", "both", view_get(HKEY_CLASSES_ROOT, "rs2views.Test", KEY_WOW64_32KEY));
+    e = RegOpenKeyExA(HKEY_CLASSES_ROOT, "CLSID", 0, KEY_ALL_ACCESS, &k);
+    e = e ? e : RegOpenKeyExA(k, strchr(VIEW_CLASS, '{'), 0, KEY_READ, &k2);
+    checkv("a class below CLSID", e == 0, e);
+    RegCloseKey(k2);
+    RegCloseKey(k);
+    view_is("MSXML's class", "msxml3.dll", view_get(HKEY_CLASSES_ROOT, "CLSID\\{2933BF90-7B36-11D2-B20E-00C04F983E60}\\InprocServer32", 0));
+
+    /* Windows' own settings. */
+    size = sizeof name;
+    e = RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion", "ProgramFilesDir", RRF_RT_REG_SZ, NULL, name, &size);
+    checkv("ProgramFilesDir", e == 0, e);
+    size = sizeof name;
+    e = RegGetValueA(HKEY_LOCAL_MACHINE, VIEW_KEY, NULL, RRF_RT_REG_SZ | 0x20000, NULL, name, &size);
+    view_is("RegGetValue with RRF_SUBKEY_WOW6432KEY", "narrow", e == 0 ? name : "-");
+
+    /* What a 32-bit program finds. */
+    if (CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 30000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    checkv("the 32-bit program finds its own keys", code == 0, code);
+
+    /* Deleting. */
+    e = RegDeleteKeyExA(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY, 0);
+    checkv("RegDeleteKeyExA with KEY_WOW64_32KEY", e == 0, e);
+    view_is("the 32-bit programs' is gone", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    view_is("the 64-bit programs' is there", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    e = RegDeleteKeyA(HKEY_LOCAL_MACHINE, VIEW_KEY);
+    checkv("RegDeleteKeyA", e == 0, e);
+    e = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\rs2narrow", KEY_WOW64_32KEY, 0);
+    checkv("RegDeleteKeyExW with KEY_WOW64_32KEY", e == 0, e);
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, VIEW_CLASS);
+    RegDeleteKeyExA(HKEY_CLASSES_ROOT, VIEW_CLASS, KEY_WOW64_32KEY, 0);
+    view_is("the class is gone", "-", view_get(HKEY_CLASSES_ROOT, "Wow6432Node\\" VIEW_CLASS, 0));
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2views.Test");
+
+    n = GetSystemDirectoryA(dir, sizeof dir);
+    check("GetSystemDirectory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM64"));
+    n = GetSystemWow64DirectoryA(dir, sizeof dir);
+    check("GetSystemWow64Directory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM32"));
+#else
+    /* A 32-bit Windows, for 32-bit programs: the flags say nothing. */
+    checkv("KEY_WOW64_64KEY", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY, "x") == 0, GetLastError());
+    view_is("no flag", "x", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    view_is("KEY_WOW64_32KEY", "x", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    checkv("RegDeleteKeyExA", RegDeleteKeyExA(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY, 0) == 0, GetLastError());
+    view_is("deleted", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    n = GetSystemDirectoryA(dir, sizeof dir);
+    check("GetSystemDirectory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM32"));
+    check("no GetSystemWow64Directory", GetSystemWow64DirectoryA(dir, sizeof dir) == 0);
+#endif
+}
+
 /* The 16-bit file calls (OpenFile, _lopen...) and wsprintf's %#x, as
    InstallShield's setup.exe uses them (Delphi 7's CD). */
 static void old_files(void)
@@ -6472,7 +6627,7 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
 #define DEBUGGERS(X)
 #endif
 #define TESTS(X) \
-    X(registry); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
+    X(registry); X(registry_views); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
     X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(com_other_width); X(stubs); \
     X(controls); X(richedit); X(key_state_flatsb); X(shell); X(kernel_more); \
     DEBUGGERS(X) \
@@ -6486,6 +6641,8 @@ int main(int argc, char **argv)
     char b[80];
     if (argc > 1 && strcmp(argv[1], "comserver") == 0)
         return comserver();
+    if (argc > 1 && strcmp(argv[1], "viewchild") == 0)
+        return view_child();
     if (argc > 1 && strcmp(argv[1], "service") == 0)
         return service_child();
     if (argc > 2 && strcmp(argv[1], "logon") == 0)

@@ -681,7 +681,8 @@ pub unsafe extern "stdcall" fn ProgIDFromCLSID(g: *const Guid, out: *mut *mut u1
     let mut k: alloc::vec::Vec<u16> = "CLSID\\".encode_utf16().collect();
     k.extend_from_slice(&guid_string(unsafe { &*g }));
     k.extend("\\ProgID".encode_utf16());
-    let Some(v) = class_value(&k) else { return REGDB_E_CLASSNOTREG };
+    let Some(mut v) = crate::typelib::reg_get(&k, "").filter(|v| !v.is_empty()) else { return REGDB_E_CLASSNOTREG };
+    v.push(0);
     let p = CoTaskMemAlloc(v.len() * 2) as *mut u16;
     if p.is_null() {
         return crate::E_OUTOFMEMORY;

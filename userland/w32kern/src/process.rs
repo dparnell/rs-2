@@ -444,7 +444,7 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
     let dir = &name[..name.len() - base.len()];
     let dir = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")).unwrap_or(dir);
     let win = crate::misc::windows_dir();
-    if base.is_empty() || (!dir.eq_ignore_ascii_case(&win) && !dir.eq_ignore_ascii_case(&[&win[..], b"\\SYSTEM32"].concat())) {
+    if base.is_empty() || (!dir.eq_ignore_ascii_case(&win) && ![&b"\\SYSTEM32"[..], crate::misc::SYSTEM].iter().any(|s| dir.eq_ignore_ascii_case(&[&win[..], s].concat()))) {
         return None;
     }
     find_program(base)

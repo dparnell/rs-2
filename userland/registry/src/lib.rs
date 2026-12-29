@@ -35,6 +35,7 @@ mod sqlite;
 mod stack;
 mod lazy;
 mod store;
+mod view;
 mod wide;
 
 #[unsafe(no_mangle)]
@@ -128,6 +129,7 @@ fn ready() -> bool {
         seed_no_ie_check();
         seed_protocols();
         seed_html_help();
+        view::seed();
     }
     true
 }
@@ -622,19 +624,20 @@ fn set_out(p: *mut u32, v: u32) {
 // ---- What the A and W calls share: names and data in the code page ----
 
 /// The key a handle and a relative path name, or an error.
-fn subkey(h: u32, sub: &[u8]) -> Result<Key, u32> {
+fn subkey(h: u32, sub: &[u8], sam: u32) -> Result<Key, u32> {
     let base = key_of(h).ok_or(ERROR_BADKEY)?;
     if !ready() {
         return Err(ERROR_CANTOPEN);
     }
-    Ok(Key { hive: base.hive, path: join(&base.path, sub) })
+    let path = view::locate(&base.path, sub, sam).map_or_else(|| join(&base.path, sub), |p| upper(&p));
+    Ok(Key { hive: base.hive, path })
 }
 
-pub(crate) fn open_key(h: u32, sub: &[u8], out: *mut u32) -> u32 {
+pub(crate) fn open_key(h: u32, sub: &[u8], sam: u32, out: *mut u32) -> u32 {
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
-    let k = match subkey(h, sub) {
+    let k = match subkey(h, sub, sam) {
         Ok(k) => k,
         Err(e) => return e,
     };
@@ -649,7 +652,7 @@ pub(crate) fn open_key(h: u32, sub: &[u8], out: *mut u32) -> u32 {
     ERROR_SUCCESS
 }
 
-pub(crate) fn create_key(h: u32, sub: &[u8], out: *mut u32, disp: *mut u32) -> u32 {
+pub(crate) fn create_key(h: u32, sub: &[u8], sam: u32, out: *mut u32, disp: *mut u32) -> u32 {
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
@@ -660,9 +663,15 @@ pub(crate) fn create_key(h: u32, sub: &[u8], out: *mut u32, disp: *mut u32) -> u
     if !exists(&base) {
         return ERROR_BADKEY;
     }
-    let k = Key { hive: base.hive, path: join(&base.path, sub) };
+    // (Names as given: from the root, where the key is elsewhere.)
+    let place = view::locate(&base.path, sub, sam);
+    let (from, sub) = match &place {
+        Some(p) => p.split_at(p.iter().position(|&c| c == b'\\').unwrap_or(p.len())),
+        None => (&base.path[..], sub),
+    };
+    let k = Key { hive: base.hive, path: join(from, sub) };
     let was = exists(&k);
-    if !was && !create(base.hive, &base.path, sub) {
+    if !was && !create(base.hive, from, sub) {
         return ERROR_ACCESS_DENIED;
     }
     set_out(disp, if was { REG_OPENED_EXISTING_KEY } else { REG_CREATED_NEW_KEY });
@@ -670,12 +679,17 @@ pub(crate) fn create_key(h: u32, sub: &[u8], out: *mut u32, disp: *mut u32) -> u
     ERROR_SUCCESS
 }
 
-pub(crate) fn delete_key(h: u32, sub: &[u8]) -> u32 {
-    let Some(base) = key_of(h) else { return ERROR_BADKEY };
+pub(crate) fn delete_key(h: u32, sub: &[u8], sam: u32) -> u32 {
+    if key_of(h).is_none() {
+        return ERROR_BADKEY;
+    }
     if sub.iter().all(|&c| c == b'\\') && predefined(h) {
         return ERROR_INVALID_PARAMETER;
     }
-    let k = Key { hive: base.hive, path: join(&base.path, sub) };
+    let k = match subkey(h, sub, sam) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
     if !k.path.contains(&b'\\') {
         return ERROR_ACCESS_DENIED;
     }
@@ -806,8 +820,8 @@ pub(crate) fn zero_filetime(ft: *mut u32) {
 
 /// RegOpenKeyExA(hKey, lpSubKey, ulOptions, samDesired, phkResult).
 #[unsafe(no_mangle)]
-pub extern "C" fn RegOpenKeyExA(h: u32, sub: *const u8, _opt: u32, _sam: u32, out: *mut u32) -> u32 {
-    open_key(h, &cstr(sub), out)
+pub extern "C" fn RegOpenKeyExA(h: u32, sub: *const u8, _opt: u32, sam: u32, out: *mut u32) -> u32 {
+    open_key(h, &cstr(sub), sam, out)
 }
 
 /// RegOpenKeyA(hKey, lpSubKey, phkResult).
@@ -819,8 +833,8 @@ pub extern "C" fn RegOpenKeyA(h: u32, sub: *const u8, out: *mut u32) -> u32 {
 /// RegCreateKeyExA(hKey, lpSubKey, Reserved, lpClass, dwOptions,
 /// samDesired, lpSecurityAttributes, phkResult, lpdwDisposition).
 #[unsafe(no_mangle)]
-pub extern "C" fn RegCreateKeyExA(h: u32, sub: *const u8, _r: u32, _class: *const u8, _opt: u32, _sam: u32, _sec: u32, out: *mut u32, disp: *mut u32) -> u32 {
-    create_key(h, &cstr(sub), out, disp)
+pub extern "C" fn RegCreateKeyExA(h: u32, sub: *const u8, _r: u32, _class: *const u8, _opt: u32, sam: u32, _sec: u32, out: *mut u32, disp: *mut u32) -> u32 {
+    create_key(h, &cstr(sub), sam, out, disp)
 }
 
 /// RegCreateKeyA(hKey, lpSubKey, phkResult).
@@ -856,7 +870,14 @@ pub extern "C" fn RegFlushKey(h: u32) -> u32 {
 /// predefined key itself cannot be deleted.
 #[unsafe(no_mangle)]
 pub extern "C" fn RegDeleteKeyA(h: u32, sub: *const u8) -> u32 {
-    delete_key(h, &cstr(sub))
+    delete_key(h, &cstr(sub), 0)
+}
+
+/// RegDeleteKeyEx(hKey, lpSubKey, samDesired, Reserved): a key of the view
+/// samDesired says.
+#[unsafe(no_mangle)]
+pub extern "C" fn RegDeleteKeyExA(h: u32, sub: *const u8, sam: u32, _r: u32) -> u32 {
+    delete_key(h, &cstr(sub), sam)
 }
 
 /// RegDeleteValueA(hKey, lpValueName).

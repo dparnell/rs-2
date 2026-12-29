@@ -83,23 +83,28 @@ fn load_name(path: &str, dll: &str) -> String {
     // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
     // NEWPROF's current one, before Office 2000's in SYSTEM32.)
     if installed || !crate::fs::on_libpath(&file) {
-        let p = crate::task::sched::current_opt().and_then(|t| t.process());
-        let var = |n: &str| match super::exec_env_var(n) {
-            Some(v) => v,
-            None => p.as_ref().and_then(|p| p.env_var(n)),
-        };
-        let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
-        let path = var("PATH");
-        let sysdir = alloc::format!("{}\\SYSTEM32", windir.trim_end_matches('\\'));
-        let dirs = [sysdir.as_str(), windir.as_str()].into_iter().chain(path.as_deref().unwrap_or("").split(';'));
-        for d in dirs.filter(|d| !d.is_empty()) {
-            let f = alloc::format!("{}\\{file}", d.trim_end_matches('\\'));
+        for d in windows_dirs("SYSTEM32") {
+            let f = alloc::format!("{d}\\{file}");
             if crate::fs::exists(&f) {
                 return f.to_ascii_uppercase();
             }
         }
     }
     fallback.map_or(mapped, String::from)
+}
+
+/// The directories Windows looks for a DLL in: the system directory
+/// (`system` in the Windows directory), the Windows directory, the PATH's.
+pub fn windows_dirs(system: &str) -> Vec<String> {
+    let p = crate::task::sched::current_opt().and_then(|t| t.process());
+    let var = |n: &str| match super::exec_env_var(n) {
+        Some(v) => v,
+        None => p.as_ref().and_then(|p| p.env_var(n)),
+    };
+    let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
+    let sysdir = alloc::format!("{}\\{system}", windir.trim_end_matches('\\'));
+    let path = var("PATH").unwrap_or_default();
+    [sysdir.as_str(), windir.as_str()].into_iter().chain(path.split(';')).map(|d| d.trim_end_matches('\\')).filter(|d| !d.is_empty()).map(String::from).collect()
 }
 
 pub fn load(

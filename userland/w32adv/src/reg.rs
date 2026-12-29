@@ -140,13 +140,13 @@ pub extern "stdcall" fn RegDisablePredefinedCache() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RegDeleteKeyExA(key: u32, sub: *const u8, _sam: u32, _res: u32) -> u32 {
-    unsafe { r_RegDeleteKeyA(key, sub as usize) }
+pub unsafe extern "stdcall" fn RegDeleteKeyExA(key: u32, sub: *const u8, sam: u32, _res: u32) -> u32 {
+    unsafe { r_RegDeleteKeyExA(key, sub as usize, sam, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RegDeleteKeyExW(key: u32, sub: *const u16, _sam: u32, _res: u32) -> u32 {
-    unsafe { r_RegDeleteKeyW(key, sub as usize) }
+pub unsafe extern "stdcall" fn RegDeleteKeyExW(key: u32, sub: *const u16, sam: u32, _res: u32) -> u32 {
+    unsafe { r_RegDeleteKeyExW(key, sub as usize, sam, 0) }
 }
 
 // RegGetValue's RRF_RT_* flags: the types wanted, by bit (1 << type).
@@ -154,6 +154,7 @@ const RRF_RT_ANY: u32 = 0xffff;
 const RRF_ZEROONFAILURE: u32 = 0x2000_0000;
 const ERROR_UNSUPPORTED_TYPE: u32 = 1630;
 
+/// (RRF_SUBKEY_WOW6464KEY and _WOW6432KEY are the KEY_WOW64 flags << 8.)
 /// RegGetValue: RegQueryValueEx of a subkey's value with a check of its
 /// type (REG_EXPAND_SZ strings come back unexpanded, as with RRF_NOEXPAND).
 unsafe fn get_value(key: u32, ty: *mut u32, data: *mut u8, len: *mut u32, flags: u32, query: impl Fn(u32, *mut u32, *mut u8, *mut u32) -> u32, open: Option<u32>) -> u32 {
@@ -180,7 +181,7 @@ pub unsafe extern "stdcall" fn RegGetValueA(key: u32, sub: *const u8, name: *con
     let mut open = None;
     if !sub.is_null() && unsafe { *sub } != 0 {
         let mut k = 0;
-        let r = unsafe { r_RegOpenKeyExA(key, sub as usize, 0, KEY_READ, &mut k as *mut u32 as usize) };
+        let r = unsafe { r_RegOpenKeyExA(key, sub as usize, 0, KEY_READ | flags >> 8 & 0x300, &mut k as *mut u32 as usize) };
         if r != err::SUCCESS {
             return r;
         }
@@ -194,7 +195,7 @@ pub unsafe extern "stdcall" fn RegGetValueW(key: u32, sub: *const u16, name: *co
     let mut open = None;
     if !sub.is_null() && unsafe { *sub } != 0 {
         let mut k = 0;
-        let r = unsafe { r_RegOpenKeyExW(key, sub as usize, 0, KEY_READ, &mut k as *mut u32 as usize) };
+        let r = unsafe { r_RegOpenKeyExW(key, sub as usize, 0, KEY_READ | flags >> 8 & 0x300, &mut k as *mut u32 as usize) };
         if r != err::SUCCESS {
             return r;
         }

@@ -295,6 +295,11 @@ pub fn cont(c: &mut Ctx) -> u32 {
     0
 }
 
+/// Rs2IsWin64Process(): 1 in a Win64 process (REGISTRY.DLL's views).
+pub fn is_win64(c: &mut Ctx) -> u32 {
+    (c.process.w64.load(Ordering::Relaxed) != 0) as u32
+}
+
 /// Rs2W64Unhandled(pRecord, pContext)
 pub fn unhandled(c: &mut Ctx) -> u32 {
     let mut code = [0u8; 4];

@@ -457,14 +457,28 @@ pub extern "stdcall" fn GetConsoleWindow() -> usize {
     0
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSystemWow64DirectoryA(_buf: *mut u8, _n: u32) -> u32 {
-    fail(err::CALL_NOT_IMPLEMENTED, 0)
+/// GetSystemWow64Directory: the 32-bit programs' system directory, for a
+/// 64-bit program; for a 32-bit one rs2 is a 32-bit Windows, without one.
+fn wow64_dir() -> Option<alloc::vec::Vec<u8>> {
+    let mut v = crate::misc::windows_dir();
+    v.extend_from_slice(b"\\SYSTEM32");
+    cfg!(target_arch = "x86_64").then_some(v)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSystemWow64DirectoryW(_buf: *mut u16, _n: u32) -> u32 {
-    fail(err::CALL_NOT_IMPLEMENTED, 0)
+pub unsafe extern "stdcall" fn GetSystemWow64DirectoryA(buf: *mut u8, n: u32) -> u32 {
+    match wow64_dir() {
+        Some(d) => unsafe { crate::put_str(&d, buf, n) },
+        None => fail(err::CALL_NOT_IMPLEMENTED, 0),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemWow64DirectoryW(buf: *mut u16, n: u32) -> u32 {
+    match wow64_dir() {
+        Some(d) => unsafe { crate::put_wstr(&crate::text::to_wide(&d), buf, n) },
+        None => fail(err::CALL_NOT_IMPLEMENTED, 0),
+    }
 }
 
 /// EnumSystemLocales: US English, the one locale rs2's Win32 layer has.

@@ -53,6 +53,17 @@ fn load_name(path: &str, dll: &str) -> String {
     if !dir.is_empty() && !path.to_ascii_uppercase().contains("\\DLL64\\") && crate::fs::exists(&f) {
         return f;
     }
+    // Not along the LIBPATH: in the system directory, the Windows
+    // directory and along the PATH, as peload does for 32-bit programs.
+    if !matches!(crate::fs::find_module64(&file, None), Ok(_)) {
+        for d in peload::windows_dirs("SYSTEM64") {
+            let f = alloc::format!("{d}\\{file}");
+            let mut b = [0u8; 4096];
+            if crate::fs::read_at(&f, 0, &mut b).is_ok_and(|n| is_pe64(&b[..n])) {
+                return f.to_ascii_uppercase();
+            }
+        }
+    }
     mapped
 }
 

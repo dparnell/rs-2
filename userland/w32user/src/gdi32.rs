@@ -59,7 +59,7 @@ fn h16(h: u32) -> u16 {
 
 // ---- DIB sections ----
 
-struct Section {
+pub struct Section {
     h: u16,
     /// The program's bits.
     bits: u32,
@@ -74,7 +74,7 @@ struct Section {
 
 static SECTIONS: Global<Vec<Section>> = Global::new(Vec::new());
 
-fn section(h: u16) -> Option<&'static Section> {
+pub fn section(h: u16) -> Option<&'static Section> {
     SECTIONS.get().iter().find(|s| s.h == h)
 }
 
@@ -85,7 +85,7 @@ fn dc_section(hdc: u16) -> Option<u16> {
 }
 
 /// The program's bits into the PM bitmap.
-fn upload(h: u16) {
+pub fn upload(h: u16) {
     let Some(s) = section(h) else { return };
     let (hdr, bits) = normalize_dib(0, s.bmi.as_ptr(), s.bits as *const u8, 0, s.height.abs());
     bitmap::with_ps(h, |hps, _| unsafe { GpiSetBitmapBits(hps, 0, s.height.abs(), bits.as_ptr(), hdr.as_ptr()) });

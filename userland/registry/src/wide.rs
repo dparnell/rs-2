@@ -102,33 +102,39 @@ fn copy_name(src: &[u8], buf: *mut u16, pcch: *mut u32) -> u32 {
 
 /// RegOpenKeyExW(hKey, lpSubKey, ulOptions, samDesired, phkResult).
 #[unsafe(no_mangle)]
-pub extern "C" fn RegOpenKeyExW(h: u32, sub: *const u16, _opt: u32, _sam: u32, out: *mut u32) -> u32 {
-    crate::open_key(h, &name(sub), out)
+pub extern "C" fn RegOpenKeyExW(h: u32, sub: *const u16, _opt: u32, sam: u32, out: *mut u32) -> u32 {
+    crate::open_key(h, &name(sub), sam, out)
 }
 
 /// RegOpenKeyW(hKey, lpSubKey, phkResult).
 #[unsafe(no_mangle)]
 pub extern "C" fn RegOpenKeyW(h: u32, sub: *const u16, out: *mut u32) -> u32 {
-    crate::open_key(h, &name(sub), out)
+    crate::open_key(h, &name(sub), 0, out)
 }
 
 /// RegCreateKeyExW(hKey, lpSubKey, Reserved, lpClass, dwOptions,
 /// samDesired, lpSecurityAttributes, phkResult, lpdwDisposition).
 #[unsafe(no_mangle)]
-pub extern "C" fn RegCreateKeyExW(h: u32, sub: *const u16, _r: u32, _class: *const u16, _opt: u32, _sam: u32, _sec: u32, out: *mut u32, disp: *mut u32) -> u32 {
-    crate::create_key(h, &name(sub), out, disp)
+pub extern "C" fn RegCreateKeyExW(h: u32, sub: *const u16, _r: u32, _class: *const u16, _opt: u32, sam: u32, _sec: u32, out: *mut u32, disp: *mut u32) -> u32 {
+    crate::create_key(h, &name(sub), sam, out, disp)
 }
 
 /// RegCreateKeyW(hKey, lpSubKey, phkResult).
 #[unsafe(no_mangle)]
 pub extern "C" fn RegCreateKeyW(h: u32, sub: *const u16, out: *mut u32) -> u32 {
-    crate::create_key(h, &name(sub), out, core::ptr::null_mut())
+    crate::create_key(h, &name(sub), 0, out, core::ptr::null_mut())
 }
 
 /// RegDeleteKeyW(hKey, lpSubKey).
 #[unsafe(no_mangle)]
 pub extern "C" fn RegDeleteKeyW(h: u32, sub: *const u16) -> u32 {
-    crate::delete_key(h, &name(sub))
+    crate::delete_key(h, &name(sub), 0)
+}
+
+/// RegDeleteKeyExW(hKey, lpSubKey, samDesired, Reserved).
+#[unsafe(no_mangle)]
+pub extern "C" fn RegDeleteKeyExW(h: u32, sub: *const u16, sam: u32, _r: u32) -> u32 {
+    crate::delete_key(h, &name(sub), sam)
 }
 
 /// RegDeleteValueW(hKey, lpValueName).
@@ -217,7 +223,7 @@ pub extern "C" fn RegQueryValueExW(h: u32, value: *const u16, _r: u32, ty: *mut 
 #[unsafe(no_mangle)]
 pub extern "C" fn RegQueryValueW(h: u32, sub: *const u16, data: *mut u16, pcb: *mut u32) -> u32 {
     let mut k = 0;
-    let r = crate::open_key(h, &name(sub), &mut k);
+    let r = crate::open_key(h, &name(sub), 0, &mut k);
     if r != ERROR_SUCCESS {
         return r;
     }
@@ -250,7 +256,7 @@ pub extern "C" fn RegSetValueW(h: u32, sub: *const u16, ty: u32, data: *const u1
         return ERROR_INVALID_PARAMETER;
     }
     let mut k = 0;
-    let r = crate::create_key(h, &name(sub), &mut k, core::ptr::null_mut());
+    let r = crate::create_key(h, &name(sub), 0, &mut k, core::ptr::null_mut());
     if r != ERROR_SUCCESS {
         return r;
     }

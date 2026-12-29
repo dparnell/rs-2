@@ -120,6 +120,10 @@ calls! {
     r_RegCreateKeyA(k: u32, sub: usize, out: usize) [sub Str, out Fixed(4)];
     #[link_name = "REGISTRY.RegDeleteKeyA"]
     r_RegDeleteKeyA(k: u32, sub: usize) [sub Str];
+    #[link_name = "REGISTRY.RegDeleteKeyExA"]
+    r_RegDeleteKeyExA(k: u32, sub: usize, sam: u32, r: u32) [sub Str];
+    #[link_name = "REGISTRY.RegDeleteKeyExW"]
+    r_RegDeleteKeyExW(k: u32, sub: usize, sam: u32, r: u32) [sub Wide];
     #[link_name = "REGISTRY.RegDeleteValueA"]
     r_RegDeleteValueA(k: u32, name: usize) [name Str];
     #[link_name = "REGISTRY.RegEnumKeyExA"]
