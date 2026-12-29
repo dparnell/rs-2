@@ -146,7 +146,7 @@ has 'Hello from REXXSAA on OS/2 2.45: 5050'
 has '^O: 4 times'
 has 'Hello from REXX!'
 has '^shortcut PROGRAM'
-[ "$(grep -ac 'Hello from SBCL 2.6.11: 5050' "$t/log")" = 2 ]
+[ "$(grep -ac "Hello from SBCL $(sed -n 's/^ver=//p' userland64/sbcl/build.sh): 5050" "$t/log")" = 2 ]
 has 'winhello: a window with a title of 15 characters'
 has 'All your codebase are belong to us'
 has 'Hello, world!'

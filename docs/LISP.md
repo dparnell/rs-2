@@ -1,6 +1,6 @@
 # Common Lisp
 
-Steel Bank Common Lisp 2.6.11 (SBCL), a compiler with an interactive prompt,
+Steel Bank Common Lisp 2.7.0 (SBCL), a compiler with an interactive prompt,
 is on the developer disk in `\sbcl`. It is the project's own release for
 64-bit Windows, unchanged: it runs on rs2's Win64 layer
 ([WIN64.md](WIN64.md)).

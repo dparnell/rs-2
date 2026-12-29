@@ -5,6 +5,7 @@
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/tests/lang64/vm.sh"
+ver=$(sed -n 's/^ver=//p' "$root/userland64/sbcl/build.sh")
 b=$root/work/lang64/lisp-src
 rm -rf "$b"; mkdir -p "$b"
 cp "$root"/userland64/devdisk/files/samples/lisp/* "$b/"
@@ -45,9 +46,9 @@ C
 { tree "$root/target/sbcl" sbcl; tree "$b" src; } > "$b.man"
 vm lisp 300 "$b/t.cmd" < "$b.man"
 cat "$t/out"
-has '^SBCL 2.6.11'
-has 'Hello from SBCL 2.6.11: 5050 ([23] arguments)'
-[ "$(grep -ac 'Hello from SBCL 2.6.11: 5050' "$t/out")" = 2 ]
+has "^SBCL $ver"
+has "Hello from SBCL $ver: 5050 ([23] arguments)"
+[ "$(grep -ac "Hello from SBCL $ver: 5050" "$t/out")" = 2 ]
 has '1267650600228229401496703205376'
 has 'four threads: (500500 2001000 4501500 8002000)'
 has 'ver says: The Operating System/2'
