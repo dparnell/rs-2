@@ -410,6 +410,7 @@ struct Packet {
     n: u32,
     key: usize,
     ov: usize,
+    error: u32,
 }
 
 pub struct Port {
@@ -467,12 +468,12 @@ pub fn file_closed(hf: u32) {
 
 /// A transfer with an OVERLAPPED on an OS/2 file ended. An hEvent with
 /// its low bit set asks for no packet.
-pub fn transferred(hf: u32, ov: usize, event: usize, n: u32) {
+pub fn transferred(hf: u32, ov: usize, event: usize, n: u32, error: u32) {
     if event & 1 != 0 {
         return;
     }
     if let Some((p, key)) = FILES.with(|v| v.iter().find(|x| x.0 == hf).map(|x| (x.1.clone(), x.2))) {
-        p.push(Packet { n, key, ov });
+        p.push(Packet { n, key, ov, error });
     }
 }
 
@@ -495,13 +496,14 @@ pub unsafe extern "stdcall" fn GetQueuedCompletionStatus(h: u32, n: *mut u32, ke
         *key = k.key;
         *ov = k.ov;
     }
-    TRUE
+    // (A transfer that failed: FALSE, with its OVERLAPPED.)
+    if k.error != 0 { fail(k.error, FALSE) } else { TRUE }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PostQueuedCompletionStatus(h: u32, n: u32, key: usize, ov: usize) -> i32 {
     let Some(p) = port(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    p.push(Packet { n, key, ov });
+    p.push(Packet { n, key, ov, error: 0 });
     TRUE
 }
 

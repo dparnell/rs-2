@@ -31,7 +31,7 @@ pub const BASE: u32 = 0x0040_0000;
 const SLOTS: usize = 256;
 const PROCESS: u32 = 1;
 /// A slot of the shared objects' table, held for the target.
-const SYNC: u32 = 2;
+pub const SYNC: u32 = 2;
 
 #[repr(C)]
 struct Entry {
@@ -90,22 +90,35 @@ fn locked<R>(f: impl FnOnce(&mut Table) -> R) -> Option<R> {
     Some(r)
 }
 
+/// What another process needs to make its own object of `o`: PROCESS and
+/// its ID, or SYNC and its slot of the shared objects' table.
+pub fn portable(o: &Obj) -> Option<(u32, u32)> {
+    let Obj::Wait(w) = o else { return None };
+    match w.read(|k| if let Kind::Process { pid, .. } = k { Some(*pid) } else { None }) {
+        // 0: this process (GetCurrentProcess).
+        Some(pid) => Some((PROCESS, if pid == 0 { shared::pid() } else { pid })),
+        None => {
+            let slot = w.update(|k| share(k, shared::pid()).inspect(|&s| *k = Kind::Shared(shared::held(s))).or(slot_of(k)))?;
+            Some((SYNC, slot as u32))
+        }
+    }
+}
+
+/// The object `portable` told of, in this process.
+pub fn object(kind: u32, arg: u32) -> Option<Obj> {
+    match kind {
+        PROCESS => Some(Obj::Wait(Waitable::new(Kind::Process { pid: arg, done: false, code: crate::sync::STILL_ACTIVE }))),
+        SYNC => Some(Obj::Wait(Waitable::new(Kind::Shared(shared::held(arg as usize))))),
+        _ => None,
+    }
+}
+
 /// Make a handle to `o` for process `target`: its value there.
 pub fn give(o: &Obj, target: u32) -> Option<u32> {
-    let (kind, arg) = match o {
-        Obj::Wait(w) => match w.read(|k| if let Kind::Process { pid, .. } = k { Some(*pid) } else { None }) {
-            // 0: this process (GetCurrentProcess).
-            Some(pid) => (PROCESS, if pid == 0 { crate::shared::pid() } else { pid }),
-            None => {
-                let slot = w.update(|k| share(k, shared::pid()).inspect(|&s| *k = Kind::Shared(shared::held(s))).or(slot_of(k)))?;
-                if !shared::hold(slot, target) {
-                    return None;
-                }
-                (SYNC, slot as u32)
-            }
-        },
-        _ => return None,
-    };
+    let (kind, arg) = portable(o)?;
+    if kind == SYNC && !shared::hold(arg as usize, target) {
+        return None;
+    }
     locked(|t| {
         // A slot that is free, or whose process ended without taking it.
         let i = t.e.iter().position(|e| e.target == 0).or_else(|| {
@@ -133,11 +146,7 @@ pub fn take(h: u32) -> Option<Obj> {
         Some((e.kind, e.arg))
     })
     .flatten()?;
-    match kind {
-        PROCESS => Some(Obj::Wait(Waitable::new(Kind::Process { pid: arg, done: false, code: crate::sync::STILL_ACTIVE }))),
-        SYNC => Some(Obj::Wait(Waitable::new(Kind::Shared(shared::held(arg as usize))))),
-        _ => None,
-    }
+    object(kind, arg)
 }
 
 fn slot_of(k: &Kind) -> Option<usize> {

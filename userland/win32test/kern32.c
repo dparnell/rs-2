@@ -1,0 +1,439 @@
+/* KERN32.EXE and KERN64.EXE: the Vista and later KERNEL32 calls, overlapped
+ * named pipes, inherited handles, a heap under load, and the newer calls of
+ * NTDLL, CRYPT32, ADVAPI32, WS2_32 and COMCTL32 (what Sublime Text and its
+ * Python use, docs/WIN64.md). One line per test; the exit code is 1 when
+ * any failed. Started again with "child ..." for the inheritance tests. */
+#define _WIN32_WINNT 0x0602
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <commctrl.h>
+#include <sddl.h>
+#include <wincrypt.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int checks, failures;
+static void check(int ok, const char *what)
+{
+    DWORD e = GetLastError();
+    checks++;
+    failures += !ok;
+    if (ok)
+        printf("kern32 ok: %s\n", what);
+    else
+        printf("kern32 FAILED: %s (error %lu)\n", what, e);
+    fflush(stdout);
+}
+
+/* ---- Condition variables, one-time initialization ---- */
+
+static CONDITION_VARIABLE cv, cv2;
+static CRITICAL_SECTION cs;
+static SRWLOCK srw = SRWLOCK_INIT;
+static int ready, woken;
+static DWORD WINAPI sleeper(void *p)
+{
+    EnterCriticalSection(&cs);
+    while (!ready)
+        if (!SleepConditionVariableCS(&cv, &cs, 5000))
+            break;
+    woken += ready;
+    LeaveCriticalSection(&cs);
+    return 0;
+}
+
+static int inits;
+static BOOL CALLBACK init_once(PINIT_ONCE o, void *p, void **ctx)
+{
+    InterlockedIncrement((LONG *)&inits);
+    Sleep(20);
+    *ctx = (void *)0x1230;
+    return TRUE;
+}
+static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+static DWORD WINAPI initer(void *p)
+{
+    void *c = 0;
+    return InitOnceExecuteOnce(&once, init_once, 0, &c) && c == (void *)0x1230;
+}
+
+static void condition(void)
+{
+    HANDLE t[4];
+    DWORD c, all = 1;
+    int i;
+    InitializeCriticalSection(&cs);
+    InitializeConditionVariable(&cv);
+    InitializeConditionVariable(&cv2);
+    for (i = 0; i < 4; i++)
+        t[i] = CreateThread(0, 0, sleeper, 0, 0, 0);
+    Sleep(50);
+    EnterCriticalSection(&cs);
+    ready = 1;
+    LeaveCriticalSection(&cs);
+    WakeAllConditionVariable(&cv);
+    check(WaitForMultipleObjects(4, t, TRUE, 5000) == WAIT_OBJECT_0 && woken == 4, "WakeAllConditionVariable wakes four threads");
+    AcquireSRWLockExclusive(&srw);
+    SetLastError(0);
+    check(!SleepConditionVariableSRW(&cv2, &srw, 20, 0) && GetLastError() == ERROR_TIMEOUT, "SleepConditionVariableSRW times out");
+    ReleaseSRWLockExclusive(&srw);
+    for (i = 0; i < 4; i++)
+        t[i] = CreateThread(0, 0, initer, 0, 0, 0);
+    WaitForMultipleObjects(4, t, TRUE, 5000);
+    for (i = 0; i < 4; i++) {
+        GetExitCodeThread(t[i], &c);
+        all &= c;
+    }
+    check(all && inits == 1, "InitOnceExecuteOnce runs once for four threads");
+}
+
+/* ---- Files ---- */
+
+static char dir[MAX_PATH], file[MAX_PATH];
+
+static void files(void)
+{
+    HANDLE h, d, m;
+    DWORD n;
+    char a[600], b[600];
+    WCHAR w[300];
+    FILE_STANDARD_INFO st;
+    FILE_DISPOSITION_INFO del = { TRUE };
+    GetTempPathA(sizeof dir, dir);
+    sprintf(file, "%sKERN%d.TMP", dir, (int)sizeof(void *) * 8);
+    h = CreateFileA(file, GENERIC_READ | GENERIC_WRITE | DELETE, 0, 0, CREATE_ALWAYS, 0, 0);
+    check(h != INVALID_HANDLE_VALUE && WriteFile(h, "hello", 5, &n, 0), "a file nobody else may open");
+    memset(&st, 0xff, sizeof st);
+    check(GetFileInformationByHandleEx(h, FileStandardInfo, &st, sizeof st) && st.EndOfFile.QuadPart == 5 && !st.Directory, "GetFileInformationByHandleEx: FileStandardInfo");
+    m = CreateFileA(file, FILE_READ_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+    check(m != INVALID_HANDLE_VALUE, "... still opens for its attributes");
+    CloseHandle(m);
+    m = CreateFileA(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    check(m == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION, "... but not for reading");
+    n = GetFinalPathNameByHandleA(h, a, sizeof a, 0);
+    sprintf(b, "\\\\?\\%s", file);
+    check(n == strlen(b) && !lstrcmpiA(a, b), "GetFinalPathNameByHandleA");
+    check(GetFinalPathNameByHandleW(h, w, 3, 0) == strlen(b) + 1, "GetFinalPathNameByHandleW: the room it needs");
+    check(GetFileType(h) == FILE_TYPE_DISK, "GetFileType of a file");
+
+    strcpy(a, dir);
+    if (strlen(a) > 3)
+        a[strlen(a) - 1] = 0;
+    d = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+    check(d != INVALID_HANDLE_VALUE && GetFileType(d) == FILE_TYPE_DISK, "GetFileType of a directory");
+    memset(&st, 0, sizeof st);
+    check(GetFileInformationByHandleEx(d, FileStandardInfo, &st, sizeof st) && st.Directory, "... FileStandardInfo knows it is one");
+    {
+        static char buf[4096] __attribute__((aligned(8)));
+        typedef LONG (NTAPI *query)(HANDLE, HANDLE, void *, void *, void *, void *, ULONG, ULONG, BOOLEAN, void *, BOOLEAN);
+        query q = (query)(void *)GetProcAddress(GetModuleHandleA("NTDLL"), "NtQueryDirectoryFile");
+        ULONG_PTR io[2];
+        WCHAR want[40];
+        int found = 0, first = 1;
+        MultiByteToWideChar(CP_ACP, 0, strrchr(file, '\\') + 1, -1, want, 40);
+        /* FileNamesInformation: next, index, length, name */
+        while (q && !found && q(d, 0, 0, 0, io, buf, sizeof buf, 12, FALSE, 0, first) == 0) {
+            char *p = buf;
+            first = 0;
+            for (;;) {
+                DWORD len = *(DWORD *)(p + 8);
+                found |= len == 2 * lstrlenW(want) && CompareStringOrdinal((WCHAR *)(p + 12), len / 2, want, -1, TRUE) == CSTR_EQUAL;
+                if (!*(DWORD *)p)
+                    break;
+                p += *(DWORD *)p;
+            }
+        }
+        check(found, "NtQueryDirectoryFile lists the file");
+    }
+    CloseHandle(d);
+    check(SetFileInformationByHandle(h, FileDispositionInfo, &del, sizeof del), "SetFileInformationByHandle: delete at close");
+    CloseHandle(h);
+    check(GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES, "... the file is gone");
+    h = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, 0);
+    DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &m, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    CloseHandle(h);
+    check(GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES, "FILE_FLAG_DELETE_ON_CLOSE: there while a duplicate is open");
+    CloseHandle(m);
+    check(GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES, "... then gone");
+}
+
+/* ---- Overlapped named pipes ---- */
+
+static void pipes(void)
+{
+    HANDLE s, c, port;
+    OVERLAPPED o, r, *po;
+    DWORD n;
+    ULONG_PTR key;
+    ULONG pid = 0;
+    char name[64], buf[64];
+    sprintf(name, "\\\\.\\pipe\\kern32.%lu", GetCurrentProcessId());
+    s = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, 0);
+    check(s != INVALID_HANDLE_VALUE, "an overlapped named pipe");
+    memset(&o, 0, sizeof o);
+    memset(&r, 0, sizeof r);
+    o.hEvent = CreateEventA(0, TRUE, FALSE, 0);
+    r.hEvent = CreateEventA(0, TRUE, FALSE, 0);
+    check(!ConnectNamedPipe(s, &o) && GetLastError() == ERROR_IO_PENDING, "ConnectNamedPipe is pending");
+    check(WaitForSingleObject(o.hEvent, 50) == WAIT_TIMEOUT, "... until somebody opens it");
+    check(!GetOverlappedResult(s, &o, &n, FALSE) && GetLastError() == ERROR_IO_INCOMPLETE, "... GetOverlappedResult: incomplete");
+    c = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    check(c != INVALID_HANDLE_VALUE && WaitForSingleObject(o.hEvent, 5000) == WAIT_OBJECT_0 && GetOverlappedResult(s, &o, &n, FALSE), "... then done");
+    check(GetNamedPipeClientProcessId(s, &pid) && pid == GetCurrentProcessId(), "GetNamedPipeClientProcessId");
+    pid = 0;
+    check(GetNamedPipeServerProcessId(c, &pid) && pid == GetCurrentProcessId(), "GetNamedPipeServerProcessId");
+
+    check(!ReadFile(s, buf, sizeof buf, 0, &r) && GetLastError() == ERROR_IO_PENDING, "a read is pending");
+    WriteFile(c, "hello", 5, &n, 0);
+    check(GetOverlappedResult(s, &r, &n, TRUE) && n == 5 && !memcmp(buf, "hello", 5), "... and gets what is written");
+    ResetEvent(o.hEvent);
+    n = 0;
+    check((WriteFile(s, "answer", 6, 0, &o) || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(s, &o, &n, TRUE) && n == 6, "an overlapped write");
+    check(ReadFile(c, buf, sizeof buf, &n, 0) && n == 6 && !memcmp(buf, "answer", 6), "... arrives");
+
+    ResetEvent(r.hEvent);
+    check(!ReadFile(s, buf, sizeof buf, 0, &r) && GetLastError() == ERROR_IO_PENDING, "another read is pending");
+    check(CancelIoEx(s, &r), "CancelIoEx");
+    check(!GetOverlappedResult(s, &r, &n, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED, "... the read is aborted");
+    check(!CancelIoEx(s, &r) && GetLastError() == ERROR_NOT_FOUND, "... and there is nothing more to cancel");
+
+    port = CreateIoCompletionPort(s, 0, 77, 0);
+    r.hEvent = 0;
+    ReadFile(s, buf, sizeof buf, 0, &r);
+    WriteFile(c, "port", 4, &n, 0);
+    n = 0;
+    check(GetQueuedCompletionStatus(port, &n, &key, &po, 5000) && n == 4 && key == 77 && po == &r, "a read ends at a completion port");
+    ReadFile(s, buf, sizeof buf, 0, &r);
+    CloseHandle(c);
+    check(!GetQueuedCompletionStatus(port, &n, &key, &po, 5000) && po == &r && GetLastError() == ERROR_BROKEN_PIPE, "the other end closed: ERROR_BROKEN_PIPE");
+    CloseHandle(s);
+    CloseHandle(port);
+}
+
+/* ---- Handles a child process inherits ---- */
+
+static DWORD run(const char *args, BOOL inherit)
+{
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    char me[MAX_PATH], cmd[2 * MAX_PATH];
+    DWORD code = 999;
+    GetModuleFileNameA(0, me, sizeof me);
+    sprintf(cmd, "\"%s\" child %s", me, args);
+    if (!CreateProcessA(me, cmd, 0, 0, inherit, 0, 0, 0, &si, &pi))
+        return 998;
+    WaitForSingleObject(pi.hProcess, 15000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+static void inherit(void)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE };
+    HANDLE e = CreateEventA(&sa, TRUE, FALSE, 0), no = CreateEventA(0, TRUE, FALSE, 0);
+    HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, 4096, 0);
+    char *p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0), args[80];
+    DWORD f = 0, r;
+    strcpy(p, "from the parent");
+    sprintf(args, "%lu %lu %lu", (DWORD)(ULONG_PTR)e, (DWORD)(ULONG_PTR)m, (DWORD)(ULONG_PTR)no);
+    r = run(args, TRUE);
+    check(r == 7, "a child gets the event and the mapping, not the other event");
+    if (r != 7)
+        printf("kern32 (the child's code: %lu)\n", r);
+    check(WaitForSingleObject(e, 0) == WAIT_OBJECT_0, "... the child set the event");
+    check(!strcmp(p, "from the child"), "... and wrote to the memory");
+    check(GetHandleInformation(e, &f) && f & HANDLE_FLAG_INHERIT, "GetHandleInformation: inherited");
+    ResetEvent(e);
+    check(SetHandleInformation(e, HANDLE_FLAG_INHERIT, 0) && GetHandleInformation(e, &f) && !(f & HANDLE_FLAG_INHERIT), "SetHandleInformation takes it back");
+}
+
+static int child(char **v)
+{
+    HANDLE e = (HANDLE)(ULONG_PTR)strtoul(v[0], 0, 10), m = (HANDLE)(ULONG_PTR)strtoul(v[1], 0, 10), no = (HANDLE)(ULONG_PTR)strtoul(v[2], 0, 10);
+    char *p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    int r = SetEvent(e) ? 1 : 0;
+    if (p && !strcmp(p, "from the parent")) {
+        strcpy(p, "from the child");
+        r |= 2;
+    }
+    if (!SetEvent(no))
+        r |= 4;
+    return r;
+}
+
+/* ---- The heap ---- */
+
+static volatile LONG spoiled;
+static DWORD WINAPI churn(void *arg)
+{
+    enum { N = 3000 };
+    static unsigned char *all[4][N];
+    unsigned char **b = all[(int)(ULONG_PTR)arg];
+    static unsigned sizes[4][N];
+    unsigned *len = sizes[(int)(ULONG_PTR)arg], x = 12345 + (unsigned)(ULONG_PTR)arg, i, k;
+    HANDLE h = GetProcessHeap();
+    for (k = 0; k < 60000; k++) {
+        x = x * 1103515245 + 12345;
+        i = (x >> 8) % N;
+        if (b[i]) {
+            if (b[i][0] != (unsigned char)i || b[i][len[i] - 1] != (unsigned char)i || HeapSize(h, 0, b[i]) != len[i])
+                InterlockedIncrement(&spoiled);
+            if (x & 0x40000000) {
+                unsigned n = 1 + (x >> 4) % 900;
+                unsigned char *q = HeapReAlloc(h, 0, b[i], n);
+                if (!q || q[0] != (unsigned char)i)
+                    InterlockedIncrement(&spoiled);
+                b[i] = q;
+                len[i] = n;
+                q[n - 1] = q[0] = (unsigned char)i;
+                continue;
+            }
+            HeapFree(h, 0, b[i]);
+            b[i] = 0;
+        } else {
+            len[i] = k % 50 ? 1 + (x >> 4) % 700 : 1 + (x >> 4) % 70000;
+            b[i] = HeapAlloc(h, 0, len[i]);
+            if (!b[i]) {
+                InterlockedIncrement(&spoiled);
+                continue;
+            }
+            b[i][0] = b[i][len[i] - 1] = (unsigned char)i;
+        }
+    }
+    for (i = 0; i < N; i++)
+        if (b[i])
+            HeapFree(h, 0, b[i]);
+    return 0;
+}
+
+static void heap(void)
+{
+    HANDLE t[4];
+    DWORD start = GetTickCount();
+    ULONG_PTR i;
+    for (i = 0; i < 4; i++)
+        t[i] = CreateThread(0, 0, churn, (void *)i, 0, 0);
+    check(WaitForMultipleObjects(4, t, TRUE, 60000) == WAIT_OBJECT_0 && !spoiled, "the heap: four threads, 240000 calls");
+    printf("kern32 (%lu ms)\n", GetTickCount() - start);
+}
+
+/* ---- Sockets, certificates, security, the C runtime ---- */
+
+static void others(void)
+{
+    WSADATA wd;
+    SOCKET s;
+    struct in6_addr a6;
+    struct in_addr a4;
+    char t[80];
+    DWORD n = 0;
+    WSAStartup(0x202, &wd);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    check(SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0), "SetHandleInformation takes a socket");
+    closesocket(s);
+    check(!SetHandleInformation((HANDLE)(ULONG_PTR)0x7ffe1234, HANDLE_FLAG_INHERIT, 0) && GetLastError() == ERROR_INVALID_HANDLE, "... but not just any number");
+    check(inet_pton(AF_INET, "10.1.2.3", &a4) == 1 && a4.s_addr == 0x0302010a, "inet_pton");
+    check(inet_pton(AF_INET, "10.1.2", &a4) == 0, "... refuses three parts");
+    check(inet_pton(AF_INET6, "fe80::1:2", &a6) == 1 && inet_ntop(AF_INET6, &a6, t, sizeof t) && !strcmp(t, "fe80::1:2"), "inet_ntop");
+
+    PSECURITY_DESCRIPTOR sd = 0;
+    check(ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;OICI;FA;;;OW)", SDDL_REVISION_1, &sd, 0), "SDDL: the owner's rights (OW)");
+    LocalFree(sd);
+
+    {
+        HCERTSTORE all = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, 0, 0);
+        HCERTSTORE u = CertOpenStore(CERT_STORE_PROV_SYSTEM_A, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG, "ROOT");
+        HCERTSTORE l = CertOpenStore(CERT_STORE_PROV_SYSTEM_A, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG, "ROOT");
+        PCCERT_CONTEXT c = 0;
+        int count = 0, usage = 1;
+        CertAddStoreToCollection(all, u, 0, 0);
+        CertAddStoreToCollection(all, l, 0, 0);
+        while (count < 5000 && (c = CertEnumCertificatesInStore(all, c)) != 0) {
+            char b[2000];
+            DWORD cb = sizeof b;
+            count++;
+            if (!CertGetEnhancedKeyUsage(c, 0, (CERT_ENHKEY_USAGE *)b, &cb) && GetLastError() != (DWORD)CRYPT_E_NOT_FOUND)
+                usage = 0;
+        }
+        check(count > 0 && count < 5000, "a collection of two stores comes to an end");
+        check(usage, "CertGetEnhancedKeyUsage");
+    }
+
+    {
+        typedef HRESULT (WINAPI *combine)(WCHAR *, size_t, const WCHAR *, const WCHAR *, ULONG);
+        HMODULE m = LoadLibraryA("api-ms-win-core-path-l1-1-0.dll");
+        combine f = (combine)(void *)GetProcAddress(m, "PathCchCombineEx");
+        WCHAR w[MAX_PATH];
+        check(f && f(w, MAX_PATH, L"C:\\ONE\\TWO", L"..\\THREE", 0) == S_OK && !lstrcmpW(w, L"C:\\ONE\\THREE"), "PathCchCombineEx");
+    }
+    {
+        /* (The DLL's, not the compiler's own.) */
+        HMODULE m = LoadLibraryA("ucrtbase.dll");
+        double (*f)(double) = (double (*)(double))(void *)GetProcAddress(m, "erf");
+        double (*g)(double, double, double) = (double (*)(double, double, double))(void *)GetProcAddress(m, "fma");
+        double (*h)(double, double) = (double (*)(double, double))(void *)GetProcAddress(m, "nextafter");
+        check(f && fabs(f(0.5) - 0.5204998778130465) < 1e-14 && f(-7) == -1, "erf");
+        check(g && g(1 + ldexp(1, -30), 1 - ldexp(1, -30), -1) == -ldexp(1, -60), "fma rounds once");
+        check(h && h(1, 2) == 1 + ldexp(1, -52) && h(1, 0) == 1 - ldexp(1, -53), "nextafter");
+    }
+    (void)n;
+}
+
+/* ---- A task dialog ---- */
+
+static int created;
+static HRESULT CALLBACK task(HWND h, UINT m, WPARAM w, LPARAM l, LONG_PTR data)
+{
+    if (m == TDN_CREATED) {
+        created = data == 0x1234 && IsWindow(h);
+        PostMessageW(h, TDM_CLICK_BUTTON, 101, 0);
+    }
+    return S_OK;
+}
+
+static void dialog(void)
+{
+    typedef HRESULT (WINAPI *indirect)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+    TASKDIALOG_BUTTON b[] = { { 100, L"&First" }, { 101, L"&Second" } };
+    TASKDIALOGCONFIG c = { sizeof c };
+    int id = 0;
+    BOOL v = TRUE;
+    indirect f = (indirect)(void *)GetProcAddress(LoadLibraryA("COMCTL32"), "TaskDialogIndirect");
+    c.pszWindowTitle = L"KERN32";
+    c.pszMainInstruction = L"Which one?";
+    c.pszContent = L"The test answers by itself.";
+    c.pszVerificationText = L"Not again";
+    c.cButtons = 2;
+    c.pButtons = b;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    c.pfCallback = task;
+    c.lpCallbackData = 0x1234;
+    HRESULT r = f ? f(&c, &id, 0, &v) : E_NOTIMPL;
+    check(r == S_OK && created && id == 101 && !v, "TaskDialogIndirect");
+    if (id != 101)
+        printf("kern32 (%lx, created %d, button %d, verification %d)\n", r, created, id, v);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 5 && !strcmp(argv[1], "child"))
+        return child(argv + 2);
+    if (argc == 3 && !strcmp(argv[2], "class")) {
+        WNDCLASSA wc;
+        return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
+    }
+    condition();
+    files();
+    pipes();
+    inherit();
+    heap();
+    others();
+    check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
+    dialog();
+    printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
+    return failures != 0;
+}

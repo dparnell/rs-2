@@ -36,6 +36,104 @@ pub static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
 pub static GIVEN: Global<Vec<(u32, Obj)>> = Global::new(Vec::new());
 /// The standard handles (STD_INPUT, STD_OUTPUT, STD_ERROR).
 static STD: Global<[u32; 3]> = Global::new([0; 3]);
+/// The handles child processes inherit.
+static INHERIT: Global<Vec<u32>> = Global::new(Vec::new());
+
+/// Whether child processes inherit a handle; a file's is OS/2's own
+/// flag (OPEN_FLAGS_NOINHERIT).
+pub fn set_inherit(h: u32, on: bool) {
+    INHERIT.with(|v| {
+        v.retain(|&x| x != h);
+        if on {
+            v.push(h);
+        }
+    });
+    if let Some(hf) = file(h).filter(|&hf| hf > 2) {
+        let mut st = 0;
+        unsafe {
+            if os2::DosQueryFHState(hf, &mut st) == 0 {
+                // (OPEN_FLAGS_WRITE_THROUGH, _FAIL_ON_ERROR, _NO_CACHE and
+                // _NOINHERIT are what may be set.)
+                os2::DosSetFHState(hf, st & 0xf000 | if on { 0 } else { 0x80 });
+            }
+        }
+    }
+}
+
+/// A new handle, with SECURITY_ATTRIBUTES' bInheritHandle (after the size
+/// and a pointer).
+pub fn with_sa(h: usize, sa: usize) -> usize {
+    if h != 0 && h as u32 != INVALID_HANDLE_VALUE {
+        set_inherit(h as u32, sa != 0 && unsafe { (sa as *const usize).add(2).read() as u32 } != 0);
+    }
+    h
+}
+
+/// The variable that tells a child process which handles it inherits (it
+/// does not see it): "value kind argument" each, separated by commas.
+/// Chromium's crash reporter gives its handles to its server so.
+pub const VAR: &[u8] = b"RS2_HANDLES";
+
+/// What VAR says for a child started now, and the slots of the shared
+/// objects' table to hold for it.
+pub fn for_child() -> (Vec<u8>, Vec<usize>) {
+    let (mut s, mut slots) = (Vec::new(), Vec::new());
+    for h in INHERIT.with(|v| v.clone()) {
+        let what = match get(h) {
+            Some(Obj::File { hf }) if hf > 2 => alloc::format!("{h} 0 {hf} {},", crate::overlapped::is(hf) as u32),
+            Some(Obj::Mapping(m)) => match m.memory() {
+                Some((a, size)) => alloc::format!("{h} 3 {a} {size},"),
+                None => continue,
+            },
+            Some(o) => match crate::dup::portable(&o) {
+                Some((kind, arg)) => {
+                    if kind == crate::dup::SYNC {
+                        slots.push(arg as usize);
+                    }
+                    alloc::format!("{h} {kind} {arg},")
+                }
+                None => continue,
+            },
+            None => continue,
+        };
+        s.extend_from_slice(what.as_bytes());
+    }
+    (s, slots)
+}
+
+/// Take the handles the parent's VAR says, at their values.
+pub fn inherited(var: &[u8]) {
+    for e in var.split(|&c| c == b',') {
+        let mut n = e.split(|&c| c == b' ').map(|d| d.iter().fold(0u32, |n, &c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32)));
+        let (Some(h), Some(kind), Some(arg)) = (n.next(), n.next(), n.next()) else { continue };
+        let o = match kind {
+            0 => {
+                if n.next() == Some(1) {
+                    crate::overlapped::register(arg);
+                }
+                Some(Obj::File { hf: arg })
+            }
+            3 => crate::mapping::inherited(arg, n.next().unwrap_or(0)).map(|m| Obj::Mapping(Arc::new(m))),
+            _ => crate::dup::object(kind, arg),
+        };
+        let Some(o) = o else { continue };
+        if h >= crate::dup::BASE {
+            GIVEN.with(|g| g.push((h, o)));
+        } else {
+            let i = (h / 4).wrapping_sub(1) as usize;
+            let free = TABLE.with(|t| {
+                if i < 0x1_0000 && t.len() <= i {
+                    t.resize(i + 1, None);
+                }
+                t.get_mut(i).filter(|x| x.is_none()).map(|x| *x = Some(o))
+            });
+            if free.is_none() {
+                continue;
+            }
+        }
+        INHERIT.with(|v| v.push(h));
+    }
+}
 
 pub fn init() {
     let hs: [u32; 3] = core::array::from_fn(|i| add(Obj::File { hf: i as u32 }));
@@ -72,6 +170,7 @@ pub fn remove(h: u32) -> Option<Obj> {
     if h == 0 || h % 4 != 0 {
         return None;
     }
+    INHERIT.with(|v| v.retain(|&x| x != h));
     if h >= crate::dup::BASE {
         given(h)?;
         return GIVEN.with(|g| g.iter().position(|x| x.0 == h).map(|i| g.remove(i).1));
@@ -98,6 +197,12 @@ pub fn file(h: u32) -> Option<u32> {
     }
 }
 
+/// The handles of open files.
+pub fn open_files() -> Vec<u32> {
+    let n = TABLE.with(|t| t.len()) as u32;
+    (1..=n).map(|i| i * 4).filter(|&h| file(h).is_some_and(|hf| hf > 2)).collect()
+}
+
 pub fn waitable(h: u32) -> Option<Arc<Waitable>> {
     if h == CURRENT_PROCESS || h == CURRENT_THREAD {
         return None;
@@ -113,11 +218,21 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
     if h == CURRENT_PROCESS || h == CURRENT_THREAD {
         return TRUE;
     }
+    let doomed = crate::file::doomed(h);
+    let r = close(h);
+    if let Some(p) = doomed {
+        crate::file::closed_doomed(&p);
+    }
+    r
+}
+
+fn close(h: u32) -> i32 {
     match remove(h) {
         Some(Obj::File { hf }) => {
             // The standard handles stay open (programs close them at
             // their end; their OS/2 handles belong to the session).
             if hf > 2 {
+                crate::overlapped::closed(hf);
                 crate::pool::file_closed(hf);
                 unsafe { os2::DosClose(hf) };
             }
@@ -132,8 +247,14 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
     }
 }
 
+fn with_inherit(o: Obj, inherit: i32) -> u32 {
+    let h = add(o);
+    set_inherit(h, inherit != 0);
+    h
+}
+
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, _access: u32, _inherit: i32, options: u32) -> i32 {
+pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, _access: u32, inherit: i32, options: u32) -> i32 {
     // For another process: its handle, by way of dup.rs.
     let me = crate::shared::pid();
     let other = |p: u32| match waitable(p).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
@@ -148,7 +269,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             crate::trace(alloc::format!("DuplicateHandle {h:#x} of process {source}: {}", if o.is_some() { "ok" } else { "failed" }).as_bytes());
         }
         let Some(o) = o else { return fail(err::INVALID_HANDLE, FALSE) };
-        let v = if target == 0 { Some(add(o)) } else { crate::dup::give(&o, target) };
+        let v = if target == 0 { Some(with_inherit(o, inherit)) } else { crate::dup::give(&o, target) };
         let Some(v) = v else { return fail(err::NOT_SUPPORTED, FALSE) };
         if !out.is_null() {
             unsafe { *out = v as usize };
@@ -181,12 +302,15 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             if unsafe { os2::DosDupHandle(hf, &mut new) } != 0 {
                 return fail(err::INVALID_HANDLE, FALSE);
             }
+            if crate::overlapped::is(hf) {
+                crate::overlapped::register(new);
+            }
             Obj::File { hf: new }
         }
         x => x,
     };
     if !out.is_null() {
-        unsafe { *out = add(o) as usize };
+        unsafe { *out = with_inherit(o, inherit) as usize };
     }
     // DUPLICATE_CLOSE_SOURCE
     if options & 1 != 0 {
@@ -244,15 +368,24 @@ pub extern "stdcall" fn GetHandleInformation(h: u32, flags: *mut u32) -> i32 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     if !flags.is_null() {
-        unsafe { *flags = 0 };
+        // HANDLE_FLAG_INHERIT
+        unsafe { *flags = INHERIT.with(|v| v.contains(&h)) as u32 };
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetHandleInformation(h: u32, _mask: u32, _flags: u32) -> i32 {
+pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i32 {
     if get(h).is_none() {
+        // A socket: W32SOCK's, which no child inherits.
+        let mut m = 0;
+        if h != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0 {
+            return TRUE;
+        }
         return fail(err::INVALID_HANDLE, FALSE);
+    }
+    if mask & 1 != 0 {
+        set_inherit(h, flags & 1 != 0);
     }
     TRUE
 }

@@ -550,6 +550,29 @@ pub unsafe extern "stdcall" fn CertVerifyTimeValidity(t: *const u64, info: *cons
     }
 }
 
+/// CertGetEnhancedKeyUsage(cert, flags, usage, pcb): a CERT_ENHKEY_USAGE
+/// (a count and the OIDs' texts) of the certificate's extension;
+/// CRYPT_E_NOT_FOUND without one (good for anything).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CertGetEnhancedKeyUsage(p: usize, _flags: u32, buf: *mut u8, cb: *mut u32) -> i32 {
+    let Some(c) = (unsafe { cert_of(p) }) else { return fail(E_INVALIDARG, FALSE) };
+    let Some(e) = c.extension(&[0x55, 0x1d, 0x25]) else { return fail(CRYPT_E_NOT_FOUND, FALSE) };
+    let oids: Vec<String> = read(&e.value).map_or(Vec::new(), |s| s.items().map(|o| der::oid_text(o.body)).collect());
+    let make = |at: usize| {
+        let mut v = vec![0u8; PTR * (2 + oids.len())];
+        v[..4].copy_from_slice(&(oids.len() as u32).to_le_bytes());
+        v[PTR..2 * PTR].copy_from_slice(&(at + 2 * PTR).to_le_bytes());
+        for (i, o) in oids.iter().enumerate() {
+            let here = at + v.len();
+            v[PTR * (2 + i)..PTR * (3 + i)].copy_from_slice(&here.to_le_bytes());
+            v.extend_from_slice(o.as_bytes());
+            v.push(0);
+        }
+        v
+    };
+    unsafe { give(&make, buf, cb) }
+}
+
 /// CertFindExtension(OID, count, CERT_EXTENSIONs).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CertFindExtension(oid: *const u8, n: u32, list: *const [usize; EXTENSION / PTR]) -> usize {
@@ -1880,4 +1903,33 @@ unsafe fn verify_trust(action: *const [u32; 4], data: *const u32) -> u32 {
             },
         }
     }
+}
+
+/// CertAddStoreToCollection: the store's certificates now, not those it
+/// gets later; each once (the user's and the machine's store have many in
+/// common, and an enumeration knows its place by the certificate).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CertAddStoreToCollection(all: usize, h: usize, _flags: u32, _priority: u32) -> i32 {
+    let v = match unsafe { store(h) } {
+        Some(s) => s.certs.clone(),
+        None => return TRUE,
+    };
+    let Some(a) = (unsafe { store(all) }) else { return fail(E_INVALIDARG, FALSE) };
+    for c in v {
+        if !a.certs.contains(&c) {
+            a.certs.push(c);
+        }
+    }
+    TRUE
+}
+
+/// No lists of withdrawn certificates.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CertEnumCRLsInStore(_h: usize, _prev: usize) -> usize {
+    fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CertFreeCRLContext(_crl: usize) -> i32 {
+    TRUE
 }
