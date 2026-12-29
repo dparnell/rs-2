@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | kern32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -93,6 +93,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # SHLW32: SHLWAPI's path and string calls (W32SHLW).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
     # LIB32: Winsock, SHELL32, SHLWAPI and COMCTL32 where Win64 differs.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG32.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
     # KERN32: the Vista and later calls, overlapped pipes, inherited handles.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
@@ -147,6 +148,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
         -lmingw32 -lgcc -lmingwex -lmsvcrt-os -lkernel32
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG64.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
     # ADV64: ADV32. Its type library is a win64 one;
