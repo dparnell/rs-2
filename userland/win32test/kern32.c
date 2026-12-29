@@ -615,6 +615,11 @@ static void append(void)
 
 /* Memory in many pieces, then DLLs: none is put where the program has
  * memory of its own. */
+static DWORD WINAPI one_more(void *p)
+{
+    return InterlockedIncrement((LONG *)p) != 0;
+}
+
 static void crowded(void)
 {
     enum { N = 6000 };
@@ -625,6 +630,20 @@ static void crowded(void)
         m[n][0] = m[n][0x4000] = n;
     for (int i = 0; i < (int)(sizeof dll / sizeof *dll); i++)
         got += LoadLibraryA(dll[i]) != 0;
+#ifdef _WIN64
+    static HANDLE t[60];
+    LONG ran = 0;
+    int threads = 0;
+    for (int i = 0; i < 60; i++)
+        threads += (t[i] = CreateThread(0, 0, one_more, &ran, CREATE_SUSPENDED, 0)) != 0;
+    for (int i = 0; i < 60; i++)
+        if (t[i]) {
+            ResumeThread(t[i]);
+            WaitForSingleObject(t[i], INFINITE);
+            CloseHandle(t[i]);
+        }
+    check(threads == 60 && ran == 60, "60 threads more, with the memory below 1 GB full");
+#endif
     for (int i = 0; i < n; i++) {
         bad += m[i][0] != (DWORD)i || m[i][0x4000] != (DWORD)i;
         VirtualFree(m[i], 0, MEM_RELEASE);

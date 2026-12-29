@@ -356,7 +356,7 @@ fn return_work(f: &mut TrapFrame) -> bool {
 /// selectors that are not become 0; with a bad CS or SS the process ends
 /// (true).
 pub fn check_selectors(f: &mut TrapFrame) -> bool {
-    use crate::arch::gdt::{TIB_SEL, USER_CS, USER_CS64, USER_DS};
+    use crate::arch::gdt::{TEB_SEL, TIB_SEL, USER_CS, USER_CS64, USER_DS};
     // Nearly always the flat selectors, which are in every GDT.
     let flat = |s: u64| s == USER_DS as u64 || s == 0;
     let v86 = f.rflags & (1 << 17) != 0;
@@ -364,7 +364,7 @@ pub fn check_selectors(f: &mut TrapFrame) -> bool {
         && f.ss == USER_DS as u64
         && flat(f.ds)
         && flat(f.es)
-        && flat(f.gs)
+        && (f.gs == TEB_SEL as u64 || flat(f.gs))
         && (f.fs == TIB_SEL as u64 || flat(f.fs))
         && !v86
     {

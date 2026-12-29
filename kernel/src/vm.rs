@@ -12,8 +12,8 @@
 //! 0x20000000  end of the tiled region; high private arena, bottom up
 //!     ...
 //!             high shared arena, top down
-//! limit       VIRTUALADDRESSLIMIT (default 1 GB): above it only big stacks of
-//!             64-bit programs' threads
+//! limit       VIRTUALADDRESSLIMIT (default 1 GB): above it only big stacks and
+//!             big blocks of 64-bit programs
 //! ```
 //!
 //! Every memory object starts on a 64 KB boundary. LDT entry `n` describes
@@ -742,14 +742,16 @@ impl AddressSpace {
     /// VIRTUALADDRESSLIMIT and 4 GB, where nothing else is (the limit is
     /// for 32-bit programs), else in the high arena.
     pub fn alloc_stack64(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
+        self.alloc_above(size, flags).or_else(|_| self.alloc_high(size, flags))
+    }
+
+    /// Allocate between VIRTUALADDRESSLIMIT and 4 GB.
+    pub fn alloc_above(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
         let size = whole_pages(size)?;
-        match self.first_gap(limit(), LIMIT_MAX_MB << 20, size.next_multiple_of(TILE)) {
-            Some(base) => {
-                self.insert_high(base, size, flags)?;
-                Ok(base)
-            }
-            None => self.alloc_high(size, flags),
-        }
+        let span = size.checked_next_multiple_of(TILE).ok_or(VmError::NoMemory)?;
+        let base = self.first_gap(limit(), LIMIT_MAX_MB << 20, span).ok_or(VmError::NoMemory)?;
+        self.insert_high(base, size, flags)?;
+        Ok(base)
     }
 
     /// The first free `span` bytes from `lo` on that end by `ceiling`.

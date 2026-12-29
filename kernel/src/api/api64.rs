@@ -638,6 +638,10 @@ fn dos_get_info_blocks64(c: &mut Ctx) -> u32 {
 }
 
 
+/// What is a big block in a Win64 program: its C library's heap asks for
+/// anything smaller in pieces of a megabyte.
+const BIG_BLOCK: u32 = 256 * 1024;
+
 /// DosAllocMem(ppb, cb, fl) from 64-bit code: with OBJ_ANY in the 64-bit
 /// arena above 4 GB (vm64.rs), else in the private arena below 512 MB, as
 /// for 32-bit code without OBJ_ANY. The pointer is written as 64 bits.
@@ -657,12 +661,18 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     } else if win64 {
         // Windows programs' memory stays below 4 GB while there is room:
         // PM reads much of it (docs/WIN64.md). OBJ_ANY: from 512 MB up
-        // first, and above 4 GB when all below is taken.
+        // first, and above 4 GB when all below is taken. Big blocks go
+        // where the big stacks are, above all that 32-bit programs and
+        // DLLs use: IntelliJ has some 700 buffers of 1 MB, and with those
+        // below 1 GB no DLL found room any more, in any process.
         let any = flags & pag::OBJ_ANY != 0;
         let low = flags & !pag::OBJ_ANY;
         let mut s = c.space();
         let mut r = Err(vm::VmError::NoMemory);
-        if any {
+        if cb >= BIG_BLOCK && flags & pag::OBJ_TILE == 0 {
+            r = s.alloc_above(cb, low).map(|b| b as u64);
+        }
+        if any && r.is_err() {
             r = s.alloc_high(cb, low).or_else(|_| s.alloc_stack64(cb, low)).map(|b| b as u64);
         }
         if r.is_err() {
