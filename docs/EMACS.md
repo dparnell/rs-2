@@ -11,6 +11,8 @@ and a text mode. It is on the developer disk, in `\emacs`
     emacsclient file.c     into an Emacs that runs M-x server-start
     etags *.c              an index for M-.
 
+![Emacs with a C program and its Info manuals](images/rs2-emacs.png)
+
 `HOME` is where `.emacs.d` goes; without it that is `\emacs\home`. The first start makes `bin\emacs.pdmp`, the image of the loaded
 Lisp that later starts map in; if the directory cannot be written, every
 start loads the Lisp files, slowly.

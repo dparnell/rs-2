@@ -284,7 +284,10 @@ cargo run -p xtask -- iso --dist --release -o E:/rs2.iso
 The compilers are on the optional developer disk, `rs2-dev.iso`, which each
 release has too: its installer sets up everything to develop 64-bit programs
 in Rust, C and C++ on rs2 and, if wanted, rs2's sources
-([docs/DEVDISK.md](docs/DEVDISK.md)).
+([docs/DEVDISK.md](docs/DEVDISK.md)). GNU Emacs 31.1 is on it as well, with
+Presentation Manager windows ([docs/EMACS.md](docs/EMACS.md)).
+
+![GNU Emacs on rs2](docs/images/rs2-emacs.png)
 
 The compilers are not on the live ISO. They are LLVM's clang and lld and
 Rust's rustc and cargo, cross-built for rs2 once on another system
