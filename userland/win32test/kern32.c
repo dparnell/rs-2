@@ -588,6 +588,40 @@ static void watch(void)
     check(RemoveDirectoryA(base), "... and the directory goes");
 }
 
+/* A DLL with thread-local data, loaded when another thread is there: that
+ * one has a block of its own too. */
+static HANDLE tls_go;
+static int *(*tls_value)(void);
+static DWORD WINAPI tls_thread(void *p)
+{
+    WaitForSingleObject(tls_go, INFINITE);
+    int *v = tls_value();
+    if (v) {
+        *(int *)p = *v;
+        *v = 1;
+    }
+    return 0;
+}
+static void late_tls(void)
+{
+    int seen = 0;
+    tls_go = CreateEventA(0, TRUE, FALSE, 0);
+    HANDLE t = CreateThread(0, 0, tls_thread, &seen, 0, 0);
+    Sleep(50);
+    HMODULE m = LoadLibraryA(sizeof(void *) == 8 ? "TLS64.DLL" : "TLS32.DLL");
+    tls_value = (int *(*)(void))(void *)GetProcAddress(m, "TlsValue");
+    check(m && tls_value, "a DLL with thread-local data");
+    if (!tls_value)
+        return;
+    int *v = tls_value();
+    check(v && *v == 1234, "... the loading thread's");
+    SetEvent(tls_go);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    check(seen == 1234, "... and that of a thread that was there before");
+    check(v && *v == 1234, "... each its own");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "child"))
@@ -611,6 +645,7 @@ int main(int argc, char **argv)
     others();
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
     dialog();
+    late_tls();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }

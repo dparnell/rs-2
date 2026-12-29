@@ -96,6 +96,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG32.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
     # KERN32: the Vista and later calls, overlapped pipes, inherited handles.
+    i686-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS32.DLL" "$dir/tlsdll.c"
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/POOL32.EXE" "$dir/pool32.c"
@@ -150,6 +151,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG64.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
+    x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS64.DLL" "$dir/tlsdll.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
     # ADV64: ADV32. Its type library is a win64 one;
     # the SLTG one is ADV32's (widl writes them for 32 bits only).
