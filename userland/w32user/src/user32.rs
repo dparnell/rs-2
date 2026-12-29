@@ -269,7 +269,13 @@ pub extern "stdcall" fn UnregisterClassW(n: usize, hi: usize) -> i32 {
 
 /// GetClassInfo(Ex): the class's WNDCLASS(EX); the atom.
 fn class_info(hi: usize, n: usize, p: usize, ex: bool, wide: bool) -> u32 {
-    let Some(ci) = wnd::find_class(&ClassName::of(n, wide), hi) else { return crate::fail(1411, 0) };
+    let name = ClassName::of(n, wide);
+    let found = wnd::find_class(&name, hi).or_else(|| {
+        // The built-in classes are there from the thread's queue on.
+        crate::queue();
+        wnd::find_class(&name, hi)
+    });
+    let Some(ci) = found else { return crate::fail(1411, 0) };
     let Some(c) = wnd::class(ci) else { return 0 };
     if p == 0 {
         return 0;
@@ -363,6 +369,8 @@ pub extern "stdcall" fn SetClassWord(h: u32, i: i32, v: u32) -> u32 {
 // ---- Windows ----
 
 pub fn create_window(ex: u32, class: usize, title: usize, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: u32, menu: u32, hi: usize, param: usize, wide: bool) -> u32 {
+    // The built-in classes are there from the thread's queue on.
+    crate::queue();
     let cname = ClassName::of(class, wide);
     let Some(ci) = wnd::find_class(&cname, hi) else {
         if crate::tracing() {

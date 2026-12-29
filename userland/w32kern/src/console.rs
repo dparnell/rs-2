@@ -727,7 +727,9 @@ pub unsafe extern "stdcall" fn PeekConsoleInputW(h: u32, rec: *mut u8, n: u32, r
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetNumberOfConsoleInputEvents(h: u32, n: *mut u32) -> i32 {
-    if console_handle(h).is_none() {
+    // (Standard output and error have none: Python tells an input from an
+    // output handle by that.)
+    if !console_handle(h).is_some_and(|hf| hf != 1 && hf != 2) {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     unsafe { *n = INJECTED.with(|q| q.len() as u32) + key_in(false).is_some() as u32 };

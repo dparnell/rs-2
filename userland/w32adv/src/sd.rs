@@ -258,10 +258,11 @@ pub unsafe extern "stdcall" fn MakeAbsoluteSD(sd: usize, out: *mut u8, len: *mut
 // ---- SDDL: "O:BAG:SYD:PAI(A;OICI;FA;;;BA)" ----
 
 /// Names of SIDs: authority and sub-authorities.
-const ALIASES: [(&str, u8, &[u32]); 27] = [
+const ALIASES: [(&str, u8, &[u32]); 28] = [
     ("WD", 1, &[0]),
     ("CO", 3, &[0]),
     ("CG", 3, &[1]),
+    ("OW", 3, &[4]),
     ("NU", 5, &[2]),
     ("IU", 5, &[4]),
     ("SU", 5, &[6]),

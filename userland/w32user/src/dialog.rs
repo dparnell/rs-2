@@ -418,6 +418,8 @@ fn control_class(n: &Name) -> Vec<u8> {
 /// procedure has had WM_INITDIALOG), its controls. `unicode`: the
 /// procedure takes W messages.
 pub fn create_dialog(hinst: usize, t: &[u8], owner: u16, proc_: usize, param: usize, unicode: bool) -> u16 {
+    // The dialog class is there from the thread's queue on.
+    crate::queue();
     let ex = res::w16(t, 0) == 1 && res::w16(t, 2) == 0xffff;
     let (style, exstyle, n, dx, dy, dcx, dcy, mut p) = if ex {
         (res::l32(t, 12), res::l32(t, 8), res::w16(t, 16) as usize, res::w16(t, 18) as i16 as i32, res::w16(t, 20) as i16 as i32, res::w16(t, 22) as i16 as i32, res::w16(t, 24) as i16 as i32, 26)

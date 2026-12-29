@@ -171,6 +171,9 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         (false, true) => 1,
         (true, true) => 2,
     };
+    // Without access to the data the sharing does not count, and it keeps
+    // nobody out (Python's os.stat opens files so).
+    let share = if access & 0xf000_0003 == 0 { FILE_SHARE_READ | FILE_SHARE_WRITE } else { share };
     mode |= match share & (FILE_SHARE_READ | FILE_SHARE_WRITE) {
         0 => 0x10,
         FILE_SHARE_READ => 0x20,
@@ -221,6 +224,10 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     let h = handles::add(Obj::File { hf });
     if inherit {
         handles::set_inherit(h, true);
+    }
+    // FILE_FLAG_DELETE_ON_CLOSE
+    if flags & 0x0400_0000 != 0 {
+        set_doomed(h, true);
     }
     // FILE_FLAG_OVERLAPPED
     if flags & 0x4000_0000 != 0 && GetFileType(crate::handle(h) as u32) == 3 {
@@ -482,6 +489,8 @@ pub fn handle_type(hf: u32) -> u32 {
 pub extern "stdcall" fn GetFileType(h: u32) -> u32 {
     match handles::file(h) {
         Some(hf) => handle_type(hf),
+        // (A directory, or a file opened only for its attributes.)
+        None if matches!(handles::get(h), Some(Obj::Dir(_))) => FILE_TYPE_DISK,
         None => fail(err::INVALID_HANDLE, FILE_TYPE_UNKNOWN),
     }
 }
@@ -566,6 +575,53 @@ pub fn handle_path(h: u32) -> Option<Vec<u8>> {
     }
     let mut b = [0u8; 520];
     (unsafe { Rs2W32FilePath(handles::file(h)?, b.as_mut_ptr(), b.len() as u32) } == 0).then(|| unsafe { cstr(b.as_ptr()) }.to_vec())
+}
+
+/// Files and directories to delete when their handles are closed
+/// (FILE_FLAG_DELETE_ON_CLOSE, FileDispositionInfo), by full path.
+static DOOMED: crate::Global<Vec<Vec<u8>>> = crate::Global::new(Vec::new());
+
+/// Delete the handle's file at its close, or do not.
+pub fn set_doomed(h: u32, on: bool) -> bool {
+    let Some(p) = handle_path(h) else { return false };
+    DOOMED.with(|d| {
+        d.retain(|x| *x != p);
+        if on {
+            d.push(p);
+        }
+    });
+    true
+}
+
+/// The path of the handle's file if it is to be deleted (before a close).
+pub fn doomed(h: u32) -> Option<Vec<u8>> {
+    if DOOMED.with(|d| d.is_empty()) {
+        return None;
+    }
+    let p = handle_path(h)?;
+    DOOMED.with(|d| d.contains(&p)).then_some(p)
+}
+
+/// Its handle is closed: the file goes, unless another handle has it open
+/// (then at that one's close).
+pub fn closed_doomed(p: &[u8]) {
+    let n = z(p);
+    if unsafe { os2::DosDelete(n.as_ptr()) } == 0 || unsafe { os2::DosDeleteDir(n.as_ptr()) } == 0 {
+        DOOMED.with(|d| d.retain(|x| x != p));
+    }
+}
+
+/// The process ends: what is still to delete.
+pub fn delete_doomed() {
+    if DOOMED.with(|d| d.is_empty()) {
+        return;
+    }
+    let open: Vec<u32> = handles::open_files();
+    for h in open {
+        if doomed(h).is_some() {
+            handles::CloseHandle(h);
+        }
+    }
 }
 
 /// BY_HANDLE_FILE_INFORMATION.
