@@ -343,10 +343,15 @@ static void own_register(void)
         STGMEDIUM m = {TYMED_HGLOBAL};
         if (IDataObject_QueryInterface(d, &IID_IOleCache, (void **)&c) == S_OK) {
             DWORD conn;
-            m.hGlobal = GlobalAlloc(GMEM_MOVEABLE, 6);
-            strcpy(GlobalLock(m.hGlobal), "hello");
+            BITMAPINFOHEADER *h;
+            m.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof *h + 4);
+            h = GlobalLock(m.hGlobal);
+            h->biSize = sizeof *h;
+            h->biWidth = h->biHeight = h->biPlanes = 1;
+            h->biBitCount = 24;
+            strcpy((char *)(h + 1), "rgb");
             GlobalUnlock(m.hGlobal);
-            f.cfFormat = RegisterClipboardFormatA("ADV32 own");
+            f.cfFormat = CF_DIB;
             IOleCache_Cache(c, &f, ADVF_PRIMEFIRST, &conn);
             IOleCache_SetData(c, &f, &m, TRUE);
             IOleCache_Release(c);
@@ -432,19 +437,19 @@ static void com_own_proxies(void)
         FORMATETC f = {0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}, got[3];
         STGMEDIUM m;
         IEnumFORMATETC *e = NULL;
-        f.cfFormat = RegisterClipboardFormatA("ADV32 own");
+        f.cfFormat = CF_DIB;
         memset(&m, 0xcc, sizeof m);
         hr = IDataObject_GetData(d, &f, &m);
-        checkv("IDataObject::GetData", hr == S_OK && m.tymed == TYMED_HGLOBAL && m.pUnkForRelease == NULL && !strcmp(GlobalLock(m.hGlobal), "hello"), hr);
+        checkv("IDataObject::GetData", hr == S_OK && m.tymed == TYMED_HGLOBAL && m.pUnkForRelease == NULL && !strcmp((char *)GlobalLock(m.hGlobal) + sizeof(BITMAPINFOHEADER), "rgb"), hr);
         if (hr == S_OK) {
             GlobalUnlock(m.hGlobal);
             ReleaseStgMedium(&m);
         }
-        f.cfFormat = CF_DIB;
+        f.cfFormat = CF_TEXT;
         check("IDataObject::QueryGetData: another format", IDataObject_QueryGetData(d, &f) != S_OK);
         if (IDataObject_EnumFormatEtc(d, DATADIR_GET, &e) == S_OK && e) {
             check("IEnumFORMATETC::Next(3)", IEnumFORMATETC_Next(e, 3, got, &n) == S_FALSE && n == 1 && got[0].ptd == NULL
-                && got[0].cfFormat == RegisterClipboardFormatA("ADV32 own") && got[0].lindex == -1 && got[0].tymed == TYMED_HGLOBAL);
+                && got[0].cfFormat == CF_DIB && got[0].lindex == -1 && got[0].tymed == TYMED_HGLOBAL);
             IEnumFORMATETC_Release(e);
         }
         IDataObject_Release(d);
