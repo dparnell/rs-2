@@ -1,0 +1,54 @@
+//! Linux's error numbers (x86-64).
+
+pub type Errno = i32;
+
+macro_rules! errnos {
+    ($($n:ident $v:expr),* $(,)?) => { $(pub const $n: Errno = $v;)* };
+}
+
+errnos! {
+    EPERM 1, ENOENT 2, ESRCH 3, EINTR 4, EIO 5, ENXIO 6, E2BIG 7, ENOEXEC 8, EBADF 9, ECHILD 10, EAGAIN 11,
+    ENOMEM 12, EACCES 13, EFAULT 14, EBUSY 16, EEXIST 17, EXDEV 18, ENODEV 19, ENOTDIR 20, EISDIR 21, EINVAL 22,
+    ENFILE 23, EMFILE 24, ENOTTY 25, ETXTBSY 26, EFBIG 27, ENOSPC 28, ESPIPE 29, EROFS 30, EMLINK 31, EPIPE 32,
+    ERANGE 34, EDEADLK 35, ENAMETOOLONG 36, ENOSYS 38, ENOTEMPTY 39, ELOOP 40, ENODATA 61, EPROTO 71, EOVERFLOW 75,
+    ENOTSOCK 88, EDESTADDRREQ 89, EMSGSIZE 90, EPROTOTYPE 91, ENOPROTOOPT 92, EPROTONOSUPPORT 93,
+    ESOCKTNOSUPPORT 94, EOPNOTSUPP 95, EAFNOSUPPORT 97, EADDRINUSE 98, EADDRNOTAVAIL 99, ENETDOWN 100,
+    ENETUNREACH 101, ECONNABORTED 103, ECONNRESET 104, ENOBUFS 105, EISCONN 106, ENOTCONN 107, ETIMEDOUT 110,
+    ECONNREFUSED 111, EHOSTUNREACH 113, EALREADY 114, EINPROGRESS 115,
+}
+
+/// The error for a BSD error number of rs2's TCP/IP stack.
+pub fn from_bsd(e: u32) -> Errno {
+    match e {
+        1..=34 => match e {
+            11 => EDEADLK,
+            _ => e as Errno,
+        },
+        35 => EAGAIN,
+        36 => EINPROGRESS,
+        37 => EALREADY,
+        38 => ENOTSOCK,
+        39 => EDESTADDRREQ,
+        40 => EMSGSIZE,
+        41 => EPROTOTYPE,
+        42 => ENOPROTOOPT,
+        43 => EPROTONOSUPPORT,
+        44 => ESOCKTNOSUPPORT,
+        45 => EOPNOTSUPP,
+        46 | 47 => EAFNOSUPPORT,
+        48 => EADDRINUSE,
+        49 => EADDRNOTAVAIL,
+        50 => ENETDOWN,
+        51 | 52 => ENETUNREACH,
+        53 => ECONNABORTED,
+        54 => ECONNRESET,
+        55 => ENOBUFS,
+        56 => EISCONN,
+        57 => ENOTCONN,
+        58 => EPIPE,
+        60 => ETIMEDOUT,
+        61 => ECONNREFUSED,
+        64 | 65 => EHOSTUNREACH,
+        _ => EIO,
+    }
+}

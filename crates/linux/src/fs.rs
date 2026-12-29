@@ -1,0 +1,688 @@
+//! A Unix file system in memory: what a container's files are.
+//!
+//! File data is in pages of a type the user gives ([`Page`]): in the kernel
+//! counted page frames, which programs map, so that `MAP_SHARED` memory and
+//! `write` see the same bytes. [`Fs::snapshot`] makes a second file system
+//! that shares all pages until one of the two writes: a container from an
+//! image.
+//!
+//! Names are looked up one directory at a time ([`Fs::lookup`]); walking a
+//! path (links, mounts, permissions) is the caller's.
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+use crate::errno::*;
+
+pub const PAGE: u64 = 4096;
+pub const ROOT: Ino = 1;
+pub type Ino = u64;
+
+/// Longest name of a directory entry.
+pub const NAME_MAX: usize = 255;
+/// Largest file (offsets stay far from overflow).
+pub const SIZE_MAX: u64 = 1 << 43;
+
+/// A page of file data. A clone is the same page.
+pub trait Page: Clone {
+    fn zeroed() -> Option<Self>;
+    fn copy(&self) -> Option<Self>;
+    fn read(&self, off: usize, out: &mut [u8]);
+    /// Seen through every clone.
+    fn write(&self, off: usize, data: &[u8]);
+}
+
+pub mod mode {
+    pub const FMT: u32 = 0o170000;
+    pub const SOCK: u32 = 0o140000;
+    pub const LNK: u32 = 0o120000;
+    pub const REG: u32 = 0o100000;
+    pub const BLK: u32 = 0o060000;
+    pub const DIR: u32 = 0o040000;
+    pub const CHR: u32 = 0o020000;
+    pub const FIFO: u32 = 0o010000;
+    pub const SUID: u32 = 0o4000;
+    pub const SGID: u32 = 0o2000;
+    pub const STICKY: u32 = 0o1000;
+}
+
+#[derive(Clone)]
+struct Slot<P> {
+    page: P,
+    /// Shared with a snapshot: copied before it is written.
+    cow: bool,
+}
+
+#[derive(Clone)]
+enum Data<P> {
+    File(BTreeMap<u64, Slot<P>>),
+    Dir { entries: BTreeMap<Vec<u8>, Ino>, parent: Ino },
+    Link(Vec<u8>),
+    /// Pipes, sockets and devices: only a name here.
+    Special,
+}
+
+#[derive(Clone)]
+struct Inode<P> {
+    st: Stat,
+    /// References besides names: open files, mappings, working directories.
+    held: u32,
+    data: Data<P>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stat {
+    pub ino: Ino,
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// The device a device node is for.
+    pub rdev: u32,
+    pub size: u64,
+    /// 512-byte blocks in use.
+    pub blocks: u64,
+    /// Nanoseconds since 1970.
+    pub atime: i64,
+    pub mtime: i64,
+    pub ctime: i64,
+}
+
+impl Stat {
+    pub fn is_dir(&self) -> bool {
+        self.mode & mode::FMT == mode::DIR
+    }
+    pub fn is_file(&self) -> bool {
+        self.mode & mode::FMT == mode::REG
+    }
+    pub fn is_link(&self) -> bool {
+        self.mode & mode::FMT == mode::LNK
+    }
+
+    /// Whether a user may do `want` (4 read, 2 write, 1 execute or search).
+    pub fn allows(&self, uid: u32, in_group: bool, want: u32) -> bool {
+        if uid == 0 {
+            // Root executes what somebody may execute.
+            return want & 1 == 0 || self.is_dir() || self.mode & 0o111 != 0;
+        }
+        let bits = if uid == self.uid {
+            self.mode >> 6
+        } else if in_group {
+            self.mode >> 3
+        } else {
+            self.mode
+        };
+        bits & want == want
+    }
+}
+
+/// Owner and time of a change.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Who {
+    pub uid: u32,
+    pub gid: u32,
+    pub now: i64,
+}
+
+pub struct Fs<P> {
+    inodes: BTreeMap<Ino, Inode<P>>,
+    next: Ino,
+    pages: u64,
+}
+
+fn check_name(name: &[u8]) -> Result<(), Errno> {
+    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
+        return Err(EINVAL);
+    }
+    if name.len() > NAME_MAX { Err(ENAMETOOLONG) } else { Ok(()) }
+}
+
+impl<P: Page> Default for Fs<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Page> Fs<P> {
+    /// An empty root directory.
+    pub fn new() -> Self {
+        let mut f = Fs { inodes: BTreeMap::new(), next: ROOT, pages: 0 };
+        f.add(mode::DIR | 0o755, Who::default(), Data::Dir { entries: BTreeMap::new(), parent: ROOT });
+        f
+    }
+
+    /// A second file system with the same contents, all pages shared until
+    /// they are written. Files without a name do not come along.
+    pub fn snapshot(&mut self) -> Self {
+        for i in self.inodes.values_mut() {
+            if let Data::File(p) = &mut i.data {
+                p.values_mut().for_each(|s| s.cow = true);
+            }
+        }
+        let mut f = Fs { inodes: self.inodes.clone(), next: self.next, pages: self.pages };
+        f.inodes.values_mut().for_each(|i| i.held = 0);
+        let gone: Vec<Ino> = f.inodes.iter().filter(|(_, i)| i.st.nlink == 0).map(|(&n, _)| n).collect();
+        gone.into_iter().for_each(|n| f.reap(n));
+        f
+    }
+
+    /// Pages its files have (shared ones too), and files.
+    pub fn usage(&self) -> (u64, u64) {
+        (self.pages, self.inodes.len() as u64)
+    }
+
+    fn add(&mut self, m: u32, who: Who, data: Data<P>) -> Ino {
+        let ino = self.next;
+        self.next += 1;
+        let nlink = if m & mode::FMT == mode::DIR { 2 } else { 1 };
+        let st = Stat { ino, mode: m, nlink, uid: who.uid, gid: who.gid, atime: who.now, mtime: who.now, ctime: who.now, ..Stat::default() };
+        self.inodes.insert(ino, Inode { st, held: 0, data });
+        ino
+    }
+
+    fn get(&self, ino: Ino) -> Result<&Inode<P>, Errno> {
+        self.inodes.get(&ino).ok_or(ENOENT)
+    }
+
+    fn get_mut(&mut self, ino: Ino) -> Result<&mut Inode<P>, Errno> {
+        self.inodes.get_mut(&ino).ok_or(ENOENT)
+    }
+
+    fn dir(&self, ino: Ino) -> Result<&BTreeMap<Vec<u8>, Ino>, Errno> {
+        match &self.get(ino)?.data {
+            Data::Dir { entries, .. } => Ok(entries),
+            _ => Err(ENOTDIR),
+        }
+    }
+
+    /// The entries of a directory that is still there (has a name).
+    fn dir_mut(&mut self, ino: Ino, now: i64) -> Result<&mut BTreeMap<Vec<u8>, Ino>, Errno> {
+        let i = self.get_mut(ino)?;
+        match &mut i.data {
+            Data::Dir { .. } if i.st.nlink == 0 => Err(ENOENT),
+            Data::Dir { entries, .. } => {
+                i.st.mtime = now;
+                i.st.ctime = now;
+                Ok(entries)
+            }
+            _ => Err(ENOTDIR),
+        }
+    }
+
+    /// Free the inode if nothing refers to it any more.
+    fn reap(&mut self, ino: Ino) {
+        if self.inodes.get(&ino).is_some_and(|i| i.st.nlink == 0 && i.held == 0) {
+            if let Some(Inode { data: Data::File(p), .. }) = self.inodes.remove(&ino) {
+                self.pages -= p.len() as u64;
+            }
+        }
+    }
+
+    /// Keep the inode while it is in use without a name.
+    pub fn hold(&mut self, ino: Ino) {
+        if let Some(i) = self.inodes.get_mut(&ino) {
+            i.held += 1;
+        }
+    }
+
+    pub fn release(&mut self, ino: Ino) {
+        if let Some(i) = self.inodes.get_mut(&ino) {
+            i.held = i.held.saturating_sub(1);
+            self.reap(ino);
+        }
+    }
+
+    pub fn stat(&self, ino: Ino) -> Result<Stat, Errno> {
+        let i = self.get(ino)?;
+        let mut st = i.st;
+        match &i.data {
+            Data::File(p) => st.blocks = p.len() as u64 * 8,
+            Data::Dir { entries, .. } => st.size = 4096.max(entries.len() as u64 * 32),
+            Data::Link(t) => st.size = t.len() as u64,
+            Data::Special => {}
+        }
+        Ok(st)
+    }
+
+    pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Ino, Errno> {
+        let i = self.get(dir)?;
+        let Data::Dir { entries, parent } = &i.data else { return Err(ENOTDIR) };
+        match name {
+            b"." => Ok(dir),
+            b".." => Ok(*parent),
+            _ if name.len() > NAME_MAX => Err(ENAMETOOLONG),
+            _ => entries.get(name).copied().ok_or(ENOENT),
+        }
+    }
+
+    pub fn readlink(&self, ino: Ino) -> Result<Vec<u8>, Errno> {
+        match &self.get(ino)?.data {
+            Data::Link(t) => Ok(t.clone()),
+            _ => Err(EINVAL),
+        }
+    }
+
+    /// The entries whose names come after `after` (None: from the start),
+    /// at most `max`: name, inode, mode. `.` and `..` are not among them.
+    pub fn list(&self, dir: Ino, after: Option<&[u8]>, max: usize) -> Result<Vec<(Vec<u8>, Ino, u32)>, Errno> {
+        use core::ops::Bound::*;
+        let e = self.dir(dir)?;
+        let from = after.map_or(Unbounded, Excluded);
+        Ok(e.range::<[u8], _>((from, Unbounded)).take(max).map(|(n, &i)| (n.clone(), i, self.inodes.get(&i).map_or(0, |x| x.st.mode))).collect())
+    }
+
+    /// The path of a directory from the root, and any name of another
+    /// inode is not known here.
+    pub fn dir_path(&self, mut ino: Ino) -> Vec<u8> {
+        let mut parts: Vec<&[u8]> = Vec::new();
+        while ino != ROOT {
+            let Ok(Inode { data: Data::Dir { parent, .. }, .. }) = self.get(ino) else { break };
+            let Some((n, _)) = self.dir(*parent).ok().and_then(|d| d.iter().find(|&(_, &i)| i == ino)) else { break };
+            parts.push(n);
+            ino = *parent;
+        }
+        let mut v = Vec::new();
+        for p in parts.iter().rev() {
+            v.push(b'/');
+            v.extend_from_slice(p);
+        }
+        if v.is_empty() {
+            v.push(b'/');
+        }
+        v
+    }
+
+    fn enter(&mut self, dir: Ino, name: &[u8], m: u32, who: Who, data: Data<P>) -> Result<Ino, Errno> {
+        check_name(name)?;
+        if self.dir_mut(dir, who.now)?.contains_key(name) {
+            return Err(EEXIST);
+        }
+        let mut who = who;
+        let mut m = m;
+        // A set-group-ID directory hands its group on.
+        let d = self.get(dir)?.st;
+        if d.mode & mode::SGID != 0 {
+            who.gid = d.gid;
+            if m & mode::FMT == mode::DIR {
+                m |= mode::SGID;
+            }
+        }
+        let is_dir = matches!(data, Data::Dir { .. });
+        let ino = self.add(m, who, data);
+        self.dir_mut(dir, who.now)?.insert(name.to_vec(), ino);
+        if is_dir {
+            self.get_mut(dir)?.st.nlink += 1;
+        }
+        Ok(ino)
+    }
+
+    /// A new file, or a pipe, socket or device node (`m`'s type).
+    pub fn create(&mut self, dir: Ino, name: &[u8], m: u32, rdev: u32, who: Who) -> Result<Ino, Errno> {
+        let data = match m & mode::FMT {
+            mode::REG => Data::File(BTreeMap::new()),
+            mode::FIFO | mode::SOCK | mode::CHR | mode::BLK => Data::Special,
+            _ => return Err(EINVAL),
+        };
+        let ino = self.enter(dir, name, m, who, data)?;
+        self.get_mut(ino)?.st.rdev = rdev;
+        Ok(ino)
+    }
+
+    /// A file without a name (memfd_create, O_TMPFILE, shared memory),
+    /// held once.
+    pub fn anonymous(&mut self, m: u32, who: Who) -> Ino {
+        let ino = self.add(mode::REG | m & 0o7777, who, Data::File(BTreeMap::new()));
+        if let Some(i) = self.inodes.get_mut(&ino) {
+            i.st.nlink = 0;
+            i.held = 1;
+        }
+        ino
+    }
+
+    pub fn mkdir(&mut self, dir: Ino, name: &[u8], perm: u32, who: Who) -> Result<Ino, Errno> {
+        self.enter(dir, name, mode::DIR | perm & 0o7777, who, Data::Dir { entries: BTreeMap::new(), parent: dir })
+    }
+
+    pub fn symlink(&mut self, dir: Ino, name: &[u8], target: &[u8], who: Who) -> Result<Ino, Errno> {
+        if target.is_empty() {
+            return Err(ENOENT);
+        }
+        self.enter(dir, name, mode::LNK | 0o777, who, Data::Link(target.to_vec()))
+    }
+
+    pub fn link(&mut self, ino: Ino, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
+        check_name(name)?;
+        if self.get(ino)?.st.is_dir() {
+            return Err(EPERM);
+        }
+        let d = self.dir_mut(dir, now)?;
+        if d.contains_key(name) {
+            return Err(EEXIST);
+        }
+        d.insert(name.to_vec(), ino);
+        let st = &mut self.get_mut(ino)?.st;
+        st.nlink += 1;
+        st.ctime = now;
+        Ok(())
+    }
+
+    pub fn unlink(&mut self, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
+        let ino = self.lookup(dir, name)?;
+        if self.get(ino)?.st.is_dir() {
+            return Err(EISDIR);
+        }
+        self.dir_mut(dir, now)?.remove(name);
+        let st = &mut self.get_mut(ino)?.st;
+        st.nlink = st.nlink.saturating_sub(1);
+        st.ctime = now;
+        self.reap(ino);
+        Ok(())
+    }
+
+    pub fn rmdir(&mut self, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
+        if name == b"." {
+            return Err(EINVAL);
+        }
+        if name == b".." {
+            return Err(ENOTEMPTY);
+        }
+        let ino = self.lookup(dir, name)?;
+        if !self.dir(ino)?.is_empty() {
+            return Err(ENOTEMPTY);
+        }
+        self.dir_mut(dir, now)?.remove(name);
+        self.get_mut(dir)?.st.nlink -= 1;
+        self.get_mut(ino)?.st.nlink = 0;
+        self.reap(ino);
+        Ok(())
+    }
+
+    /// Remove a name and everything below it.
+    pub fn remove_all(&mut self, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
+        // (Depth first, without recursion: the tree may be deep.)
+        let top = self.lookup(dir, name)?;
+        if !self.get(top)?.st.is_dir() {
+            return self.unlink(dir, name, now);
+        }
+        let mut stack: Vec<(Ino, Vec<u8>)> = alloc::vec![(dir, name.to_vec())];
+        while let Some((d, n)) = stack.last().cloned() {
+            let i = self.lookup(d, &n)?;
+            let sub = self.dir(i)?.iter().find(|(_, x)| self.inodes.get(x).is_some_and(|x| x.st.is_dir())).map(|(k, _)| k.clone());
+            if let Some(s) = sub {
+                stack.push((i, s));
+                continue;
+            }
+            let names: Vec<Vec<u8>> = self.dir(i)?.keys().cloned().collect();
+            for f in names {
+                self.unlink(i, &f, now)?;
+            }
+            self.rmdir(d, &n, now)?;
+            stack.pop();
+        }
+        Ok(())
+    }
+
+    /// rename(): `to` is replaced, unless `keep` (RENAME_NOREPLACE).
+    pub fn rename(&mut self, from_dir: Ino, from: &[u8], to_dir: Ino, to: &[u8], keep: bool, now: i64) -> Result<(), Errno> {
+        if [from, to].iter().any(|n| *n == b"." || *n == b"..") {
+            return Err(EBUSY);
+        }
+        check_name(to)?;
+        let ino = self.lookup(from_dir, from)?;
+        let is_dir = self.get(ino)?.st.is_dir();
+        if self.get(to_dir)?.st.nlink == 0 {
+            return Err(ENOENT);
+        }
+        // Not below itself.
+        if is_dir {
+            let mut d = to_dir;
+            loop {
+                if d == ino {
+                    return Err(EINVAL);
+                }
+                if d == ROOT {
+                    break;
+                }
+                d = self.lookup(d, b"..")?;
+            }
+        }
+        match self.lookup(to_dir, to) {
+            Ok(_) if keep => return Err(EEXIST),
+            Ok(old) if old == ino => return Ok(()),
+            Ok(old) => match (is_dir, self.get(old)?.st.is_dir()) {
+                (true, false) => return Err(ENOTDIR),
+                (false, true) => return Err(EISDIR),
+                (true, true) => self.rmdir(to_dir, to, now)?,
+                (false, false) => self.unlink(to_dir, to, now)?,
+            },
+            Err(ENOENT) => {}
+            Err(e) => return Err(e),
+        }
+        self.dir_mut(from_dir, now)?.remove(from);
+        self.dir_mut(to_dir, now)?.insert(to.to_vec(), ino);
+        let i = self.get_mut(ino)?;
+        i.st.ctime = now;
+        if let Data::Dir { parent, .. } = &mut i.data {
+            *parent = to_dir;
+            self.get_mut(from_dir)?.st.nlink -= 1;
+            self.get_mut(to_dir)?.st.nlink += 1;
+        }
+        Ok(())
+    }
+
+    /// RENAME_EXCHANGE.
+    pub fn exchange(&mut self, a_dir: Ino, a: &[u8], b_dir: Ino, b: &[u8], now: i64) -> Result<(), Errno> {
+        let (x, y) = (self.lookup(a_dir, a)?, self.lookup(b_dir, b)?);
+        if self.get(x)?.st.is_dir() || self.get(y)?.st.is_dir() {
+            return Err(EINVAL);
+        }
+        self.dir_mut(a_dir, now)?.insert(a.to_vec(), y);
+        self.dir_mut(b_dir, now)?.insert(b.to_vec(), x);
+        Ok(())
+    }
+
+    pub fn chmod(&mut self, ino: Ino, perm: u32, now: i64) -> Result<(), Errno> {
+        let st = &mut self.get_mut(ino)?.st;
+        st.mode = st.mode & mode::FMT | perm & 0o7777;
+        st.ctime = now;
+        Ok(())
+    }
+
+    pub fn chown(&mut self, ino: Ino, uid: Option<u32>, gid: Option<u32>, now: i64) -> Result<(), Errno> {
+        let st = &mut self.get_mut(ino)?.st;
+        st.uid = uid.unwrap_or(st.uid);
+        st.gid = gid.unwrap_or(st.gid);
+        if st.is_file() {
+            st.mode &= !(mode::SUID | mode::SGID);
+        }
+        st.ctime = now;
+        Ok(())
+    }
+
+    pub fn utimes(&mut self, ino: Ino, atime: Option<i64>, mtime: Option<i64>, now: i64) -> Result<(), Errno> {
+        let st = &mut self.get_mut(ino)?.st;
+        st.atime = atime.unwrap_or(st.atime);
+        st.mtime = mtime.unwrap_or(st.mtime);
+        st.ctime = now;
+        Ok(())
+    }
+
+    fn file(&self, ino: Ino) -> Result<(&BTreeMap<u64, Slot<P>>, u64), Errno> {
+        let i = self.get(ino)?;
+        match &i.data {
+            Data::File(p) => Ok((p, i.st.size)),
+            Data::Dir { .. } => Err(EISDIR),
+            _ => Err(EINVAL),
+        }
+    }
+
+    pub fn read(&self, ino: Ino, off: u64, out: &mut [u8]) -> Result<usize, Errno> {
+        let (pages, size) = self.file(ino)?;
+        let n = (size.saturating_sub(off)).min(out.len() as u64) as usize;
+        let mut done = 0;
+        while done < n {
+            let at = off + done as u64;
+            let o = (at % PAGE) as usize;
+            let k = (PAGE as usize - o).min(n - done);
+            match pages.get(&(at / PAGE)) {
+                Some(s) => s.page.read(o, &mut out[done..done + k]),
+                None => out[done..done + k].fill(0),
+            }
+            done += k;
+        }
+        Ok(n)
+    }
+
+    /// Page `index` for writing: made if it is not there, the file's own if
+    /// a snapshot shares it. The file's size does not change.
+    fn own_page(&mut self, ino: Ino, index: u64) -> Result<P, Errno> {
+        let i = self.inodes.get_mut(&ino).ok_or(ENOENT)?;
+        let Data::File(pages) = &mut i.data else { return Err(EINVAL) };
+        if let Some(s) = pages.get_mut(&index) {
+            if s.cow {
+                s.page = s.page.copy().ok_or(ENOSPC)?;
+                s.cow = false;
+            }
+            return Ok(s.page.clone());
+        }
+        let p = P::zeroed().ok_or(ENOSPC)?;
+        pages.insert(index, Slot { page: p.clone(), cow: false });
+        self.pages += 1;
+        Ok(p)
+    }
+
+    pub fn write(&mut self, ino: Ino, off: u64, data: &[u8], now: i64) -> Result<usize, Errno> {
+        self.file(ino)?;
+        if data.is_empty() {
+            return Ok(0);
+        }
+        if off.checked_add(data.len() as u64).is_none_or(|e| e > SIZE_MAX) {
+            return Err(EFBIG);
+        }
+        let mut done = 0;
+        let mut r = Ok(());
+        while done < data.len() {
+            let at = off + done as u64;
+            let o = (at % PAGE) as usize;
+            let k = (PAGE as usize - o).min(data.len() - done);
+            match self.own_page(ino, at / PAGE) {
+                Ok(p) => p.write(o, &data[done..done + k]),
+                Err(e) => {
+                    r = Err(e);
+                    break;
+                }
+            }
+            done += k;
+        }
+        if done == 0 {
+            r?;
+        }
+        let st = &mut self.get_mut(ino)?.st;
+        st.size = st.size.max(off + done as u64);
+        st.mtime = now;
+        st.ctime = now;
+        Ok(done)
+    }
+
+    pub fn truncate(&mut self, ino: Ino, size: u64, now: i64) -> Result<(), Errno> {
+        let (_, old) = self.file(ino)?;
+        if size > SIZE_MAX {
+            return Err(EFBIG);
+        }
+        if size < old {
+            // What is left of the last page is zero if the file grows again.
+            let tail = size % PAGE;
+            if tail != 0 && self.file(ino)?.0.contains_key(&(size / PAGE)) {
+                let zero = [0u8; PAGE as usize];
+                self.own_page(ino, size / PAGE)?.write(tail as usize, &zero[tail as usize..]);
+            }
+            if let Data::File(p) = &mut self.get_mut(ino)?.data {
+                let gone = p.split_off(&size.div_ceil(PAGE)).len() as u64;
+                self.pages -= gone;
+            }
+        }
+        let st = &mut self.get_mut(ino)?.st;
+        st.size = size;
+        st.mtime = now;
+        st.ctime = now;
+        Ok(())
+    }
+
+    /// fallocate's hole: the bytes become zero, whole pages are given back.
+    pub fn punch(&mut self, ino: Ino, off: u64, len: u64, now: i64) -> Result<(), Errno> {
+        let (_, size) = self.file(ino)?;
+        let end = off.saturating_add(len).min(size);
+        let zero = [0u8; PAGE as usize];
+        let mut at = off;
+        while at < end {
+            let o = at % PAGE;
+            let k = (PAGE - o).min(end - at);
+            if self.file(ino)?.0.contains_key(&(at / PAGE)) {
+                if k == PAGE {
+                    if let Data::File(p) = &mut self.get_mut(ino)?.data {
+                        p.remove(&(at / PAGE));
+                    }
+                    self.pages -= 1;
+                } else {
+                    self.own_page(ino, at / PAGE)?.write(o as usize, &zero[..k as usize]);
+                }
+            }
+            at += k;
+        }
+        self.get_mut(ino)?.st.mtime = now;
+        Ok(())
+    }
+
+    /// The page a mapping shows at page `index`: Ok(None) is a hole read
+    /// (zeros). `own`: for shared memory, where the page must be the one
+    /// `write` changes. Beyond the end of the file: EFAULT (SIGBUS).
+    pub fn map(&mut self, ino: Ino, index: u64, own: bool) -> Result<Option<P>, Errno> {
+        let (pages, size) = self.file(ino)?;
+        if index >= size.div_ceil(PAGE) {
+            return Err(EFAULT);
+        }
+        if own {
+            return self.own_page(ino, index).map(Some);
+        }
+        Ok(pages.get(&index).map(|s| s.page.clone()))
+    }
+
+    /// lseek's SEEK_DATA and SEEK_HOLE.
+    pub fn seek(&self, ino: Ino, off: u64, hole: bool) -> Result<u64, Errno> {
+        let (pages, size) = self.file(ino)?;
+        if off >= size {
+            return Err(ENXIO);
+        }
+        if hole {
+            let mut i = off / PAGE;
+            while pages.contains_key(&i) {
+                i += 1;
+            }
+            return Ok((i * PAGE).clamp(off, size));
+        }
+        match pages.range(off / PAGE..).next() {
+            Some((&i, _)) if i * PAGE < size => Ok((i * PAGE).max(off)),
+            _ => Err(ENXIO),
+        }
+    }
+
+    /// The inode at an absolute path without following links; for the
+    /// kernel's own set-up and for layers.
+    pub fn find(&self, path: &[u8]) -> Result<Ino, Errno> {
+        path.split(|&b| b == b'/').filter(|p| !p.is_empty() && *p != b".").try_fold(ROOT, |d, n| self.lookup(d, n))
+    }
+
+    /// The directory `path`, made with all above it where it is not there.
+    pub fn make_dirs(&mut self, path: &[u8], perm: u32, who: Who) -> Result<Ino, Errno> {
+        let mut d = ROOT;
+        for n in path.split(|&b| b == b'/').filter(|p| !p.is_empty() && *p != b".") {
+            d = match self.lookup(d, n) {
+                Ok(i) => i,
+                Err(ENOENT) => self.mkdir(d, n, perm, who)?,
+                Err(e) => return Err(e),
+            };
+        }
+        self.dir(d)?;
+        Ok(d)
+    }
+}
