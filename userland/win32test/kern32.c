@@ -588,6 +588,54 @@ static void watch(void)
     check(RemoveDirectoryA(base), "... and the directory goes");
 }
 
+/* Writing at the end: FILE_APPEND_DATA alone, and the offset of all ones. */
+static void append(void)
+{
+    char p[MAX_PATH], b[32] = "";
+    DWORD n = 0;
+    GetTempPathA(sizeof p - 16, p);
+    lstrcatA(p, "append.tmp");
+    put(p, "one ");
+    HANDLE h = CreateFileA(p, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ, 0, OPEN_ALWAYS, 0, 0);
+    check(h != INVALID_HANDLE_VALUE, "a file open for appending only");
+    check(WriteFile(h, "two ", 4, &n, 0) && n == 4, "... written");
+    SetFilePointer(h, 0, 0, FILE_BEGIN);
+    WriteFile(h, "three ", 6, &n, 0);
+    CloseHandle(h);
+    h = CreateFileA(p, GENERIC_WRITE | GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    OVERLAPPED o = { 0 };
+    o.Offset = o.OffsetHigh = 0xffffffff;
+    WriteFile(h, "four", 4, &n, &o);
+    SetFilePointer(h, 0, 0, FILE_BEGIN);
+    ReadFile(h, b, sizeof b - 1, &n, 0);
+    CloseHandle(h);
+    check(!strcmp(b, "one two three four"), "... each at the end, as with the offset -1");
+    DeleteFileA(p);
+}
+
+/* Memory in many pieces, then DLLs: none is put where the program has
+ * memory of its own. */
+static void crowded(void)
+{
+    enum { N = 6000 };
+    static DWORD *m[N];
+    static const char *dll[] = { "WINMM", "ODBC32", "MSXML3", "GDIPLUS", "DBGHELP", "WININET", "RICHED20", "MSI", "WINDOWSCODECS" };
+    int n = 0, bad = 0, got = 0;
+    for (; n < N && (m[n] = VirtualAlloc(0, 0x11000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)); n++)
+        m[n][0] = m[n][0x4000] = n;
+    for (int i = 0; i < (int)(sizeof dll / sizeof *dll); i++)
+        got += LoadLibraryA(dll[i]) != 0;
+    for (int i = 0; i < n; i++) {
+        bad += m[i][0] != (DWORD)i || m[i][0x4000] != (DWORD)i;
+        VirtualFree(m[i], 0, MEM_RELEASE);
+    }
+    printf("kern32: %d pieces of memory, %d DLLs loaded\n", n, got);
+    check(!bad, "the DLLs left the program's memory alone");
+#ifdef _WIN64
+    check(got >= 6, "... and were loaded all the same");
+#endif
+}
+
 /* A DLL with thread-local data, loaded when another thread is there: that
  * one has a block of its own too. */
 static HANDLE tls_go;
@@ -646,6 +694,8 @@ int main(int argc, char **argv)
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
     dialog();
     late_tls();
+    append();
+    crowded();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }

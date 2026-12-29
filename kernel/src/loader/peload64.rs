@@ -100,7 +100,7 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
         return Err(err::BAD_EXE_FORMAT);
     } else if dll {
         let high = (size as u64 >= super::LARGE).then(|| vm::reserve_shared_high(size)).flatten();
-        high.or_else(|| vm::reserve_shared(size, None)).ok_or(err::NOT_ENOUGH_MEMORY)?
+        high.or_else(|| vm::reserve_shared(size, None)).or_else(|| vm::reserve_shared_high(size)).ok_or(err::NOT_ENOUGH_MEMORY)?
     } else {
         let sp = space.as_deref_mut().ok_or(err::BAD_EXE_FORMAT)?;
         let mut b = vm::ARENA_START;

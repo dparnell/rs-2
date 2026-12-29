@@ -236,6 +236,7 @@ fn close(h: u32) -> i32 {
             // their end; their OS/2 handles belong to the session).
             if hf > 2 {
                 crate::overlapped::closed(hf);
+                crate::file::append_closed(hf);
                 crate::pool::file_closed(hf);
                 unsafe { os2::DosClose(hf) };
             }
@@ -304,6 +305,9 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             let mut new = 0xffff_ffffu32;
             if unsafe { os2::DosDupHandle(hf, &mut new) } != 0 {
                 return fail(err::INVALID_HANDLE, FALSE);
+            }
+            if crate::file::is_append_only(hf) {
+                crate::file::append_only(new);
             }
             if crate::overlapped::is(hf) {
                 crate::overlapped::register(new);

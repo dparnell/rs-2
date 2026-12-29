@@ -922,7 +922,7 @@ fn refresh_instance(m: &Arc<Module>, used: &[u16], seen: &mut Vec<u16>, space: &
     }
     seen.push(m.hmte);
     for o in m.objects.iter().filter(|o| o.shared.is_none()) {
-        if !m.is_dll || space.region(o.base).is_none() {
+        if !m.is_dll || !space.is_dll_object(o.base) {
             continue;
         }
         // (The object's contents, then zeros: not a copy of all of it.)
@@ -947,8 +947,12 @@ pub fn attach(m: &Arc<Module>, space: &mut AddressSpace) -> Result<(), u32> {
     }
     if m.is_dll {
         if let Some(o) = m.objects.first() {
-            if space.region(o.base).is_some() {
+            if space.is_dll_object(o.base) {
                 return Ok(());
+            }
+            if space.region(o.base).is_some() {
+                crate::println!("loader: {}: this process has memory of its own at {:#x}, where the DLL is", m.name, o.base);
+                return Err(err::NOT_ENOUGH_MEMORY);
             }
         }
     }

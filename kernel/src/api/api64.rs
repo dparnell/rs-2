@@ -666,7 +666,9 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
             r = s.alloc_high(cb, low).or_else(|_| s.alloc_stack64(cb, low)).map(|b| b as u64);
         }
         if r.is_err() {
-            r = s.alloc(cb, low, SegKind::Data, None).map(|b| b as u64);
+            // (Tiles asked for, or nothing left above: all of the low arena.)
+            let all = any || flags & pag::OBJ_TILE != 0;
+            r = if all { s.alloc(cb, low, SegKind::Data, None) } else { s.alloc_low64(cb, low) }.map(|b| b as u64);
         }
         if any && r.is_err() {
             r = s.alloc64(cb as u64, low);

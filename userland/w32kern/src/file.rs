@@ -1,10 +1,12 @@
 //! Files, directories and paths on DosOpen and friends.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::handles::{self, Obj, INVALID_HANDLE_VALUE};
 use crate::text::{from_wide, to_wide};
 use crate::time::{ft_from_os2, get_ft, os2_from_ft, put_ft};
+use crate::Global;
 use crate::{cstr, err, fail, put_str, put_wstr, set_error, win_error, wstr, z, FALSE, TRUE};
 
 unsafe extern "C" {
@@ -166,7 +168,8 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         _ => return fail(err::INVALID_PARAMETER, crate::handle(INVALID_HANDLE_VALUE)),
     };
     let rw = access & (GENERIC_READ | GENERIC_ALL) != 0 || access & 1 != 0;
-    let ww = access & (GENERIC_WRITE | GENERIC_ALL) != 0 || access & 2 != 0;
+    // (FILE_WRITE_DATA, FILE_APPEND_DATA)
+    let ww = access & (GENERIC_WRITE | GENERIC_ALL) != 0 || access & 6 != 0;
     let mut mode = match (rw, ww) {
         (_, false) => 0,
         (false, true) => 1,
@@ -174,7 +177,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     };
     // Without access to the data the sharing does not count, and it keeps
     // nobody out (Python's os.stat opens files so).
-    let share = if access & 0xf000_0003 == 0 { FILE_SHARE_READ | FILE_SHARE_WRITE } else { share };
+    let share = if access & 0xf000_0007 == 0 { FILE_SHARE_READ | FILE_SHARE_WRITE } else { share };
     mode |= match share & (FILE_SHARE_READ | FILE_SHARE_WRITE) {
         0 => 0x10,
         FILE_SHARE_READ => 0x20,
@@ -204,7 +207,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     // Without any access a file opens whoever has it open and however
     // they share it, for its times, size and index (MSPDBSRV.EXE tells
     // program databases apart by that).
-    if rc == 32 && access & 0xf000_0003 == 0 && disposition == OPEN_EXISTING && path_status(n).is_ok() {
+    if rc == 32 && access & 0xf000_0007 == 0 && disposition == OPEN_EXISTING && path_status(n).is_ok() {
         set_error(0);
         return crate::handle(handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1])))));
     }
@@ -225,6 +228,10 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     let h = handles::add(Obj::File { hf });
     if inherit {
         handles::set_inherit(h, true);
+    }
+    // FILE_APPEND_DATA without FILE_WRITE_DATA
+    if ww && access & (GENERIC_WRITE | GENERIC_ALL | 2) == 0 {
+        append_only(hf);
     }
     // FILE_FLAG_DELETE_ON_CLOSE
     if flags & 0x0400_0000 != 0 {
@@ -285,7 +292,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if crate::overlapped::is(hf) {
         return crate::overlapped::write(hf, buf, n, written, ov);
     }
-    let at = unsafe { at_offset(hf, ov as u32) };
+    let at = if is_append_only(hf) { Some(at_end(hf)) } else { unsafe { at_offset(hf, ov as u32) } };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
     drop(at);
@@ -357,12 +364,45 @@ unsafe fn at_offset(hf: u32, ov: u32) -> Option<crate::LockGuard<'static>> {
     let g = POSITIONED.lock();
     let p = ov as *const u32;
     let off = unsafe { (p.add(OV_OFFSET + 1).read() as i64) << 32 | p.add(OV_OFFSET).read() as i64 };
+    // (All ones: a write at the end of the file.)
+    let (off, origin) = if off == -1 { (0, 2) } else { (off, 0) };
     let mut new = 0i64;
-    let _ = unsafe { DosSetFilePtrL(hf, off, 0, &mut new) };
+    let _ = unsafe { DosSetFilePtrL(hf, off, origin, &mut new) };
     Some(g)
 }
 
 static POSITIONED: crate::Lock = crate::Lock::new();
+
+/// The end of the file, for one write there.
+fn at_end(hf: u32) -> crate::LockGuard<'static> {
+    let g = POSITIONED.lock();
+    let mut new = 0i64;
+    let _ = unsafe { DosSetFilePtrL(hf, 0, 2, &mut new) };
+    g
+}
+
+/// OS/2 handles opened with FILE_APPEND_DATA and not FILE_WRITE_DATA (Java's
+/// appending streams): what is written goes to the end, wherever the file
+/// pointer is.
+static APPEND: Global<Vec<u32>> = Global::new(Vec::new());
+static APPENDS: AtomicU32 = AtomicU32::new(0);
+
+pub fn append_only(hf: u32) {
+    APPEND.with(|a| a.push(hf));
+    APPENDS.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn is_append_only(hf: u32) -> bool {
+    APPENDS.load(Ordering::Acquire) != 0 && APPEND.with(|a| a.contains(&hf))
+}
+
+/// The handle is closed.
+pub fn append_closed(hf: u32) {
+    if is_append_only(hf) {
+        APPEND.with(|a| a.retain(|&x| x != hf));
+        APPENDS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// The OVERLAPPED's result (Internal: the status, InternalHigh: the bytes)
 /// and its event (+16) signalled, as for an I/O that completed at once.
