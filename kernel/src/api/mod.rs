@@ -71,6 +71,7 @@ pub mod keychain;
 pub mod xproc;
 pub mod names;
 mod names_gen;
+mod names64_gen;
 mod sigs;
 mod sigs_retf;
 

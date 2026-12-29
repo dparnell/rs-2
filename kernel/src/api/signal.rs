@@ -72,6 +72,50 @@ pub fn post(p: &Arc<Process>, sig: u32) {
     }
 }
 
+/// A child of `p` has ended and its result can be collected: tell thread 1,
+/// and end its wait, if the program asked for that (Rs2ChildSignal).
+pub fn child_ended(p: &Arc<Process>) {
+    if !p.child_signal.load(Ordering::Acquire) {
+        return;
+    }
+    p.child_ended.store(true, Ordering::Release);
+    if let Some(t) = target_thread(p).filter(|t| t.must_complete.load(Ordering::Relaxed) == 0) {
+        t.interrupt();
+        sched::wake(&t);
+    }
+}
+
+/// On the way back to user mode: raise what [`child_ended`] noted.
+pub fn deliver_child(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
+    use super::{exceptions::xcpt, exceptions64};
+    if !p.child_ended.load(Ordering::Acquire) || target_thread(p).map(|x| x.id) != Some(t.id) {
+        return;
+    }
+    t.clear_interrupt();
+    if !exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || super::api64::in_interrupt(t) {
+        return;
+    }
+    if p.child_ended.swap(false, Ordering::AcqRel) {
+        exceptions64::raise(f, p, t, xcpt::RS2_CHILD, 0, &[], f.rip);
+    }
+}
+
+/// Whether thread `t`'s wait ended for [`child_ended`] alone; the wait can
+/// go on then (a DosExecPgm that waits for its program).
+pub fn only_child(t: &Thread, p: &Process) -> bool {
+    if !p.child_ended.load(Ordering::Acquire) {
+        return false;
+    }
+    // (In this order: whoever asks for more says what before the
+    // interrupt.)
+    t.clear_interrupt();
+    if t.exit_requested() || t.async_xcpt.load(Ordering::Acquire) || p.pending_signal.lock().is_some() {
+        t.interrupt();
+        return false;
+    }
+    true
+}
+
 /// A held signal may be delivered now (DosAcknowledgeSignalException,
 /// DosExitMustComplete): make its thread look at it.
 pub fn release(p: &Arc<Process>) {

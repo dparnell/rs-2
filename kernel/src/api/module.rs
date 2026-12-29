@@ -568,9 +568,10 @@ fn module_by_handle(c: &Ctx, h: u32) -> Option<Arc<Module>> {
 
 /// A procedure by name; "#n" names ordinal n (EPM's macros look up
 /// DOSCALLS and PMWIN procedures this way).
-fn resolve_named(m: &loader::Module, name: &str) -> Result<loader::Target, u32> {
+fn resolve_named(m: &loader::Module, name: &str, is64: bool) -> Result<loader::Target, u32> {
     match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
         Some(o) => m.resolve_ordinal(o, 0),
+        None if is64 => m.resolve_name64(name),
         None => m.resolve_name(name, 0),
     }
 }
@@ -585,7 +586,7 @@ pub fn dos_query_proc_addr(c: &mut Ctx) -> u32 {
         if super::tracing() {
             crate::trace!("    proc {name} in {}", m.name);
         }
-        let t = resolve_named(&m, &name);
+        let t = resolve_named(&m, &name, c.is64);
         asked = Some(name);
         t
     } else {
@@ -644,7 +645,7 @@ pub fn dos_query_proc_type(c: &mut Ctx) -> u32 {
     let Some(m) = module_by_handle(c, h) else { return err::INVALID_HANDLE };
     let t = if pname != 0 && ord == 0 {
         let Some(name) = c.read_str(pname, 256) else { return err::INVALID_ADDRESS };
-        resolve_named(&m, &name)
+        resolve_named(&m, &name, false)
     } else {
         m.resolve_ordinal(ord, 0)
     };

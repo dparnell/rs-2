@@ -60,7 +60,17 @@ struct _rs2_thread {
     void *netdb;   /* net.c */
     void *cache[_RS2_CACHE_BINS];
     unsigned char cached[_RS2_CACHE_BINS];
+    /* signal.c: the blocked signals (a mask), and whether a call that the
+     * last signal ended is to be made again. */
+    unsigned long sigmask;
+    int restart;
 };
+#endif
+#ifdef _RS2_STD
+#define _rs2_restart(rc) 0
+#else
+/* A call ended with rc for a SIGCHLD whose handler has SA_RESTART. */
+#define _rs2_restart(rc) ((rc) == 95 /* ERROR_INTERRUPT */ && _rs2_self()->restart)
 #endif
 HIDDEN void _rs2_cache_done(struct _rs2_thread *);
 HIDDEN struct _rs2_thread *_rs2_self(void);

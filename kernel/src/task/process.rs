@@ -168,6 +168,10 @@ pub struct Process {
     pub session: AtomicU32,
     /// Signal waiting for delivery to thread 1.
     pub pending_signal: SpinLock<Option<u32>>,
+    /// Rs2ChildSignal: thread 1 gets an exception when a child whose result
+    /// can be collected ends; and one that has ended since.
+    pub child_signal: AtomicBool,
+    pub child_ended: AtomicBool,
     /// 16-bit signal handlers: (far handler, action) per signal number.
     pub signals: SpinLock<[(u32, u32); 8]>,
     /// Open directory searches (DosFindFirst handles).
@@ -627,6 +631,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         session: AtomicU32::new(p.session),
         signals: SpinLock::new([(0, 0); 8]),
         pending_signal: SpinLock::new(None),
+        child_signal: AtomicBool::new(false),
+        child_ended: AtomicBool::new(false),
         sig_held: AtomicU32::new(0),
         sig_focus: AtomicU32::new(0),
         tls_used: SpinLock::new([0; TLS_DWORDS64 / 64]),
@@ -1077,6 +1083,9 @@ impl Process {
         loader::discard_unused();
         // Kept for DosWaitChild only while the parent is alive to collect it.
         let keep = parent.as_ref().is_some_and(|pp| pp.exit_info().is_none()) && !self.detached.load(Ordering::Relaxed) && !self.abandoned.load(Ordering::SeqCst);
+        if let Some(pp) = parent.as_ref().filter(|_| keep) {
+            crate::api::signal::child_ended(pp);
+        }
         // Our own children that ended and were never collected go now.
         for q in all() {
             if q.ppid == self.pid && q.finished.load(Ordering::Acquire) {

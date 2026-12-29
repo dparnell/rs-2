@@ -34,7 +34,8 @@ either format.
 
 - **Imports** are undefined dynamic symbols named as `elf2lx` names
   32-bit imports: `MODULE.ordinal` or `MODULE.Name`. Kernel API modules
-  (DOSCALLS, ...) resolve to the gate stubs 32-bit programs call; other
+  (DOSCALLS, ...) resolve to the gate stubs 32-bit programs call, by
+  ordinal or by name (`DOSCALLS.DosBeep`; so does DosQueryProcAddr); other
   modules are 64-bit DLLs. Relocations: `R_X86_64_RELATIVE`, `_64`,
   `_GLOB_DAT`, `_JUMP_SLOT` (bound at load time; there is no lazy
   binding).
@@ -190,6 +191,12 @@ Rs2SignalThread(TID tid)`, is Rs2InterruptThread that also ends a wait of
 the thread (ERROR_INTERRUPT), as pthread_kill does. SBCL finds its stack overflows
 that way (docs/LISP.md).
 
+RS2API 729, `ULONG Rs2ChildSignal(ULONG on)`: with `on` not 0, thread 1
+gets the exception XCPT_RS2_CHILD (0x4001F002) whenever a child ends whose
+result DosWaitChild can collect, and a wait of it ends with
+ERROR_INTERRUPT (but not DosExecPgm's for a synchronous program). The C
+library's SIGCHLD.
+
 The dispatch is the 32-bit one's: the kernel puts the records below the
 faulting stack pointer (past the red zone) and calls each handler in long
 mode, returning through the API gate; XCPT_CONTINUE_EXECUTION resumes
@@ -282,8 +289,9 @@ description.
 `userland64/api/*.api` describes the 64-bit API once: types, constants,
 structures (in their 64-bit layouts), function pointer types and the
 functions with their imports (`DOSCALLS.282`, `PMWIN.WinCreateWindow`).
-`python3 -I tools/scripts/gen_api64.py` turns it into both
+`python3 -I tools/scripts/gen_api64.py` turns it into
 
+- the kernel's table of these names (`kernel/src/api/names64_gen.rs`),
 - C headers, `userland64/include/*.h` (`#include <os2.h>` for all of
   them: os2def.h, bsedos.h, bsexcpt.h, pmwin.h, pmgpi.h), and
 - Rust bindings, `userland64/os2/src/api/*.rs`, which the `os2` crate

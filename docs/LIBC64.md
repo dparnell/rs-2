@@ -160,6 +160,14 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
   to the system's default action. Setting a SIGINT or SIGBREAK handler
   also calls DosSetSignalExceptionFocus, so that Ctrl+C reaches the
   program.
+- **SIGCHLD.** With a handler for it, rs2's kernel (Rs2ChildSignal,
+  API64.md) raises an exception in thread 1 when a child ends that
+  `waitpid` can collect, also one started before. Several ends may be one
+  signal, as on Unix. The handler runs in the middle of whatever thread 1
+  does; a wait of it ends. With SA_RESTART (`signal` sets it) `read`,
+  `write`, `waitpid` and the socket calls then go on waiting; without it,
+  and `poll`, `select` and `nanosleep` always, they fail with EINTR.
+  SIG_IGN does not collect the children by itself.
 - **Programs.** `system` runs `%COMSPEC% /c` (CMD.EXE by default) with
   DosExecPgm. `spawnv`/`spawnvp` quote the arguments so that the child's
   runtime splits them back the same way, and pass `environ` as the
@@ -184,7 +192,8 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
   `fork` fails. `open` of a directory gives a descriptor for `fstat`,
   `fchdir`, `fdopendir`, `getdents`, `fcntl(F_GETPATH)` and the `*at`
   functions. `st_ino` is a hash of the full path, kept for open handles.
-  `sigaction` is `signal`; signals cannot be blocked. `fcntl` locks are
+  Of the signals only SIGCHLD can be blocked (`sigprocmask`, `sigsuspend`);
+  a `siginfo_t` has the signal's number alone. `fcntl` locks are
   DosSetFileLocks, which keep others from reading too: a table in the
   process turns ranges of the process, which may change their type and be
   unlocked in part, into those of an open file. Closing another handle of

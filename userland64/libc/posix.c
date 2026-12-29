@@ -531,8 +531,8 @@ void *dlsym(void *__restrict h, const char *__restrict name) {
     for (int i = dl_count - 1; i >= 0 && !p; i--)
         p = dl_find(dl_loaded[i], name);
     _rs2_spin_unlock(&dl_lock);
-    static const char *const libs[] = {"LIBC64", "LIBCXX64"};
-    for (int i = 0; i < 2 && !p; i++) {
+    static const char *const libs[] = {"LIBC64", "LIBCXX64", "DOSCALLS"};
+    for (int i = 0; i < 3 && !p; i++) {
         HMODULE m = 0;
         if (!DosQueryModuleHandle(libs[i], &m))
             p = dl_find(m, name);

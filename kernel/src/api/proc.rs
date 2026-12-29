@@ -157,7 +157,13 @@ fn exec(c: &mut Ctx) -> u32 {
         }
     };
     if mode == EXEC_SYNC {
-        child.exit_waiters.wait_until(None, || child.finished.load(Ordering::Acquire));
+        loop {
+            child.exit_waiters.wait_until(None, || child.finished.load(Ordering::Acquire));
+            // (The end of another child does not end this wait.)
+            if child.finished.load(Ordering::Acquire) || !super::signal::only_child(&c.thread, &c.process) {
+                break;
+            }
+        }
         // Interrupted (the caller is being ended): the child runs on and
         // is collected when it ends. Reaping it now dropped a running
         // process: its threads went on on freed page tables (closing the

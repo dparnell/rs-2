@@ -26,6 +26,7 @@ export const DosGetInfoBlocks = fn("DOSCALLS", 312, "APIRET", "DosGetInfoBlocks"
 export const DosExecPgm = fn("DOSCALLS", 283, "APIRET", "DosExecPgm", "PCHAR pObjname, LONG cbObjname, ULONG execFlag, PCSZ pArg, PCSZ pEnv, PRESULTCODES pRes, PCSZ pName");
 export const DosWaitChild = fn("DOSCALLS", 280, "APIRET", "DosWaitChild", "ULONG action, ULONG option, PRESULTCODES pres, PPID ppid, PID pid");
 export const DosKillProcess = fn("DOSCALLS", 235, "APIRET", "DosKillProcess", "ULONG action, PID pid");
+export const DosVerifyPidTid = fn("DOSCALLS", 460, "APIRET", "DosVerifyPidTid", "PID pid, TID tid");
 export const DosSetPriority = fn("DOSCALLS", 236, "APIRET", "DosSetPriority", "ULONG scope, ULONG ulClass, LONG delta, ULONG PorTid");
 export const DosEnterCritSec = fn("DOSCALLS", 232, "APIRET", "DosEnterCritSec", "");
 export const DosExitCritSec = fn("DOSCALLS", 233, "APIRET", "DosExitCritSec", "");

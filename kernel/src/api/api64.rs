@@ -155,6 +155,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (726, 0),          // Rs2InterruptThread(tid)
     (727, 0),          // Rs2SetExceptionStack(end)
     (728, 0),          // Rs2SignalThread(tid)
+    (729, 0),          // Rs2ChildSignal(on)
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
@@ -803,6 +804,22 @@ pub fn set_exception_stack(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     c.thread.xcpt_stack.store(c.arg64(0), core::sync::atomic::Ordering::Relaxed);
+    0
+}
+
+/// Rs2ChildSignal(on), RS2API 729: from now on thread 1 gets the exception
+/// XCPT_RS2_CHILD when a child process ends whose result DosWaitChild can
+/// collect, and a wait of it ends with ERROR_INTERRUPT (SIGCHLD).
+pub fn child_signal(c: &mut Ctx) -> u32 {
+    use core::sync::atomic::Ordering;
+    if !c.process.is64() {
+        return err::INVALID_PARAMETER;
+    }
+    let on = c.arg(0) != 0;
+    c.process.child_signal.store(on, Ordering::Release);
+    if !on {
+        c.process.child_ended.store(false, Ordering::Release);
+    }
     0
 }
 

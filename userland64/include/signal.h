@@ -32,7 +32,7 @@ __sighandler_t signal(int, __sighandler_t);
 int raise(int);
 int kill(pid_t, int);
 /* Of the signals above, OS/2 raises SIGINT, SIGBREAK, SIGTERM, SIGSEGV,
- * SIGILL and SIGFPE; none can be blocked. */
+ * SIGILL and SIGFPE, rs2 SIGCHLD too. Of these only SIGCHLD can be blocked. */
 typedef unsigned long sigset_t;
 union sigval {
     int sival_int;
@@ -70,6 +70,8 @@ int sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 struct _rs2_pthread;
 int pthread_kill(struct _rs2_pthread *, int);
+int sigpending(sigset_t *);
+int sigsuspend(const sigset_t *);
 int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 _RS2_END
 #endif

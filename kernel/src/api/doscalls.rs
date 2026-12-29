@@ -286,6 +286,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 726) => super::api64::interrupt_thread,
         (8, 727) => super::api64::set_exception_stack,
         (8, 728) => super::api64::signal_thread,
+        (8, 729) => super::api64::child_signal,
         (8, 732) => super::fslog::rs2_fs_changes,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
@@ -789,7 +790,8 @@ fn dos16_sleep(c: &mut Ctx) -> u32 {
 
 fn dos_sleep(c: &mut Ctx) -> u32 {
     sched::sleep_ms(c.arg(0) as u64);
-    0
+    // Ended by a signal: the program may want to sleep the rest.
+    if c.thread.interrupted() { err::INTERRUPT } else { 0 }
 }
 
 fn write_datetime(c: &Ctx, a: u32) -> u32 {

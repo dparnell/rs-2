@@ -348,6 +348,7 @@ fn return_work(f: &mut TrapFrame) -> bool {
     if !crate::api::signal::deliver(&t, &p, f) {
         crate::api::proc::deliver_kill(&t, &p, f);
         crate::api::api64::deliver_interrupt(&t, &p, f);
+        crate::api::signal::deliver_child(&t, &p, f);
     }
     t.exit_requested()
 }

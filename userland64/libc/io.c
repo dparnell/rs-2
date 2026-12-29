@@ -57,7 +57,10 @@ long _rs2_rawread(int fd, void *buf, size_t n) {
     ULONG got = 0;
     if (n > 0x7fffffff)
         n = 0x7fffffff;
-    APIRET rc = DosRead((HFILE)fd, buf, (ULONG)n, &got);
+    APIRET rc;
+    do
+        rc = DosRead((HFILE)fd, buf, (ULONG)n, &got);
+    while (_rs2_restart(rc));
     if (rc == ERROR_BROKEN_PIPE || rc == ERROR_MORE_DATA)
         return got;
     if (rc)
@@ -109,6 +112,10 @@ static long raw_write(int fd, const void *buf, size_t n) {
     while (done < n) {
         ULONG chunk = n - done > 0x40000000 ? 0x40000000 : (ULONG)(n - done), put = 0;
         APIRET rc = DosWrite((HFILE)fd, (const char *)buf + done, chunk, &put);
+        if (_rs2_restart(rc)) {
+            done += put;
+            continue;
+        }
         if (rc) {
             if (done)
                 return done;
