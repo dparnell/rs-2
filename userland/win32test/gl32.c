@@ -653,6 +653,55 @@ static int debug_calls;
 static GLuint debug_id;
 static const void *debug_user;
 
+/* GLU_TESS_COMBINE: a new vertex where edges cross. */
+static GLdouble combined[8][3];
+static int combines, combine_ok = 1;
+static void CALLBACK tcombine(GLdouble c[3], void *d[4], GLfloat w[4], void **out)
+{
+    combine_ok &= d[0] != NULL && w[0] >= 0 && w[0] <= 1 && c[0] == 1 && c[1] == 1;
+    memcpy(combined[combines & 7], c, sizeof combined[0]);
+    *out = combined[combines++ & 7];
+}
+
+/* A callback that calls GLU again, and one that does not return. */
+static GLUquadric *inner;
+static int nested, quad_errors;
+static void *jump[5];
+static void CALLBACK quad_error_nested(GLenum e)
+{
+    quad_errors += e == GLU_INVALID_ENUM;
+    if (nested++ < 3)
+        gluQuadricDrawStyle(inner, 0x7777);
+}
+static void CALLBACK quad_error_jumps(GLenum e)
+{
+    quad_errors += e == GLU_INVALID_ENUM;
+    __builtin_longjmp(jump, 1);
+}
+static volatile int jumps;
+static __attribute__((noinline)) void jump_out(GLUquadric *q)
+{
+    if (!__builtin_setjmp(jump))
+        gluQuadricDrawStyle(q, 0x7777);
+    else
+        jumps++;
+}
+
+/* Memory above 4 GB in a 64-bit program, any in a 32-bit one. */
+static void *high_memory(SIZE_T n)
+{
+#ifdef _WIN64
+    /* rs2's Rs2VmMap: VirtualAlloc's memory is below for now. */
+    void *p = NULL;
+    HMODULE m = LoadLibraryA("RS2API");
+    unsigned(__attribute__((sysv_abi)) * map)(void **, void *, SIZE_T, unsigned, unsigned) =
+        (void *)GetProcAddress(m, MAKEINTRESOURCEA(722));
+    return map && map(&p, NULL, n, 3, 0) == 0 ? p : NULL;
+#else
+    return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
+}
+
 static void APIENTRY debug_cb(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
                               const GLchar *message, const void *user)
 {
@@ -1466,6 +1515,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         checkv("a GLSL program draws magenta", pixel(128, 128) == 0xff00ff, pixel(128, 128));
         useprogram(0);
+        /* (Left enabled, Mesa loses the arrays of fixed-function drawing.) */
+        PFNGLDISABLEVERTEXATTRIBARRAYPROC disableattrib = (void *)wglGetProcAddress("glDisableVertexAttribArray");
+        if (disableattrib)
+            disableattrib(0);
     } else
         check("wglGetProcAddress: shader calls", 0);
 
@@ -1493,6 +1546,57 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     gluDeleteTess(t);
     snprintf(b, sizeof b, "gluTess: stdcall callbacks (%d begin, %d vertices, %d end)", tess_begin, tess_vertices, tess_end);
     check(b, tess_begin > 0 && tess_vertices >= 5 && tess_end == tess_begin);
+    /* Edges that cross: the program makes the vertex there. */
+    t = gluNewTess();
+    gluTessCallback(t, GLU_TESS_BEGIN, (void (CALLBACK *)(void))tbegin);
+    gluTessCallback(t, GLU_TESS_VERTEX, (void (CALLBACK *)(void))glVertex3dv);
+    gluTessCallback(t, GLU_TESS_END, (void (CALLBACK *)(void))tend);
+    gluTessCallback(t, GLU_TESS_COMBINE, (void (CALLBACK *)(void))tcombine);
+    GLdouble bow[4][3] = {{0, 0, 0}, {2, 2, 0}, {2, 0, 0}, {0, 2, 0}};
+    gluTessBeginPolygon(t, NULL);
+    gluTessBeginContour(t);
+    for (int i = 0; i < 4; i++)
+        gluTessVertex(t, bow[i], bow[i]);
+    gluTessEndContour(t);
+    gluTessEndPolygon(t);
+    gluDeleteTess(t);
+    checkv("gluTess: the combine callback", combines > 0 && combine_ok, combines);
+    inner = gluNewQuadric();
+    gluQuadricCallback(inner, GLU_ERROR, (void (CALLBACK *)(void))quad_error_nested);
+    gluQuadricDrawStyle(inner, 0x7777);
+    checkv("gluQuadricCallback: errors, from the callback too", quad_errors == 4, quad_errors);
+    gluQuadricCallback(inner, GLU_ERROR, (void (CALLBACK *)(void))quad_error_jumps);
+    for (int i = 0; i < 20000; i++)
+        jump_out(inner);
+    checkv("a callback that jumps out, 20000 times", jumps == 20000 && quad_errors == 20004, jumps);
+    gluDeleteQuadric(inner);
+
+    /* A program's arrays, wherever they are. */
+    char *mem = high_memory(0x10000);
+#ifdef _WIN64
+    check("memory above 4 GB", (UINT_PTR)mem >> 32);
+#endif
+    if (mem) {
+        static const float square[] = {-1, -1, 1, -1, 1, 1, -1, 1};
+        static const GLubyte order[] = {0, 1, 2, 0, 2, 3};
+        memcpy(mem, square, sizeof square);
+        memcpy(mem + 256, order, sizeof order);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        glDisable(GL_DEPTH_TEST);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glVertexPointer(2, GL_FLOAT, 0, mem);
+        void *back = NULL;
+        glGetPointerv(GL_VERTEX_ARRAY_POINTER, &back);
+        glColor3f(0, 1, 1);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, mem + 256);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, mem + 512);
+        glPopMatrix();
+        DWORD px = *(DWORD *)(mem + 512) & 0xffffff;
+        checkv("arrays, indices and pixels in the program's memory", back == mem && px == 0xffff00, px);
+    }
     GLUquadric *q = gluNewQuadric();
     gluSphere(q, 0.5, 16, 8);
     gluDeleteQuadric(q);
@@ -1502,6 +1606,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     glClearColor(0, 0.5f, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     check("SwapBuffers", SwapBuffers(dc));
+    DWORD(WINAPI * swapmany)(UINT, const WGLSWAP *) = (void *)GetProcAddress(GetModuleHandleA("OPENGL32"), "wglSwapMultipleBuffers");
+    WGLSWAP sw[2] = {{dc, WGL_SWAP_OVERLAY1}, {dc, WGL_SWAP_MAIN_PLANE}};
+    DWORD swapped = swapmany ? swapmany(2, sw) : 0;
+    checkv("wglSwapMultipleBuffers", swapped == 2, swapped);
 
     /* wglShareLists: a texture of one context is the other's. */
     HGLRC shared = wglCreateContext(dc);
@@ -1618,6 +1726,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     unsigned char in = 0, out_ = 0;
     glReadPixels(128, 100, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &in);
     glReadPixels(2, 250, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &out_);
+    if (mem) {
+        mem[0] = mem[4] = 0;
+        glReadPixels(128, 100, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, mem);
+        glGetIntegerv(GL_CURRENT_INDEX, (GLint *)(mem + 4));
+        checkv("color index: results in the program's memory", mem[0] == 5 && mem[4] == 5, mem[0] << 8 | mem[4]);
+    }
     checkv("color index drawing", index_mode == 1 && in == 5 && out_ == 3, in << 8 | out_);
     check("SwapBuffers: color index", SwapBuffers(dc3));
     COLORREF shown = GetPixel(dc3, 128, 256 - 100), bg = GetPixel(dc3, 2, 256 - 250);
