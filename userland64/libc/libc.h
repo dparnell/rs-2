@@ -49,6 +49,7 @@ struct _rs2_thread {
     /* pthread.c: the event __rs2_wait sleeps on, the pthread_t, keys,
      * thread_local destructors and variables. */
     HEV event;
+    int waits;     /* how many are under way: more than one in a signal handler */
     void *pthread;
     void **specific;
     void *dtors;

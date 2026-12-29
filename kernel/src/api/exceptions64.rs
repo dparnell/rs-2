@@ -160,7 +160,8 @@ fn load_context(sp: &mut AddressSpace, at: u64, f: &mut TrapFrame) {
     (f.r8, f.r9, f.r10, f.r11, f.r12, f.r13, f.r14, f.r15) = (r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
     f.rip = g64(ctx::RIP);
     // User code may not set IOPL, VM or other system flags.
-    f.rflags = (f.rflags & !0xcd5) | (g64(ctx::RFLAGS) & 0xcd5) | 0x202;
+    // (The trap flag it may: a program that steps through itself.)
+    f.rflags = (f.rflags & !0xdd5) | (g64(ctx::RFLAGS) & 0xdd5) | 0x202;
     // Long mode, or the 32-bit code of a thunk (before_user_return checks
     // the rest).
     let cs = g32(ctx::CS) & 0xffff;

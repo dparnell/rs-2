@@ -36,6 +36,14 @@ static void dequeue(struct bucket *b, struct waiter *w) {
 }
 
 
+/* A wait that a signal handler interrupted, perhaps before it slept, goes on
+ * after this one, which has reset the event: it looks for itself. (A handler
+ * left by longjmp leaves the count too high: then waits wake for nothing.) */
+static void wait_done(struct _rs2_thread *t) {
+    if (--t->waits > 0)
+        DosPostEventSem(t->event);
+}
+
 int __rs2_wait(const volatile void *addr, unsigned long long expected, int size, long ms) {
     struct _rs2_thread *t = _rs2_self();
     if (!t->event) {
@@ -47,6 +55,7 @@ int __rs2_wait(const volatile void *addr, unsigned long long expected, int size,
         t->event = ev;
     }
     ULONG posted;
+    t->waits++;
     DosResetEventSem(t->event, &posted);
     struct waiter w = {addr, t->event, 0, 0};
     struct bucket *b = bucket_of(addr);
@@ -55,6 +64,7 @@ int __rs2_wait(const volatile void *addr, unsigned long long expected, int size,
                                      : __atomic_load_n((const volatile unsigned *)addr, __ATOMIC_SEQ_CST);
     if (v != (size == 8 ? expected : (unsigned)expected)) {
         _rs2_spin_unlock(&b->lock);
+        wait_done(t);
         return EAGAIN;
     }
     struct waiter **p = &b->head;   /* first come, first woken */
@@ -68,6 +78,7 @@ int __rs2_wait(const volatile void *addr, unsigned long long expected, int size,
     if (!w.woken)
         dequeue(b, &w);
     _rs2_spin_unlock(&b->lock);
+    wait_done(t);
     return w.woken || rc != 640 /* ERROR_TIMEOUT */ ? 0 : ETIMEDOUT;
 }
 

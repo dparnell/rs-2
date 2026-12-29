@@ -1249,6 +1249,30 @@ impl AddressSpace {
         }
     }
 
+    /// mprotect of committed pages: `set_mem` gives its access to the pages
+    /// of the object that nobody has touched too, this to the range alone
+    /// (whose pages are made present, so that they have their own).
+    pub fn protect(&mut self, addr: u32, size: u32, prot: u32) -> Result<(), VmError> {
+        let at = addr & !(PAGE - 1);
+        let n = size.checked_add(addr - at + PAGE - 1).ok_or(VmError::InvalidAddress)? & !(PAGE - 1);
+        if n == 0 {
+            return Ok(());
+        }
+        self.set_no_access(at, n, prot == 0)?;
+        if prot == 0 {
+            return Ok(());
+        }
+        let before = self.region(at).ok_or(VmError::InvalidAddress)?.flags;
+        if before & 7 != prot && !self.populate(at, n) {
+            return Err(VmError::NoMemory);
+        }
+        self.set_mem(at, n, prot)?;
+        if let Some(r) = self.region_mut(at) {
+            r.flags = before;
+        }
+        Ok(())
+    }
+
     /// Bring the page containing `addr` in. `write` requests write access.
     /// Returns the result for the fault handler. Waits for memory or the
     /// swap file if necessary, without the lock.

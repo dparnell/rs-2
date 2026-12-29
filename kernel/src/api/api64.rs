@@ -449,10 +449,6 @@ fn dos_query_module_handle64(c: &mut Ctx) -> u32 {
 /// 32-bit one (whose procedures 64-bit code calls through thunks).
 fn dos_load_module64(c: &mut Ctx) -> u32 {
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
-    if c.arg64(3) > u32::MAX as u64 {
-        // (Written after the DLL's initialisation, by its address alone.)
-        return err::INVALID_ADDRESS;
-    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     let loading = crate::loader::lock();
@@ -489,7 +485,7 @@ fn dos_load_module64(c: &mut Ctx) -> u32 {
     }
     c.complete_return(0);
     let (p, t) = (c.process.clone(), c.thread.clone());
-    super::module::start(&p, &t, c.f, calls, false, Some((phmod, false, m.hmte)));
+    super::module::start(&p, &t, c.f, calls, false, Some((c.pointer(phmod), false, m.hmte)));
     c.no_return = true;
     0
 }
@@ -503,10 +499,6 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
         return err::INVALID_FUNCTION;
     }
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
-    if c.arg64(3) > u32::MAX as u64 {
-        // (Written after the DLL's initialisation, by its address alone.)
-        return err::INVALID_ADDRESS;
-    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     if let Err(e) = c.process.host64() {
@@ -547,7 +539,7 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
     }
     c.complete_return(0);
     let (p, t) = (c.process.clone(), c.thread.clone());
-    super::module::start(&p, &t, c.f, calls, false, Some((phmod, false, m.hmte)));
+    super::module::start(&p, &t, c.f, calls, false, Some((c.pointer(phmod), false, m.hmte)));
     c.no_return = true;
     0
 }
@@ -740,13 +732,18 @@ pub fn vm_unmap(c: &mut Ctx) -> u32 {
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
-/// Rs2VmProtect(pv, cb, prot), RS2API 724: mprotect.
+/// Rs2VmProtect(pv, cb, prot), RS2API 724: mprotect. (Also of committed
+/// memory below 4 GB, where DosSetMem has no "no access".)
 pub fn vm_protect(c: &mut Ctx) -> u32 {
     if c.arg(2) & !7 != 0 {
         return err::INVALID_PARAMETER;
     }
     let (at, cb, prot) = (c.arg64(0), c.arg64(1), c.arg(2));
-    let r = c.space().protect64(at, cb, prot);
+    let r = match (u32::try_from(at), u32::try_from(cb)) {
+        (Ok(at), Ok(cb)) => c.space().protect(at, cb, prot),
+        (Ok(_), Err(_)) => return err::INVALID_ADDRESS,
+        _ => c.space().protect64(at, cb, prot),
+    };
     r.map_or_else(|e| e.code(), |()| 0)
 }
 

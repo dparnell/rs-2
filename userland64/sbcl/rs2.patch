@@ -255,10 +255,10 @@ index 3780e37..e4d66f5 100755
      # Use a little C program to try to guess the endianness.  Ware
 diff --git a/src/code/rs2-os.lisp b/src/code/rs2-os.lisp
 new file mode 100644
-index 0000000..99d78c1
+index 0000000..277948f
 --- /dev/null
 +++ b/src/code/rs2-os.lisp
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +;;;; OS interface functions for SBCL under rs2 (64-bit OS/2)
 +
 +(in-package "SB-SYS")
@@ -286,7 +286,8 @@ index 0000000..99d78c1
 +  if not available."
 +  (or *software-version*
 +      (setf *software-version*
-+            (alien-funcall (extern-alien "rs2_version" (function c-string))))))
++            (sb-alien:alien-funcall
++             (sb-alien:extern-alien "rs2_version" (function sb-alien:c-string))))))
 diff --git a/src/code/run-program.lisp b/src/code/run-program.lisp
 index 4afebe1..c8eb1f1 100644
 --- a/src/code/run-program.lisp
@@ -568,8 +569,26 @@ index a5165a6..3aa0c82 100644
  $(TARGET): $(LIBSBCL)
  	$(CC) ${LINKFLAGS} -o $@ $(USE_LIBSBCL) $(LIBS)
  	$(SBCL_PAXCTL) $@
+diff --git a/src/runtime/alloc.c b/src/runtime/alloc.c
+index b734e99..c6d264a 100644
+--- a/src/runtime/alloc.c
++++ b/src/runtime/alloc.c
+@@ -713,7 +713,12 @@ alloc_thread_struct(void* spaces, unsigned int control_stack_size) {
+         // if any newly started thread could refer a dead thread's heap objects.
+         is_recycled = 1;
+     } else {
+-        spaces = os_alloc_gc_space(THREAD_STRUCT_CORE_SPACE_ID, MOVABLE,
++        spaces = os_alloc_gc_space(THREAD_STRUCT_CORE_SPACE_ID,
++#ifdef LISP_FEATURE_RS2 // where 32-bit DLLs can be called
++                                   MOVABLE_LOW,
++#else
++                                   MOVABLE,
++#endif
+                                    NULL, THREAD_STRUCT_SIZE(control_stack_size));
+         if (!spaces) return NULL;
+     }
 diff --git a/src/runtime/interrupt.c b/src/runtime/interrupt.c
-index 54debd8..8285339 100644
+index 54debd8..3ff38b1 100644
 --- a/src/runtime/interrupt.c
 +++ b/src/runtime/interrupt.c
 @@ -343,7 +343,7 @@ static void sigaddset_deferrable(sigset_t *s) {
@@ -626,7 +645,7 @@ index 54debd8..8285339 100644
      return 0;
  }
  #elif defined LISP_FEATURE_ARM64 && !defined LISP_FEATURE_DARWIN
-@@ -2013,6 +2028,11 @@ interrupt_init(void)
+@@ -2013,6 +2028,12 @@ interrupt_init(void)
  #ifdef LISP_FEATURE_UNIX
      int __attribute__((unused)) i;
      sigemptyset(&deferrable_sigset);
@@ -634,6 +653,7 @@ index 54debd8..8285339 100644
 +    sigemptyset(&safepoint_unblocked_sigset);
 +    sigaddset(&safepoint_unblocked_sigset, SIGURG);
 +    sigaddset(&safepoint_unblocked_sigset, SIGPROF);
++    sigaddset(&safepoint_unblocked_sigset, SIGPIPE);
 +#endif
      sigemptyset(&blockable_sigset);
      sigemptyset(&gc_sigset);
@@ -675,10 +695,10 @@ index a9fae20..acfc386 100644
  #endif
 diff --git a/src/runtime/rs2-os.c b/src/runtime/rs2-os.c
 new file mode 100644
-index 0000000..d2f48f3
+index 0000000..44625a6
 --- /dev/null
 +++ b/src/runtime/rs2-os.c
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,777 @@
 +/* rs2: 64-bit OS/2 programs (docs/API64.md, docs/LIBC64.md of rs2).
 + *
 + * Signals. SBCL wants Unix's: handlers that get the interrupted context,
@@ -718,7 +738,14 @@ index 0000000..d2f48f3
 +extern ULONG DosAcknowledgeSignalException(ULONG) __asm__("DOSCALLS.418");
 +extern ULONG DosSetSignalExceptionFocus(ULONG, ULONG*) __asm__("DOSCALLS.378");
 +extern ULONG DosSleep(ULONG) __asm__("DOSCALLS.229");
++extern ULONG DosCreateEventSem(char*, ULONG*, ULONG, ULONG) __asm__("DOSCALLS.324");
++extern ULONG DosCloseEventSem(ULONG) __asm__("DOSCALLS.326");
++extern ULONG DosResetEventSem(ULONG, ULONG*) __asm__("DOSCALLS.327");
++extern ULONG DosPostEventSem(ULONG) __asm__("DOSCALLS.328");
++extern ULONG DosWaitEventSem(ULONG, ULONG) __asm__("DOSCALLS.329");
 +extern ULONG DosQueryModuleName(ULONG, ULONG, char*) __asm__("DOSCALLS.320");
++extern ULONG DosAllocMem(void**, ULONG, ULONG) __asm__("DOSCALLS.299");
++extern ULONG DosFreeMem(void*) __asm__("DOSCALLS.304");
 +extern ULONG DosSetMem(void*, ULONG, ULONG) __asm__("DOSCALLS.305");
 +extern ULONG Rs2VmMap(void**, void*, size_t, ULONG, ULONG) __asm__("RS2API.722");
 +extern ULONG Rs2VmUnmap(void*, size_t) __asm__("RS2API.723");
@@ -743,6 +770,12 @@ index 0000000..d2f48f3
 +    pthread_t thread;
 +    ULONG tid;
 +    volatile sigset_t mask, pending;
++    /* futex_wait: the word it waits on while it is in a queue */
++    const volatile int *volatile waits_on;
++    struct sigthread *next_waiter;
++    ULONG event;
++    unsigned int waits;         /* how many there have been */
++    volatile int busy;          /* it has a queue's lock: no signals now */
 +    char *alt; size_t altsize;
 +    char stack[24576] __attribute__((aligned(64)));
 +};
@@ -810,6 +843,8 @@ index 0000000..d2f48f3
 +    return 1;
 +}
 +
++static void futex_leave(struct sigthread *t);
++
 +static void arrived(void) { __sync_fetch_and_add(&arrivals, 1); __rs2_wake(&arrivals, INT_MAX); }
 +
 +/* A signal for the process: a thread that does not block it, or sigwait. */
@@ -835,6 +870,8 @@ index 0000000..d2f48f3
 +static void deliver_pending(struct sigthread *t, struct rs2_context *c)
 +{
 +    sigset_t now;
++    if (t->busy) return; // unlock_queue() has them delivered
++    if (t->pending & ~t->mask) futex_leave(t);
 +    while ((now = t->pending & ~t->mask)) {
 +        int sig = __builtin_ctzl(now);
 +        __sync_fetch_and_and(&t->pending, ~BIT(sig));
@@ -865,6 +902,9 @@ index 0000000..d2f48f3
 +        os_context_t *uc = (void*)r->info[0];
 +        copy_context(c, &uc->mc);
 +        t->mask = uc->uc_sigmask;
++        // The code that goes on may be about to wait for the event that a
++        // futex_wait in the handler has reset.
++        if (t->event) DosPostEventSem(t->event);
 +        deliver_pending(t, c);
 +        return X_CONTINUE;
 +    }
@@ -910,6 +950,7 @@ index 0000000..d2f48f3
 +    pthread_mutex_unlock(&threads_lock);
 +    DosUnsetExceptionHandler(&t->reg);
 +    Rs2SetExceptionStack(0);
++    if (t->event) DosCloseEventSem(t->event);
 +    free(t);
 +}
 +static void make_key(void) { pthread_key_create(&key, forget); }
@@ -1188,17 +1229,43 @@ index 0000000..d2f48f3
 +    return p;
 +}
 +
++/* Threads' stacks are below 4 GB while there is room: Presentation Manager
++ * is 32-bit code, which runs on them and gets the addresses of WITH-ALIEN's
++ * variables. `low` has a bit for each 64 KB of them. */
++static unsigned char low[1 << 13];
++
++static void *low_alloc(size_t len)
++{
++    void *p;
++    if (len >> 30 || DosAllocMem(&p, len, 0x10 /* PAG_COMMIT */ | 7)) return 0;
++    for (unsigned long a = (unsigned long)p; a < (unsigned long)p + len; a += 1 << 16)
++        __atomic_fetch_or(&low[a >> 19], 1 << (a >> 16 & 7), __ATOMIC_SEQ_CST);
++    return p;
++}
++
++static int is_low(void *addr)
++{
++    unsigned long a = (unsigned long)addr;
++    return a >> 32 == 0 && low[a >> 19] >> (a >> 16 & 7) & 1;
++}
++
 +int rs2_munmap(void *addr, size_t len)
 +{
++    if (is_low(addr)) {
++        for (unsigned long a = (unsigned long)addr; a < (unsigned long)addr + len; a += 1 << 16)
++            __atomic_fetch_and(&low[a >> 19], ~(1 << (a >> 16 & 7)), __ATOMIC_SEQ_CST);
++        if (DosFreeMem(addr)) { errno = EINVAL; return -1; }
++        return 0;
++    }
 +    if (Rs2VmUnmap(addr, len)) { errno = EINVAL; return -1; }
 +    return 0;
 +}
 +
 +int rs2_mprotect(void *addr, size_t len, int prot)
 +{
-+    // (Below 4 GB: the stack the system gave a thread, which has a guard
-+    // page of its own.)
-+    if ((unsigned long)addr >> 32 == 0) return 0;
++    // (Below 4 GB but not ours: the stack the system gave a thread, which
++    // has a guard page of its own.)
++    if ((unsigned long)addr >> 32 == 0 && !is_low(addr)) return 0;
 +    if (Rs2VmProtect(addr, len, pag(prot))) { errno = EINVAL; return -1; }
 +    return 0;
 +}
@@ -1208,6 +1275,7 @@ index 0000000..d2f48f3
 +{
 +    int prot = attributes & IS_GUARD_PAGE ? OS_VM_PROT_NONE : OS_VM_PROT_ALL;
 +    void *p = 0;
++    if (attributes & ALLOCATE_LOW && !addr && (p = low_alloc(len))) return p;
 +    // The address is a wish: what is there already is left alone.
 +    ULONG rc = Rs2VmMap(&p, addr, len, pag(prot), 0);
 +    if (rc) {
@@ -1240,13 +1308,94 @@ index 0000000..d2f48f3
 +
 +/* ---- locks ---- */
 +
++/* Not the C library's __rs2_wait: a signal's handler may leave futex_wait
++ * by a throw (TERMINATE-THREAD, a timeout), so the thread must be out of the
++ * queue before the handler runs, as Linux does it. Else a wake-up goes to a
++ * thread that does not wait any more. */
++static struct queue { volatile int lock; struct sigthread *first; } queues[64];
++
++static struct queue *queue_of(const volatile void *word)
++{
++    return &queues[((unsigned long)word >> 3) * 0x9e3779b97f4a7c15UL >> 58];
++}
++
++static void lock_queue(struct sigthread *t, struct queue *q)
++{
++    t->busy = 1;
++    for (int n = 0; __atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE); n++)
++        if (n < 100) __builtin_ia32_pause(); else DosSleep(n < 200 ? 0 : 1);
++}
++
++static void unlock_queue(struct sigthread *t, struct queue *q)
++{
++    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&t->busy, 0, __ATOMIC_SEQ_CST);
++    if (t->pending & ~t->mask) {
++        struct xrec r = { .num = X_INTERRUPT };
++        DosRaiseException(&r);
++    }
++}
++
++static void dequeue(struct queue *q, struct sigthread *t)
++{
++    for (struct sigthread **p = &q->first; *p; p = &(*p)->next_waiter)
++        if (*p == t) { *p = t->next_waiter; break; }
++    t->waits_on = 0;
++}
++
++/* Before a handler runs. (In an exception, so there is no other now.) */
++static void futex_leave(struct sigthread *t)
++{
++    const volatile int *word = t->waits_on;
++    if (!word) return;
++    struct queue *q = queue_of(word);
++    while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE)) DosSleep(0);
++    if (t->waits_on) dequeue(q, t);
++    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
++    DosPostEventSem(t->event); // it may not have begun to wait
++}
++
++/* 0: woken, perhaps for nothing; 1: the time is up; 2: *word is not `old` */
 +int futex_wait(int *word, int old, long sec, unsigned long usec)
 +{
-+    long ms = sec < 0 ? -1 : sec > 2000000 ? 2000000000L : sec * 1000 + (long)((usec + 999) / 1000);
-+    int r = __rs2_wait(word, (unsigned int)old, 4, ms);
-+    return r == ETIMEDOUT ? 1 : r == EAGAIN ? 2 : 0;
++    struct sigthread *t = self();
++    struct queue *q = queue_of(word);
++    ULONG ms = sec < 0 ? 0xffffffff : sec > 2000000 ? 2000000000 : sec * 1000 + (usec + 999) / 1000, n;
++    if (!t->event && DosCreateEventSem(0, &t->event, 0, 0)) { t->event = 0; DosSleep(1); return 0; }
++    unsigned int mine = ++t->waits;
++    DosResetEventSem(t->event, &n);
++    lock_queue(t, q);
++    if (__atomic_load_n(word, __ATOMIC_SEQ_CST) != old) { unlock_queue(t, q); return 2; }
++    struct sigthread **p = &q->first; // first come, first woken
++    while (*p) p = &(*p)->next_waiter;
++    t->next_waiter = 0;
++    t->waits_on = word;
++    *p = t;
++    unlock_queue(t, q);
++    ULONG rc = DosWaitEventSem(t->event, ms);
++    int r = 0;
++    lock_queue(t, q);
++    if (t->waits == mine && t->waits_on) { dequeue(q, t); if (rc == 640) r = 1; }
++    unlock_queue(t, q);
++    return r;
 +}
-+int futex_wake(int *word, int n) { __rs2_wake(word, n); return 0; }
++
++int futex_wake(int *word, int n)
++{
++    struct sigthread *t = self();
++    struct queue *q = queue_of(word);
++    lock_queue(t, q);
++    for (struct sigthread **p = &q->first; *p && n > 0;) {
++        struct sigthread *w = *p;
++        if (w->waits_on != word) { p = &w->next_waiter; continue; }
++        *p = w->next_waiter;
++        w->waits_on = 0;
++        DosPostEventSem(w->event);
++        n--;
++    }
++    unlock_queue(t, q);
++    return 0;
++}
 +
 +void os_sem_init(os_sem_t *s, unsigned int v) { s->count = v; }
 +void os_sem_destroy(os_sem_t __attribute__((unused)) *s) {}

@@ -437,6 +437,12 @@ impl Ctx<'_> {
         ok.then(|| self.arg64(i as usize) + off as u64)
     }
 
+    /// The program's own address of `addr`, to use after the call, when
+    /// its stand-ins (`high_args`) are gone.
+    pub fn pointer(&self, addr: u32) -> u64 {
+        self.high(addr, 1).unwrap_or(addr as u64)
+    }
+
     pub fn read(&self, addr: u32, out: &mut [u8]) -> bool {
         if self.high_args != 0
             && let Some(a) = self.high(addr, out.len())
