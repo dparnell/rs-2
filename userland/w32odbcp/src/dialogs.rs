@@ -10,29 +10,38 @@ use crate::*;
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.DialogBoxIndirectParamW"]
-    fn DialogBoxIndirectParamW(hi: u32, t: *const u16, owner: u32, p: usize, lp: u32) -> i32;
+    fn DialogBoxIndirectParamW(hi: usize, t: *const u16, owner: u32, p: usize, lp: usize) -> isize;
     #[link_name = "W32USER.EndDialog"]
-    fn EndDialog(h: u32, r: i32) -> i32;
+    fn EndDialog(h: u32, r: isize) -> i32;
     #[link_name = "W32USER.SendDlgItemMessageW"]
-    fn SendDlgItemMessageW(h: u32, id: i32, m: u32, wp: u32, lp: u32) -> u32;
+    fn SendDlgItemMessageW(h: u32, id: i32, m: u32, wp: usize, lp: usize) -> usize;
     #[link_name = "W32USER.GetDlgItem"]
-    fn GetDlgItem(h: u32, id: i32) -> u32;
+    fn GetDlgItem(h: u32, id: i32) -> usize;
     #[link_name = "W32USER.EnableWindow"]
     fn EnableWindow(h: u32, on: i32) -> i32;
     #[link_name = "W32USER.SetFocus"]
-    fn SetFocus(h: u32) -> u32;
+    fn SetFocus(h: u32) -> usize;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32USER.SetWindowLongW"]
-    fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
+    fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32USER.GetWindowLongW"]
-    fn GetWindowLongW(h: u32, i: i32) -> u32;
+    fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.SetWindowLongPtrW"]
+    fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.GetWindowLongPtrW"]
+    fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
     #[link_name = "W32USER.MessageBoxW"]
     fn MessageBoxW(h: u32, t: *const u16, c: *const u16, ty: u32) -> i32;
     #[link_name = "W32KERN.GetModuleHandleW"]
-    fn GetModuleHandleW(name: *const u16) -> u32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
 }
 
 unsafe extern "C" {
     /// [`Rs2OdbcDlgProc`]'s thunk.
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2OdbcDlgProc")]
     fn __w32t_Rs2OdbcDlgProc();
 }
 
@@ -44,7 +53,7 @@ const ADD_SYSTEM: u16 = 102;
 const REMOVE: u16 = 103;
 const CONFIGURE: u16 = 104;
 
-const DWL_USER: i32 = 8;
+const DWL_USER: i32 = 2 * size_of::<usize>() as i32;
 const WM_INITDIALOG: u32 = 0x110;
 const WM_COMMAND: u32 = 0x111;
 const LB_ADDSTRING: u32 = 0x180;
@@ -99,10 +108,10 @@ impl Template {
     }
 }
 
-fn run(hwnd: u32, t: Template, d: &mut Dlg) -> i32 {
+fn run(hwnd: u32, t: Template, d: &mut Dlg) -> isize {
     // Templates are DWORD aligned.
     let v: Vec<u32> = t.0.chunks(2).map(|c| c[0] as u32 | (*c.get(1).unwrap_or(&0) as u32) << 16).collect();
-    unsafe { DialogBoxIndirectParamW(GetModuleHandleW(core::ptr::null()), v.as_ptr() as *const u16, hwnd, __w32t_Rs2OdbcDlgProc as *const () as usize, d as *mut Dlg as u32) }
+    unsafe { DialogBoxIndirectParamW(GetModuleHandleW(core::ptr::null()), v.as_ptr() as *const u16, hwnd, __w32t_Rs2OdbcDlgProc as *const () as usize, d as *mut Dlg as usize) }
 }
 
 fn fill(h: u32, d: &mut Dlg) {
@@ -116,13 +125,13 @@ fn fill(h: u32, d: &mut Dlg) {
     let send = |m, wp, lp| unsafe { SendDlgItemMessageW(h, LIST as i32, m, wp, lp) };
     send(LB_RESETCONTENT, 0, 0);
     for i in &d.items {
-        send(LB_ADDSTRING, 0, z(i).as_ptr() as u32);
+        send(LB_ADDSTRING, 0, z(i).as_ptr() as usize);
     }
     if !d.items.is_empty() {
         send(LB_SETCURSEL, 0, 0);
     }
     for id in [OK, REMOVE, CONFIGURE] {
-        let b = unsafe { GetDlgItem(h, id as i32) };
+        let b = unsafe { GetDlgItem(h, id as i32) } as u32;
         if b != 0 && !(d.manage && id == OK) {
             unsafe { EnableWindow(b, !d.items.is_empty() as i32) };
         }
@@ -132,25 +141,25 @@ fn fill(h: u32, d: &mut Dlg) {
 /// The dialogs' procedure (an export only for its thunk, which the
 /// dialog manager calls).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: usize, lp: usize) -> isize {
     if m == WM_INITDIALOG {
-        unsafe { SetWindowLongW(h, DWL_USER, lp) };
+        unsafe { SetWindowLongPtrW(h, DWL_USER, lp) };
         fill(h, unsafe { &mut *(lp as *mut Dlg) });
-        unsafe { SetFocus(GetDlgItem(h, LIST as i32)) };
+        unsafe { SetFocus(GetDlgItem(h, LIST as i32) as u32) };
         return 0;
     }
     if m != WM_COMMAND {
         return 0;
     }
-    let d = unsafe { GetWindowLongW(h, DWL_USER) } as *mut Dlg;
+    let d = unsafe { GetWindowLongPtrW(h, DWL_USER) } as *mut Dlg;
     if d.is_null() {
         return 0;
     }
     let d = unsafe { &mut *d };
-    let sel = unsafe { SendDlgItemMessageW(h, LIST as i32, LB_GETCURSEL, 0, 0) } as usize;
+    let sel = unsafe { SendDlgItemMessageW(h, LIST as i32, LB_GETCURSEL, 0, 0) };
     let sel = (sel < d.items.len()).then_some(sel);
     // LBN_DBLCLK: the default action.
-    let id = match (wp as u16, wp >> 16) {
+    let id = match (wp as u16, wp as u32 >> 16) {
         (LIST, 2) => if d.manage { CONFIGURE } else { OK },
         (LIST, _) => return 0,
         (id, _) => id,
@@ -166,7 +175,7 @@ pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: u32, lp: u32) 
         }
         ADD_USER | ADD_SYSTEM => {
             if let Some(drv) = pick_driver(h) {
-                report(h, crate::install::config_dsn(h, if id == ADD_USER { 1 } else { 4 }, Some(drv), Vec::new()));
+                report(h, crate::install::config_dsn(owner(h), if id == ADD_USER { 1 } else { 4 }, Some(drv), Vec::new()));
                 fill(h, d);
             }
         }
@@ -183,7 +192,7 @@ pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: u32, lp: u32) 
                 a.extend_from_slice(&name);
                 let req = if id == CONFIGURE { 2 } else { 3 } + if sys { 3 } else { 0 };
                 ERRORS.with(|e| e.clear());
-                let r = crate::install::config_dsn(h, req, Some(drv), alloc::vec![a]);
+                let r = crate::install::config_dsn(owner(h), req, Some(drv), alloc::vec![a]);
                 if r == 0 && id == REMOVE {
                     // Its driver is gone or says no: take it out here.
                     let was = mode();
@@ -199,6 +208,11 @@ pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: u32, lp: u32) 
         _ => return 0,
     }
     1
+}
+
+/// The window as a setup DLL gets it: sign-extended in Win64.
+fn owner(h: u32) -> usize {
+    h as i32 as isize as usize
 }
 
 /// Show why a setup DLL's call failed (not when the user cancelled it).
@@ -264,7 +278,7 @@ fn create(hwnd: u32, dsn: Option<W>) -> i32 {
         a.extend(d);
         alloc::vec![a]
     });
-    crate::install::config_dsn(hwnd, if mode() == SYSTEM { 4 } else { 1 }, Some(drv), attrs)
+    crate::install::config_dsn(owner(hwnd), if mode() == SYSTEM { 4 } else { 1 }, Some(drv), attrs)
 }
 
 #[unsafe(no_mangle)]

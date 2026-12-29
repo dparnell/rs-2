@@ -4,6 +4,8 @@
 //! that show pages in their windows. The page is WebRS2's (WEB.EXE in a
 //! process of its own, userland-std/web/src/embed.rs).
 //!
+//! (SHDOCVW.DLL and IEFRAME.DLL of Win64 too, docs/WIN64.md.)
+//!
 //! - com.rs: thunks, other objects' methods, strings, BSTRs, VARIANTs;
 //! - browser.rs: the control's interfaces (IWebBrowser2, the OLE control
 //!   interfaces, DWebBrowserEvents2's connection point);
@@ -27,17 +29,44 @@ mod dom;
 mod dom_gen;
 mod host;
 pub mod com;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod view;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use com::*;
 
-pub static HMOD: AtomicU32 = AtomicU32::new(0);
+/// The size of a pointer.
+pub const PTR: usize = size_of::<usize>();
+
+/// A window's or another handle as a pointer-wide value: Win64 has them
+/// sign-extended.
+pub fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+static HMOD: AtomicU32 = AtomicU32::new(0);
+
+/// This DLL's module handle.
+#[cfg(target_arch = "x86")]
+pub fn hmod() -> usize {
+    HMOD.load(Ordering::Relaxed) as usize
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn hmod() -> usize {
+    unsafe extern "C" {
+        static __ImageBase: u8;
+    }
+    &raw const __ImageBase as usize
+}
 
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(hmod: u32, flag: u32) -> u32 {
     if flag == 0 {
         HMOD.store(hmod, Ordering::Relaxed);
@@ -62,7 +91,7 @@ unsafe impl Sync for Factory {}
 
 static FACTORY: Factory = Factory { vtbl: FACTORY_VTBL.0.as_ptr() };
 
-unsafe extern "C" fn f_qi(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "C" fn f_qi(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
     let g = guid_at(iid);
     if g == IID_IUNKNOWN || g == IID_ICLASSFACTORY {
         put(out, this);
@@ -72,11 +101,11 @@ unsafe extern "C" fn f_qi(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
     E_NOINTERFACE
 }
 
-unsafe extern "C" fn f_ref(_this: u32) -> u32 {
+unsafe extern "C" fn f_ref(_this: usize) -> u32 {
     1
 }
 
-unsafe extern "C" fn f_create(_this: u32, outer: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "C" fn f_create(_this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -85,13 +114,13 @@ unsafe extern "C" fn f_create(_this: u32, outer: u32, iid: *const Guid, out: *mu
         return CLASS_E_NOAGGREGATION;
     }
     let o = browser::new();
-    let r = call(o, 0, &[iid as u32, out as u32]);
+    let r = call(o, 0, &[iid as usize, out as usize]);
     release(o);
     log!("CreateInstance {}: {r:#x}", guid_str(&guid_at(iid)));
     r
 }
 
-unsafe extern "C" fn f_lock(_this: u32, _lock: i32) -> u32 {
+unsafe extern "C" fn f_lock(_this: usize, _lock: i32) -> u32 {
     S_OK
 }
 
@@ -105,7 +134,7 @@ com_thunks! {
 static FACTORY_VTBL: Vtbl<5> = Vtbl([__f_qi, __f_ref, __f_ref, __f_create, __f_lock]);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -115,7 +144,7 @@ pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const
     if c != CLSID_WEBBROWSER && c != CLSID_WEBBROWSER_V1 {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
-    unsafe { f_qi(&FACTORY as *const Factory as u32, iid, out) }
+    unsafe { f_qi(&FACTORY as *const Factory as usize, iid, out) }
 }
 
 #[unsafe(no_mangle)]
@@ -134,7 +163,7 @@ pub extern "stdcall" fn IERefreshElevationPolicy() -> u32 {
 
 unsafe extern "stdcall" {
     #[link_name = "W32ADV.RegCreateKeyExW"]
-    fn RegCreateKeyExW(key: u32, sub: *const u16, r: u32, class: u32, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    fn RegCreateKeyExW(key: u32, sub: *const u16, r: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegSetValueExW"]
     fn RegSetValueExW(key: u32, name: *const u16, r: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegCloseKey"]
@@ -149,6 +178,7 @@ fn set_key(path: &str, name: &str, value: &str) -> bool {
     if unsafe { RegCreateKeyExW(HKCR, wz(&w(path)).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut k, &mut disp) } != 0 {
         return false;
     }
+    let k = k as u32;
     let v = wz(&w(value));
     let r = unsafe { RegSetValueExW(k, wz(&w(name)).as_ptr(), 0, 1, v.as_ptr() as *const u8, (v.len() * 2) as u32) };
     unsafe { RegCloseKey(k) };

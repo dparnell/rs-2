@@ -12,11 +12,20 @@ unsafe impl<const N: usize> Sync for Vtbl<N> {}
 /// `com_thunks! { thunk => rust_fn, argument_bytes; ... }`: a vtable's
 /// entries. Windows programs call with the stack 4-byte aligned and Rust
 /// code wants 16: each thunk realigns it, copies the arguments (`this`
-/// included), calls the Rust function (cdecl) and returns as stdcall.
+/// included), calls the Rust function (cdecl) and returns as stdcall. In x64 the Rust
+/// function has the convention already.
 #[macro_export]
 macro_rules! com_thunks {
     ($($t:ident => $f:path, $n:expr;)*) => {
         $(
+            #[cfg(target_arch = "x86_64")]
+            core::arch::global_asm!(
+                concat!(".globl ", stringify!($t)),
+                concat!(stringify!($t), ":"),
+                "jmp {f}",
+                f = sym $f,
+            );
+            #[cfg(target_arch = "x86")]
             core::arch::global_asm!(
                 concat!(".globl ", stringify!($t)),
                 concat!(stringify!($t), ":"),
@@ -120,11 +129,11 @@ pub const CLSID_WEBBROWSER_V1: Guid = shdocvw(3);
 
 unsafe extern "stdcall" {
     #[link_name = "W32OLE.SysAllocStringLen"]
-    fn SysAllocStringLen(s: *const u16, n: u32) -> u32;
+    fn SysAllocStringLen(s: *const u16, n: u32) -> usize;
     #[link_name = "W32OLE.SysFreeString"]
-    fn SysFreeString(b: u32);
+    fn SysFreeString(b: usize);
     #[link_name = "W32OLE.SysStringLen"]
-    fn SysStringLen(b: u32) -> u32;
+    fn SysStringLen(b: usize) -> u32;
     #[link_name = "W32OLE.VariantClear"]
     pub fn VariantClear(v: *mut Variant) -> u32;
     #[link_name = "W32OLE.VariantCopy"]
@@ -167,63 +176,63 @@ macro_rules! log {
 // ---- Other objects ----
 
 /// Method `slot` of a COM object with `args` (`obj` goes first); EAX.
-pub fn call(obj: u32, slot: usize, args: &[u32]) -> u32 {
+pub fn call(obj: usize, slot: usize, args: &[usize]) -> u32 {
     use core::mem::transmute as t;
     type F<A> = A;
     unsafe {
-        let f = *(*(obj as *const *const u32)).add(slot) as usize;
+        let f = *(*(obj as *const *const usize)).add(slot);
         let a = |i: usize| args[i];
         match args.len() {
-            0 => t::<_, F<extern "stdcall" fn(u32) -> u32>>(f)(obj),
-            1 => t::<_, F<extern "stdcall" fn(u32, u32) -> u32>>(f)(obj, a(0)),
-            2 => t::<_, F<extern "stdcall" fn(u32, u32, u32) -> u32>>(f)(obj, a(0), a(1)),
-            3 => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2)),
-            4 => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
-            5 => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
-            6 => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5)),
-            7 => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
-            _ => t::<_, F<extern "stdcall" fn(u32, u32, u32, u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+            0 => t::<_, F<extern "stdcall" fn(usize) -> u32>>(f)(obj),
+            1 => t::<_, F<extern "stdcall" fn(usize, usize) -> u32>>(f)(obj, a(0)),
+            2 => t::<_, F<extern "stdcall" fn(usize, usize, usize) -> u32>>(f)(obj, a(0), a(1)),
+            3 => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2)),
+            4 => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
+            5 => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
+            6 => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5)),
+            7 => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
+            _ => t::<_, F<extern "stdcall" fn(usize, usize, usize, usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         }
     }
 }
 
-pub fn add_ref(o: u32) {
+pub fn add_ref(o: usize) {
     if o != 0 {
         call(o, 1, &[]);
     }
 }
 
-pub fn release(o: u32) {
+pub fn release(o: usize) {
     if o != 0 {
         call(o, 2, &[]);
     }
 }
 
-pub fn query(o: u32, iid: &Guid) -> Option<Ref> {
+pub fn query(o: usize, iid: &Guid) -> Option<Ref> {
     if o == 0 {
         return None;
     }
-    let mut v = 0u32;
-    let r = call(o, 0, &[iid as *const Guid as u32, &mut v as *mut u32 as u32]);
+    let mut v = 0usize;
+    let r = call(o, 0, &[iid as *const Guid as usize, &mut v as *mut usize as usize]);
     if failed(r) { None } else { Ref::take(v) }
 }
 
 /// A reference held: AddRef'd when cloned or taken, released when dropped.
-pub struct Ref(u32);
+pub struct Ref(usize);
 
 impl Ref {
     /// One of the caller's, AddRef'd (null: none).
-    pub fn of(o: u32) -> Option<Ref> {
+    pub fn of(o: usize) -> Option<Ref> {
         (o != 0).then(|| {
             add_ref(o);
             Ref(o)
         })
     }
     /// One handed over.
-    pub fn take(o: u32) -> Option<Ref> {
+    pub fn take(o: usize) -> Option<Ref> {
         (o != 0).then_some(Ref(o))
     }
-    pub fn get(&self) -> u32 {
+    pub fn get(&self) -> usize {
         self.0
     }
 }
@@ -241,8 +250,15 @@ impl Drop for Ref {
     }
 }
 
-/// Write an out parameter, if there is one.
-pub fn put(p: *mut u32, v: u32) {
+/// Write an out parameter, if there is one: a pointer or handle.
+pub fn put(p: *mut usize, v: usize) {
+    if !p.is_null() {
+        unsafe { p.write_unaligned(v) };
+    }
+}
+
+/// A number of 32 bits.
+pub fn put32(p: *mut u32, v: u32) {
     if !p.is_null() {
         unsafe { p.write_unaligned(v) };
     }
@@ -272,7 +288,7 @@ pub fn wz(s: &[u16]) -> Wide {
     v
 }
 
-pub fn wide(p: u32) -> Wide {
+pub fn wide(p: usize) -> Wide {
     if p == 0 {
         return Wide::new();
     }
@@ -288,12 +304,12 @@ pub fn show(s: &[u16]) -> alloc::string::String {
     alloc::string::String::from_utf16_lossy(s)
 }
 
-pub fn bstr(s: &[u16]) -> u32 {
+pub fn bstr(s: &[u16]) -> usize {
     unsafe { SysAllocStringLen(s.as_ptr(), s.len() as u32) }
 }
 
 /// A BSTR's text (null: empty).
-pub fn bstr_text(b: u32) -> Wide {
+pub fn bstr_text(b: usize) -> Wide {
     if b == 0 {
         return Wide::new();
     }
@@ -301,7 +317,7 @@ pub fn bstr_text(b: u32) -> Wide {
     (0..n).map(|i| unsafe { (b as *const u16).add(i).read_unaligned() }).collect()
 }
 
-pub fn free_bstr(b: u32) {
+pub fn free_bstr(b: usize) {
     if b != 0 {
         unsafe { SysFreeString(b) };
     }
@@ -322,13 +338,39 @@ pub const VT_BYREF: u16 = 0x4000;
 pub struct Variant {
     pub vt: u16,
     pub r: [u16; 3],
-    pub lo: u32,
-    pub hi: u32,
+    pub lo: usize,
+    pub hi: usize,
+}
+
+/// EXCEPINFO.
+#[repr(C)]
+#[derive(Default)]
+pub struct ExcepInfo {
+    pub code: u16,
+    pub r: u16,
+    pub source: usize,
+    pub desc: usize,
+    pub help: usize,
+    pub context: u32,
+    pub reserved: usize,
+    pub deferred: usize,
+    pub scode: u32,
 }
 
 impl Variant {
-    pub fn of(vt: u16, lo: u32) -> Variant {
+    pub fn of(vt: u16, lo: usize) -> Variant {
         Variant { vt, lo, ..Default::default() }
+    }
+    pub fn i4(v: i32) -> Variant {
+        Variant::of(VT_I4, v as u32 as usize)
+    }
+    /// A VT_R8.
+    pub fn r8(v: f64) -> Variant {
+        let b = v.to_bits();
+        Variant { vt: 5, r: [0; 3], lo: b as usize, hi: if cfg!(target_arch = "x86") { (b >> 32) as usize } else { 0 } }
+    }
+    pub fn as_f64(&self) -> f64 {
+        f64::from_bits(if cfg!(target_arch = "x86") { self.lo as u64 | (self.hi as u64) << 32 } else { self.lo as u64 })
     }
     pub fn str(s: &[u16]) -> Variant {
         Variant::of(VT_BSTR, bstr(s))

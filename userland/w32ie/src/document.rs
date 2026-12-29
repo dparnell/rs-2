@@ -8,15 +8,16 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::ptr::null;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use crate::browser::{self, Browser};
+use crate::browser::{self, Browser, DispParams};
 use crate::com::*;
 use crate::com_thunks;
-use crate::log;
+use crate::{log, PTR};
 
-const OFF_PSI: u32 = 4;
-const OFF_CUSTOM: u32 = 8;
+const OFF_PSI: usize = PTR;
+const OFF_CUSTOM: usize = 2 * PTR;
 
 const IID_IHTMLDOCUMENT: Guid = guid(0x626F_C520, 0xA41E, 0x11CF, [0xA7, 0x31, 0x00, 0xA0, 0xC9, 0x08, 0x26, 0x37]);
 const IID_IHTMLDOCUMENT2: Guid = guid(0x332C_4425, 0x26CB, 0x11D0, [0xB4, 0x83, 0x00, 0xC0, 0x4F, 0xD9, 0x01, 0x19]);
@@ -28,7 +29,7 @@ pub struct Doc {
     vtbls: [*const Fp; 3],
     refs: AtomicU32,
     /// The browser (no reference: it holds ours), 0 once it has gone.
-    browser: AtomicU32,
+    browser: AtomicUsize,
     st: UnsafeCell<DocState>,
 }
 
@@ -55,33 +56,33 @@ impl Doc {
     }
 }
 
-fn obj<'a>(this: u32, off: u32) -> &'a Doc {
+fn obj<'a>(this: usize, off: usize) -> &'a Doc {
     unsafe { &*((this - off) as *const Doc) }
 }
 
 /// The browser's document, made on first use (a reference for the caller).
-pub fn get(b: &Browser) -> u32 {
+pub fn get(b: &Browser) -> usize {
     let st = b.st();
     if st.doc == 0 {
         let d = Box::new(Doc {
             vtbls: [crate::dom_gen::VT_DOC.0.as_ptr(), PSI_VTBL.0.as_ptr(), CUSTOM_VTBL.0.as_ptr()],
             refs: AtomicU32::new(1),
-            browser: AtomicU32::new(b.unk()),
+            browser: AtomicUsize::new(b.unk()),
             st: UnsafeCell::new(DocState::default()),
         });
-        st.doc = Box::into_raw(d) as u32;
+        st.doc = Box::into_raw(d) as usize;
     }
     add_ref(st.doc);
     st.doc
 }
 
 /// Whether an interface pointer is a Document's IHTMLDocument2.
-pub fn is_doc(p: u32) -> bool {
+pub fn is_doc(p: usize) -> bool {
     p != 0 && unsafe { *(p as *const *const Fp) } == crate::dom_gen::VT_DOC.0.as_ptr()
 }
 
 /// The browser of a Document's IHTMLDocument2.
-pub fn browser_of<'a>(p: u32) -> Option<&'a Browser> {
+pub fn browser_of<'a>(p: usize) -> Option<&'a Browser> {
     if is_doc(p) { obj(p, 0).browser() } else { None }
 }
 
@@ -132,7 +133,7 @@ pub fn give(b: &Browser, ctype: &str, data: Vec<u8>) {
     crate::view::send(b, &["html", &url, ctype, &crate::host::base64(&data)]);
 }
 
-fn qi(d: &Doc, iid: *const Guid, out: *mut u32) -> u32 {
+fn qi(d: &Doc, iid: *const Guid, out: *mut usize) -> u32 {
     let g = guid_at(iid);
     let off = if g == IID_IUNKNOWN || g == IID_IDISPATCH || g == IID_IHTMLDOCUMENT || g == IID_IHTMLDOCUMENT2 {
         0
@@ -154,7 +155,7 @@ fn qi(d: &Doc, iid: *const Guid, out: *mut u32) -> u32 {
         return E_NOINTERFACE;
     };
     d.refs.fetch_add(1, Ordering::SeqCst);
-    put(out, d as *const Doc as u32 + off);
+    put(out, d as *const Doc as usize + off);
     S_OK
 }
 
@@ -168,13 +169,13 @@ fn rel(d: &Doc) -> u32 {
 
 macro_rules! unknown {
     ($qi:ident, $ar:ident, $rel:ident, $off:expr) => {
-        unsafe extern "C" fn $qi(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+        unsafe extern "C" fn $qi(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
             qi(obj(this, $off), iid, out)
         }
-        unsafe extern "C" fn $ar(this: u32) -> u32 {
+        unsafe extern "C" fn $ar(this: usize) -> u32 {
             obj(this, $off).refs.fetch_add(1, Ordering::SeqCst) + 1
         }
-        unsafe extern "C" fn $rel(this: u32) -> u32 {
+        unsafe extern "C" fn $rel(this: usize) -> u32 {
             rel(obj(this, $off))
         }
     };
@@ -196,7 +197,7 @@ unsafe extern "C" fn sfalse() -> u32 {
 
 // ---- IHTMLDocument2 ----
 
-fn bstr_out(out: *mut u32, s: &[u16]) -> u32 {
+fn bstr_out(out: *mut usize, s: &[u16]) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -216,15 +217,15 @@ fn ready(d: &Doc) -> &'static str {
     }
 }
 
-unsafe extern "C" fn get_ready(this: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_ready(this: usize, out: *mut usize) -> u32 {
     bstr_out(out, &w(ready(obj(this, 0))))
 }
 
-unsafe extern "C" fn get_url(this: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_url(this: usize, out: *mut usize) -> u32 {
     bstr_out(out, &url(obj(this, 0)))
 }
 
-unsafe extern "C" fn put_url(this: u32, u: u32) -> u32 {
+unsafe extern "C" fn put_url(this: usize, u: usize) -> u32 {
     match obj(this, 0).browser() {
         Some(b) => browser::navigate_to(b, bstr_text(u)),
         None => E_FAIL,
@@ -252,22 +253,31 @@ fn write(d: &Doc, text: &[u16], line: bool) -> u32 {
     S_OK
 }
 
+/// SAFEARRAY, of one dimension.
+#[repr(C)]
+struct SafeArray {
+    dims: u16,
+    features: u16,
+    size: u32,
+    locks: u32,
+    data: usize,
+    count: u32,
+    low: i32,
+}
+
 /// The strings of a SAFEARRAY of VARIANTs, one after the other.
-pub fn array_text(sa: u32) -> Wide {
+pub fn array_text(sa: usize) -> Wide {
     let mut t = Wide::new();
     if sa == 0 {
         return t;
     }
     unsafe {
-        let dims = *(sa as *const u16);
-        let size = *((sa + 4) as *const u32);
-        let data = *((sa + 12) as *const u32);
-        let count = *((sa + 16) as *const u32);
-        if dims != 1 || size != 16 || data == 0 {
+        let a = &*(sa as *const SafeArray);
+        if a.dims != 1 || a.size as usize != size_of::<Variant>() || a.data == 0 {
             return t;
         }
-        for i in 0..count {
-            if let Some(s) = var_text((data + i * 16) as *const Variant) {
+        for i in 0..a.count as usize {
+            if let Some(s) = var_text((a.data as *const Variant).add(i)) {
                 t.extend_from_slice(&s);
             }
         }
@@ -275,11 +285,11 @@ pub fn array_text(sa: u32) -> Wide {
     t
 }
 
-unsafe extern "C" fn doc_write(this: u32, sa: u32) -> u32 {
+unsafe extern "C" fn doc_write(this: usize, sa: usize) -> u32 {
     write(obj(this, 0), &array_text(sa), false)
 }
 
-unsafe extern "C" fn doc_writeln(this: u32, sa: u32) -> u32 {
+unsafe extern "C" fn doc_writeln(this: usize, sa: usize) -> u32 {
     write(obj(this, 0), &array_text(sa), true)
 }
 
@@ -290,8 +300,7 @@ fn open(d: &Doc) {
     s.pending = true;
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn doc_open(this: u32, _url: u32, _n0: u32, _n1: u32, _n2: u32, _n3: u32, _f0: u32, _f1: u32, _f2: u32, _f3: u32, _r0: u32, _r1: u32, _r2: u32, _r3: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn doc_open(this: usize, _url: usize, _name: Variant, _features: Variant, _replace: Variant, out: *mut usize) -> u32 {
     let d = obj(this, 0);
     open(d);
     if !out.is_null() {
@@ -309,7 +318,7 @@ fn close(d: &Doc) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn doc_close(this: u32) -> u32 {
+unsafe extern "C" fn doc_close(this: usize) -> u32 {
     close(obj(this, 0))
 }
 
@@ -317,12 +326,12 @@ unsafe extern "C" fn doc_close(this: u32) -> u32 {
 
 const NAMES: &[(&str, i32)] = &[("write", 1054), ("writeln", 1055), ("open", 1056), ("close", 1057), ("clear", 1058), ("URL", 1025), ("readyState", 1018)];
 
-unsafe extern "C" fn doc_tic(_this: u32, n: *mut u32) -> u32 {
-    put(n, 0);
+unsafe extern "C" fn doc_tic(_this: usize, n: *mut u32) -> u32 {
+    put32(n, 0);
     S_OK
 }
 
-unsafe extern "C" fn doc_ids(_this: u32, _iid: u32, names: *const u32, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
+unsafe extern "C" fn doc_ids(_this: usize, _iid: usize, names: *const usize, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
     for i in 0..n as usize {
         let name = show(&wide(unsafe { *names.add(i) }));
         // The others are the page's document's.
@@ -333,7 +342,7 @@ unsafe extern "C" fn doc_ids(_this: u32, _iid: u32, names: *const u32, n: u32, _
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u32, params: *const [u32; 4], result: *mut Variant, exc: *mut u32, _argerr: u32) -> u32 {
+unsafe extern "C" fn doc_inv(this: usize, id: i32, _iid: usize, _lcid: u32, flags: u32, params: *const DispParams, result: *mut Variant, exc: *mut ExcepInfo, _argerr: usize) -> u32 {
     let d = obj(this, 0);
     if !NAMES.iter().any(|n| n.1 == id) {
         return match d.browser() {
@@ -341,9 +350,9 @@ unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u
             None => DISP_E_MEMBERNOTFOUND,
         };
     }
-    let (args, count) = if params.is_null() { (0, 0) } else { unsafe { ((*params)[0], (*params)[2]) } };
+    let (args, count) = if params.is_null() { (null(), 0) } else { unsafe { ((*params).args as *const Variant, (*params).n as usize) } };
     // The arguments in the order given (DISPPARAMS has them last first).
-    let arg = |i: u32| (args + (count - 1 - i) * 16) as *const Variant;
+    let arg = |i: usize| args.wrapping_add(count.wrapping_sub(1 + i));
     let put_prop = flags & 4 != 0;
     let mut out = Variant::default();
     let r = match id {
@@ -384,7 +393,7 @@ unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u
 
 // ---- IPersistStreamInit ----
 
-unsafe extern "C" fn dpsi_cid(_this: u32, out: *mut Guid) -> u32 {
+unsafe extern "C" fn dpsi_cid(_this: usize, out: *mut Guid) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -393,7 +402,7 @@ unsafe extern "C" fn dpsi_cid(_this: u32, out: *mut Guid) -> u32 {
 }
 
 /// Load(IStream): the stream's bytes are the page.
-unsafe extern "C" fn dpsi_load(this: u32, stream: u32) -> u32 {
+unsafe extern "C" fn dpsi_load(this: usize, stream: usize) -> u32 {
     let d = obj(this, OFF_PSI);
     if stream == 0 {
         return E_POINTER;
@@ -403,7 +412,7 @@ unsafe extern "C" fn dpsi_load(this: u32, stream: u32) -> u32 {
     loop {
         let mut n = 0u32;
         // ISequentialStream::Read(pv, cb, pcbRead)
-        let r = call(stream, 3, &[buf.as_mut_ptr() as u32, buf.len() as u32, &mut n as *mut u32 as u32]);
+        let r = call(stream, 3, &[buf.as_mut_ptr() as usize, buf.len(), &mut n as *mut u32 as usize]);
         if failed(r) {
             return r;
         }
@@ -426,19 +435,19 @@ unsafe extern "C" fn dpsi_load(this: u32, stream: u32) -> u32 {
 }
 
 /// Save(IStream, clear dirty): the HTML last given.
-unsafe extern "C" fn dpsi_save(this: u32, stream: u32, _clear: u32) -> u32 {
+unsafe extern "C" fn dpsi_save(this: usize, stream: usize, _clear: u32) -> u32 {
     let d = obj(this, OFF_PSI);
     let data = &d.st().last;
     let mut n = 0u32;
     if data.is_empty() {
         return S_OK;
     }
-    call(stream, 4, &[data.as_ptr() as u32, data.len() as u32, &mut n as *mut u32 as u32])
+    call(stream, 4, &[data.as_ptr() as usize, data.len(), &mut n as *mut u32 as usize])
 }
 
 // ---- ICustomDoc ----
 
-unsafe extern "C" fn cd_set(this: u32, handler: u32) -> u32 {
+unsafe extern "C" fn cd_set(this: usize, handler: usize) -> u32 {
     if let Some(b) = obj(this, OFF_CUSTOM).browser() {
         log!("SetUIHandler {handler:#x}");
         b.st().ui_handler = Ref::of(handler);

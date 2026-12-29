@@ -18,17 +18,17 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.ExpandEnvironmentStringsW"]
     fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, size: u32) -> u32;
     #[link_name = "W32ADV.RegCreateKeyExW"]
-    fn RegCreateKeyExW(root: u32, sub: *const u16, res: u32, class: u32, opts: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    fn RegCreateKeyExW(root: u32, sub: *const u16, res: u32, class: usize, opts: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegOpenKeyExW"]
-    fn RegOpenKeyExW(root: u32, sub: *const u16, opts: u32, sam: u32, out: *mut u32) -> u32;
+    fn RegOpenKeyExW(root: u32, sub: *const u16, opts: u32, sam: u32, out: *mut usize) -> u32;
     #[link_name = "W32ADV.RegSetValueExW"]
     fn RegSetValueExW(k: u32, name: *const u16, res: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegQueryValueExW"]
-    fn RegQueryValueExW(k: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(k: u32, name: *const u16, res: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "W32ADV.RegEnumKeyExW"]
-    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, class: u32, cn: u32, ft: u32) -> u32;
+    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, class: usize, cn: usize, ft: usize) -> u32;
     #[link_name = "W32ADV.RegEnumValueW"]
-    fn RegEnumValueW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, ty: u32, data: u32, dn: u32) -> u32;
+    fn RegEnumValueW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, ty: usize, data: usize, dn: usize) -> u32;
     #[link_name = "W32ADV.RegDeleteValueW"]
     fn RegDeleteValueW(k: u32, name: *const u16) -> u32;
     #[link_name = "W32ADV.RegDeleteKeyW"]
@@ -54,6 +54,56 @@ pub fn tracing() -> bool {
         ON.store(on as u32, Relaxed);
     }
     ON.load(Relaxed) == 1
+}
+
+// ---- Calls of any number of arguments, in Win64 ----
+
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".globl rs2_odbc_call64",
+    ".def rs2_odbc_call64; .scl 2; .type 32; .endef",
+    ".seh_proc rs2_odbc_call64",
+    "rs2_odbc_call64:",
+    "push rbp",
+    ".seh_pushreg rbp",
+    "push rsi",
+    ".seh_pushreg rsi",
+    "push rdi",
+    ".seh_pushreg rdi",
+    "mov rbp, rsp",
+    ".seh_setframe rbp, 0",
+    ".seh_endprologue",
+    "mov r10, rcx",
+    // Four slots at least, an even number of them.
+    "mov eax, 4",
+    "cmp r8, rax",
+    "cmova rax, r8",
+    "inc rax",
+    "and rax, -2",
+    "shl rax, 3",
+    "sub rsp, rax",
+    "mov rcx, r8",
+    "mov rsi, rdx",
+    "mov rdi, rsp",
+    "cld",
+    "rep movsq",
+    "mov rcx, [rsp]",
+    "mov rdx, [rsp + 8]",
+    "mov r8, [rsp + 16]",
+    "mov r9, [rsp + 24]",
+    "call r10",
+    "mov rsp, rbp",
+    "pop rdi",
+    "pop rsi",
+    "pop rbp",
+    "ret",
+    ".seh_endproc",
+);
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    /// Call `f` with the `n` arguments (none floating point) at `args`.
+    pub fn rs2_odbc_call64(f: usize, args: *const usize, n: usize) -> usize;
 }
 
 // ---- A lock ----
@@ -254,7 +304,7 @@ fn open(root: u32, p: &[u16], write: bool) -> Option<Key> {
     let mut k = 0;
     // KEY_READ, KEY_ALL_ACCESS
     let sam = if write { 0xF003F } else { 0x20019 };
-    (unsafe { RegOpenKeyExW(root, p.as_ptr(), 0, sam, &mut k) } == 0).then_some(Key(k))
+    (unsafe { RegOpenKeyExW(root, p.as_ptr(), 0, sam, &mut k) } == 0).then_some(Key(k as u32))
 }
 
 /// The names under a key: its values, or its subkeys.
@@ -332,7 +382,7 @@ pub fn set(root: u32, file: &[u16], section: &[u16], entry: &[u16], value: &[u16
     if unsafe { RegCreateKeyExW(root, path(file, Some(section)).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut k, &mut d) } != 0 {
         return false;
     }
-    let k = Key(k);
+    let k = Key(k as u32);
     let v = z(value);
     (unsafe { RegSetValueExW(k.0, z(entry).as_ptr(), 0, 1, v.as_ptr() as *const u8, v.len() as u32 * 2) }) == 0
 }

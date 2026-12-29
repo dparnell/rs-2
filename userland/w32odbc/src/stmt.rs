@@ -11,7 +11,7 @@ use crate::*;
 
 /// The start of function `f` of a statement: its diagnostics go, and the
 /// calls it cannot take now are HY010.
-fn enter(h: u32, f: usize) -> Result<&'static Stmt, Ret> {
+fn enter(h: usize, f: usize) -> Result<&'static Stmt, Ret> {
     let s = handles::stmt(h).ok_or(INVALID_HANDLE)?;
     s.diag.clear();
     let busy = s.busy.get();
@@ -26,7 +26,7 @@ fn enter(h: u32, f: usize) -> Result<&'static Stmt, Ret> {
 }
 
 /// Call the driver's function `f`: IM001 if it has none.
-fn call(s: &Stmt, f: usize, args: &[u32]) -> Ret {
+fn call(s: &Stmt, f: usize, args: &[usize]) -> Ret {
     if !s.drv.has(f) {
         return s.diag.post("IM001");
     }
@@ -65,13 +65,13 @@ fn closed(s: &Stmt) {
 
 /// The string arguments of a call for the driver, kept while it is
 /// executing. `strs`: pointers and lengths.
-fn strings(s: &Stmt, e: Enc, f: usize, strs: &[(u32, i32)]) -> Result<Vec<u32>, Ret> {
+fn strings(s: &Stmt, e: Enc, f: usize, strs: &[(usize, i32)]) -> Result<Vec<usize>, Ret> {
     let to = s.drv.enc(f);
     let mut keep = Vec::new();
     let mut a = Vec::new();
     for &(p, n) in strs {
         let i = In::new(e, to, p, n, Unit::Chars).map_err(|_| s.diag.post("HY090"))?;
-        a.extend_from_slice(&[i.p, i.len as u32]);
+        a.extend_from_slice(&[i.p, i.len as usize]);
         keep.push(i);
     }
     if e != to {
@@ -95,7 +95,7 @@ fn dated(t: i16, v3: bool) -> i16 {
 }
 
 /// The driver's answer in the program's version.
-fn type_out(s: &Stmt, p: u32) {
+fn type_out(s: &Stmt, p: usize) {
     if p != 0 {
         let t: i16 = peek(p);
         put(p, dated(t, s.dbc.env.ver.get() != 2));
@@ -104,7 +104,7 @@ fn type_out(s: &Stmt, p: u32) {
 
 // ---- Executing ----
 
-fn exec_text(e: Enc, f: usize, h: u32, p: u32, n: i32) -> Ret {
+fn exec_text(e: Enc, f: usize, h: usize, p: usize, n: i32) -> Ret {
     let s = match enter(h, f) {
         Ok(s) => s,
         Err(r) => return r,
@@ -136,27 +136,27 @@ fn exec_text(e: Enc, f: usize, h: u32, p: u32, n: i32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLPrepare(h: u32, p: u32, n: i32) -> Ret {
+pub extern "stdcall" fn SQLPrepare(h: usize, p: usize, n: i32) -> Ret {
     told("SQLPrepare", exec_text(Enc::A, driver::PREPARE, h, p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLPrepareW(h: u32, p: u32, n: i32) -> Ret {
+pub extern "stdcall" fn SQLPrepareW(h: usize, p: usize, n: i32) -> Ret {
     told("SQLPrepareW", exec_text(Enc::W, driver::PREPARE, h, p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLExecDirect(h: u32, p: u32, n: i32) -> Ret {
+pub extern "stdcall" fn SQLExecDirect(h: usize, p: usize, n: i32) -> Ret {
     told("SQLExecDirect", exec_text(Enc::A, driver::EXEC_DIRECT, h, p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLExecDirectW(h: u32, p: u32, n: i32) -> Ret {
+pub extern "stdcall" fn SQLExecDirectW(h: usize, p: usize, n: i32) -> Ret {
     told("SQLExecDirectW", exec_text(Enc::W, driver::EXEC_DIRECT, h, p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLExecute(h: u32) -> Ret {
+pub extern "stdcall" fn SQLExecute(h: usize) -> Ret {
     let s = match enter(h, driver::EXECUTE) {
         Ok(s) => s,
         Err(r) => return r,
@@ -172,7 +172,7 @@ pub extern "stdcall" fn SQLExecute(h: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLParamData(h: u32, val: u32) -> Ret {
+pub extern "stdcall" fn SQLParamData(h: usize, val: usize) -> Ret {
     let s = match enter(h, driver::PARAM_DATA) {
         Ok(s) => s,
         Err(r) => return r,
@@ -195,16 +195,16 @@ pub extern "stdcall" fn SQLParamData(h: u32, val: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLPutData(h: u32, data: u32, n: i32) -> Ret {
+pub extern "stdcall" fn SQLPutData(h: usize, data: usize, n: isize) -> Ret {
     match enter(h, driver::PUT_DATA) {
-        Ok(s) => told("SQLPutData", call(s, driver::PUT_DATA, &[s.h, data, n as u32])),
+        Ok(s) => told("SQLPutData", call(s, driver::PUT_DATA, &[s.h, data, n as usize])),
         Err(r) => r,
     }
 }
 
 /// From any thread, whatever the statement is doing.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLCancel(h: u32) -> Ret {
+pub extern "stdcall" fn SQLCancel(h: usize) -> Ret {
     let Some(s) = handles::stmt(h) else { return INVALID_HANDLE };
     if s.busy.get() == 0 {
         s.diag.clear();
@@ -220,17 +220,17 @@ pub extern "stdcall" fn SQLCancel(h: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLCancelHandle(kind: i16, h: u32) -> Ret {
-    if kind as u32 == H_STMT {
+pub extern "stdcall" fn SQLCancelHandle(kind: i16, h: usize) -> Ret {
+    if kind as usize == H_STMT {
         return SQLCancel(h);
     }
-    let Some(s) = handles::diag_of(kind as u32, h) else { return INVALID_HANDLE };
+    let Some(s) = handles::diag_of(kind as usize, h) else { return INVALID_HANDLE };
     s.diag.clear();
     s.diag.post("IM001")
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFreeStmt(h: u32, what: u16) -> Ret {
+pub extern "stdcall" fn SQLFreeStmt(h: usize, what: u16) -> Ret {
     // SQL_DROP
     if what == 1 {
         return told("SQLFreeStmt", handles::free(H_STMT, h));
@@ -242,7 +242,7 @@ pub extern "stdcall" fn SQLFreeStmt(h: u32, what: u16) -> Ret {
     if what > 3 {
         return s.diag.post("HY092");
     }
-    let r = call(s, driver::FREE_STMT, &[s.h, what as u32]);
+    let r = call(s, driver::FREE_STMT, &[s.h, what as usize]);
     if ok(r) && what == 0 {
         closed(s);
     }
@@ -250,7 +250,7 @@ pub extern "stdcall" fn SQLFreeStmt(h: u32, what: u16) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLCloseCursor(h: u32) -> Ret {
+pub extern "stdcall" fn SQLCloseCursor(h: usize) -> Ret {
     let s = match enter(h, driver::CLOSE_CURSOR) {
         Ok(s) => s,
         Err(r) => return r,
@@ -266,7 +266,7 @@ pub extern "stdcall" fn SQLCloseCursor(h: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLMoreResults(h: u32) -> Ret {
+pub extern "stdcall" fn SQLMoreResults(h: usize) -> Ret {
     let s = match enter(h, driver::MORE_RESULTS) {
         Ok(s) => s,
         Err(r) => return r,
@@ -287,7 +287,7 @@ pub extern "stdcall" fn SQLMoreResults(h: u32) -> Ret {
 // ---- The catalog ----
 
 /// `head`, the strings, `tail`.
-fn catalog(e: Enc, f: usize, h: u32, head: &[u32], strs: &[(u32, i16)], tail: &[u32]) -> Ret {
+fn catalog(e: Enc, f: usize, h: usize, head: &[usize], strs: &[(usize, i16)], tail: &[usize]) -> Ret {
     let s = match enter(h, f) {
         Ok(s) => s,
         Err(r) => return told(&name(f, e), r),
@@ -295,7 +295,7 @@ fn catalog(e: Enc, f: usize, h: u32, head: &[u32], strs: &[(u32, i16)], tail: &[
     if s.cur.get() == Cur::Open && s.busy.get() == 0 {
         return s.diag.post("24000");
     }
-    let l: Vec<(u32, i32)> = strs.iter().map(|&(p, n)| (p, n as i32)).collect();
+    let l: Vec<(usize, i32)> = strs.iter().map(|&(p, n)| (p, n as i32)).collect();
     let mut a = alloc::vec![s.h];
     a.extend_from_slice(head);
     match strings(s, e, f, &l) {
@@ -311,124 +311,124 @@ fn catalog(e: Enc, f: usize, h: u32, head: &[u32], strs: &[(u32, i16)], tail: &[
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLTables(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLTables(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::A, driver::TABLES, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLTablesW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLTablesW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::W, driver::TABLES, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColumns(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLColumns(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::A, driver::COLUMNS, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColumnsW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLColumnsW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::W, driver::COLUMNS, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColumnPrivileges(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLColumnPrivileges(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::A, driver::COLUMN_PRIVILEGES, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColumnPrivilegesW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLColumnPrivilegesW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::W, driver::COLUMN_PRIVILEGES, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLProcedureColumns(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLProcedureColumns(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::A, driver::PROCEDURE_COLUMNS, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLProcedureColumnsW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, y: u32, yn: i16) -> Ret {
+pub extern "stdcall" fn SQLProcedureColumnsW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, y: usize, yn: i16) -> Ret {
     catalog(Enc::W, driver::PROCEDURE_COLUMNS, h, &[], &[(c, cn), (s, sn), (t, tn), (y, yn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLTablePrivileges(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLTablePrivileges(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::A, driver::TABLE_PRIVILEGES, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLTablePrivilegesW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLTablePrivilegesW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::W, driver::TABLE_PRIVILEGES, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLPrimaryKeys(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLPrimaryKeys(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::A, driver::PRIMARY_KEYS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLPrimaryKeysW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLPrimaryKeysW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::W, driver::PRIMARY_KEYS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLProcedures(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLProcedures(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::A, driver::PROCEDURES, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLProceduresW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16) -> Ret {
+pub extern "stdcall" fn SQLProceduresW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16) -> Ret {
     catalog(Enc::W, driver::PROCEDURES, h, &[], &[(c, cn), (s, sn), (t, tn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLStatistics(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, uniq: u16, acc: u16) -> Ret {
-    catalog(Enc::A, driver::STATISTICS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[uniq as u32, acc as u32])
+pub extern "stdcall" fn SQLStatistics(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, uniq: u16, acc: u16) -> Ret {
+    catalog(Enc::A, driver::STATISTICS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[uniq as usize, acc as usize])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLStatisticsW(h: u32, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, uniq: u16, acc: u16) -> Ret {
-    catalog(Enc::W, driver::STATISTICS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[uniq as u32, acc as u32])
+pub extern "stdcall" fn SQLStatisticsW(h: usize, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, uniq: u16, acc: u16) -> Ret {
+    catalog(Enc::W, driver::STATISTICS, h, &[], &[(c, cn), (s, sn), (t, tn)], &[uniq as usize, acc as usize])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSpecialColumns(h: u32, id: u16, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, scope: u16, nul: u16) -> Ret {
-    catalog(Enc::A, driver::SPECIAL_COLUMNS, h, &[id as u32], &[(c, cn), (s, sn), (t, tn)], &[scope as u32, nul as u32])
+pub extern "stdcall" fn SQLSpecialColumns(h: usize, id: u16, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, scope: u16, nul: u16) -> Ret {
+    catalog(Enc::A, driver::SPECIAL_COLUMNS, h, &[id as usize], &[(c, cn), (s, sn), (t, tn)], &[scope as usize, nul as usize])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSpecialColumnsW(h: u32, id: u16, c: u32, cn: i16, s: u32, sn: i16, t: u32, tn: i16, scope: u16, nul: u16) -> Ret {
-    catalog(Enc::W, driver::SPECIAL_COLUMNS, h, &[id as u32], &[(c, cn), (s, sn), (t, tn)], &[scope as u32, nul as u32])
+pub extern "stdcall" fn SQLSpecialColumnsW(h: usize, id: u16, c: usize, cn: i16, s: usize, sn: i16, t: usize, tn: i16, scope: u16, nul: u16) -> Ret {
+    catalog(Enc::W, driver::SPECIAL_COLUMNS, h, &[id as usize], &[(c, cn), (s, sn), (t, tn)], &[scope as usize, nul as usize])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLForeignKeys(h: u32, pc: u32, pcn: i16, ps: u32, psn: i16, pt: u32, ptn: i16, fc: u32, fcn: i16, fs: u32, fsn: i16, ft: u32, ftn: i16) -> Ret {
+pub extern "stdcall" fn SQLForeignKeys(h: usize, pc: usize, pcn: i16, ps: usize, psn: i16, pt: usize, ptn: i16, fc: usize, fcn: i16, fs: usize, fsn: i16, ft: usize, ftn: i16) -> Ret {
     catalog(Enc::A, driver::FOREIGN_KEYS, h, &[], &[(pc, pcn), (ps, psn), (pt, ptn), (fc, fcn), (fs, fsn), (ft, ftn)], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLForeignKeysW(h: u32, pc: u32, pcn: i16, ps: u32, psn: i16, pt: u32, ptn: i16, fc: u32, fcn: i16, fs: u32, fsn: i16, ft: u32, ftn: i16) -> Ret {
+pub extern "stdcall" fn SQLForeignKeysW(h: usize, pc: usize, pcn: i16, ps: usize, psn: i16, pt: usize, ptn: i16, fc: usize, fcn: i16, fs: usize, fsn: i16, ft: usize, ftn: i16) -> Ret {
     catalog(Enc::W, driver::FOREIGN_KEYS, h, &[], &[(pc, pcn), (ps, psn), (pt, ptn), (fc, fcn), (fs, fsn), (ft, ftn)], &[])
 }
 
-fn type_info(e: Enc, h: u32, t: i16) -> Ret {
+fn type_info(e: Enc, h: usize, t: i16) -> Ret {
     let v3 = handles::stmt(h).is_some_and(|s| s.drv.v3 && s.dbc.env.ver.get() != 2);
-    catalog(e, driver::GET_TYPE_INFO, h, &[dated(t, v3) as i32 as u32], &[], &[])
+    catalog(e, driver::GET_TYPE_INFO, h, &[dated(t, v3) as i32 as usize], &[], &[])
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetTypeInfo(h: u32, t: i16) -> Ret {
+pub extern "stdcall" fn SQLGetTypeInfo(h: usize, t: i16) -> Ret {
     type_info(Enc::A, h, t)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetTypeInfoW(h: u32, t: i16) -> Ret {
+pub extern "stdcall" fn SQLGetTypeInfoW(h: usize, t: i16) -> Ret {
     type_info(Enc::W, h, t)
 }
 
 // ---- The result's columns, and parameters ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLNumResultCols(h: u32, n: u32) -> Ret {
+pub extern "stdcall" fn SQLNumResultCols(h: usize, n: usize) -> Ret {
     let s = match enter(h, driver::NUM_RESULT_COLS) {
         Ok(s) => s,
         Err(r) => return r,
@@ -437,7 +437,7 @@ pub extern "stdcall" fn SQLNumResultCols(h: u32, n: u32) -> Ret {
         return s.diag.post("HY010");
     }
     let mut c = 0i16;
-    let r = call(s, driver::NUM_RESULT_COLS, &[s.h, &mut c as *mut i16 as u32]);
+    let r = call(s, driver::NUM_RESULT_COLS, &[s.h, &mut c as *mut i16 as usize]);
     if ok(r) {
         put(n, c);
         if s.run.get() == Run::Done {
@@ -447,7 +447,7 @@ pub extern "stdcall" fn SQLNumResultCols(h: u32, n: u32) -> Ret {
     told("SQLNumResultCols", r)
 }
 
-fn describe(e: Enc, h: u32, col: u16, buf: u32, cap: i16, len: u32, ty: u32, size: u32, dec: u32, null: u32) -> Ret {
+fn describe(e: Enc, h: usize, col: u16, buf: usize, cap: i16, len: usize, ty: usize, size: usize, dec: usize, null: usize) -> Ret {
     let f = driver::DESCRIBE_COL;
     let s = match enter(h, f) {
         Ok(s) => s,
@@ -461,7 +461,7 @@ fn describe(e: Enc, h: u32, col: u16, buf: u32, cap: i16, len: u32, ty: u32, siz
     }
     let mut o = Out::new(e, s.drv.enc(f), Unit::Chars, buf, cap as i32, len, false);
     let a = o.args();
-    let r = call(s, f, &[s.h, col as u32, a[0], a[1], a[2], ty, size, dec, null]);
+    let r = call(s, f, &[s.h, col as usize, a[0], a[1], a[2], ty, size, dec, null]);
     if ok(r) {
         type_out(s, ty);
     }
@@ -469,12 +469,12 @@ fn describe(e: Enc, h: u32, col: u16, buf: u32, cap: i16, len: u32, ty: u32, siz
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDescribeCol(h: u32, col: u16, buf: u32, cap: i16, len: u32, ty: u32, size: u32, dec: u32, null: u32) -> Ret {
+pub extern "stdcall" fn SQLDescribeCol(h: usize, col: u16, buf: usize, cap: i16, len: usize, ty: usize, size: usize, dec: usize, null: usize) -> Ret {
     told("SQLDescribeCol", describe(Enc::A, h, col, buf, cap, len, ty, size, dec, null))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDescribeColW(h: u32, col: u16, buf: u32, cap: i16, len: u32, ty: u32, size: u32, dec: u32, null: u32) -> Ret {
+pub extern "stdcall" fn SQLDescribeColW(h: usize, col: u16, buf: usize, cap: i16, len: usize, ty: usize, size: usize, dec: usize, null: usize) -> Ret {
     told("SQLDescribeColW", describe(Enc::W, h, col, buf, cap, len, ty, size, dec, null))
 }
 
@@ -483,7 +483,7 @@ pub fn text_field(id: u16) -> bool {
     matches!(id, 1 | 14..=18 | 22 | 23 | 27..=29 | 1011)
 }
 
-fn col_attr(e: Enc, h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num: u32) -> Ret {
+fn col_attr(e: Enc, h: usize, col: u16, id: u16, buf: usize, cap: i16, len: usize, num: usize) -> Ret {
     // The call's name may be either version's; a repeated one must be the
     // same to the checks.
     let s = match enter(h, driver::COL_ATTRIBUTE).or_else(|r| if handles::stmt(h).is_some_and(|s| s.busy.get() == driver::COL_ATTRIBUTES) { enter(h, driver::COL_ATTRIBUTES) } else { Err(r) }) {
@@ -510,10 +510,10 @@ fn col_attr(e: Enc, h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num
         _ => id,
     };
     if !text_field(id) {
-        let r = call(s, f, &[s.h, col as u32, d as u32, buf, cap as i32 as u32, len, num]);
+        let r = call(s, f, &[s.h, col as usize, d as usize, buf, cap as i32 as usize, len, num]);
         if ok(r) && id == 2 && num != 0 {
-            let t: i32 = peek(num);
-            put(num, dated(t as i16, s.dbc.env.ver.get() != 2) as i32);
+            let t: isize = peek(num);
+            put(num, dated(t as i16, s.dbc.env.ver.get() != 2) as isize);
         }
         return r;
     }
@@ -522,32 +522,32 @@ fn col_attr(e: Enc, h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num
     }
     let mut o = Out::new(e, s.drv.enc(f), Unit::Bytes, buf, cap as i32, len, false);
     let a = o.args();
-    let r = call(s, f, &[s.h, col as u32, d as u32, a[0], a[1], a[2], num]);
+    let r = call(s, f, &[s.h, col as usize, d as usize, a[0], a[1], a[2], num]);
     o.done(r, &s.diag)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColAttribute(h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num: u32) -> Ret {
+pub extern "stdcall" fn SQLColAttribute(h: usize, col: u16, id: u16, buf: usize, cap: i16, len: usize, num: usize) -> Ret {
     told("SQLColAttribute", col_attr(Enc::A, h, col, id, buf, cap, len, num))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColAttributeW(h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num: u32) -> Ret {
+pub extern "stdcall" fn SQLColAttributeW(h: usize, col: u16, id: u16, buf: usize, cap: i16, len: usize, num: usize) -> Ret {
     told("SQLColAttributeW", col_attr(Enc::W, h, col, id, buf, cap, len, num))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColAttributes(h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num: u32) -> Ret {
+pub extern "stdcall" fn SQLColAttributes(h: usize, col: u16, id: u16, buf: usize, cap: i16, len: usize, num: usize) -> Ret {
     told("SQLColAttributes", col_attr(Enc::A, h, col, id, buf, cap, len, num))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLColAttributesW(h: u32, col: u16, id: u16, buf: u32, cap: i16, len: u32, num: u32) -> Ret {
+pub extern "stdcall" fn SQLColAttributesW(h: usize, col: u16, id: u16, buf: usize, cap: i16, len: usize, num: usize) -> Ret {
     told("SQLColAttributesW", col_attr(Enc::W, h, col, id, buf, cap, len, num))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBindCol(h: u32, col: u16, ty: i16, buf: u32, cap: i32, ind: u32) -> Ret {
+pub extern "stdcall" fn SQLBindCol(h: usize, col: u16, ty: i16, buf: usize, cap: isize, ind: usize) -> Ret {
     let s = match enter(h, driver::BIND_COL) {
         Ok(s) => s,
         Err(r) => return r,
@@ -555,11 +555,11 @@ pub extern "stdcall" fn SQLBindCol(h: u32, col: u16, ty: i16, buf: u32, cap: i32
     if cap < 0 {
         return s.diag.post("HY090");
     }
-    told("SQLBindCol", call(s, driver::BIND_COL, &[s.h, col as u32, dated(ty, s.drv.v3) as i32 as u32, buf, cap as u32, ind]))
+    told("SQLBindCol", call(s, driver::BIND_COL, &[s.h, col as usize, dated(ty, s.drv.v3) as i32 as usize, buf, cap as usize, ind]))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetData(h: u32, col: u16, ty: i16, buf: u32, cap: i32, ind: u32) -> Ret {
+pub extern "stdcall" fn SQLGetData(h: usize, col: u16, ty: i16, buf: usize, cap: isize, ind: usize) -> Ret {
     let s = match enter(h, driver::GET_DATA) {
         Ok(s) => s,
         Err(r) => return r,
@@ -573,10 +573,10 @@ pub extern "stdcall" fn SQLGetData(h: u32, col: u16, ty: i16, buf: u32, cap: i32
     if cap < 0 {
         return s.diag.post("HY090");
     }
-    told("SQLGetData", call(s, driver::GET_DATA, &[s.h, col as u32, dated(ty, s.drv.v3) as i32 as u32, buf, cap as u32, ind]))
+    told("SQLGetData", call(s, driver::GET_DATA, &[s.h, col as usize, dated(ty, s.drv.v3) as i32 as usize, buf, cap as usize, ind]))
 }
 
-fn bind(h: u32, n: u16, io: i16, c: i16, ty: i16, size: u32, dec: i16, buf: u32, cap: i32, ind: u32) -> Ret {
+fn bind(h: usize, n: u16, io: i16, c: i16, ty: i16, size: usize, dec: i16, buf: usize, cap: isize, ind: usize) -> Ret {
     let s = match enter(h, driver::BIND_PARAMETER) {
         Ok(s) => s,
         Err(r) => return r,
@@ -591,32 +591,32 @@ fn bind(h: u32, n: u16, io: i16, c: i16, ty: i16, size: u32, dec: i16, buf: u32,
         return s.diag.post("HY105");
     }
     let v = s.drv.v3;
-    let (c, ty, dec) = (dated(c, v) as i32 as u32, dated(ty, v) as i32 as u32, dec as i32 as u32);
+    let (c, ty, dec) = (dated(c, v) as i32 as usize, dated(ty, v) as i32 as usize, dec as i32 as usize);
     if s.drv.has(driver::BIND_PARAMETER) {
-        call(s, driver::BIND_PARAMETER, &[s.h, n as u32, io as u32, c, ty, size, dec, buf, cap as u32, ind])
+        call(s, driver::BIND_PARAMETER, &[s.h, n as usize, io as usize, c, ty, size, dec, buf, cap as usize, ind])
     } else {
-        call(s, driver::SET_PARAM, &[s.h, n as u32, c, ty, size, dec, buf, ind])
+        call(s, driver::SET_PARAM, &[s.h, n as usize, c, ty, size, dec, buf, ind])
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBindParameter(h: u32, n: u16, io: i16, c: i16, ty: i16, size: u32, dec: i16, buf: u32, cap: i32, ind: u32) -> Ret {
+pub extern "stdcall" fn SQLBindParameter(h: usize, n: u16, io: i16, c: i16, ty: i16, size: usize, dec: i16, buf: usize, cap: isize, ind: usize) -> Ret {
     told("SQLBindParameter", bind(h, n, io, c, ty, size, dec, buf, cap, ind))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBindParam(h: u32, n: u16, c: i16, ty: i16, size: u32, dec: i16, buf: u32, ind: u32) -> Ret {
+pub extern "stdcall" fn SQLBindParam(h: usize, n: u16, c: i16, ty: i16, size: usize, dec: i16, buf: usize, ind: usize) -> Ret {
     told("SQLBindParam", bind(h, n, 1, c, ty, size, dec, buf, 0, ind))
 }
 
 /// ODBC 1's: SQL_PARAM_INPUT_OUTPUT, SQL_SETPARAM_VALUE_MAX.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetParam(h: u32, n: u16, c: i16, ty: i16, size: u32, dec: i16, buf: u32, ind: u32) -> Ret {
+pub extern "stdcall" fn SQLSetParam(h: usize, n: u16, c: i16, ty: i16, size: usize, dec: i16, buf: usize, ind: usize) -> Ret {
     told("SQLSetParam", bind(h, n, 2, c, ty, size, dec, buf, -1, ind))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLNumParams(h: u32, n: u32) -> Ret {
+pub extern "stdcall" fn SQLNumParams(h: usize, n: usize) -> Ret {
     let s = match enter(h, driver::NUM_PARAMS) {
         Ok(s) => s,
         Err(r) => return r,
@@ -628,7 +628,7 @@ pub extern "stdcall" fn SQLNumParams(h: u32, n: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDescribeParam(h: u32, n: u16, ty: u32, size: u32, dec: u32, null: u32) -> Ret {
+pub extern "stdcall" fn SQLDescribeParam(h: usize, n: u16, ty: usize, size: usize, dec: usize, null: usize) -> Ret {
     let s = match enter(h, driver::DESCRIBE_PARAM) {
         Ok(s) => s,
         Err(r) => return r,
@@ -639,7 +639,7 @@ pub extern "stdcall" fn SQLDescribeParam(h: u32, n: u16, ty: u32, size: u32, dec
     if s.run.get() == Run::No {
         return s.diag.post("HY010");
     }
-    let r = call(s, driver::DESCRIBE_PARAM, &[s.h, n as u32, ty, size, dec, null]);
+    let r = call(s, driver::DESCRIBE_PARAM, &[s.h, n as usize, ty, size, dec, null]);
     if ok(r) {
         type_out(s, ty);
     }
@@ -647,7 +647,7 @@ pub extern "stdcall" fn SQLDescribeParam(h: u32, n: u16, ty: u32, size: u32, dec
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLRowCount(h: u32, n: u32) -> Ret {
+pub extern "stdcall" fn SQLRowCount(h: usize, n: usize) -> Ret {
     let s = match enter(h, driver::ROW_COUNT) {
         Ok(s) => s,
         Err(r) => return r,
@@ -660,7 +660,7 @@ pub extern "stdcall" fn SQLRowCount(h: u32, n: u32) -> Ret {
 
 // ---- Fetching ----
 
-fn may_fetch(h: u32, f: usize) -> Result<&'static Stmt, Ret> {
+fn may_fetch(h: usize, f: usize) -> Result<&'static Stmt, Ret> {
     let s = enter(h, f)?;
     if s.run.get() != Run::Done {
         return Err(s.diag.post("HY010"));
@@ -681,7 +681,7 @@ fn fetched(s: &Stmt, r: Ret) -> Ret {
 
 /// SQLFetch or SQLFetchScroll of an ODBC 2 driver, whose SQLExtendedFetch
 /// takes the row count and status arrays as arguments.
-fn fetch2(s: &Stmt, how: i16, off: i32) -> Ret {
+fn fetch2(s: &Stmt, how: i16, off: isize) -> Ret {
     let w = s.rows.get();
     // SQL_FETCH_NEXT of a single row: SQLFetch will do.
     if how == 1 && w.array <= 1 || !s.drv.has(driver::EXTENDED_FETCH) {
@@ -689,19 +689,19 @@ fn fetch2(s: &Stmt, how: i16, off: i32) -> Ret {
             return s.diag.post("HYC00");
         }
         let r = call(s, driver::FETCH, &[s.h]);
-        put(w.fetched, ok(r) as u32);
+        put(w.fetched, ok(r) as usize);
         if ok(r) {
             // SQL_ROW_SUCCESS, SQL_ROW_SUCCESS_WITH_INFO
             put(w.status, if r == INFO { 6u16 } else { 0 });
         }
         return r;
     }
-    let mut n = 0u32;
+    let mut n = 0usize;
     // SQL_FETCH_BOOKMARK: from the bookmark at SQL_ATTR_FETCH_BOOKMARK_PTR.
     let off = if how == 8 && w.bookmark != 0 { peek(w.bookmark) } else { off };
     let status = alloc::vec![0u16; w.array as usize];
-    let st = if w.status != 0 { w.status } else { status.as_ptr() as u32 };
-    let r = call(s, driver::EXTENDED_FETCH, &[s.h, how as u32, off as u32, &mut n as *mut u32 as u32, st]);
+    let st = if w.status != 0 { w.status } else { status.as_ptr() as usize };
+    let r = call(s, driver::EXTENDED_FETCH, &[s.h, how as usize, off as usize, &mut n as *mut usize as usize, st]);
     if r != STILL_EXECUTING {
         put(w.fetched, n);
     }
@@ -709,7 +709,7 @@ fn fetch2(s: &Stmt, how: i16, off: i32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFetch(h: u32) -> Ret {
+pub extern "stdcall" fn SQLFetch(h: usize) -> Ret {
     let s = match may_fetch(h, driver::FETCH) {
         Ok(s) => s,
         Err(r) => return told("SQLFetch", r),
@@ -719,13 +719,13 @@ pub extern "stdcall" fn SQLFetch(h: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLFetchScroll(h: u32, how: i16, off: i32) -> Ret {
+pub extern "stdcall" fn SQLFetchScroll(h: usize, how: i16, off: isize) -> Ret {
     let s = match may_fetch(h, driver::FETCH_SCROLL) {
         Ok(s) => s,
         Err(r) => return told("SQLFetchScroll", r),
     };
     let r = if s.drv.has(driver::FETCH_SCROLL) {
-        call(s, driver::FETCH_SCROLL, &[s.h, how as u32, off as u32])
+        call(s, driver::FETCH_SCROLL, &[s.h, how as usize, off as usize])
     } else if s.drv.v3 && how == 1 {
         call(s, driver::FETCH, &[s.h])
     } else if s.drv.v3 {
@@ -737,23 +737,23 @@ pub extern "stdcall" fn SQLFetchScroll(h: u32, how: i16, off: i32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLExtendedFetch(h: u32, how: u16, off: i32, count: u32, status: u32) -> Ret {
+pub extern "stdcall" fn SQLExtendedFetch(h: usize, how: u16, off: isize, count: usize, status: usize) -> Ret {
     let s = match may_fetch(h, driver::EXTENDED_FETCH) {
         Ok(s) => s,
         Err(r) => return told("SQLExtendedFetch", r),
     };
     let r = if s.drv.has(driver::EXTENDED_FETCH) || !s.drv.has(driver::FETCH_SCROLL) {
-        call(s, driver::EXTENDED_FETCH, &[s.h, how as u32, off as u32, count, status])
+        call(s, driver::EXTENDED_FETCH, &[s.h, how as usize, off as usize, count, status])
     } else {
         // An ODBC 3 driver's SQLFetchScroll, its attributes the arguments
         // meanwhile: the rowset size (27) is SQL_ROWSET_SIZE's (9), the
         // counts' and status addresses 26 and 25, the bookmark's 16.
-        let get = |id: u32| {
-            let mut v = 0u32;
-            s.drv.call(driver::GET_STMT_ATTR, &[s.h, id, &mut v as *mut u32 as u32, (-4i32) as u32, 0]);
+        let get = |id: usize| {
+            let mut v = 0usize;
+            s.drv.call(driver::GET_STMT_ATTR, &[s.h, id, &mut v as *mut usize as usize, (-4i32) as usize, 0]);
             v
         };
-        let set = |id: u32, v: u32| s.drv.call(driver::SET_STMT_ATTR, &[s.h, id, v, 0]);
+        let set = |id: usize, v: usize| s.drv.call(driver::SET_STMT_ATTR, &[s.h, id, v, 0]);
         let was = [27, 26, 25, 16].map(|i| (i, get(i)));
         let size = get(9);
         set(27, if size == 0 { 1 } else { size });
@@ -761,12 +761,12 @@ pub extern "stdcall" fn SQLExtendedFetch(h: u32, how: u16, off: i32, count: u32,
         set(25, status);
         let mut mark = off;
         let off = if how == 8 {
-            set(16, &mut mark as *mut i32 as u32);
+            set(16, &mut mark as *mut isize as usize);
             0
         } else {
             off
         };
-        let r = call(s, driver::FETCH_SCROLL, &[s.h, how as u32, off as u32]);
+        let r = call(s, driver::FETCH_SCROLL, &[s.h, how as usize, off as usize]);
         if r != ERROR {
             // (Not after an error, whose records these calls would end.)
             was.iter().for_each(|&(i, v)| drop(set(i, v)));
@@ -777,12 +777,12 @@ pub extern "stdcall" fn SQLExtendedFetch(h: u32, how: u16, off: i32, count: u32,
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetPos(h: u32, row: u32, op: u16, lock: u16) -> Ret {
+pub extern "stdcall" fn SQLSetPos(h: usize, row: usize, op: u16, lock: u16) -> Ret {
     let s = match may_fetch(h, driver::SET_POS) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let r = call(s, driver::SET_POS, &[s.h, row, op as u32, lock as u32]);
+    let r = call(s, driver::SET_POS, &[s.h, row, op as usize, lock as usize]);
     if r == NEED_DATA {
         s.need.set(driver::SET_POS);
     }
@@ -790,13 +790,13 @@ pub extern "stdcall" fn SQLSetPos(h: u32, row: u32, op: u16, lock: u16) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBulkOperations(h: u32, op: i16) -> Ret {
+pub extern "stdcall" fn SQLBulkOperations(h: usize, op: i16) -> Ret {
     let s = match may_fetch(h, driver::BULK_OPERATIONS) {
         Ok(s) => s,
         Err(r) => return r,
     };
     // SQL_ADD is SQLSetPos's in ODBC 2.
-    let r = if s.drv.has(driver::BULK_OPERATIONS) || op != 4 { call(s, driver::BULK_OPERATIONS, &[s.h, op as u32]) } else { call(s, driver::SET_POS, &[s.h, 0, 4, 0]) };
+    let r = if s.drv.has(driver::BULK_OPERATIONS) || op != 4 { call(s, driver::BULK_OPERATIONS, &[s.h, op as usize]) } else { call(s, driver::SET_POS, &[s.h, 0, 4, 0]) };
     if r == NEED_DATA {
         s.need.set(driver::BULK_OPERATIONS);
     }
@@ -805,7 +805,7 @@ pub extern "stdcall" fn SQLBulkOperations(h: u32, op: i16) -> Ret {
 
 // ---- Cursors' names ----
 
-fn set_cursor(e: Enc, h: u32, p: u32, n: i16) -> Ret {
+fn set_cursor(e: Enc, h: usize, p: usize, n: i16) -> Ret {
     let f = driver::SET_CURSOR_NAME;
     let s = match enter(h, f) {
         Ok(s) => s,
@@ -823,16 +823,16 @@ fn set_cursor(e: Enc, h: u32, p: u32, n: i16) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetCursorName(h: u32, p: u32, n: i16) -> Ret {
+pub extern "stdcall" fn SQLSetCursorName(h: usize, p: usize, n: i16) -> Ret {
     told("SQLSetCursorName", set_cursor(Enc::A, h, p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetCursorNameW(h: u32, p: u32, n: i16) -> Ret {
+pub extern "stdcall" fn SQLSetCursorNameW(h: usize, p: usize, n: i16) -> Ret {
     told("SQLSetCursorNameW", set_cursor(Enc::W, h, p, n))
 }
 
-fn get_cursor(e: Enc, h: u32, buf: u32, cap: i16, len: u32) -> Ret {
+fn get_cursor(e: Enc, h: usize, buf: usize, cap: i16, len: usize) -> Ret {
     let f = driver::GET_CURSOR_NAME;
     let s = match enter(h, f) {
         Ok(s) => s,
@@ -848,12 +848,12 @@ fn get_cursor(e: Enc, h: u32, buf: u32, cap: i16, len: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetCursorName(h: u32, buf: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetCursorName(h: usize, buf: usize, cap: i16, len: usize) -> Ret {
     told("SQLGetCursorName", get_cursor(Enc::A, h, buf, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetCursorNameW(h: u32, buf: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetCursorNameW(h: usize, buf: usize, cap: i16, len: usize) -> Ret {
     told("SQLGetCursorNameW", get_cursor(Enc::W, h, buf, cap, len))
 }
 
@@ -864,7 +864,7 @@ fn is_text(id: i32, len: i32) -> bool {
     id > 1250 && !(10000..=10014).contains(&id) && (len == NTS || len > 0)
 }
 
-fn set_stmt(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
+fn set_stmt(e: Enc, h: usize, id: i32, val: usize, len: i32) -> Ret {
     let s = match enter(h, driver::SET_STMT_ATTR) {
         Ok(s) => s,
         Err(r) => return r,
@@ -884,9 +884,9 @@ fn set_stmt(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
         if is_text(id, len) && s.drv.enc(f) != e {
             let Ok(t) = text(e, val, len, Unit::Bytes) else { return s.diag.post("HY090") };
             let i = In::of(&t.unwrap_or_default(), s.drv.enc(f), len == NTS, Unit::Bytes);
-            return call(s, f, &[s.h, id as u32, i.p, i.len as u32]);
+            return call(s, f, &[s.h, id as usize, i.p, i.len as usize]);
         }
-        return call(s, f, &[s.h, id as u32, val, len as u32]);
+        return call(s, f, &[s.h, id as usize, val, len as usize]);
     }
     // An ODBC 2 driver: what it has no option for is kept for its
     // SQLExtendedFetch and SQLParamOptions.
@@ -905,8 +905,8 @@ fn set_stmt(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
     match id {
         21 | 22 => {
             if s.drv.has(driver::PARAM_OPTIONS) {
-                static NONE: u32 = 0;
-                let at = if w.processed != 0 { w.processed } else { &NONE as *const u32 as u32 };
+                static NONE: usize = 0;
+                let at = if w.processed != 0 { w.processed } else { &NONE as *const usize as usize };
                 return call(s, driver::PARAM_OPTIONS, &[s.h, w.params, at]);
             }
             if w.params > 1 { s.diag.post("HYC00") } else { SUCCESS }
@@ -914,42 +914,42 @@ fn set_stmt(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
         // SQL_ROWSET_SIZE
         27 => call(s, driver::SET_STMT_OPTION, &[s.h, 9, val]),
         16 | 25 | 26 => SUCCESS,
-        _ => call(s, driver::SET_STMT_OPTION, &[s.h, id as u32, val]),
+        _ => call(s, driver::SET_STMT_OPTION, &[s.h, id as usize, val]),
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetStmtAttr(h: u32, id: i32, val: u32, len: i32) -> Ret {
+pub extern "stdcall" fn SQLSetStmtAttr(h: usize, id: i32, val: usize, len: i32) -> Ret {
     told("SQLSetStmtAttr", set_stmt(Enc::A, h, id, val, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetStmtAttrW(h: u32, id: i32, val: u32, len: i32) -> Ret {
+pub extern "stdcall" fn SQLSetStmtAttrW(h: usize, id: i32, val: usize, len: i32) -> Ret {
     told("SQLSetStmtAttrW", set_stmt(Enc::W, h, id, val, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetStmtOption(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLSetStmtOption(h: usize, id: u16, val: usize) -> Ret {
     told("SQLSetStmtOption", set_stmt(Enc::A, h, id as i32, val, 0))
 }
 
-fn get_stmt(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+fn get_stmt(e: Enc, h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     let s = match enter(h, driver::GET_STMT_ATTR) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let number = |v: u32| {
+    let number = |v: usize| {
         put(val, v);
-        put(len, 4u32);
+        put(len, size_of::<usize>() as i32);
         SUCCESS
     };
     if (10010..=10013).contains(&id) {
         if !s.drv.v3 {
             return s.diag.post("IM001");
         }
-        let mut d = 0u32;
+        let mut d = 0usize;
         // SQL_IS_POINTER
-        let r = call(s, driver::GET_STMT_ATTR, &[s.h, id as u32, &mut d as *mut u32 as u32, (-4i32) as u32, 0]);
+        let r = call(s, driver::GET_STMT_ATTR, &[s.h, id as usize, &mut d as *mut usize as usize, (-4i32) as usize, 0]);
         if ok(r) {
             number(handles::desc_for(s, d));
         }
@@ -960,7 +960,7 @@ fn get_stmt(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
         // (Only the driver knows which of its own are strings; those go
         // as they are.)
         let _ = e;
-        return call(s, f, &[s.h, id as u32, val, cap as u32, len]);
+        return call(s, f, &[s.h, id as usize, val, cap as usize, len]);
     }
     let w = s.rows.get();
     match id {
@@ -971,9 +971,9 @@ fn get_stmt(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
         26 => number(w.fetched),
         27 => number(w.array),
         0..=14 => {
-            let r = call(s, driver::GET_STMT_OPTION, &[s.h, id as u32, val]);
+            let r = call(s, driver::GET_STMT_OPTION, &[s.h, id as usize, val]);
             if ok(r) {
-                put(len, 4u32);
+                put(len, size_of::<usize>() as i32);
             }
             r
         }
@@ -982,23 +982,23 @@ fn get_stmt(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetStmtAttr(h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetStmtAttr(h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     told("SQLGetStmtAttr", get_stmt(Enc::A, h, id, val, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetStmtAttrW(h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetStmtAttrW(h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     told("SQLGetStmtAttrW", get_stmt(Enc::W, h, id, val, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetStmtOption(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLGetStmtOption(h: usize, id: u16, val: usize) -> Ret {
     told("SQLGetStmtOption", get_stmt(Enc::A, h, id as i32, val, 0, 0))
 }
 
 /// ODBC 2's arrays of parameters.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLParamOptions(h: u32, n: u32, at: u32) -> Ret {
+pub extern "stdcall" fn SQLParamOptions(h: usize, n: usize, at: usize) -> Ret {
     let s = match enter(h, driver::PARAM_OPTIONS) {
         Ok(s) => s,
         Err(r) => return r,
@@ -1012,7 +1012,7 @@ pub extern "stdcall" fn SQLParamOptions(h: u32, n: u32, at: u32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetScrollOptions(h: u32, conc: u16, keyset: i32, rows: u16) -> Ret {
+pub extern "stdcall" fn SQLSetScrollOptions(h: usize, conc: u16, keyset: isize, rows: u16) -> Ret {
     let s = match enter(h, driver::SET_SCROLL_OPTIONS) {
         Ok(s) => s,
         Err(r) => return r,
@@ -1021,7 +1021,7 @@ pub extern "stdcall" fn SQLSetScrollOptions(h: u32, conc: u16, keyset: i32, rows
         return s.diag.post("HY010");
     }
     if s.drv.has(driver::SET_SCROLL_OPTIONS) {
-        return told("SQLSetScrollOptions", call(s, driver::SET_SCROLL_OPTIONS, &[s.h, conc as u32, keyset as u32, rows as u32]));
+        return told("SQLSetScrollOptions", call(s, driver::SET_SCROLL_OPTIONS, &[s.h, conc as usize, keyset as usize, rows as usize]));
     }
     // SQL_SCROLL_FORWARD_ONLY 0, _KEYSET_DRIVEN -1, _DYNAMIC -2, _STATIC
     // -3, or a keyset's size: SQL_CURSOR_TYPE's 0, 1, 2, 3.
@@ -1032,9 +1032,9 @@ pub extern "stdcall" fn SQLSetScrollOptions(h: u32, conc: u16, keyset: i32, rows
         -1 | 1.. => 1,
         _ => return s.diag.post("HY107"),
     };
-    let mut l = alloc::vec![(6, ty), (7, conc as u32), (9, rows as u32)];
+    let mut l = alloc::vec![(6, ty), (7, conc as usize), (9, rows as usize)];
     if keyset > 0 {
-        l.push((8, keyset as u32));
+        l.push((8, keyset as usize));
     }
     for (id, v) in l {
         let r = set_stmt(Enc::A, h, id, v, 0);

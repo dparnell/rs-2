@@ -25,6 +25,7 @@
  * (IHTMLDOMNode), parentWindow's execScript and the page's script by
  * IDispatch (Script), the Document by IDispatch, and an event handler of
  * the program's (onclick and attachEvent) that reads window.event.
+ * (IE64: the same for x64, its log IE64.LOG.)
  */
 #define COBJMACROS
 #include <windows.h>
@@ -41,6 +42,12 @@ static const IID IID_IDocHostShowUI_ = { 0xc4d244b0, 0xd43e, 0x11cf, { 0x89, 0x3
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifdef _WIN64
+#define ME "IE64"
+#else
+#define ME "IE32"
+#endif
 
 static HWND main_wnd;
 static IOleObject *ole;
@@ -729,9 +736,9 @@ static IHTMLDocument2 *document(void)
 static void finish(void)
 {
     if (failures)
-        say("IE32: FAIL (%d)", failures);
+        say(ME ": FAIL (%d)", failures);
     else
-        say("IE32: PASS");
+        say(ME ": PASS");
     PostMessage(main_wnd, WM_CLOSE, 0, 0);
 }
 
@@ -785,7 +792,7 @@ static void next_step(void)
         check(asked_e == 1, "BeforeNavigate2 for the script's navigation");
         check(strstr(url, "IE32E.HTM") != NULL && strcmp(title, "Page E") == 0, "on page E");
         SetTimer(main_wnd, 3, 500, NULL);
-        go_url(L"res://IE32.EXE/RES.HTM");
+        go_url(L"res://" ME ".EXE/RES.HTM");
         break;
     case 7: {
         /* The resource page has reported. */
@@ -915,7 +922,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         else if (wp == 4)
             next_step();
         else if (wp == 2) {
-            say("IE32: FAIL (timed out at step %d)", step);
+            say(ME ": FAIL (timed out at step %d)", step);
             PostMessage(h, WM_CLOSE, 0, 0);
         }
         return 0;
@@ -946,7 +953,7 @@ int main(int argc, char **argv)
             start = argv[i];
     }
     GetCurrentDirectory(sizeof dir, dir);
-    logf = fopen("IE32.LOG", "w");
+    logf = fopen(ME ".LOG", "w");
     if (testing) {
         page("IE32A.HTM", "<html><head><title>Page A</title></head><body><h1>Page A</h1><p><a href=\"IE32B.HTM\">To page B</a></p></body></html>");
         page("IE32B.HTM", "<html><head><title>Page B</title></head><body><h1>Page B</h1><p>The second page.</p></body></html>");
@@ -972,14 +979,14 @@ int main(int argc, char **argv)
     wc.hInstance = GetModuleHandle(NULL);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    wc.lpszClassName = "IE32";
+    wc.lpszClassName = ME;
     RegisterClass(&wc);
-    main_wnd = CreateWindow("IE32", "IE32: the WebBrowser control", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 40, 40, 760, 540, NULL, NULL, wc.hInstance, NULL);
+    main_wnd = CreateWindow(ME, ME ": the WebBrowser control", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 40, 40, 760, 540, NULL, NULL, wc.hInstance, NULL);
 
     r = CoCreateInstance(&CLSID_WebBrowser, NULL, CLSCTX_INPROC_SERVER, &IID_IOleObject, (void **)&ole);
     say("CoCreateInstance(CLSID_WebBrowser): %08lx", r);
     if (FAILED(r)) {
-        say("IE32: FAIL (no WebBrowser control)");
+        say(ME ": FAIL (no WebBrowser control)");
         return 1;
     }
     r = IOleObject_SetClientSite(ole, &site.client);
@@ -991,7 +998,7 @@ int main(int argc, char **argv)
     r = IOleObject_QueryInterface(ole, &IID_IWebBrowser2, (void **)&web);
     say("IWebBrowser2: %08lx", r);
     if (FAILED(r)) {
-        say("IE32: FAIL (no IWebBrowser2)");
+        say(ME ": FAIL (no IWebBrowser2)");
         return 1;
     }
     if (SUCCEEDED(IOleObject_QueryInterface(ole, &IID_IConnectionPointContainer, (void **)&cpc))) {
