@@ -246,7 +246,7 @@ always readable and writable.
 ## Tests
 
 ```text
-cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDTST64.EXE"
+cargo xtask run --headless --timeout 150 --mem 4G --init "RS2\STDTST64.EXE"
 cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDCXX64.EXE"
 cargo xtask run --headless --timeout 60 --init "RS2\PMSTD64.EXE /SELFTEST C:\OS2"
 ```
