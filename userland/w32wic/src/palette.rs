@@ -16,22 +16,22 @@ pub struct Palette {
     c: Vec<u32>,
 }
 
-pub fn new(c: Vec<u32>) -> u32 {
+pub fn new(c: Vec<u32>) -> usize {
     make(&PALETTE_VTBL, Palette { kind: 0, c })
 }
 
 /// The colours of any IWICPalette.
-pub fn colours(p: u32) -> Vec<u32> {
+pub fn colours(p: usize) -> Vec<u32> {
     let mut n = 0u32;
     call(p, 8, &[addr(&mut n)]);
     let mut v = alloc::vec![0u32; n.min(256) as usize];
     if n > 0 {
-        call(p, 9, &[v.len() as u32, v.as_mut_ptr() as u32, addr(&mut n)]);
+        call(p, 9, &[v.len(), v.as_mut_ptr() as usize, addr(&mut n)]);
     }
     v
 }
 
-unsafe extern "C" fn qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_PALETTE], "IWICPalette")
 }
 
@@ -52,7 +52,7 @@ unsafe extern "C" fn custom(this: &mut Obj<Palette>, p: *const u32, n: u32) -> u
     S_OK
 }
 
-unsafe extern "C" fn from_bitmap(this: &mut Obj<Palette>, s: u32, n: u32, clear: u32) -> u32 {
+unsafe extern "C" fn from_bitmap(this: &mut Obj<Palette>, s: usize, n: u32, clear: u32) -> u32 {
     if s == 0 || !(2..=256).contains(&n) {
         return E_INVALIDARG;
     }
@@ -65,7 +65,7 @@ unsafe extern "C" fn from_bitmap(this: &mut Obj<Palette>, s: u32, n: u32, clear:
     }
 }
 
-unsafe extern "C" fn from_palette(this: &mut Obj<Palette>, p: u32) -> u32 {
+unsafe extern "C" fn from_palette(this: &mut Obj<Palette>, p: usize) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -120,11 +120,11 @@ pub struct Context {
     exif: u32,
 }
 
-pub fn new_context() -> u32 {
+pub fn new_context() -> usize {
     make(&CONTEXT_VTBL, Context::default())
 }
 
-unsafe extern "C" fn c_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn c_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_CONTEXT], "IWICColorContext")
 }
 
