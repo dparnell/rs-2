@@ -49,6 +49,22 @@ const CBEN_GETDISPINFOW: i32 = -807;
 const CBEN_INSERTITEM: i32 = -801;
 const CBEN_DELETEITEM: i32 = -802;
 
+const CBEN_BEGINEDIT: i32 = -804;
+const CBEN_ENDEDITA: i32 = -805;
+const CBEN_ENDEDITW: i32 = -806;
+const CBENF_KILLFOCUS: u32 = 1;
+const CBENF_RETURN: u32 = 2;
+const CBENF_ESCAPE: u32 = 3;
+const CBENF_DROPDOWN: u32 = 4;
+/// CBEMAXSTRLEN: the characters in NMCBEENDEDIT.
+const END_TEXT: usize = 260;
+const CBN_EDITCHANGE: usize = 5;
+const CBN_DROPDOWN: usize = 7;
+const CB_GETDROPPEDSTATE: u32 = 0x157;
+const WM_CHAR: u32 = 0x102;
+const VK_RETURN: usize = 0x0d;
+const VK_ESCAPE: usize = 0x1b;
+
 const LPSTR_TEXTCALLBACK: usize = usize::MAX;
 const I_IMAGECALLBACK: i32 = -1;
 const WM_DRAWITEM: u32 = 0x2b;
@@ -81,6 +97,10 @@ struct ComboEx {
     /// The height it was given, with the list: the combo box's. Its own
     /// is the field's (fit).
     total: i32,
+    /// CBEN_BEGINEDIT was told, and no CBEN_ENDEDIT since.
+    editing: bool,
+    /// The text was edited since (CBEM_HASEDITCHANGED).
+    changed: bool,
 }
 
 fn st(h: u32) -> Option<&'static mut ComboEx> {
@@ -345,11 +365,75 @@ fn refit(h: u32) {
     }
 }
 
+fn begin_edit(h: u32) {
+    let Some(t) = st(h) else { return };
+    if !t.editing {
+        (t.editing, t.changed) = (true, false);
+        crate::ctl::notify(h, CBEN_BEGINEDIT);
+    }
+}
+
+/// CBEN_ENDEDIT: NMCBEENDEDIT is fChanged, iNewSelection (the item with
+/// the field's text, else -1), szText, iWhy. After Enter that item is
+/// selected, unless the program answers TRUE.
+fn end_edit(h: u32, why: u32) {
+    let Some(t) = st(h) else { return };
+    if !t.editing && why != CBENF_RETURN && why != CBENF_ESCAPE {
+        return;
+    }
+    t.editing = false;
+    let mut text = [0u16; END_TEXT];
+    let n = unsafe { GetWindowTextW(t.combo, text.as_mut_ptr(), END_TEXT as i32) }.max(0) as usize;
+    let found = (0..t.items.len()).find(|&i| {
+        resolved(h, i).is_some_and(|(s, ..)| s.iter().take_while(|&&c| c != 0).eq(text[..n].iter()))
+    });
+    let Some(t) = st(h) else { return };
+    let wide = t.unicode_notify;
+    let mut b = alloc::vec![0u8; 8 + if wide { 2 * END_TEXT } else { END_TEXT }];
+    b[..4].copy_from_slice(&(t.changed as u32).to_le_bytes());
+    b[4..8].copy_from_slice(&found.map_or(-1, |i| i as i32).to_le_bytes());
+    crate::ctl::put_text(&text[..n], b[8..].as_mut_ptr() as usize, END_TEXT as i32, wide);
+    b.extend_from_slice(&why.to_le_bytes());
+    let refused = notify_with(h, if wide { CBEN_ENDEDITW } else { CBEN_ENDEDITA }, &b).0 != 0;
+    if let (CBENF_RETURN, false, Some(i), Some(t)) = (why, refused, found, st(h)) {
+        unsafe { SendMessageW(t.combo, CB_SETCURSEL, i, 0) };
+    }
+}
+
+/// The edit control's subclass: `h` (the reference data) hears of the
+/// edit's beginning and end. Enter and Esc go no further, but to close a
+/// dropped list.
+extern "stdcall" fn edit_proc(w: usize, m: u32, wp: usize, lp: usize, _id: usize, h: usize) -> usize {
+    let (w, h) = (w as u32, h as u32);
+    let next = || crate::subclass::DefSubclassProc(w, m, wp, lp);
+    match m {
+        WM_SETFOCUS => {
+            let r = next();
+            begin_edit(h);
+            r
+        }
+        WM_KILLFOCUS => {
+            let r = next();
+            end_edit(h, CBENF_KILLFOCUS);
+            r
+        }
+        WM_KEYDOWN if wp == VK_RETURN || wp == VK_ESCAPE => {
+            if st(h).is_some_and(|t| unsafe { SendMessageW(t.combo, CB_GETDROPPEDSTATE, 0, 0) } != 0) {
+                next();
+            }
+            end_edit(h, if wp == VK_RETURN { CBENF_RETURN } else { CBENF_ESCAPE });
+            0
+        }
+        WM_CHAR if wp == VK_RETURN || wp == VK_ESCAPE => 0,
+        _ => next(),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
-            set_state(h, ComboEx { combo: 0, items: Vec::new(), images: 0, font: 0, ex: 0, unicode_notify: false, total: 0 });
+            set_state(h, ComboEx { combo: 0, items: Vec::new(), images: 0, font: 0, ex: 0, unicode_notify: false, total: 0, editing: false, changed: false });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         WM_NCDESTROY => {
@@ -378,6 +462,10 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -
                 t.combo = combo;
                 t.unicode_notify = f == 2;
                 t.total = total.max(c.h());
+            }
+            let edit = if kind == 3 { 0 } else { unsafe { GetWindow(combo, 5) } }; // GW_CHILD
+            if edit != 0 {
+                crate::subclass::SetWindowSubclass(edit, edit_proc as *const () as usize, 1, crate::handle(h));
             }
             set_heights(h);
             refit(h);
@@ -446,6 +534,19 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -
         }
         // The combo box's notifications are this one's to its parent.
         WM_COMMAND if l == crate::handle(t.combo) => {
+            match w >> 16 & 0xffff {
+                CBN_EDITCHANGE => {
+                    let edit = unsafe { GetWindow(t.combo, 5) };
+                    if edit != 0 && unsafe { GetFocus() } == edit {
+                        begin_edit(h);
+                    }
+                    if let Some(t) = st(h) {
+                        t.changed = true;
+                    }
+                }
+                CBN_DROPDOWN => end_edit(h, CBENF_DROPDOWN),
+                _ => {}
+            }
             let parent = unsafe { GetParent(h) };
             let id = unsafe { GetWindowLongW(h, GWL_ID) } & 0xffff;
             unsafe { SendMessageW(parent, WM_COMMAND, (w & 0xffff_0000) | crate::handle(id), crate::handle(h)) }
@@ -512,7 +613,7 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -
             crate::handle(old)
         }
         CBEM_GETEXSTYLE => crate::handle(t.ex),
-        CBEM_HASEDITCHANGED => 0,
+        CBEM_HASEDITCHANGED => t.changed as usize,
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,
         // CB_GETITEMDATA, CB_SETITEMDATA: an item's lParam (-1 is the
         // selected one, as CBEM_GETITEM's).

@@ -984,13 +984,15 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
     let (b, icon, label) = item_rects(h, t, i);
     let selected = it.state & (LVIS_SELECTED | LVIS_DROPHILITED) != 0;
     let show = selected && (focused_wnd || s & LVS_SHOWSELALWAYS != 0 || it.state & LVIS_DROPHILITED != 0);
+    let normal = (if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg }, if t.text_bk == CLR_DEFAULT { bk } else { t.text_bk });
     let (mut fg, mut tbk) = if show && (focused_wnd || it.state & LVIS_DROPHILITED != 0) {
         (sys(COLOR_HIGHLIGHTTEXT), sys(COLOR_HIGHLIGHT))
     } else if show {
         (sys(COLOR_BTNTEXT), sys(COLOR_BTNFACE))
     } else {
-        (if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg }, if t.text_bk == CLR_DEFAULT { bk } else { t.text_bk })
+        normal
     };
+    let chosen = (fg, tbk);
     let mut sub_notify = false;
     let mut post = false;
     if pre & 0x20 != 0 {
@@ -1022,9 +1024,16 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
                 if cell.r < 0 || cell.w() <= 0 {
                     continue;
                 }
-                let (mut cf, mut cb) = (fg, tbk);
+                let highlight = show && (k == 0 || full);
+                // A selected row's other columns look as ever (without
+                // LVS_EX_FULLROWSELECT), but for the program's own colours.
+                let mut own = (fg, tbk);
+                if show && !highlight {
+                    own = (if fg == chosen.0 { normal.0 } else { fg }, if tbk == chosen.1 { normal.1 } else { tbk });
+                }
+                let (mut cf, mut cb) = own;
                 if sub_notify {
-                    let (res, f2, b2) = custom_draw(h, 0x30001, hdc, &cell, i as u32, 0, it.param, (fg, tbk), k as i32);
+                    let (res, f2, b2) = custom_draw(h, 0x30001, hdc, &cell, i as u32, 0, it.param, own, k as i32);
                     if res & 4 != 0 {
                         continue;
                     }
@@ -1059,7 +1068,6 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
                     _ => DT_LEFT,
                 };
                 let tr = Rect::new(tl, cell.t, cell.r - 6, cell.b);
-                let highlight = show && (k == 0 || full);
                 if highlight {
                     let hr = if full { if k == 0 { Rect::new(label.l, cell.t, cell.r, cell.b) } else { cell } } else {
                         let fd_w = text_size(hdc, &text).0;
@@ -1069,7 +1077,7 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
                 } else if cb != bk {
                     if cb != CLR_NONE { fill_rgb(hdc, &cell, cb); }
                 }
-                draw_text(hdc, &text, &tr, just | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, if highlight { cf } else if show && !full && k > 0 { if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg } } else { cf });
+                draw_text(hdc, &text, &tr, just | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, cf);
                 unsafe { RestoreDC(hdc, save) };
             }
             if t.ext & LVS_EX_GRIDLINES != 0 {

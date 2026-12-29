@@ -328,6 +328,28 @@ static int CALLBACK by_param(LPARAM a, LPARAM b, LPARAM data)
     return a < b ? -1 : a > b;
 }
 
+/* A ComboBoxEx's parent: the last CBEN_ENDEDIT (either kind). */
+static WNDPROC oldp;
+static int ends, end_why, end_sel;
+static char end_text[CBEMAXSTRLEN];
+
+static LRESULT CALLBACK endproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NOTIFY) {
+        NMHDR *n = (NMHDR *)l;
+        if (n->code == CBEN_ENDEDITA) {
+            NMCBEENDEDITA *e = (NMCBEENDEDITA *)l;
+            ends++; end_why = e->iWhy; end_sel = e->iNewSelection;
+            strcpy(end_text, e->szText);
+        } else if (n->code == CBEN_ENDEDITW) {
+            NMCBEENDEDITW *e = (NMCBEENDEDITW *)l;
+            ends++; end_why = e->iWhy; end_sel = e->iNewSelection;
+            WideCharToMultiByte(CP_ACP, 0, e->szText, -1, end_text, sizeof end_text, 0, 0);
+        }
+    }
+    return CallWindowProcA(oldp, h, m, w, l);
+}
+
 static LRESULT CALLBACK sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
 {
     if (m == WM_APP + 1)
@@ -420,6 +442,16 @@ static void controls(void)
     check(SendMessageA(cx, CBEM_INSERTITEMA, 0, (LPARAM)&ci) == 0, "... an item");
     ci.lParam = 0; ci.pszText = t; ci.cchTextMax = sizeof t;
     check(SendMessageA(cx, CBEM_GETITEMA, 0, (LPARAM)&ci) && ci.lParam == WIDE && !strcmp(t, "entry"), "... its text and lParam");
+    /* The end of an edit is told to the parent. */
+    oldp = (WNDPROC)SetWindowLongPtrA(on2, GWLP_WNDPROC, (LONG_PTR)endproc);
+    HWND ed = (HWND)SendMessageA(cx, CBEM_GETEDITCONTROL, 0, 0);
+    check(ed != 0, "... CBEM_GETEDITCONTROL");
+    SetWindowTextA(cx, "entry");
+    SendMessageA(ed, WM_KEYDOWN, VK_RETURN, 1);
+    check(ends == 1 && end_why == CBENF_RETURN && end_sel == 0 && !strcmp(end_text, "entry"), "... Enter: CBEN_ENDEDIT with an item's text");
+    SetWindowTextA(cx, "other");
+    SendMessageA(ed, WM_KEYDOWN, VK_ESCAPE, 1);
+    check(ends == 2 && end_why == CBENF_ESCAPE && end_sel == -1 && !strcmp(end_text, "other"), "... Esc: CBEN_ENDEDIT with another text");
     DestroyWindow(on2);
 
     /* A property sheet with a dialog template of its own. */
