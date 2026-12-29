@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 rs2libc = { path = "../rs2libc" }
 webcore = { path = "../webcore" }
+vt100 = { path = "../../crates/vt100" }
 serde_json = "1"
 ring = "0.17"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

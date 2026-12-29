@@ -1,7 +1,7 @@
 //! DOCKER: Linux containers on rs2 (docs/LINUX.md). The commands and options
 //! are Docker's, as far as they are here; the kernel runs the programs.
 
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -11,6 +11,7 @@ use serde_json::Value;
 mod kernel;
 mod registry;
 mod store;
+mod term;
 
 use kernel::{Errno, Records, call, words};
 use registry::Name;
@@ -22,6 +23,7 @@ DOCKER runs Linux programs from container images.
   docker run [options] IMAGE [command...]   make a container and start it
     -d            in the background         --name NAME     its name
     -i            with keyboard/input       -t              with a terminal
+                  (-it: Ctrl+P Ctrl+Q leaves it running)
     -e NAME=VALUE environment variable      -p [IP:]OUT:IN  publish a port
     -v NAME:/DIR  a volume                  -w DIR, -u USER, -h HOSTNAME
     --rm          remove it when it ends    --entrypoint PROGRAM
@@ -570,7 +572,7 @@ fn run(args: &[String], go: bool) -> Res<i32> {
         println!("{id}");
         return Ok(0);
     }
-    let s = attach(id, 0, o.input)?;
+    let Some(s) = attach(id, 0, o.input, o.tty)? else { return Ok(0) };
     if o.rm {
         let _ = remove(id);
     }
@@ -578,7 +580,11 @@ fn run(args: &[String], go: bool) -> Res<i32> {
 }
 
 /// Stay with a program until it ends: its output here, input there.
-fn attach(c: u32, x: u32, input: bool) -> Res<i32> {
+/// (None: it was left running.)
+fn attach(c: u32, x: u32, input: bool, tty: bool) -> Res<Option<i32>> {
+    if tty && std::io::stdout().is_terminal() {
+        return term::attach(c, x, input);
+    }
     static OVER: AtomicBool = AtomicBool::new(false);
     if input {
         std::thread::spawn(move || {
@@ -602,7 +608,7 @@ fn attach(c: u32, x: u32, input: bool) -> Res<i32> {
     }
     let r = follow_log(c, x, true);
     OVER.store(true, Ordering::Relaxed);
-    r
+    r.map(Some)
 }
 
 fn exec(args: &[String]) -> Res<i32> {
@@ -629,7 +635,7 @@ fn exec(args: &[String]) -> Res<i32> {
     if o.detach {
         return Ok(0);
     }
-    attach(c.id, x, o.input).map(code)
+    Ok(attach(c.id, x, o.input, o.tty)?.map_or(0, code))
 }
 
 fn copy(args: &[String]) -> Res<i32> {

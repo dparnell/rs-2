@@ -172,7 +172,10 @@ impl OpenFile {
                 Ok(s)
             }
             Kind::Log(..) => special(mode::FIFO | 0o600, 0),
-            Kind::Tty(t) => special(mode::CHR | 0o620, 136 << 8 | t.index),
+            Kind::Tty(t) => match t.device() {
+                Some((_, s)) => Ok(s),
+                None => special(mode::CHR | 0o620, 136 << 8 | t.index),
+            },
             Kind::Master(_) => special(mode::CHR | 0o666, 0x502),
             Kind::Sock(_) => special(mode::SOCK | 0o777, 0),
             _ => special(0o600, 0),

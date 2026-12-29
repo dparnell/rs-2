@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use linux_support::errno::*;
 use linux_support::fs::{mode, Fs, Stat, Who, ROOT};
 
-use super::file::OpenFile;
+use super::file::{Kind, OpenFile};
 use super::frame::Frame;
 use super::procfs::{self, PNode};
 use super::{Container, Notify, Proc, Res};
@@ -154,7 +154,10 @@ impl Node {
         match self {
             Node::Mem(h) => h.fs.id,
             Node::Proc(_) => 5,
-            Node::File(_) => 6,
+            Node::File(f) => match &f.kind {
+                Kind::Tty(t) => t.device().map_or(6, |d| d.0),
+                _ => 6,
+            },
         }
     }
 

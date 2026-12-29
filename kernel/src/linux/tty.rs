@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use linux_support::errno::*;
-use linux_support::fs::{mode, Who};
+use linux_support::fs::{mode, Stat, Who};
 
 use super::ctl::Log;
 use super::poll::{ERR, HUP, IN, OUT};
@@ -116,6 +116,15 @@ impl Tty {
         let _ = f.unlink(d, name.as_bytes(), 0);
         f.create(d, name.as_bytes(), mode::CHR | 0o620, 136 << 8 | self.index, Who { uid: 0, gid: 5, now: super::real_ns() })?;
         Ok(())
+    }
+
+    /// Its device in /dev/pts: the file system's number and what is known
+    /// of the file (ttyname compares them with an open terminal's).
+    pub fn device(&self) -> Option<(u64, Stat)> {
+        let c = self.c.lock().upgrade()?;
+        let mut f = c.dev.fs.lock();
+        let i = f.find(self.name().strip_prefix("/dev")?.as_bytes()).ok()?;
+        Some((c.dev.id, f.stat(i).ok()?))
     }
 
     pub fn name(&self) -> String {
