@@ -2560,12 +2560,18 @@ static void named_objects(void)
 
 /* The rich edit control (W32RICH.DLL as RICHED32 and RICHED20). */
 static int re_changes, re_selchanges;
+static SELCHANGE re_sel;
+static MSGFILTER re_msg;
 static LRESULT CALLBACK re_parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_COMMAND && HIWORD(w) == EN_CHANGE)
         re_changes++;
-    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_SELCHANGE)
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_SELCHANGE) {
         re_selchanges++;
+        re_sel = *(SELCHANGE *)l;
+    }
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_MSGFILTER)
+        re_msg = *(MSGFILTER *)l;
     return DefWindowProcA(h, m, w, l);
 }
 
@@ -2654,7 +2660,7 @@ static void text_objects(HWND h)
     CHARRANGE cr;
     CHARFORMAT2W cf;
     float fl = 0;
-    long n = 0;
+    long n = 0, lead = 0;
     int k;
 
     SetWindowTextW(h, L"One two. Three\rfour five\rsix");
@@ -2746,6 +2752,12 @@ static void text_objects(HWND h)
     ITextFont_Release(f);
     ITextRange_SetRange(r, 16, 16);
     check("GetPara", ITextRange_GetPara(r, &p) == S_OK && ITextPara_SetAlignment(p, tomAlignCenter) == S_OK && ITextPara_GetAlignment(p, &n) == S_OK && n == tomAlignCenter);
+    ITextPara_SetIndents(p, 5, 10, 20);
+    check("SetIndents", ITextPara_GetFirstLineIndent(p, &fl) == S_OK && fl == 5 && ITextPara_GetLeftIndent(p, &fl) == S_OK && fl == 10
+        && ITextPara_GetRightIndent(p, &fl) == S_OK && fl == 20);
+    ITextPara_AddTab(p, 72, tomAlignRight, tomDots);
+    fl = 0;
+    check("AddTab, GetTab", ITextPara_GetTab(p, 0, &fl, &n, &lead) == S_OK && fl == 72 && n == tomAlignRight && lead == tomDots);
     ITextPara_Release(p);
 
     /* The selection, and many edits undone as one. */
@@ -2847,6 +2859,11 @@ static void richedit(void)
     re_selchanges = 0;
     SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
     check("EN_SELCHANGE", re_selchanges > 0);
+    check("its SELCHANGE", re_sel.nmhdr.hwndFrom == re && re_sel.nmhdr.idFrom == 7 && re_sel.chrg.cpMin == 5 && re_sel.chrg.cpMax == 8 && re_sel.seltyp == (SEL_TEXT | SEL_MULTICHAR));
+    SendMessageA(re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE | ENM_KEYEVENTS);
+    SendMessageA(re, WM_KEYUP, VK_SHIFT, 0x12345);
+    check("EN_MSGFILTER", re_msg.nmhdr.hwndFrom == re && re_msg.msg == WM_KEYUP && re_msg.wParam == VK_SHIFT && re_msg.lParam == 0x12345);
+    SendMessageA(re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE);
     n = (LONG)SendMessageA(re, EM_GETSELTEXT, 0, (LPARAM)buf);
     check("EM_GETSELTEXT", n == 3 && !strcmp(buf, "two"));
     re_changes = 0;
@@ -2878,6 +2895,7 @@ static void richedit(void)
     ft.lpstrText = "CATS";
     n = (LONG)SendMessageA(re, EM_FINDTEXT, FR_MATCHCASE, (LPARAM)&ft);
     checkv("EM_FINDTEXT FR_MATCHCASE", n == -1, n);
+    check("its result is -1 as an LRESULT", SendMessageA(re, EM_FINDTEXT, FR_MATCHCASE, (LPARAM)&ft) == -1);
     n = (LONG)SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft);
     checkv("EM_FINDTEXT without case", n == 39, n);
     fx.chrg.cpMin = 0;
