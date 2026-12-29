@@ -482,7 +482,8 @@ pub extern "stdcall" fn GetFileType(h: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FlushFileBuffers(h: u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    if handle_type(hf) == FILE_TYPE_DISK {
+    // (A pipe's: until the other end has read it all.)
+    if matches!(handle_type(hf), FILE_TYPE_DISK | FILE_TYPE_PIPE) {
         unsafe { DosResetBuffer(hf) };
     }
     TRUE

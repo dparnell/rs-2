@@ -421,6 +421,7 @@ pub fn dos_reset_buffer(c: &mut Ctx) -> u32 {
             crate::drivers::flush_disks();
             r
         }
+        Some(Handle::NPipe(e)) => e.flush(),
         Some(_) => 0,
         None => err::INVALID_HANDLE,
     }
