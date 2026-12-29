@@ -618,6 +618,23 @@ fn is_menu_window(pm: u32) -> bool {
     m().menus.iter().any(|x| x.pm == pm)
 }
 
+/// An item's text from UTF-16: an ellipsis, which PM's code pages lack, is
+/// three dots.
+fn wide_label(p: usize) -> Vec<u8> {
+    if p >> 16 == 0 {
+        return Vec::new();
+    }
+    let mut w = Vec::new();
+    for &c in unsafe { crate::wstr(p as *const u16) } {
+        if c == 0x2026 && crate::kern::exact_byte(c).is_none() {
+            w.extend([b'.' as u16; 3]);
+        } else {
+            w.push(c);
+        }
+    }
+    crate::narrow(&w)
+}
+
 /// The text of a new item (nothing for separators, bitmaps and owner
 /// drawn items: an owner-drawn item's argument is its data).
 pub fn item_text(fl: u32, text: usize, wide: bool) -> Vec<u8> {
@@ -627,7 +644,7 @@ pub fn item_text(fl: u32, text: usize, wide: bool) -> Vec<u8> {
     if fl & (MF_SEPARATOR | MF_BITMAP | MF_OWNERDRAW) as u32 != 0 || text >> 16 == 0 {
         return Vec::new();
     }
-    if wide { crate::wide_str(text).unwrap_or_default() } else { crate::far_str(text).unwrap_or(b"").to_vec() }
+    if wide { wide_label(text) } else { crate::far_str(text).unwrap_or(b"").to_vec() }
 }
 
 /// InsertMenu(hmenu, pos, flags, id, text): by command, before the item,
@@ -930,7 +947,7 @@ pub fn set_item_info(h: u16, item: u32, by_pos: bool, p: usize, wide: bool) -> b
     }
     if mask & 0x50 != 0 || (mask & 0x10 != 0 && crate::rd32(p, 8) & 0x900 == 0) {
         let t = crate::rdw(p, MII_TEXT);
-        let text = if wide { crate::wide_str(t).unwrap_or_default() } else { crate::far_str(t).unwrap_or(b"").to_vec() };
+        let text = if wide { wide_label(t) } else { crate::far_str(t).unwrap_or(b"").to_vec() };
         let pt = pm_text(&text);
         // MM_SETITEMTEXT
         send(owner, 0x018e, mp(id as u32, 0), (pt.as_ptr() as usize) as u32);
@@ -956,7 +973,7 @@ pub fn insert_item_info(h: u16, item: u32, by_pos: bool, p: usize, wide: bool) -
     let text = if ty & 0x904 != 0 || mask & 0x50 == 0 && mask & 0x10 == 0 {
         Vec::new()
     } else if wide {
-        crate::wide_str(t).unwrap_or_default()
+        wide_label(t)
     } else {
         crate::far_str(t).unwrap_or(b"").to_vec()
     };

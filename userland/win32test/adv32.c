@@ -432,12 +432,12 @@ static void ole(void)
 }
 
 /* Functions rs2 lacks: the polite stubs. */
-WINBASEAPI BOOL WINAPI GetNumaHighestNodeNumber(PULONG);
+WINBASEAPI BOOL WINAPI GetNumaProximityNode(ULONG, PUCHAR);
 
 static void stubs(void)
 {
     GUID g = {0};
-    ULONG node = 7;
+    UCHAR node = 7;
     DWORD dummy;
     HMODULE h;
     HRESULT hr;
@@ -446,7 +446,7 @@ static void stubs(void)
     /* A function W32KERN lacks, with arguments to pop: the stack must
      * come back intact (a wrong pop would lose `node`'s frame). */
     SetLastError(0);
-    r = GetNumaProcessorNode(0, (PUCHAR)&node);
+    r = GetNumaProximityNode(1, &node);
     check("a missing KERNEL32 function fails", !r && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED && node == 7);
     SetLastError(0);
     check("ImpersonateLoggedOnUser of no token fails", !ImpersonateLoggedOnUser(NULL) && GetLastError() == ERROR_INVALID_HANDLE);
@@ -526,7 +526,7 @@ static void stubs(void)
     check("LoadLibraryA(WINMM)", h != NULL && GetModuleHandleA("winmm.dll") == h);
     check("GetProcAddress of a stub", GetProcAddress(h, "PlaySoundA") != NULL && GetProcAddress(h, "NoSuchFunction") == NULL);
     check("LoadLibraryA(NOSUCH) fails", LoadLibraryA("NOSUCH.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
-    check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaProcessorNode") == NULL);
+    check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaProximityNode") == NULL && GetLastError() == ERROR_PROC_NOT_FOUND);
     {
         /* GetModuleHandleEx by address: the module whose image holds it,
          * none for memory outside every image. */

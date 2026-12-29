@@ -321,6 +321,8 @@ by area:
 | console.rs | the console | VIO and KBD (16-bit, through os2::vio::call16) |
 | atom.rs | atoms: local ones in a PM atom table of the process, global ones in PM's system atom table (shared with WIN16's) | WinAddAtom... |
 | ipc.rs | named pipes (CreateNamedPipe, Connect/DisconnectNamedPipe, Wait/Call/TransactNamedPipe, Get/SetNamedPipeHandleState, GetNamedPipeInfo; CreateFile opens `\\.\pipe\NAME`, which is OS/2's `\PIPE\NAME`); waitable timers (an event a thread of the timer's sets when due and each period; no completion routine; a name is known in its process only); mailslots fail (ERROR_NOT_SUPPORTED) | DosCreateNPipe, DosConnectNPipe, DosCallNPipe... |
+| overlapped.rs | named pipes opened with FILE_FLAG_OVERLAPPED: pending connects, reads and writes, their events and completion ports, GetOverlappedResult, CancelIo(Ex); the pipe is non-blocking and a thread tries again when its semaphore is posted | DosSetNPHState, DosSetNPipeSem |
+| vista.rs | what Vista and later added: condition variables, InitOnce, Get/SetFileInformationByHandle(Ex), GetFinalPathNameByHandle, thread attribute lists, CopyFile2... | RS2API.452, 453 |
 | comm.rs | BuildCommDCB(AndTimeouts) in MODE's notation (`baud=9600 parity=N ...`) and the old one (`COM1:96,n,8,1,x`), Get/SetDefaultCommConfig (9600 8N1; not kept), CommConfigDialog (ERROR_NOT_SUPPORTED) | |
 | misc.rs | versions (XP), system information, the Windows directory (`\WIN32` on the boot drive), errors, FormatMessage (Windows' text for the common system error codes; MAX_WIDTH_MASK drops the line break), OutputDebugString (a debugger's OUTPUT_DEBUG_STRING_EVENT, else the kernel's log), MulDiv | |
 
@@ -489,6 +491,10 @@ told otherwise); `cargo xtask build` puts them on drive C: as
 - `GUI32.EXE`: stage 2's checks (`gui32.c`, `gui32.rc`): a MinGW GUI
   program (`-mwindows`) with a menu, accelerators, strings, an icon and
   a dialog in its resources. See "Stage 2 as built".
+- `KERN32.EXE`, `KERN64.EXE` (`kern32.c`): the Vista and later KERNEL32
+  calls, overlapped named pipes, handles a child inherits, the heap under
+  load, delete-on-close, task dialogs, and newer calls of CRYPT32,
+  ADVAPI32 and WS2_32.
 - `LIB32.EXE` (`lib32.c`): Winsock, SHELL32, SHLWAPI and COMCTL32 where
   Win64's structures differ, and the exports' numbers; as LIB64 the same
   for 64-bit programs (docs/WIN64.md). ADV64, CLIP64, VAR64, HLINK64,

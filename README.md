@@ -45,7 +45,7 @@ programs unmodified, natively, on 64-bit PCs.
   32-bit and 64-bit Windows programs (PE, PE32+) run natively as OS/2
   processes on rs2's own Windows DLLs, written in Rust: Delphi 1.0 and 7,
   Office 2000 and Visual Studio 2010 among them, and in 64 bits so far
-  7-Zip and PuTTY ([docs/WIN64.md](docs/WIN64.md)). See
+  7-Zip, PuTTY and Sublime Text 4 ([docs/WIN64.md](docs/WIN64.md)). See
   [Tested programs](#tested-programs) and
   [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
@@ -183,10 +183,12 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 |---------|-------|-----------------|
 | 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
+| Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). Not tried: installing packages, build systems, printing. It is not told when another program changes a file; Python's `asyncio` does not load |
 
-These two are the only 64-bit programs of others tried so far; the rest is
+These three are the only 64-bit programs of others tried so far; the rest is
 checked with rs2's own test programs. Notes:
-[docs/WIN64.md](docs/WIN64.md#what-stage-2-showed).
+[docs/WIN64.md](docs/WIN64.md#what-stage-2-showed) and
+[Sublime Text](docs/WIN64.md#sublime-text-4).
 
 ## Building
 

@@ -778,6 +778,7 @@ pub unsafe extern "stdcall" fn GetExitCodeProcess(h: u32, code: *mut u32) -> i32
 pub extern "stdcall" fn ExitProcess(code: u32) -> ! {
     unsafe {
         crate::Rs2W32ProcessDetach();
+        crate::file::delete_doomed();
         crate::mapping::write_all_back();
         os2::DosExit(1, code);
     }
@@ -792,6 +793,7 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if h == CURRENT_PROCESS {
+        crate::file::delete_doomed();
         crate::mapping::write_all_back();
         unsafe { os2::DosExit(1, code) };
     }

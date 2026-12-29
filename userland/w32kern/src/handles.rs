@@ -197,6 +197,12 @@ pub fn file(h: u32) -> Option<u32> {
     }
 }
 
+/// The handles of open files.
+pub fn open_files() -> Vec<u32> {
+    let n = TABLE.with(|t| t.len()) as u32;
+    (1..=n).map(|i| i * 4).filter(|&h| file(h).is_some_and(|hf| hf > 2)).collect()
+}
+
 pub fn waitable(h: u32) -> Option<Arc<Waitable>> {
     if h == CURRENT_PROCESS || h == CURRENT_THREAD {
         return None;
@@ -212,6 +218,15 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
     if h == CURRENT_PROCESS || h == CURRENT_THREAD {
         return TRUE;
     }
+    let doomed = crate::file::doomed(h);
+    let r = close(h);
+    if let Some(p) = doomed {
+        crate::file::closed_doomed(&p);
+    }
+    r
+}
+
+fn close(h: u32) -> i32 {
     match remove(h) {
         Some(Obj::File { hf }) => {
             // The standard handles stay open (programs close them at
@@ -362,6 +377,11 @@ pub extern "stdcall" fn GetHandleInformation(h: u32, flags: *mut u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i32 {
     if get(h).is_none() {
+        // A socket: W32SOCK's, which no child inherits.
+        let mut m = 0;
+        if h != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0 {
+            return TRUE;
+        }
         return fail(err::INVALID_HANDLE, FALSE);
     }
     if mask & 1 != 0 {
