@@ -77,8 +77,19 @@ name = "sfntname"
 version = "0.1.0"
 
 [[package]]
+name = "shlink"
+version = "0.1.0"
+
+[[package]]
 name = "szdd"
 version = "0.1.0"
+
+[[package]]
+name = "tcpipcore"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
 
 [[package]]
 name = "timezone"
@@ -92,6 +103,14 @@ dependencies = [
  "cryptoapi",
  "os2",
  "rs2crypto",
+ "w64build",
+]
+
+[[package]]
+name = "w32cctl"
+version = "0.1.0"
+dependencies = [
+ "os2",
  "w64build",
 ]
 
@@ -134,6 +153,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32shell"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "shlink",
+ "w64build",
+]
+
+[[package]]
+name = "w32shlw"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "w64build",
+ "winurl",
+]
+
+[[package]]
+name = "w32sock"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "tcpipcore",
+ "w64build",
+]
+
+[[package]]
 name = "w32stub"
 version = "0.1.0"
 dependencies = [
@@ -160,4 +206,8 @@ dependencies = [
 
 [[package]]
 name = "winunwind"
+version = "0.1.0"
+
+[[package]]
+name = "winurl"
 version = "0.1.0"

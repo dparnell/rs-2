@@ -32,7 +32,24 @@ mod info;
 mod link;
 mod notify;
 mod pidl;
+#[cfg(target_arch = "x86")]
 mod thunks;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const W: usize = size_of::<usize>();
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if W == 8 { o64 } else { o32 }
+}
 
 use alloc::vec::Vec;
 
@@ -49,13 +66,13 @@ pub const E_FILE_NOT_FOUND: u32 = 0x8007_0002;
 
 unsafe extern "stdcall" {
     #[link_name = "W32OLE.CoTaskMemAlloc"]
-    pub fn CoTaskMemAlloc(n: u32) -> *mut u8;
+    pub fn CoTaskMemAlloc(n: usize) -> *mut u8;
     #[link_name = "W32OLE.CoTaskMemFree"]
     pub fn CoTaskMemFree(p: *mut u8);
     #[link_name = "W32OLE.CreateFormatEnumerator"]
-    fn CreateFormatEnumerator(n: u32, list: *const u32, out: *mut u32) -> u32;
+    fn CreateFormatEnumerator(n: u32, list: *const u32, out: *mut usize) -> u32;
     #[link_name = "W32OLE.CoGetMalloc"]
-    pub fn CoGetMalloc(ctx: u32, out: *mut u32) -> u32;
+    pub fn CoGetMalloc(ctx: u32, out: *mut usize) -> u32;
     #[link_name = "W32KERN.FindFirstFileA"]
     pub fn FindFirstFileA(name: *const u8, data: *mut u8) -> u32;
     #[link_name = "W32KERN.FindNextFileA"]
@@ -71,9 +88,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetEnvironmentVariableA"]
     pub fn GetEnvironmentVariableA(name: *const u8, buf: *mut u8, n: u32) -> u32;
     #[link_name = "W32KERN.CreateDirectoryA"]
-    pub fn CreateDirectoryA(name: *const u8, sa: u32) -> i32;
+    pub fn CreateDirectoryA(name: *const u8, sa: usize) -> i32;
     #[link_name = "W32KERN.CreateProcessA"]
-    pub fn CreateProcessA(app: *const u8, cmd: *mut u8, psa: u32, tsa: u32, inherit: i32, flags: u32, env: u32, dir: *const u8, si: *const u8, pi: *mut u32) -> i32;
+    pub fn CreateProcessA(app: *const u8, cmd: *mut u8, psa: usize, tsa: usize, inherit: i32, flags: u32, env: usize, dir: *const u8, si: *const u8, pi: *mut u32) -> i32;
     #[link_name = "W32KERN.CopyFileA"]
     pub fn CopyFileA(from: *const u8, to: *const u8, fail_if_exists: i32) -> i32;
     #[link_name = "W32KERN.MoveFileA"]
@@ -95,13 +112,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.CreateFileA"]
-    pub fn CreateFileA(name: *const u8, access: u32, share: u32, sa: u32, disposition: u32, flags: u32, template: u32) -> u32;
+    pub fn CreateFileA(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    pub fn WriteFile(h: u32, buf: *const u8, n: u32, put: *mut u32, ov: u32) -> i32;
+    pub fn WriteFile(h: u32, buf: *const u8, n: u32, put: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.GetFileSize"]
-    pub fn GetFileSize(h: u32, hi: u32) -> u32;
+    pub fn GetFileSize(h: u32, hi: usize) -> u32;
     #[link_name = "W32USER.MessageBoxA"]
     pub fn MessageBoxA(h: u32, text: *const u8, caption: *const u8, ty: u32) -> i32;
 }
@@ -198,17 +215,26 @@ pub fn put_w(s: &[u8], buf: *mut u16, cap: usize) -> bool {
     n == w.len()
 }
 
-pub fn rd32(p: u32, o: u32) -> u32 {
+/// A pointer-sized field of a program's structure.
+pub fn rdw(p: usize, o: usize) -> usize {
+    unsafe { ((p + o) as *const usize).read_unaligned() }
+}
+
+pub fn wrw(p: usize, o: usize, v: usize) {
+    unsafe { ((p + o) as *mut usize).write_unaligned(v) }
+}
+
+pub fn rd32(p: usize, o: usize) -> u32 {
     unsafe { ((p + o) as *const u32).read_unaligned() }
 }
 
-pub fn wr32(p: u32, o: u32, v: u32) {
+pub fn wr32(p: usize, o: usize, v: u32) {
     unsafe { ((p + o) as *mut u32).write_unaligned(v) }
 }
 
 /// The task allocator's memory (CoTaskMem: IMalloc frees it).
 pub fn task_alloc(b: &[u8]) -> *mut u8 {
-    let p = unsafe { CoTaskMemAlloc(b.len().max(1) as u32) };
+    let p = unsafe { CoTaskMemAlloc(b.len().max(1)) };
     if !p.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()) };
     }
@@ -217,12 +243,12 @@ pub fn task_alloc(b: &[u8]) -> *mut u8 {
 
 /// SHGetMalloc: the task allocator (CoGetMalloc's).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHGetMalloc(out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SHGetMalloc(out: *mut usize) -> u32 {
     unsafe { CoGetMalloc(1, out) }
 }
 
 /// GUIDs as 16 bytes.
-pub fn guid(p: u32) -> [u8; 16] {
+pub fn guid(p: usize) -> [u8; 16] {
     let mut g = [0u8; 16];
     if p != 0 {
         unsafe { core::ptr::copy_nonoverlapping(p as *const u8, g.as_mut_ptr(), 16) };
@@ -240,6 +266,6 @@ pub const fn mkguid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
 
 /// SHCreateStdEnumFmtEtc(n, formats, ppenum): URLMON's enumerator.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHCreateStdEnumFmtEtc(n: u32, list: *const u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SHCreateStdEnumFmtEtc(n: u32, list: *const u32, out: *mut usize) -> u32 {
     unsafe { CreateFormatEnumerator(n, list, out) }
 }

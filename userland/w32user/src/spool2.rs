@@ -53,15 +53,17 @@ fn z(s: &[u8]) -> Vec<u8> {
     v
 }
 
-/// A PMSPL entry point by ordinal.
-fn spl(ord: u32) -> usize {
-    print::spl_entry(ord)
-}
-
+/// A PMSPL entry point by ordinal, to call.
+#[macro_export]
 macro_rules! splcall {
     ($ord:expr, fn($($t:ty),*) -> $r:ty) => {{
-        let f = spl($ord);
-        (f != 0).then(|| unsafe { core::mem::transmute::<usize, extern "C" fn($($t),*) -> $r>(f) })
+        let f = $crate::print::spl_entry($ord);
+        #[cfg(target_arch = "x86")]
+        let f = (f != 0).then(|| unsafe { core::mem::transmute::<usize, extern "C" fn($($t),*) -> $r>(f) });
+        // (PMSPL is a 32-bit DLL.)
+        #[cfg(target_arch = "x86_64")]
+        let f = (f != 0).then(|| $crate::callback::fn32!(f, [a b c d e f g h i] [$($t),*] []));
+        f
     }};
 }
 
@@ -103,8 +105,8 @@ fn start_doc(h: u32, level: u32, di: usize, wide: bool) -> u32 {
     if DOCS.get().contains_key(&h) {
         return crate::fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = if di != 0 { str_arg(rd(di, 0) as usize, wide) } else { Vec::new() };
-    let file = if di != 0 { str_arg(rd(di, 4) as usize, wide) } else { Vec::new() };
+    let name = if di != 0 { str_arg(crate::rdw(di, 0), wide) } else { Vec::new() };
+    let file = if di != 0 { str_arg(crate::rdw(di, crate::W), wide) } else { Vec::new() };
     if !file.is_empty() && !file.ends_with(b":") {
         DOCS.get().insert(h, Doc { hspl: 0, file, data: Vec::new(), job: 1 });
         return 1;
@@ -114,9 +116,9 @@ fn start_doc(h: u32, level: u32, di: usize, wide: bool) -> u32 {
     let drv = z(&p.driver);
     let raw = z(b"PM_Q_RAW");
     let doc = z(&name);
-    let dop = [q.as_ptr() as usize, drv.as_ptr() as usize, 0, raw.as_ptr() as usize, doc.as_ptr() as usize];
+    let dop: [u32; 5] = [q.as_ptr(), drv.as_ptr(), core::ptr::null(), raw.as_ptr(), doc.as_ptr()].map(|p| p as usize as u32);
     let tok = z(b"*");
-    let hspl = open(tok.as_ptr(), dop.len() as i32, dop.as_ptr() as *const u32);
+    let hspl = open(tok.as_ptr(), dop.len() as i32, dop.as_ptr());
     if hspl == 0 || startdoc(hspl, doc.as_ptr()) == 0 {
         return crate::fail(ERROR_ACCESS_DENIED, 0);
     }
@@ -233,7 +235,7 @@ fn add_job(h: u32, level: u32, p: usize, n: u32, need: usize, wide: bool) -> i32
     let id = 0x8000 + jobs.len() as u32;
     let drive = crate::glyph::psfonts_path(b"").first().copied().unwrap_or(b'C') as char;
     let path = alloc::format!("{}:\\W32JOB{:04X}.SPL", drive, id).into_bytes();
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     pk.recs.push(alloc::vec![0, id]);
     pk.string(0, 0, &path);
     if !spool::deliver_pub(&pk, p, n, need) {
@@ -327,6 +329,11 @@ fn systemtime(t: u32) -> [u16; 8] {
     [y as u16, m as u16 + 1, ((days + 4) % 7) as u16, d as u16 + 1, (rem / 3600) as u16, (rem / 60 % 60) as u16, (rem % 60) as u16, 0]
 }
 
+/// The pointers of a JOB_INFO_`level`.
+fn job_ptrs(level: u32) -> u32 {
+    if level == 1 { 0x7e } else { 0x1ffe }
+}
+
 /// A job as JOB_INFO_1 or JOB_INFO_2.
 fn add_job_rec(pk: &mut Packer, level: u32, p: &Printer, j: &(u32, u32, Vec<u8>, u32, u32, u32, u32, Vec<u8>, Vec<u8>, Vec<u8>)) -> bool {
     let r = pk.recs.len();
@@ -375,7 +382,7 @@ fn add_job_rec(pk: &mut Packer, level: u32, p: &Printer, j: &(u32, u32, Vec<u8>,
 fn enum_jobs(h: u32, first: u32, n: u32, level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     let Some(p) = printer(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, job_ptrs(level));
     for j in queue_jobs(&p).iter().skip(first as usize).take(n as usize) {
         if !add_job_rec(&mut pk, level, &p, j) {
             return crate::fail(ERROR_INVALID_LEVEL, 0);
@@ -401,7 +408,7 @@ pub extern "stdcall" fn EnumJobsW(h: u32, f: u32, n: u32, l: u32, b: usize, cb: 
 fn get_job(h: u32, id: u32, level: u32, buf: usize, cb: u32, need: usize, wide: bool) -> i32 {
     let Some(p) = printer(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
     let Some(j) = queue_jobs(&p).into_iter().find(|j| j.0 == id) else { return crate::fail(ERROR_INVALID_PARAMETER, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, job_ptrs(level));
     if !add_job_rec(&mut pk, level, &p, &j) {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
@@ -601,6 +608,10 @@ fn forms() -> Vec<(Vec<u8>, u32, u32, bool)> {
 }
 
 /// FORM_INFO_1: Flags (FORM_BUILTIN 1), pName, Size, ImageableArea.
+/// The pointers of FORM_INFO_1 and 2: pName; pKeyword, pMuiDll,
+/// pDisplayName.
+const FORM_PTRS: u32 = 1 << 1 | 1 << 8 | 1 << 10 | 1 << 12;
+
 fn add_form(pk: &mut Packer, f: &(Vec<u8>, u32, u32, bool)) {
     let r = pk.recs.len();
     pk.recs.push(alloc::vec![if f.3 { 1 } else { 0 }, 0, f.1, f.2, 0, 0, f.1, f.2]);
@@ -615,7 +626,7 @@ fn enum_forms(h: u32, level: u32, buf: usize, cb: u32, need: usize, ret: usize, 
     if level != 1 && level != 2 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, FORM_PTRS);
     for f in forms() {
         add_form(&mut pk, &f);
         if level == 2 {
@@ -654,7 +665,7 @@ fn get_form(h: u32, name: Vec<u8>, level: u32, buf: usize, cb: u32, need: usize,
     let all = forms();
     let found = all.iter().position(|f| f.0.eq_ignore_ascii_case(&name)).or(long);
     let Some(f) = found.map(|i| all[i].clone()) else { return crate::fail(ERROR_INVALID_FORM_NAME, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, FORM_PTRS);
     add_form(&mut pk, &f);
     spool::deliver_pub(&pk, buf, cb, need) as i32
 }
@@ -674,11 +685,11 @@ fn add_user_form(h: u32, p: usize, wide: bool) -> i32 {
     if printer(h).is_none() || p == 0 {
         return crate::fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = str_arg(rd(p, 4) as usize, wide);
+    let name = str_arg(crate::rdw(p, crate::W), wide);
     if name.is_empty() || forms().iter().any(|f| f.0.eq_ignore_ascii_case(&name)) {
         return crate::fail(80, 0);
     }
-    USER_FORMS.get().push((name, rd(p, 8), rd(p, 12)));
+    USER_FORMS.get().push((name, rd(p, crate::at(8, 16) as u32), rd(p, crate::at(12, 20) as u32)));
     1
 }
 
@@ -717,8 +728,8 @@ fn set_form(name: Vec<u8>, p: usize) -> i32 {
     let f = USER_FORMS.get();
     match f.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&name)) {
         Some(x) if p != 0 => {
-            x.1 = rd(p, 8);
-            x.2 = rd(p, 12);
+            x.1 = rd(p, crate::at(8, 16) as u32);
+            x.2 = rd(p, crate::at(12, 20) as u32);
             1
         }
         _ => crate::fail(ERROR_INVALID_FORM_NAME, 0),
@@ -757,7 +768,7 @@ fn ports() -> Vec<Vec<u8>> {
 /// monitor, description, type: write 1 | read 2, reserved).
 fn enum_ports(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, if level == 1 { 1 } else { 7 });
     for p in ports() {
         let r = pk.recs.len();
         match level {
@@ -794,7 +805,7 @@ pub extern "stdcall" fn EnumPortsW(_s: usize, l: u32, b: usize, cb: u32, need: u
 /// EnumMonitors(A/W): the one, "Local Port".
 fn enum_monitors(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, if level == 1 { 1 } else { 7 });
     match level {
         1 => {
             pk.recs.push(alloc::vec![0]);
@@ -803,7 +814,7 @@ fn enum_monitors(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide:
         2 => {
             pk.recs.push(alloc::vec![0, 0, 0]);
             pk.string(0, 0, b"Local Port");
-            pk.string(0, 1, b"Windows NT x86");
+            pk.string(0, 1, spool::ENVIRONMENT);
             pk.string(0, 2, b"localspl.dll");
         }
         _ => return crate::fail(ERROR_INVALID_LEVEL, 0),
@@ -841,7 +852,7 @@ fn enum_qprocs(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: b
     if level != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     for (i, q) in qprocs().iter().enumerate() {
         pk.recs.push(alloc::vec![0]);
         pk.string(i, 0, q);
@@ -869,7 +880,7 @@ fn enum_datatypes(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide
     if level != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     pk.recs.push(alloc::vec![0]);
     pk.string(0, 0, b"RAW");
     if !spool::deliver_pub(&pk, buf, cb, need) {
@@ -891,6 +902,13 @@ pub extern "stdcall" fn EnumPrintProcessorDatatypesW(_s: usize, _p: usize, l: u3
 
 /// A directory as a Get*Directory answers: the string in the buffer,
 /// its bytes in `need`.
+/// A directory of the spooler, with the processor's.
+macro_rules! spool_dir {
+    ($d:literal) => {
+        if crate::W == 8 { concat!("C:\\WINDOWS\\SYSTEM32\\SPOOL\\", $d, "\\X64").as_bytes() } else { concat!("C:\\WINDOWS\\SYSTEM32\\SPOOL\\", $d, "\\W32X86").as_bytes() }
+    };
+}
+
 fn directory(dir: &[u8], buf: usize, cb: u32, need: usize, wide: bool) -> i32 {
     let n = (dir.len() as u32 + 1) * if wide { 2 } else { 1 };
     wr(need, 0, n);
@@ -910,7 +928,7 @@ pub extern "stdcall" fn GetPrintProcessorDirectoryA(_s: usize, _e: usize, l: u32
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\PRTPROCS\\W32X86", b, cb, need, false)
+    directory(spool_dir!("PRTPROCS"), b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
@@ -918,7 +936,7 @@ pub extern "stdcall" fn GetPrintProcessorDirectoryW(_s: usize, _e: usize, l: u32
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\PRTPROCS\\W32X86", b, cb, need, true)
+    directory(spool_dir!("PRTPROCS"), b, cb, need, true)
 }
 
 #[unsafe(no_mangle)]
@@ -926,7 +944,7 @@ pub extern "stdcall" fn GetPrinterDriverDirectoryA(_s: usize, _e: usize, l: u32,
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86", b, cb, need, false)
+    directory(spool_dir!("DRIVERS"), b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
@@ -934,7 +952,7 @@ pub extern "stdcall" fn GetPrinterDriverDirectoryW(_s: usize, _e: usize, l: u32,
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86", b, cb, need, true)
+    directory(spool_dir!("DRIVERS"), b, cb, need, true)
 }
 
 /// EnumPrinterDrivers(A/W): the one driver, as GetPrinterDriver gives it.
@@ -1346,7 +1364,7 @@ fn enum_data_ex(h: u32, key: Vec<u8>, buf: usize, cb: u32, need: usize, ret: usi
     wr(ret, 0, 0);
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let key = key.to_ascii_uppercase();
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 0b1001);
     for (k, v) in DATA.get().iter().filter(|(k, _)| k.0 == pn && k.1 == key) {
         let r = pk.recs.len();
         let nb = (k.2.len() as u32 + 1) * if wide { 2 } else { 1 };

@@ -60,6 +60,7 @@ static STATE: Lock<Vec<(u32, bool, bool)>> = Lock::new(Vec::new());
 static THREAD: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SockWatcher")]
     fn __w32t_Rs2SockWatcher();
 }
 
@@ -68,7 +69,7 @@ fn ensure_thread() {
         return;
     }
     let mut tid = 0;
-    let start = (__w32t_Rs2SockWatcher as unsafe extern "C" fn()) as usize as u32;
+    let start = (__w32t_Rs2SockWatcher as unsafe extern "C" fn()) as usize;
     unsafe { CreateThread(0, 64 * 1024, start, 0, 0, &mut tid) };
 }
 
@@ -137,7 +138,7 @@ pub extern "stdcall" fn WSAEventSelect(s: u32, event: u32, events: u32) -> i32 {
 /// WSAEnumNetworkEvents(s, event, WSANETWORKEVENTS {lNetworkEvents,
 /// iErrorCode[10]}): what happened since the last call; the event reset.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSAEnumNetworkEvents(s: u32, event: u32, out: u32) -> i32 {
+pub extern "stdcall" fn WSAEnumNetworkEvents(s: u32, event: u32, out: usize) -> i32 {
     if out == 0 {
         return fail(WSAEFAULT);
     }
@@ -153,7 +154,7 @@ pub extern "stdcall" fn WSAEnumNetworkEvents(s: u32, event: u32, out: u32) -> i3
     }
     wr32(out, 0, happened);
     for (i, e) in errors.iter().enumerate() {
-        wr32(out, 4 + 4 * i as u32, *e as u32);
+        wr32(out, 4 + 4 * i, *e as u32);
     }
     0
 }
@@ -208,7 +209,7 @@ fn signal(w: &mut Watch, ev: u32, err: i32) {
     }
     w.armed &= !ev;
     if w.hwnd != 0 {
-        unsafe { PostMessageW(w.hwnd, w.msg, w.s, ev | (err as u32) << 16) };
+        unsafe { PostMessageW(w.hwnd, w.msg, w.s as usize, handle(ev | (err as u32) << 16)) };
     }
     if w.event != 0 {
         w.happened |= ev;

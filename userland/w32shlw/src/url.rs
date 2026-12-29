@@ -20,9 +20,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.WideCharToMultiByte"]
     fn WideCharToMultiByte(page: u32, flags: u32, src: *const u16, n: i32, dst: *mut u8, size: i32, default: *const u8, used: *mut i32) -> i32;
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.ExpandEnvironmentStringsW"]
     fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, n: u32) -> u32;
 }
@@ -231,58 +231,62 @@ pub unsafe extern "stdcall" fn UrlCompareA(a: *const u8, b: *const u8, ignore_sl
 
 /// UrlGetLocation: the fragment, in a URL that is not a file's.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn UrlGetLocationW(url: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn UrlGetLocationW(url: *const u16) -> usize {
     let u = unsafe { slice(url) };
     match winurl::parts(u) {
-        Some(p) if winurl::scheme_number(&u[p.scheme.clone()]) != 9 => p.fragment.map_or(0, |f| url as u32 + (f.start as u32 - 1) * 2),
+        Some(p) if winurl::scheme_number(&u[p.scheme.clone()]) != 9 => p.fragment.map_or(0, |f| url as usize + (f.start - 1) * 2),
         _ => 0,
     }
 }
 
 /// ParseURL (ordinals 1 and 2): PARSEDURL { size, scheme, its length,
 /// the rest, its length, the scheme's number }.
-unsafe fn parse(u: &[u16], base: u32, width: u32, out: *mut u32) -> u32 {
+unsafe fn parse(u: &[u16], base: usize, width: usize, out: *mut u32) -> u32 {
     unsafe {
-        if out.is_null() || *out != 24 {
+        if out.is_null() || *out as usize != 4 + 5 * crate::W - crate::at(0, 4) {
             return E_INVALIDARG;
         }
         let Some(n) = winurl::scheme(u) else {
             // URL_E_INVALID_SYNTAX
             return 0x8004_1001;
         };
-        let n32 = n as u32;
-        let parts = [base, n32, base + (n32 + 1) * width, u.len() as u32 - n32 - 1, winurl::scheme_number(&u[..n])];
-        parts.iter().enumerate().for_each(|(i, v)| out.add(1 + i).write(*v));
+        let word = |i: usize, v: usize| (out as *mut usize).add(i).write_unaligned(v);
+        word(1, base);
+        word(2, n);
+        word(3, base + (n + 1) * width);
+        // In Win64 the last two share a word.
+        out.add(crate::W).write((u.len() - n - 1) as u32);
+        out.add(crate::W + 1).write(winurl::scheme_number(&u[..n]));
     }
     S_OK
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ParseURLW(url: *const u16, out: *mut u32) -> u32 {
-    unsafe { parse(slice(url), url as u32, 2, out) }
+    unsafe { parse(slice(url), url as usize, 2, out) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ParseURLA(url: *const u8, out: *mut u32) -> u32 {
-    unsafe { parse(&wide(url), url as u32, 1, out) }
+    unsafe { parse(&wide(url), url as usize, 1, out) }
 }
 
 // ---- Strings for COM ----
 
 /// CoTaskMemAlloc, found when first wanted: W32OLE is not loaded for
 /// everyone who uses SHLWAPI.
-unsafe fn task_alloc(n: u32) -> *mut u8 {
+unsafe fn task_alloc(n: usize) -> *mut u8 {
     let f = unsafe { GetProcAddress(LoadLibraryA(b"OLE32\0".as_ptr()), b"CoTaskMemAlloc\0".as_ptr()) };
     if f == 0 {
         return core::ptr::null_mut();
     }
-    let f: extern "stdcall" fn(u32) -> *mut u8 = unsafe { core::mem::transmute(f) };
+    let f: extern "stdcall" fn(usize) -> *mut u8 = unsafe { core::mem::transmute(f) };
     f(n)
 }
 
 unsafe fn dup(s: &[u16], out: *mut *mut u16) -> u32 {
     unsafe {
-        let p = task_alloc(2 * s.len() as u32 + 2) as *mut u16;
+        let p = task_alloc(2 * s.len() + 2) as *mut u16;
         *out = p;
         if p.is_null() {
             return E_OUTOFMEMORY;

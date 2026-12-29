@@ -134,7 +134,7 @@ both!(StrStrIA, StrStrIW, fn(s: In, what: In) -> Ptr = str_str_i);
 unsafe fn str_dup<T: Ch>(s: *const T) -> *mut T {
     let v = unsafe { slice(s) };
     let n = (v.len() + 1) * core::mem::size_of::<T>();
-    let p = unsafe { crate::LocalAlloc(0, n as u32) } as *mut T;
+    let p = unsafe { crate::LocalAlloc(0, n) } as *mut T;
     if !p.is_null() {
         unsafe { crate::put(v, p, v.len() + 1) };
     }

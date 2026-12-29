@@ -164,7 +164,7 @@ pub fn tid() -> u32 {
     }
     #[cfg(target_arch = "x86_64")]
     unsafe {
-        core::arch::asm!("mov {0:e}, dword ptr fs:[0x0c]", "mov {0:e}, dword ptr [{0}]", out(reg) v, options(nostack, readonly));
+        core::arch::asm!("mov {0:e}, dword ptr fs:[0x0c]", "mov {0:e}, dword ptr [{0:r}]", out(reg) v, options(nostack, readonly));
     }
     v
 }

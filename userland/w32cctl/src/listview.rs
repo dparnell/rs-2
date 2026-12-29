@@ -166,7 +166,7 @@ struct Item {
     /// None: LPSTR_TEXTCALLBACK.
     text: Option<Vec<u16>>,
     image: i32,
-    param: u32,
+    param: usize,
     state: u32,
     indent: i32,
     subs: Vec<Option<Vec<u16>>>,
@@ -367,12 +367,12 @@ fn dispinfo(h: u32, t: &Lv, i: usize, sub: usize, mask: u32) -> (Vec<u16>, i32) 
     let wide = t.unicode_notify;
     let mut buf = alloc::vec![0u16; 264];
     let it = t.items.get(i).cloned().unwrap_or_default();
-    let v = [mask, i as u32, sub as u32, it.state, 0xffff, buf.as_mut_ptr() as u32, 260, if sub == 0 { it.image } else { I_IMAGECALLBACK } as u32, it.param, it.indent as u32];
-    let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-    let (_, out) = notify_with(h, LVN_GETDISPINFO[wide as usize], &bytes);
-    let rd = |k: usize| u32::from_le_bytes(out[12 + 4 * k..16 + 4 * k].try_into().unwrap());
-    let text = if mask & LVIF_TEXT != 0 { text_arg(rd(5), wide).unwrap_or_default() } else { Vec::new() };
-    (text, rd(7) as i32)
+    let v = Fields::new().d(mask).d(i as u32).d(sub as u32).d(it.state).d(0xffff).w(buf.as_mut_ptr() as usize).d(260);
+    let v = v.d(if sub == 0 { it.image } else { I_IMAGECALLBACK } as u32).w(it.param).d(it.indent as u32);
+    let (_, out) = notify_with(h, LVN_GETDISPINFO[wide as usize], &v);
+    let o = out.as_ptr() as usize + NMHDR;
+    let text = if mask & LVIF_TEXT != 0 { text_arg(rdw(o, at(20, 24)), wide).unwrap_or_default() } else { Vec::new() };
+    (text, rd32(o, at(28, 36)) as i32)
 }
 
 /// The rectangle of item `i` (client coordinates): its bounds, and the
@@ -582,7 +582,7 @@ fn relayout_once(h: u32) -> bool {
     changed
 }
 
-fn notify_lv(h: u32, code: i32, i: i32, sub: i32, new: u32, old: u32, changed: u32, param: u32) -> u32 {
+fn notify_lv(h: u32, code: i32, i: i32, sub: i32, new: u32, old: u32, changed: u32, param: usize) -> u32 {
     // NMLISTVIEW: iItem, iSubItem, uNewState, uOldState, uChanged,
     // ptAction, lParam.
     let mut p = [0i32; 2];
@@ -590,11 +590,8 @@ fn notify_lv(h: u32, code: i32, i: i32, sub: i32, new: u32, old: u32, changed: u
         GetCursorPos(&mut p);
         ScreenToClient(h, &mut p);
     }
-    let mut b = Vec::new();
-    for v in [i as u32, sub as u32, new, old, changed, p[0] as u32, p[1] as u32, param] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    notify_with(h, code, &b).0
+    let b = Fields::new().d(i as u32).d(sub as u32).d(new).d(old).d(changed).d(p[0] as u32).d(p[1] as u32).w(param);
+    (notify_with(h, code, &b).0) as u32
 }
 
 /// Change an item's state (in `mask`): LVN_ITEMCHANGING may refuse.
@@ -726,11 +723,11 @@ fn hit(h: u32, x: i32, y: i32) -> (Option<usize>, u32, i32) {
     (None, LVHT_NOWHERE, -1)
 }
 
-fn read_item(p: u32, wide: bool, it: &mut Item, sub: usize) {
+fn read_item(p: usize, wide: bool, it: &mut Item, sub: usize) {
     let mask = rd32(p, 0);
     if mask & LVIF_TEXT != 0 {
-        let s = rd32(p, 20);
-        let v = if s == u32::MAX { None } else { Some(text_arg(s, wide).unwrap_or_default()) };
+        let s = rdw(p, at(20, 24));
+        let v = if s == usize::MAX { None } else { Some(text_arg(s, wide).unwrap_or_default()) };
         if sub == 0 {
             it.text = v;
         } else {
@@ -741,7 +738,7 @@ fn read_item(p: u32, wide: bool, it: &mut Item, sub: usize) {
         }
     }
     if mask & LVIF_IMAGE != 0 {
-        let img = rd32(p, 28) as i32;
+        let img = rd32(p, at(28, 36)) as i32;
         if sub == 0 {
             it.image = img;
         } else {
@@ -753,15 +750,15 @@ fn read_item(p: u32, wide: bool, it: &mut Item, sub: usize) {
     }
     if sub == 0 {
         if mask & LVIF_PARAM != 0 {
-            it.param = rd32(p, 32);
+            it.param = rdw(p, at(32, 40));
         }
         if mask & LVIF_INDENT != 0 {
-            it.indent = rd32(p, 36) as i32;
+            it.indent = rd32(p, at(36, 48)) as i32;
         }
     }
 }
 
-fn insert(h: u32, p: u32, wide: bool) -> u32 {
+fn insert(h: u32, p: usize, wide: bool) -> u32 {
     let Some(t) = st(h) else { return u32::MAX };
     let mut it = Item { image: 0, ..Item::default() };
     read_item(p, wide, &mut it, 0);
@@ -819,7 +816,7 @@ fn delete(h: u32, i: usize) -> bool {
     true
 }
 
-fn get_item(h: u32, p: u32, wide: bool) -> u32 {
+fn get_item(h: u32, p: usize, wide: bool) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let (mask, i, sub) = (rd32(p, 0), rd32(p, 4) as usize, rd32(p, 8) as usize);
     if i >= count(h, t) {
@@ -827,25 +824,25 @@ fn get_item(h: u32, p: u32, wide: bool) -> u32 {
     }
     if mask & LVIF_TEXT != 0 {
         let s = text_of(h, t, i, sub);
-        put_text(&s, rd32(p, 20), rd32(p, 24) as i32, wide);
+        put_text(&s, rdw(p, at(20, 24)), rd32(p, at(24, 32)) as i32, wide);
     }
     if mask & LVIF_IMAGE != 0 {
-        wr32(p, 28, image_of(h, t, i, sub) as u32);
+        wr32(p, at(28, 36), image_of(h, t, i, sub) as u32);
     }
     let it = &t.items[i];
     if mask & LVIF_STATE != 0 {
         wr32(p, 12, it.state & rd32(p, 16));
     }
     if mask & LVIF_PARAM != 0 {
-        wr32(p, 32, it.param);
+        wrw(p, at(32, 40), it.param);
     }
     if mask & LVIF_INDENT != 0 {
-        wr32(p, 36, it.indent as u32);
+        wr32(p, at(36, 48), it.indent as u32);
     }
     1
 }
 
-fn set_item(h: u32, p: u32, wide: bool) -> u32 {
+fn set_item(h: u32, p: usize, wide: bool) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let (mask, i, sub) = (rd32(p, 0), rd32(p, 4) as usize, rd32(p, 8) as usize);
     if i >= t.items.len() {
@@ -881,7 +878,7 @@ fn set_item(h: u32, p: u32, wide: bool) -> u32 {
 
 /// LVCOLUMN: mask, fmt, cx, pszText, cchTextMax, iSubItem, iImage,
 /// iOrder.
-fn read_column(p: u32, wide: bool, c: &mut Column) -> u32 {
+fn read_column(p: usize, wide: bool, c: &mut Column) -> u32 {
     let mask = rd32(p, 0);
     if mask & LVCF_FMT != 0 {
         c.fmt = rd32(p, 4);
@@ -890,13 +887,13 @@ fn read_column(p: u32, wide: bool, c: &mut Column) -> u32 {
         c.cx = rd32(p, 8) as i32;
     }
     if mask & LVCF_TEXT != 0 {
-        c.text = text_arg(rd32(p, 12), wide).unwrap_or_default();
+        c.text = text_arg(rdw(p, at(12, 16)), wide).unwrap_or_default();
     }
     if mask & LVCF_SUBITEM != 0 {
-        c.sub = rd32(p, 20) as i32;
+        c.sub = rd32(p, at(20, 28)) as i32;
     }
     if mask & LVCF_IMAGE != 0 {
-        c.image = rd32(p, 24) as i32;
+        c.image = rd32(p, at(24, 32)) as i32;
     }
     mask
 }
@@ -914,9 +911,11 @@ fn header_item(t: &Lv, k: usize, insert: bool) {
         fmt |= 0x800;
     }
     let order = t.order.iter().position(|&o| o == k).unwrap_or(k) as u32;
-    let item = [header::HDI_WIDTH | header::HDI_TEXT | header::HDI_FORMAT | 0x20 | header::HDI_ORDER, c.cx as u32, text.as_ptr() as u32, 0, text.len() as u32, fmt, 0, c.image as u32, order];
+    let mask = header::HDI_WIDTH | header::HDI_TEXT | header::HDI_FORMAT | 0x20 | header::HDI_ORDER;
+    // (With HDITEM's last fields, type and pvFilter.)
+    let item = Fields::new().d(mask).d(c.cx as u32).w(text.as_ptr() as usize).w(0).d(text.len() as u32).d(fmt).w(0).d(c.image as u32).d(order).d(0).w(0);
     let m = if insert { header::HDM_INSERTITEMW } else { header::HDM_SETITEMW };
-    unsafe { SendMessageW(t.header, m, k as u32, item.as_ptr() as u32) };
+    unsafe { SendMessageW(t.header, m, (k as u32) as usize, item.ptr()) };
 }
 
 fn column_auto_width(h: u32, t: &Lv, k: usize, use_header: bool) -> i32 {
@@ -966,14 +965,11 @@ fn set_column_width(h: u32, k: usize, cx: i32) -> u32 {
 
 /// NM_CUSTOMDRAW: NMLVCUSTOMDRAW (NMCUSTOMDRAW, clrText, clrTextBk,
 /// iSubItem): the answer and the colours.
-fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: u32, colors: (u32, u32), sub: i32) -> (u32, u32, u32) {
-    let mut b = Vec::new();
-    for v in [stage, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, item, state, param, colors.0, colors.1, sub as u32] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
+fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: usize, colors: (u32, u32), sub: i32) -> (u32, u32, u32) {
+    let b = nm_custom_draw(stage, hdc, r, item as usize, state, param).d(colors.0).d(colors.1).d(sub as u32);
     let (res, out) = notify_with(h, NM_CUSTOMDRAW, &b);
-    let rd = |k: usize| u32::from_le_bytes(out[12 + 4 * k..16 + 4 * k].try_into().unwrap());
-    (res, rd(9), rd(10))
+    let o = out.as_ptr() as usize;
+    (res as u32, rd32(o, CUSTOM_DRAW), rd32(o, CUSTOM_DRAW + 4))
 }
 
 fn draw_check(hdc: u32, x: i32, r: &Rect, checked: bool) {
@@ -1011,8 +1007,9 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
     if s & LVS_OWNERDRAWFIXED != 0 && view(h) == LVS_REPORT {
         let parent = unsafe { GetParent(h) };
         let id = unsafe { GetWindowLongW(h, GWL_ID) };
-        let dis = [ODT_LISTVIEW, id, i as u32, 1, selected as u32 | if it.state & LVIS_FOCUSED != 0 && focused_wnd { 0x10 } else { 0 }, h, hdc, b.l as u32, b.t as u32, b.r as u32, b.b as u32, it.param];
-        unsafe { SendMessageW(parent, WM_DRAWITEM, id, dis.as_ptr() as u32) };
+        let state = selected as u32 | if it.state & LVIS_FOCUSED != 0 && focused_wnd { 0x10 } else { 0 };
+        let dis = crate::ctl::draw_item(ODT_LISTVIEW, id, i as u32, state, h, hdc, &b, it.param);
+        unsafe { SendMessageW(parent, WM_DRAWITEM, id as usize, dis.ptr()) };
         return;
     }
     let check = t.ext & LVS_EX_CHECKBOXES != 0;
@@ -1200,11 +1197,8 @@ fn notify_activate(h: u32, code: i32, i: i32, sub: i32, x: i32, y: i32) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let param = if i >= 0 { t.items.get(i as usize).map_or(0, |it| it.param) } else { 0 };
     let keys = (unsafe { GetKeyState(0x10) } < 0) as u32 * 4 | (unsafe { GetKeyState(0x11) } < 0) as u32 * 1;
-    let mut b = Vec::new();
-    for v in [i as u32, sub as u32, 0, 0, 0, x as u32, y as u32, param, keys] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    notify_with(h, code, &b).0
+    let b = Fields::new().d(i as u32).d(sub as u32).d(0).d(0).d(0).d(x as u32).d(y as u32).w(param).d(keys);
+    (notify_with(h, code, &b).0) as u32
 }
 
 fn click(h: u32, x: i32, y: i32, dbl: bool) {
@@ -1260,7 +1254,7 @@ fn click(h: u32, x: i32, y: i32, dbl: bool) {
     }
 }
 
-fn on_key(h: u32, vk: u32) {
+fn on_key(h: u32, vk: usize) {
     // LVN_KEYDOWN: wVKey, flags.
     let mut b = [0u8; 8];
     b[0..2].copy_from_slice(&(vk as u16).to_le_bytes());
@@ -1338,7 +1332,7 @@ fn scroll_by(h: u32, dx: i32, dy: i32) {
     relayout(h);
 }
 
-fn next_item(h: u32, t: &Lv, start: i32, flags: u32) -> i32 {
+fn next_item(h: u32, t: &Lv, start: i32, flags: usize) -> i32 {
     let n = count(h, t) as i32;
     let want = flags & 0xff;
     let matches = |i: i32| -> bool {
@@ -1379,12 +1373,12 @@ fn next_item(h: u32, t: &Lv, start: i32, flags: u32) -> i32 {
     -1
 }
 
-fn find(h: u32, t: &Lv, start: i32, p: u32, wide: bool) -> i32 {
+fn find(h: u32, t: &Lv, start: i32, p: usize, wide: bool) -> i32 {
     // LVFINDINFO: flags, psz, lParam, pt, vkDirection.
     let flags = rd32(p, 0);
     let n = count(h, t) as i32;
-    let key = if flags & 0x2 != 0 || flags & 0x8 != 0 { text_arg(rd32(p, 4), wide).unwrap_or_default() } else { Vec::new() };
-    let param = rd32(p, 8);
+    let key = if flags & 0x2 != 0 || flags & 0x8 != 0 { text_arg(rdw(p, at(4, 8)), wide).unwrap_or_default() } else { Vec::new() };
+    let param = rdw(p, at(8, 16));
     let up = |c: u16| if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c };
     let check = |i: i32| -> bool {
         if flags & 1 != 0 {
@@ -1412,14 +1406,14 @@ fn find(h: u32, t: &Lv, start: i32, p: u32, wide: bool) -> i32 {
     -1
 }
 
-fn sort(h: u32, f: u32, lp: u32, by_index: bool) {
+fn sort(h: u32, f: usize, lp: usize, by_index: bool) {
     let Some(t) = st(h) else { return };
-    let fun: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    let fun: extern "stdcall" fn(usize, usize, usize) -> i32 = unsafe { core::mem::transmute(f) };
     let mut idx: Vec<usize> = (0..t.items.len()).collect();
     let items = t.items.clone();
     // A stable insertion-style merge sort with the program's comparison.
     idx.sort_by(|&a, &b| {
-        let (x, y) = if by_index { (a as u32, b as u32) } else { (items[a].param, items[b].param) };
+        let (x, y) = if by_index { (a, b) } else { (items[a].param, items[b].param) };
         fun(x, y, lp).cmp(&0)
     });
     let Some(t) = st(h) else { return };
@@ -1428,17 +1422,17 @@ fn sort(h: u32, f: u32, lp: u32, by_index: bool) {
     invalidate(h);
 }
 
-fn header_notify(h: u32, l: u32) -> Option<u32> {
+fn header_notify(h: u32, l: usize) -> Option<u32> {
     let Some(t) = st(h) else { return None };
     if t.header == 0 || rd32(l, 0) != t.header {
         return None;
     }
-    let code = rd32(l, 8) as i32;
-    let item = rd32(l, 12) as usize;
+    let code = rd32(l, at(8, 16)) as i32;
+    let item = rd32(l, at(12, 24)) as usize;
     match code {
         // HDN_ITEMCHANGED (A, W), HDN_TRACK: the column's new width.
         -301 | -321 | -308 | -328 => {
-            let pi = rd32(l, 20);
+            let pi = rdw(l, at(20, 32));
             if pi != 0 && rd32(pi, 0) & 1 != 0 && item < t.cols.len() {
                 t.cols[item].cx = rd32(pi, 4) as i32;
                 relayout(h);
@@ -1462,7 +1456,7 @@ fn header_notify(h: u32, l: u32) -> Option<u32> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     // Before (a notification on the way may paint) and after the change.
     let sizes = changes_sizes(m);
     if sizes {
@@ -1472,10 +1466,10 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
     if sizes {
         st(h).map(|t| forget_sizes(t));
     }
-    r
+    crate::handle(r)
 }
 
-fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+fn list_view_proc(h: u32, m: u32, w: usize, l: usize) -> u32 {
     match m {
         WM_NCCREATE => {
             set_state(h, Lv {
@@ -1504,20 +1498,20 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 cell_w: core::cell::Cell::new(None),
                 font_h: core::cell::Cell::new(None),
             });
-            return unsafe { DefWindowProcW(h, m, w, l) };
+            return unsafe { DefWindowProcW(h, m, w, l) as u32 };
         }
         WM_NCDESTROY => {
             drop_state::<Lv>(h);
-            return unsafe { DefWindowProcW(h, m, w, l) };
+            return unsafe { DefWindowProcW(h, m, w, l) as u32 };
         }
         WM_CREATE => {
             let parent = unsafe { GetParent(h) };
-            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) };
+            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h as usize, 3) };
             let cls = wz("SysHeader32");
             // WS_CHILD | WS_VISIBLE | HDS_FULLDRAG, and HDS_BUTTONS unless
             // LVS_NOSORTHEADER.
             let hs = 0x5000_0080 | if style(h) & LVS_NOSORTHEADER != 0 { 0 } else { 2 };
-            let hdr = unsafe { CreateWindowExW(0, cls.as_ptr(), [0u16].as_ptr(), hs, 0, 0, 0, 0, h, 0, crate::classes::HMOD.load(core::sync::atomic::Ordering::Relaxed), 0) };
+            let hdr = unsafe { CreateWindowExW(0, cls.as_ptr(), [0u16].as_ptr(), hs, 0, 0, 0, 0, h, 0, crate::classes::HMOD.load(core::sync::atomic::Ordering::Relaxed) as usize, 0) };
             if let Some(t) = st(h) {
                 t.unicode_notify = f == 2;
                 t.header = hdr;
@@ -1527,7 +1521,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         _ => {}
     }
-    let Some(t) = st(h) else { return unsafe { DefWindowProcW(h, m, w, l) } };
+    let Some(t) = st(h) else { return unsafe { DefWindowProcW(h, m, w, l) as u32 } };
     match m {
         WM_PAINT | WM_PRINTCLIENT => {
             paint_message(m, w);
@@ -1540,7 +1534,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             if t.header != 0 {
                 unsafe { SendMessageW(t.header, WM_SETFONT, w, 0) };
             }
@@ -1557,11 +1551,11 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         WM_NOTIFYFORMAT => {
             if l == 3 {
                 let parent = unsafe { GetParent(h) };
-                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) } == 2;
+                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h as usize, 3) } == 2;
             }
             if t.unicode_notify { 2 } else { 1 }
         }
-        WM_NOTIFY => header_notify(h, l).unwrap_or_else(|| unsafe { DefWindowProcW(h, m, w, l) }),
+        WM_NOTIFY => header_notify(h, l).unwrap_or_else(|| unsafe { DefWindowProcW(h, m, w, l) as u32 }),
         WM_LBUTTONDOWN => {
             click(h, lo(l), hi(l), false);
             0
@@ -1586,7 +1580,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 let mut p = [lo(l), hi(l)];
                 unsafe { ClientToScreen(h, &mut p) };
                 let parent = unsafe { GetParent(h) };
-                unsafe { SendMessageW(parent, 0x7b, h, (p[0] as u32 & 0xffff) | (p[1] as u32) << 16) };
+                unsafe { SendMessageW(parent, 0x7b, h as usize, ((p[0] as u32 & 0xffff) | (p[1] as u32) << 16) as usize) };
             }
             0
         }
@@ -1637,26 +1631,26 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         LVM_GETBKCOLOR => if t.bk == UNSET { sys(COLOR_WINDOW) } else { t.bk },
         LVM_SETBKCOLOR => {
-            t.bk = l;
+            t.bk = l as u32;
             invalidate(h);
             1
         }
         LVM_GETTEXTCOLOR => if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg },
         LVM_SETTEXTCOLOR => {
-            t.fg = l;
+            t.fg = l as u32;
             invalidate(h);
             1
         }
         LVM_GETTEXTBKCOLOR => t.text_bk,
         LVM_SETTEXTBKCOLOR => {
-            t.text_bk = l;
+            t.text_bk = l as u32;
             invalidate(h);
             1
         }
         LVM_GETIMAGELIST => t.images.get(w as usize).copied().unwrap_or(0),
         LVM_SETIMAGELIST => {
             let k = (w as usize).min(2);
-            let old = core::mem::replace(&mut t.images[k], l);
+            let old = core::mem::replace(&mut t.images[k], l as u32);
             relayout(h);
             old
         }
@@ -1713,7 +1707,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 return 0;
             }
             let s = text_of(h, t, w as usize, rd32(l, 8) as usize);
-            put_text(&s, rd32(l, 20), rd32(l, 24) as i32, m == LVM_GETITEMTEXTW)
+            put_text(&s, rdw(l, at(20, 24)), rd32(l, at(24, 32)) as i32, m == LVM_GETITEMTEXTW)
         }
         LVM_SETITEMTEXTA | LVM_SETITEMTEXTW => {
             if l == 0 || w as usize >= t.items.len() {
@@ -1724,8 +1718,8 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             let sub = rd32(l, 8) as usize;
             let mut it = t.items[w as usize].clone();
-            let p = [LVIF_TEXT, w, sub as u32, 0, 0, rd32(l, 20), 0, 0, 0, 0];
-            read_item(p.as_ptr() as u32, m == LVM_SETITEMTEXTW, &mut it, sub);
+            let p = Fields::new().d(LVIF_TEXT).d(w as u32).d(sub as u32).d(0).d(0).w(rdw(l, at(20, 24))).d(0).d(0).w(0).d(0);
+            read_item(p.ptr(), m == LVM_SETITEMTEXTW, &mut it, sub);
             t.items[w as usize] = it;
             let r = item_rects(h, t, w as usize).0;
             invalidate_rect(h, &r);
@@ -1752,10 +1746,10 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             1
         }
-        LVM_GETITEMSTATE => t.items.get(w as usize).map_or(0, |it| it.state & l),
+        LVM_GETITEMSTATE => t.items.get(w as usize).map_or(0, |it| it.state & l as u32),
         LVM_GETCALLBACKMASK => t.callback_mask,
         LVM_SETCALLBACKMASK => {
-            t.callback_mask = w;
+            t.callback_mask = w as u32;
             1
         }
         LVM_GETNEXTITEM => next_item(h, t, w as i32, l) as u32,
@@ -1879,16 +1873,16 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 wr32(l, 8, c.cx as u32);
             }
             if mask & LVCF_TEXT != 0 {
-                put_text(&c.text, rd32(l, 12), rd32(l, 16) as i32, m == LVM_GETCOLUMNW);
+                put_text(&c.text, rdw(l, at(12, 16)), rd32(l, at(16, 24)) as i32, m == LVM_GETCOLUMNW);
             }
             if mask & LVCF_SUBITEM != 0 {
-                wr32(l, 20, c.sub as u32);
+                wr32(l, at(20, 28), c.sub as u32);
             }
             if mask & LVCF_IMAGE != 0 {
-                wr32(l, 24, c.image as u32);
+                wr32(l, at(24, 32), c.image as u32);
             }
             if mask & LVCF_ORDER != 0 {
-                wr32(l, 28, t.order.iter().position(|&o| o == w as usize).unwrap_or(0) as u32);
+                wr32(l, at(28, 36), t.order.iter().position(|&o| o == w as usize).unwrap_or(0) as u32);
             }
             1
         }
@@ -1900,7 +1894,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             let mut c = t.cols[k].clone();
             let mask = read_column(l, m == LVM_SETCOLUMNW, &mut c);
             if mask & LVCF_ORDER != 0 {
-                let o = (rd32(l, 28) as usize).min(t.order.len() - 1);
+                let o = (rd32(l, at(28, 36)) as usize).min(t.order.len() - 1);
                 t.order.retain(|&x| x != k);
                 t.order.insert(o, k);
             }
@@ -1926,7 +1920,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                     *o += 1;
                 }
             }
-            let pos = if mask & LVCF_ORDER != 0 { (rd32(l, 28) as usize).min(t.order.len()) } else { t.order.len().min(k) };
+            let pos = if mask & LVCF_ORDER != 0 { (rd32(l, at(28, 36)) as usize).min(t.order.len()) } else { t.order.len().min(k) };
             t.order.insert(pos, k);
             // Sub-items shift along.
             if k > 0 {
@@ -1960,7 +1954,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 }
             }
             if t.header != 0 {
-                unsafe { SendMessageW(t.header, header::HDM_DELETEITEM, k as u32, 0) };
+                unsafe { SendMessageW(t.header, header::HDM_DELETEITEM, (k as u32) as usize, 0) };
             }
             relayout(h);
             1
@@ -2017,13 +2011,13 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         LVM_SETICONSPACING => {
             let old = icon_cell(h, t);
-            t.spacing = if l == u32::MAX { (0, 0) } else { (lo(l), hi(l)) };
+            t.spacing = if l as u32 == u32::MAX { (0, 0) } else { (lo(l), hi(l)) };
             relayout(h);
             (old.0 as u32 & 0xffff) | (old.1 as u32) << 16
         }
         LVM_SETEXTENDEDLISTVIEWSTYLE => {
             let old = t.ext;
-            t.ext = if w == 0 { l } else { (t.ext & !w) | (l & w) };
+            t.ext = if w == 0 { l as u32 } else { (t.ext & (!w) as u32) | ((l & w)) as u32 };
             if t.ext & LVS_EX_CHECKBOXES != 0 && old & LVS_EX_CHECKBOXES == 0 {
                 for it in t.items.iter_mut() {
                     if it.state & LVIS_STATEIMAGEMASK == 0 {
@@ -2051,7 +2045,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 return 0;
             }
             for (k, &o) in t.order.iter().take(w as usize).enumerate() {
-                wr32(l, 4 * k as u32, o as u32);
+                wr32(l, (4 * k as u32) as usize, o as u32);
             }
             1
         }
@@ -2072,7 +2066,7 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         CCM_GETUNICODEFORMAT => t.unicode as u32,
         // WM_SETREDRAW, the control's own: it does not show a hidden one.
         0x000b => 0,
-        _ => unsafe { DefWindowProcW(h, m, w, l) },
+        _ => unsafe { DefWindowProcW(h, m, w, l) as u32 },
     }
 }
 

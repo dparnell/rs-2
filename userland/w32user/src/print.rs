@@ -79,22 +79,22 @@ pub struct Printer {
     pub drivdata: Vec<u8>,
 }
 
-/// A PMSPL entry point (PMSPL is loaded when first needed).
-/// A PMSPL entry point (spool2.rs).
-pub fn spl_entry(ord: u32) -> usize {
-    spl(ord)
+/// Load a DLL of 32-bit code.
+#[cfg(target_arch = "x86")]
+use os2::DosLoadModule as load_module_32;
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.2040"]
+    fn load_module_32(fail: *mut u8, cbfail: u32, name: *const u8, phmod: *mut u32) -> u32;
 }
 
-fn spl(ord: u32) -> usize {
-    // PMSPL is a 32-bit DLL: a 64-bit program has no printers yet.
-    if cfg!(target_arch = "x86_64") {
-        return 0;
-    }
+/// A PMSPL entry point (PMSPL is loaded when first needed): splcall!.
+pub fn spl_entry(ord: u32) -> usize {
     static MODULE: Global<u32> = Global::new(0);
     let m = MODULE.get();
     if *m == 0 {
         let mut fail = [0u8; 32];
-        if unsafe { os2::DosLoadModule(fail.as_mut_ptr(), 32, b"PMSPL\0".as_ptr(), m) } != 0 {
+        if unsafe { load_module_32(fail.as_mut_ptr(), 32, b"PMSPL\0".as_ptr(), m) } != 0 {
             return 0;
         }
     }
@@ -107,11 +107,7 @@ fn spl(ord: u32) -> usize {
 
 /// The printers (SplEnumQueue level 3).
 pub fn printers() -> Vec<Printer> {
-    let f = spl(399);
-    if f == 0 {
-        return Vec::new();
-    }
-    let enum_queue: extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32, *mut u32, *mut u32, u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let Some(enum_queue) = crate::splcall!(399, fn(*const u8, u32, *mut u8, u32, *mut u32, *mut u32, *mut u32, u32) -> u32) else { return Vec::new() };
     let mut buf = vec![0u8; 16384];
     let (mut ret, mut total, mut need) = (0u32, 0u32, 0u32);
     if enum_queue(core::ptr::null(), 3, buf.as_mut_ptr(), buf.len() as u32, &mut ret, &mut total, &mut need, 0) != 0 {

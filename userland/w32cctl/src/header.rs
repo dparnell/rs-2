@@ -76,7 +76,7 @@ pub struct Item {
     pub width: i32,
     pub text: Vec<u16>,
     pub fmt: u32,
-    pub param: u32,
+    pub param: usize,
     pub bitmap: u32,
     pub image: i32,
     pub order: i32,
@@ -133,73 +133,63 @@ pub fn height_for(h: u32, font: u32) -> i32 {
 
 /// HDITEM (A or W): mask, cxy, pszText, hbm, cchTextMax, fmt, lParam,
 /// iImage, iOrder.
-fn read_item(p: u32, wide: bool, it: &mut Item) -> u32 {
+fn read_item(p: usize, wide: bool, it: &mut Item) -> u32 {
     let mask = rd32(p, 0);
     if mask & HDI_WIDTH != 0 {
         it.width = rd32(p, 4) as i32;
     }
     if mask & HDI_TEXT != 0 {
-        it.text = text_arg(rd32(p, 8), wide).unwrap_or_default();
+        it.text = text_arg(rdw(p, 8), wide).unwrap_or_default();
     }
     if mask & HDI_BITMAP != 0 {
-        it.bitmap = rd32(p, 12);
+        it.bitmap = (rdw(p, at(12, 16))) as u32;
     }
     if mask & HDI_FORMAT != 0 {
-        it.fmt = rd32(p, 20);
+        it.fmt = rd32(p, at(20, 28));
     }
     if mask & HDI_LPARAM != 0 {
-        it.param = rd32(p, 24);
+        it.param = rdw(p, at(24, 32));
     }
     if mask & HDI_IMAGE != 0 {
-        it.image = rd32(p, 28) as i32;
+        it.image = rd32(p, at(28, 40)) as i32;
     }
     if mask & HDI_ORDER != 0 {
-        it.order = rd32(p, 32) as i32;
+        it.order = rd32(p, at(32, 44)) as i32;
     }
     mask
 }
 
-fn write_item(p: u32, wide: bool, it: &Item, order: i32) {
+fn write_item(p: usize, wide: bool, it: &Item, order: i32) {
     let mask = rd32(p, 0);
     if mask & HDI_WIDTH != 0 {
         wr32(p, 4, it.width as u32);
     }
     if mask & HDI_TEXT != 0 {
-        put_text(&it.text, rd32(p, 8), rd32(p, 16) as i32, wide);
+        put_text(&it.text, rdw(p, 8), rd32(p, at(16, 24)) as i32, wide);
     }
     if mask & HDI_BITMAP != 0 {
-        wr32(p, 12, it.bitmap);
+        wrw(p, at(12, 16), it.bitmap as usize);
     }
     if mask & HDI_FORMAT != 0 {
-        wr32(p, 20, it.fmt);
+        wr32(p, at(20, 28), it.fmt);
     }
     if mask & HDI_LPARAM != 0 {
-        wr32(p, 24, it.param);
+        wrw(p, at(24, 32), it.param);
     }
     if mask & HDI_IMAGE != 0 {
-        wr32(p, 28, it.image as u32);
+        wr32(p, at(28, 40), it.image as u32);
     }
     if mask & HDI_ORDER != 0 {
-        wr32(p, 32, order as u32);
+        wr32(p, at(32, 44), order as u32);
     }
 }
 
 /// NMHEADER: iItem, iButton, pitem (an HDITEM with the width, or none).
 fn notify_item(h: u32, code: [i32; 2], i: usize, width: Option<i32>) -> u32 {
     let Some(t) = st(h) else { return 0 };
-    let mut item = [0u32; 9];
-    let pi = if let Some(w) = width {
-        item[0] = HDI_WIDTH;
-        item[1] = w as u32;
-        item.as_mut_ptr() as u32
-    } else {
-        0
-    };
-    let mut b = Vec::new();
-    for v in [i as u32, 0, pi] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    notify_with(h, code[t.unicode_notify as usize], &b).0
+    let item = Fields::new().d(HDI_WIDTH).d(width.unwrap_or(0) as u32).w(0).w(0).d(0).d(0).w(0).d(0).d(0).d(0).w(0);
+    let b = Fields::new().d(i as u32).d(0).w(if width.is_some() { item.ptr() } else { 0 });
+    (notify_with(h, code[t.unicode_notify as usize], &b).0) as u32
 }
 
 fn draw_item(hdc: u32, h: u32, t: &Header, i: usize, r: &Rect, s: u32) {
@@ -216,8 +206,8 @@ fn draw_item(hdc: u32, h: u32, t: &Header, i: usize, r: &Rect, s: u32) {
     if it.fmt & HDF_OWNERDRAW != 0 {
         let parent = unsafe { GetParent(h) };
         let id = unsafe { GetWindowLongW(h, GWL_ID) };
-        let dis = [ODT_HEADER, id, i as u32, 1, pressed as u32, h, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, it.param];
-        unsafe { SendMessageW(parent, WM_DRAWITEM, id, dis.as_ptr() as u32) };
+        let dis = crate::ctl::draw_item(ODT_HEADER, id, i as u32, pressed as u32, h, hdc, r, it.param);
+        unsafe { SendMessageW(parent, WM_DRAWITEM, id as usize, dis.ptr()) };
         return;
     }
     let off = pressed as i32;
@@ -235,8 +225,8 @@ fn draw_item(hdc: u32, h: u32, t: &Header, i: usize, r: &Rect, s: u32) {
             inner.l += cx + t.margin;
         }
     } else if it.fmt & HDF_BITMAP != 0 && it.bitmap != 0 {
-        let mut bm = [0u8; 24];
-        unsafe { GetObjectW(it.bitmap, 24, bm.as_mut_ptr()) };
+        let mut bm = [0u8; at(24, 32)];
+        unsafe { GetObjectW(it.bitmap, bm.len() as i32, bm.as_mut_ptr()) };
         let bw = i32::from_le_bytes(bm[4..8].try_into().unwrap());
         let bh = i32::from_le_bytes(bm[8..12].try_into().unwrap());
         if let Some((w, hh, px)) = bitmap_pels(it.bitmap) {
@@ -274,10 +264,7 @@ fn on_paint(h: u32) {
     let Some(t) = st(h) else { return };
     paint(h, t.font, |hdc| {
         // NM_CUSTOMDRAW's prepaint: CDRF_SKIPDEFAULT draws nothing here.
-        let mut b = Vec::new();
-        for v in [1u32, hdc, c.l as u32, c.t as u32, c.r as u32, c.b as u32, 0, 0, 0] {
-            b.extend_from_slice(&v.to_le_bytes());
-        }
+        let b = nm_custom_draw(1, hdc, &c, 0, 0, 0);
         let pre = notify_with(h, NM_CUSTOMDRAW, &b).0;
         fill(hdc, &c, COLOR_BTNFACE);
         if pre & 4 != 0 {
@@ -302,13 +289,13 @@ fn on_paint(h: u32) {
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.LoadCursorW"]
-    fn LoadCursorW(hinst: u32, name: u32) -> u32;
+    fn LoadCursorW(hinst: usize, name: usize) -> u32;
     #[link_name = "W32USER.SetCursor"]
     fn SetCursor(c: u32) -> u32;
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Header { items: Vec::new(), order: Vec::new(), himl: 0, font: 0, unicode_notify: false, unicode: false, track: None, pressed: None, margin: 3 });
@@ -320,7 +307,7 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
         }
         WM_CREATE => {
             let parent = unsafe { GetParent(h) };
-            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) };
+            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) };
             if let Some(t) = st(h) {
                 t.unicode_notify = f == 2;
             }
@@ -337,17 +324,17 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
         }
         WM_ERASEBKGND => 1,
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_NOTIFYFORMAT => {
             if l == 3 {
                 let parent = unsafe { GetParent(h) };
-                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) } == 2;
+                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) } == 2;
             }
             if t.unicode_notify { 2 } else { 1 }
         }
@@ -428,7 +415,7 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             0
         }
         WM_CAPTURECHANGED => {
-            if l != h {
+            if l != crate::handle(h) {
                 t.track = None;
                 if t.pressed.take().is_some() {
                     invalidate(h);
@@ -440,10 +427,10 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             notify(h, NM_RCLICK);
             0
         }
-        HDM_GETITEMCOUNT => t.items.len() as u32,
+        HDM_GETITEMCOUNT => crate::handle(t.items.len() as u32),
         HDM_INSERTITEMA | HDM_INSERTITEMW => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let mut it = Item { image: -1, order: -1, ..Item::default() };
             let mask = read_item(l, m == HDM_INSERTITEMW, &mut it);
@@ -457,7 +444,7 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             let pos = if mask & HDI_ORDER != 0 && it.order >= 0 { (it.order as usize).min(t.order.len()) } else { t.order.len().min(i) };
             t.order.insert(pos, i);
             invalidate(h);
-            i as u32
+            crate::handle(i as u32)
         }
         HDM_DELETEITEM => {
             let i = w as usize;
@@ -515,12 +502,14 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             if l == 0 {
                 return 0;
             }
-            let (prc, pwp) = (rd32(l, 0), rd32(l, 4));
+            let (prc, pwp) = (rdw(l, 0), rdw(l, W));
             let Some(r) = Rect::read(prc) else { return 0 };
             let hh = if style(h) & HDS_HIDDEN != 0 { 0 } else { height_for(h, t.font) };
             if pwp != 0 {
-                for (k, v) in [h, 0, r.l as u32, r.t as u32, r.w() as u32, hh as u32, 0x14].iter().enumerate() {
-                    wr32(pwp, 4 * k as u32, *v);
+                wrw(pwp, 0, crate::handle(h));
+                wrw(pwp, W, 0);
+                for (k, v) in [r.l, r.t, r.w(), hh, 0x14].iter().enumerate() {
+                    wr32(pwp, 2 * W + 4 * k, *v as u32);
                 }
             }
             Rect::new(r.l, r.t + hh, r.r, r.b).write(prc);
@@ -529,7 +518,7 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
         HDM_HITTEST => {
             // HDHITTESTINFO: pt, flags, iItem.
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let (x, y) = (rd32(l, 0) as i32, rd32(l, 4) as i32);
             let (flags, i) = if let Some(i) = divider_at(h, t, x) {
@@ -542,7 +531,7 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             wr32(l, 8, flags);
             let v = i.map_or(u32::MAX, |i| i as u32);
             wr32(l, 12, v);
-            v
+            crate::handle(v)
         }
         HDM_GETITEMRECT => {
             let r = rects(h, t);
@@ -556,16 +545,16 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
         }
         HDM_SETIMAGELIST => {
             invalidate(h);
-            core::mem::replace(&mut t.himl, l)
+            crate::handle(core::mem::replace(&mut t.himl, l as u32))
         }
-        HDM_GETIMAGELIST => t.himl,
-        HDM_ORDERTOINDEX => t.order.get(w as usize).map_or(w, |&i| i as u32),
+        HDM_GETIMAGELIST => crate::handle(t.himl),
+        HDM_ORDERTOINDEX => t.order.get(w as usize).map_or(w, |&i| crate::handle(i as u32)),
         HDM_GETORDERARRAY => {
             if l == 0 || w as usize != t.order.len() {
                 return 0;
             }
             for (k, &i) in t.order.iter().enumerate() {
-                wr32(l, 4 * k as u32, i as u32);
+                wr32(l, crate::handle(4 * k as u32), i as u32);
             }
             1
         }
@@ -578,10 +567,10 @@ pub extern "stdcall" fn Rs2CctlHeaderProc(h: u32, m: u32, w: u32, l: u32) -> u32
             1
         }
         HDM_SETHOTDIVIDER | HDM_CREATEDRAGIMAGE => 0,
-        HDM_SETBITMAPMARGIN => core::mem::replace(&mut t.margin, w as i32) as u32,
-        HDM_GETBITMAPMARGIN => t.margin as u32,
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        HDM_SETBITMAPMARGIN => crate::handle(core::mem::replace(&mut t.margin, w as i32) as u32),
+        HDM_GETBITMAPMARGIN => crate::handle(t.margin as u32),
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

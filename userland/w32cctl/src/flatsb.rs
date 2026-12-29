@@ -7,11 +7,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.EnableScrollBar"]
     fn EnableScrollBar(h: u32, bar: u32, fl: u32) -> i32;
     #[link_name = "W32USER.GetScrollInfo"]
-    fn GetScrollInfo(h: u32, bar: i32, si: u32) -> i32;
+    fn GetScrollInfo(h: u32, bar: i32, si: usize) -> i32;
     #[link_name = "W32USER.GetScrollPos"]
     fn GetScrollPos(h: u32, bar: i32) -> i32;
     #[link_name = "W32USER.GetScrollRange"]
-    fn GetScrollRange(h: u32, bar: i32, lo: u32, hi: u32) -> i32;
+    fn GetScrollRange(h: u32, bar: i32, lo: usize, hi: usize) -> i32;
     #[link_name = "W32USER.SetScrollInfo"]
     fn SetScrollInfo(h: u32, bar: i32, si: *const u32, rd: i32) -> i32;
     #[link_name = "W32USER.SetScrollPos"]
@@ -41,7 +41,7 @@ pub extern "stdcall" fn FlatSB_ShowScrollBar(h: u32, bar: i32, show: i32) -> i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlatSB_GetScrollInfo(h: u32, bar: i32, si: u32) -> i32 {
+pub extern "stdcall" fn FlatSB_GetScrollInfo(h: u32, bar: i32, si: usize) -> i32 {
     unsafe { GetScrollInfo(h, bar, si) }
 }
 
@@ -51,12 +51,12 @@ pub extern "stdcall" fn FlatSB_GetScrollPos(h: u32, bar: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlatSB_GetScrollRange(h: u32, bar: i32, lo: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn FlatSB_GetScrollRange(h: u32, bar: i32, lo: usize, hi: usize) -> i32 {
     unsafe { GetScrollRange(h, bar, lo, hi) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlatSB_SetScrollInfo(h: u32, bar: i32, si: u32, rd: i32) -> i32 {
+pub extern "stdcall" fn FlatSB_SetScrollInfo(h: u32, bar: i32, si: usize, rd: i32) -> i32 {
     unsafe { SetScrollInfo(h, bar, si as *const u32, rd) }
 }
 
@@ -80,7 +80,7 @@ pub unsafe extern "stdcall" fn FlatSB_GetScrollProp(_h: u32, _prop: u32, val: *m
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlatSB_SetScrollProp(_h: u32, _prop: u32, _val: i32, _rd: i32) -> i32 {
+pub extern "stdcall" fn FlatSB_SetScrollProp(_h: u32, _prop: u32, _val: isize, _rd: i32) -> i32 {
     1
 }
 

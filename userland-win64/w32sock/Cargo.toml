@@ -1,0 +1,17 @@
+[package]
+name = "w32sock"
+description = "The 64-bit W32SOCK.DLL: userland/w32sock for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32sock/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+tcpipcore = { path = "../../userland/tcpipcore" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

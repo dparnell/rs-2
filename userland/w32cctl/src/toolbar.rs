@@ -155,7 +155,7 @@ struct Btn {
     cmd: i32,
     state: u8,
     style: u8,
-    data: u32,
+    data: usize,
     /// Its own text, or an index in `strings`.
     text: Option<Vec<u16>>,
     string: i32,
@@ -330,7 +330,7 @@ fn autosize(h: u32) {
     }
 }
 
-fn index_of(t: &Bar, cmd: u32) -> Option<usize> {
+fn index_of(t: &Bar, cmd: usize) -> Option<usize> {
     t.buttons.iter().position(|b| b.cmd == cmd as i32)
 }
 
@@ -338,15 +338,15 @@ fn hit(t: &Bar, x: i32, y: i32) -> Option<usize> {
     t.buttons.iter().position(|b| b.state & TBSTATE_HIDDEN == 0 && b.rect.contains(x, y))
 }
 
-fn read_button(p: u32, wide: bool) -> Btn {
-    let istr = rd32(p, 16);
-    let (text, string) = if istr >= 0x10000 && istr != u32::MAX { (text_arg(istr, wide), -1) } else { (None, istr as i32) };
+fn read_button(p: usize, wide: bool) -> Btn {
+    let istr = rdw(p, at(16, 24));
+    let (text, string) = if istr >= 0x10000 && istr != usize::MAX { (text_arg(istr, wide), -1) } else { (None, istr as i32) };
     Btn {
         image: rd32(p, 0) as i32,
         cmd: rd32(p, 4) as i32,
         state: unsafe { *((p + 8) as *const u8) },
         style: unsafe { *((p + 9) as *const u8) },
-        data: rd32(p, 12),
+        data: rdw(p, at(12, 16)),
         text,
         string,
         cx: 0,
@@ -354,7 +354,7 @@ fn read_button(p: u32, wide: bool) -> Btn {
     }
 }
 
-fn insert(h: u32, at: usize, p: u32, wide: bool) {
+fn insert(h: u32, at: usize, p: usize, wide: bool) {
     let Some(t) = st(h) else { return };
     let b = read_button(p, wide);
     let at = at.min(t.buttons.len());
@@ -370,30 +370,21 @@ fn target(h: u32, t: &Bar) -> u32 {
 fn nm_toolbar(h: u32, code: i32, i: usize) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let b = &t.buttons[i];
-    let mut v: Vec<u8> = Vec::new();
-    v.extend_from_slice(&(b.cmd as u32).to_le_bytes());
-    v.extend_from_slice(&(b.image as u32).to_le_bytes());
-    v.extend_from_slice(&(b.cmd as u32).to_le_bytes());
-    v.extend_from_slice(&[b.state, b.style, 0, 0]);
-    v.extend_from_slice(&b.data.to_le_bytes());
-    v.extend_from_slice(&(b.string as u32).to_le_bytes());
-    v.extend_from_slice(&0u32.to_le_bytes());
-    v.extend_from_slice(&0u32.to_le_bytes());
-    for x in [b.rect.l, b.rect.t, b.rect.r, b.rect.b] {
-        v.extend_from_slice(&(x as u32).to_le_bytes());
-    }
-    notify_to(h, target(h, t), code, &v)
+    let v = Fields::new().d(b.cmd as u32).align();
+    let v = v.d(b.image as u32).d(b.cmd as u32).d(b.state as u32 | (b.style as u32) << 8).w(b.data).w(b.string as isize as usize);
+    let v = v.d(0).w(0).d(b.rect.l as u32).d(b.rect.t as u32).d(b.rect.r as u32).d(b.rect.b as u32);
+    (notify_to(h, target(h, t), code, &v)) as u32
 }
 
 // ---- COMCTL32's standard images (HINST_COMMCTRL) ----
 
-const HINST_COMMCTRL: u32 = u32::MAX;
+const HINST_COMMCTRL: usize = usize::MAX;
 
 /// Add a standard set (IDB_STD_*, IDB_VIEW_*, IDB_HIST_*) to the
 /// toolbar's image list (the program's, else its own), its bitmaps
 /// becoming that size, as Windows does: the index of its first image,
 /// and the list's count after.
-fn add_standard(h: u32, id: u32) -> (u32, u32) {
+fn add_standard(h: u32, id: usize) -> (u32, u32) {
     let Some((bm, mask, s, _n)) = crate::stdimages::load(id) else { return (u32::MAX, 0) };
     let Some(t) = st(h) else { return (u32::MAX, 0) };
     t.bmp = (s, s);
@@ -404,7 +395,7 @@ fn add_standard(h: u32, id: u32) -> (u32, u32) {
             crate::imagelist::ImageList_SetIconSize(t.own_iml, s, s);
         }
         if t.own_iml == 0 {
-            t.own_iml = crate::imagelist::ImageList_Create(s, s, 0x19, 16, 16);
+            t.own_iml = crate::imagelist::ImageList_Create(s, s, 0x19, 16, 16) as u32;
         }
         t.own_iml
     };
@@ -432,8 +423,9 @@ const TBN_GETINFOTIPW: i32 = -719;
 const NM_TOOLTIPSCREATED: i32 = -19;
 
 /// A TOOLINFOW for a button's tool (its text asked for when it shows).
-fn tool_info(h: u32, id: u32, r: &Rect) -> [u32; 11] {
-    [44, 0, h, id, r.l as u32, r.t as u32, r.r as u32, r.b as u32, 0, u32::MAX, 0]
+fn tool_info(h: u32, id: u32, r: &Rect) -> Fields {
+    let f = Fields::new().d(crate::tooltip::TOOLINFO as u32).d(0).w(crate::handle(h)).w(id as usize);
+    f.d(r.l as u32).d(r.t as u32).d(r.r as u32).d(r.b as u32).w(0).w(usize::MAX).w(0)
 }
 
 /// The tooltip's tools: one for each button (not separators), where it
@@ -449,63 +441,61 @@ fn sync_tips(h: u32) {
     t.tip_ids = now.iter().map(|n| n.0).collect();
     for (id, r) in now {
         let ti = tool_info(h, id, &r);
-        unsafe { SendMessageW(tips, TTM_ADDTOOLW, 0, ti.as_ptr() as u32) };
+        unsafe { SendMessageW(tips, TTM_ADDTOOLW, 0, ti.ptr()) };
     }
     for id in gone {
         let ti = tool_info(h, id, &Rect::default());
-        unsafe { SendMessageW(tips, TTM_DELTOOLW, 0, ti.as_ptr() as u32) };
+        unsafe { SendMessageW(tips, TTM_DELTOOLW, 0, ti.ptr()) };
     }
 }
 
 /// TTN_GETDISPINFO from the tooltip (NMTTDISPINFO: lpszText, szText[80],
 /// hinst, uFlags, lParam): TBN_GETINFOTIP first, then the parent, then
 /// the button's own text.
-fn tip_text(h: u32, l: u32) -> u32 {
+fn tip_text(h: u32, l: usize) -> u32 {
     let Some(t) = st(h) else { return 0 };
-    let code = rd32(l, 8) as i32;
+    let code = rd32(l, 2 * W) as i32;
     let wide = code == TTN_GETDISPINFOW;
-    let cmd = rd32(l, 4) as i32;
+    let cmd = rd32(l, W) as i32;
     let to = target(h, t);
-    let sz = l + 16;
-    let Some(i) = index_of(t, cmd as u32) else { return 0 };
+    let sz = l + NMHDR + W;
+    let Some(i) = index_of(t, crate::handle(cmd as u32)) else { return 0 };
     let (data, own) = (t.buttons[i].data, btn_text(t, &t.buttons[i]));
-    let empty = |p: u32| if wide { (unsafe { (p as *const u16).read_unaligned() }) == 0 } else { (unsafe { *(p as *const u8) }) == 0 };
+    let empty = |p: usize| if wide { (unsafe { (p as *const u16).read_unaligned() }) == 0 } else { (unsafe { *(p as *const u8) }) == 0 };
     // NMTBGETINFOTIP: pszText, cchTextMax, iItem, lParam.
     if wide {
         unsafe { (sz as *mut u16).write_unaligned(0) };
     } else {
         unsafe { *(sz as *mut u8) = 0 };
     }
-    let mut e = Vec::new();
-    for v in [sz, 80, cmd as u32, data] {
-        e.extend_from_slice(&v.to_le_bytes());
-    }
+    let e = Fields::new().w(sz).d(80).d(cmd as u32).w(data);
     notify_to(h, to, if wide { TBN_GETINFOTIPW } else { TBN_GETINFOTIPA }, &e);
     if !empty(sz) {
-        wr32(l, 12, sz);
+        wrw(l, NMHDR, sz);
         return 0;
     }
-    let r = if to != 0 { unsafe { SendMessageW(to, WM_NOTIFY, rd32(l, 4), l) } } else { 0 };
-    let p = rd32(l, 12);
+    let r = if to != 0 { unsafe { SendMessageW(to, WM_NOTIFY, rdw(l, W), l) } } else { 0 };
+    let p = rdw(l, NMHDR);
     if p == 0 || (p == sz && empty(sz)) {
         put_text(&own, sz, 80, wide);
-        wr32(l, 12, sz);
+        wrw(l, NMHDR, sz);
     }
-    r
+    r as u32
 }
 
 /// WM_NOTIFY to a window (the toolbar's target).
-fn notify_to(h: u32, to: u32, code: i32, extra: &[u8]) -> u32 {
+fn notify_to(h: u32, to: u32, code: i32, extra: &[u8]) -> usize {
     let id = unsafe { GetWindowLongW(h, GWL_ID) };
-    let mut b = alloc::vec![0u8; 12 + extra.len()];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&id.to_le_bytes());
-    b[8..12].copy_from_slice(&code.to_le_bytes());
-    b[12..].copy_from_slice(extra);
+    let mut b = alloc::vec![0u8; NMHDR + extra.len()];
+    let p = b.as_mut_ptr() as usize;
+    wrw(p, 0, crate::handle(h));
+    wrw(p, W, id as usize);
+    wr32(p, 2 * W, code as u32);
+    b[NMHDR..].copy_from_slice(extra);
     if to == 0 {
         return 0;
     }
-    unsafe { SendMessageW(to, WM_NOTIFY, id, b.as_mut_ptr() as u32) }
+    unsafe { SendMessageW(to, WM_NOTIFY, id as usize, p) }
 }
 
 fn set_hot(h: u32, i: i32) {
@@ -560,20 +550,17 @@ fn click(h: u32, i: usize) {
     }
     invalidate(h);
     let to = target(h, t);
-    unsafe { SendMessageW(to, WM_COMMAND, b.cmd as u32 & 0xffff, h) };
+    unsafe { SendMessageW(to, WM_COMMAND, (b.cmd as u32 & 0xffff) as usize, h as usize) };
 }
 
 /// NMTBCUSTOMDRAW: NMCUSTOMDRAW and the toolbar's colours (dither
 /// brush, lines brush and pen, text, mark, highlighted text, face,
 /// highlight, hot-track colours, text rectangle, string background
 /// modes). Returns the answer.
-fn custom_draw(h: u32, t: &Bar, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: u32) -> u32 {
-    let mut v = Vec::new();
-    for x in [stage, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, item, state, param] {
-        v.extend_from_slice(&x.to_le_bytes());
-    }
-    for x in [0, 0, 0, sys(COLOR_BTNTEXT), 0, sys(COLOR_HIGHLIGHTTEXT), sys(COLOR_BTNFACE), sys(COLOR_BTNHIGHLIGHT), sys(COLOR_HIGHLIGHT), 0, 0, 0, 0, 1, 1, 0] {
-        v.extend_from_slice(&(x as u32).to_le_bytes());
+fn custom_draw(h: u32, t: &Bar, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: usize) -> usize {
+    let mut v = nm_custom_draw(stage, hdc, r, item as usize, state, param).w(0).w(0).w(0);
+    for x in [sys(COLOR_BTNTEXT), 0, sys(COLOR_HIGHLIGHTTEXT), sys(COLOR_BTNFACE), sys(COLOR_BTNHIGHLIGHT), sys(COLOR_HIGHLIGHT), 0, 0, 0, 0, 1, 1, 0] {
+        v = v.d(x as u32);
     }
     notify_to(h, target(h, t), NM_CUSTOMDRAW, &v)
 }
@@ -710,7 +697,7 @@ fn on_paint(h: u32) {
     });
 }
 
-fn button_info(h: u32, t: &mut Bar, w: u32, p: u32, set: bool, wide: bool) -> u32 {
+fn button_info(h: u32, t: &mut Bar, w: usize, p: usize, set: bool, wide: bool) -> u32 {
     if p == 0 {
         return u32::MAX;
     }
@@ -735,10 +722,10 @@ fn button_info(h: u32, t: &mut Bar, w: u32, p: u32, set: bool, wide: bool) -> u3
             b.cx = unsafe { ((p + 18) as *const u16).read_unaligned() } as i32;
         }
         if mask & TBIF_LPARAM != 0 {
-            b.data = rd32(p, 20);
+            b.data = rdw(p, at(20, 24));
         }
         if mask & TBIF_TEXT != 0 {
-            b.text = text_arg(rd32(p, 24), wide);
+            b.text = text_arg(rdw(p, at(24, 32)), wide);
         }
         layout(h);
         invalidate(h);
@@ -760,16 +747,16 @@ fn button_info(h: u32, t: &mut Bar, w: u32, p: u32, set: bool, wide: bool) -> u3
             unsafe { ((p + 18) as *mut u16).write_unaligned(b.rect.w() as u16) };
         }
         if mask & TBIF_LPARAM != 0 {
-            wr32(p, 20, b.data);
+            wrw(p, at(20, 24), b.data);
         }
         if mask & TBIF_TEXT != 0 {
-            put_text(&btn_text(t, &b), rd32(p, 24), rd32(p, 28) as i32, wide);
+            put_text(&btn_text(t, &b), rdw(p, at(24, 32)), rd32(p, at(28, 40)) as i32, wide);
         }
     }
     i as u32
 }
 
-fn set_state_bit(h: u32, t: &mut Bar, cmd: u32, bit: u8, on: bool) -> u32 {
+fn set_state_bit(h: u32, t: &mut Bar, cmd: usize, bit: u8, on: bool) -> u32 {
     let Some(i) = index_of(t, cmd) else { return 0 };
     let b = &mut t.buttons[i];
     let old = b.state;
@@ -787,7 +774,7 @@ fn set_state_bit(h: u32, t: &mut Bar, cmd: u32, bit: u8, on: bool) -> u32 {
     1
 }
 
-fn add_strings(t: &mut Bar, hinst: u32, p: u32, wide: bool) -> u32 {
+fn add_strings(t: &mut Bar, hinst: usize, p: usize, wide: bool) -> u32 {
     let first = t.strings.len() as u32;
     if hinst != 0 || p < 0x10000 {
         // A string resource: not loaded here.
@@ -799,14 +786,14 @@ fn add_strings(t: &mut Bar, hinst: u32, p: u32, wide: bool) -> u32 {
         if s.is_empty() {
             break;
         }
-        q += (s.len() as u32 + 1) * if wide { 2 } else { 1 };
+        q += ((s.len() as u32 + 1) * if wide { 2 } else { 1 }) as usize;
         t.strings.push(s);
     }
     first
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Bar {
@@ -854,7 +841,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         }
         WM_CREATE => {
             let parent = unsafe { GetParent(h) };
-            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) };
+            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) };
             if let Some(t) = st(h) {
                 t.unicode_notify = f == 2;
             }
@@ -867,7 +854,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 }
                 if tips != 0 {
                     let to = st(h).map_or(0, |t| target(h, t));
-                    notify_to(h, to, NM_TOOLTIPSCREATED, &tips.to_le_bytes());
+                    notify_to(h, to, NM_TOOLTIPSCREATED, &crate::handle(tips).to_le_bytes());
                 }
             }
             return 0;
@@ -879,8 +866,8 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         // MSG: hwnd, message, wParam, lParam, time, pt.
         let mut p = [0i32; 2];
         unsafe { GetCursorPos(&mut p) };
-        let msg = [h, m, w, l, 0, p[0] as u32, p[1] as u32];
-        unsafe { SendMessageW(t.tips, TTM_RELAYEVENT, 0, msg.as_ptr() as u32) };
+        let msg = Fields::new().w(crate::handle(h)).d(m).w(w).w(l).d(0).d(p[0] as u32).d(p[1] as u32).d(0);
+        unsafe { SendMessageW(t.tips, TTM_RELAYEVENT, 0, msg.ptr()) };
     }
     let Some(t) = st(h) else { return 0 };
     match m {
@@ -892,9 +879,9 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         WM_ERASEBKGND => 1,
         // From the tooltip: its text, and the rest on to the parent.
         WM_NOTIFY if l != 0 && rd32(l, 0) == t.tips && t.tips != 0 => {
-            let code = rd32(l, 8) as i32;
+            let code = rd32(l, 2 * W) as i32;
             if code == TTN_GETDISPINFOA || code == TTN_GETDISPINFOW {
-                return tip_text(h, l);
+                return crate::handle(tip_text(h, l));
             }
             let to = target(h, t);
             if to == 0 { 0 } else { unsafe { SendMessageW(to, WM_NOTIFY, w, l) } }
@@ -912,18 +899,18 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             layout(h);
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_NOTIFYFORMAT => {
             if l == 3 {
                 let parent = unsafe { GetParent(h) };
-                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) } == 2;
+                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) } == 2;
             }
             if t.unicode_notify { 2 } else { 1 }
         }
@@ -947,8 +934,8 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 if let Some(t) = st(h) {
                     if !t.tracking && target_i >= 0 {
                         // TRACKMOUSEEVENT: cbSize, dwFlags (TME_LEAVE), hwnd, hover time.
-                        let tme = [16u32, 2, h, 0];
-                        unsafe { TrackMouseEvent(tme.as_ptr() as u32) };
+                        let tme = Fields::new().d(at(16, 24) as u32).d(2).w(crate::handle(h)).d(0).d(0);
+                        unsafe { TrackMouseEvent(tme.ptr()) };
                         t.tracking = true;
                     }
                 }
@@ -1015,7 +1002,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         WM_CAPTURECHANGED => {
-            if t.pressed >= 0 && l != h {
+            if t.pressed >= 0 && l != crate::handle(h) {
                 t.pressed = -1;
                 invalidate(h);
             }
@@ -1030,7 +1017,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         TB_BUTTONSTRUCTSIZE => {
-            t.struct_size = w;
+            t.struct_size = w as u32;
             0
         }
         TB_SETBITMAPSIZE => {
@@ -1052,7 +1039,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         TB_GETBUTTONSIZE => {
             layout(h);
             let Some(t) = st(h) else { return 0 };
-            (t.btn.0 as u32 & 0xffff) | (t.btn.1 as u32) << 16
+            crate::handle((t.btn.0 as u32 & 0xffff) | (t.btn.1 as u32) << 16)
         }
         TB_SETBUTTONWIDTH => {
             t.width_range = (lo(l), hi(l));
@@ -1065,35 +1052,35 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 TB_SETHOTIMAGELIST => 1,
                 _ => 2,
             };
-            let old = core::mem::replace(&mut t.images[k], l);
+            let old = core::mem::replace(&mut t.images[k], l as u32);
             if k == 0 && l != 0 {
                 let (mut cx, mut cy) = (0, 0);
-                unsafe { crate::imagelist::ImageList_GetIconSize(l, &mut cx, &mut cy) };
+                unsafe { crate::imagelist::ImageList_GetIconSize(l as u32, &mut cx, &mut cy) };
                 if cx > 0 {
                     t.bmp = (cx, cy);
                 }
             }
             layout(h);
             invalidate(h);
-            old
+            crate::handle(old)
         }
-        TB_GETIMAGELIST => t.images[0],
-        TB_GETHOTIMAGELIST => t.images[1],
-        TB_GETDISABLEDIMAGELIST => t.images[2],
+        TB_GETIMAGELIST => crate::handle(t.images[0]),
+        TB_GETHOTIMAGELIST => crate::handle(t.images[1]),
+        TB_GETDISABLEDIMAGELIST => crate::handle(t.images[2]),
         TB_ADDBITMAP => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
-            let (hinst, id) = (rd32(l, 0), rd32(l, 4));
+            let (hinst, id) = (rdw(l, 0), rdw(l, W));
             if hinst == HINST_COMMCTRL {
-                return add_standard(h, id).0;
+                return crate::handle(add_standard(h, id).0);
             }
             if t.own_iml == 0 {
-                t.own_iml = crate::imagelist::ImageList_Create(t.bmp.0, t.bmp.1, 0x19, 4, 4);
+                t.own_iml = crate::imagelist::ImageList_Create(t.bmp.0, t.bmp.1, 0x19, 4, 4) as u32;
             }
             let before = crate::imagelist::ImageList_GetImageCount(t.own_iml) as u32;
             if hinst == 0 {
-                crate::imagelist::ImageList_AddMasked(t.own_iml, id, 0x00c0_c0c0);
+                crate::imagelist::ImageList_AddMasked(t.own_iml, id as u32, 0x00c0_c0c0);
             } else {
                 // A bitmap resource of a module (w images, blank if it
                 // has none).
@@ -1102,29 +1089,29 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                     crate::imagelist::ImageList_AddMasked(t.own_iml, bm, 0x00c0_c0c0);
                     unsafe { DeleteObject(bm) };
                 } else {
-                    crate::imagelist::ImageList_SetImageCount(t.own_iml, before + w.max(1));
+                    crate::imagelist::ImageList_SetImageCount(t.own_iml, before + w.max(1) as u32);
                 }
             }
             layout(h);
             invalidate(h);
-            before
+            crate::handle(before)
         }
         // TB_LOADIMAGES: a standard set; the image list's count.
         TB_LOADIMAGES => {
             if l != HINST_COMMCTRL {
                 return 0;
             }
-            add_standard(h, w).1
+            crate::handle(add_standard(h, w).1)
         }
         TB_REPLACEBITMAP => 0,
-        TB_ADDSTRINGA | TB_ADDSTRINGW => add_strings(t, w, l, m == TB_ADDSTRINGW),
+        TB_ADDSTRINGA | TB_ADDSTRINGW => crate::handle(add_strings(t, w, l, m == TB_ADDSTRINGW)),
         TB_GETSTRINGA | TB_GETSTRINGW => {
             let k = hi(w) as usize;
-            let Some(s) = t.strings.get(k) else { return u32::MAX };
+            let Some(s) = t.strings.get(k) else { return crate::handle(u32::MAX) };
             if l == 0 {
-                return s.len() as u32;
+                return crate::handle(s.len() as u32);
             }
-            put_text(s, l, lo(w), m == TB_GETSTRINGW)
+            crate::handle(put_text(s, l, lo(w), m == TB_GETSTRINGW))
         }
         TB_INSERTBUTTONA | TB_INSERTBUTTONW => {
             if l == 0 {
@@ -1139,7 +1126,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         TB_ADDBUTTONSA | TB_ADDBUTTONSW => {
             let size = t.struct_size.max(16);
             for k in 0..w {
-                insert(h, usize::MAX, l + k * size, m == TB_ADDBUTTONSW);
+                insert(h, usize::MAX, l + k * crate::handle(size), m == TB_ADDBUTTONSW);
             }
             layout(h);
             invalidate(h);
@@ -1176,15 +1163,15 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                     *((l + 8) as *mut u8) = b.state;
                     *((l + 9) as *mut u8) = b.style;
                 }
-                wr32(l, 12, b.data);
+                wrw(l, at(12, 16), b.data);
                 if t.struct_size >= 20 {
-                    wr32(l, 16, b.string as u32);
+                    wrw(l, at(16, 24), crate::handle(b.string as u32));
                 }
             }
             1
         }
-        TB_BUTTONCOUNT => t.buttons.len() as u32,
-        TB_COMMANDTOINDEX => index_of(t, w).map_or(u32::MAX, |i| i as u32),
+        TB_BUTTONCOUNT => crate::handle(t.buttons.len() as u32),
+        TB_COMMANDTOINDEX => index_of(t, w).map_or(crate::handle(u32::MAX), |i| crate::handle(i as u32)),
         TB_GETITEMRECT => {
             let Some(b) = t.buttons.get(w as usize) else { return 0 };
             if b.state & TBSTATE_HIDDEN != 0 {
@@ -1200,13 +1187,13 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         }
         TB_HITTEST => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let (x, y) = (rd32(l, 0) as i32, rd32(l, 4) as i32);
             match hit(t, x, y) {
-                Some(i) if t.buttons[i].style & BTNS_SEP != 0 => (-(i as i32) - 1) as u32,
-                Some(i) => i as u32,
-                None => (-(t.buttons.len() as i32) - 1) as u32,
+                Some(i) if t.buttons[i].style & BTNS_SEP != 0 => crate::handle((-(i as i32) - 1) as u32),
+                Some(i) => crate::handle(i as u32),
+                None => crate::handle((-(t.buttons.len() as i32) - 1) as u32),
             }
         }
         TB_AUTOSIZE => {
@@ -1231,7 +1218,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             Rect::new(0, 0, mw, mh).write(l);
             0
         }
-        TB_GETROWS => t.rows as u32,
+        TB_GETROWS => crate::handle(t.rows as u32),
         TB_SETINDENT => {
             t.indent = w as i32;
             layout(h);
@@ -1244,19 +1231,19 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             invalidate(h);
             1
         }
-        TB_GETTEXTROWS => t.max_text_rows as u32,
-        TB_ENABLEBUTTON => set_state_bit(h, t, w, TBSTATE_ENABLED, lo(l) != 0),
-        TB_CHECKBUTTON => set_state_bit(h, t, w, TBSTATE_CHECKED, lo(l) != 0),
-        TB_PRESSBUTTON => set_state_bit(h, t, w, TBSTATE_PRESSED, lo(l) != 0),
-        TB_HIDEBUTTON => set_state_bit(h, t, w, TBSTATE_HIDDEN, lo(l) != 0),
-        TB_INDETERMINATE => set_state_bit(h, t, w, TBSTATE_INDETERMINATE, lo(l) != 0),
-        TB_MARKBUTTON => set_state_bit(h, t, w, TBSTATE_MARKED, lo(l) != 0),
-        TB_ISBUTTONENABLED => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_ENABLED != 0) as u32),
-        TB_ISBUTTONCHECKED => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_CHECKED != 0) as u32),
-        TB_ISBUTTONPRESSED => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_PRESSED != 0) as u32),
-        TB_ISBUTTONHIDDEN => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_HIDDEN != 0) as u32),
-        TB_ISBUTTONINDETERMINATE => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_INDETERMINATE != 0) as u32),
-        TB_ISBUTTONHIGHLIGHTED => index_of(t, w).map_or(0, |i| (t.buttons[i].state & TBSTATE_MARKED != 0) as u32),
+        TB_GETTEXTROWS => crate::handle(t.max_text_rows as u32),
+        TB_ENABLEBUTTON => crate::handle(set_state_bit(h, t, w, TBSTATE_ENABLED, lo(l) != 0)),
+        TB_CHECKBUTTON => crate::handle(set_state_bit(h, t, w, TBSTATE_CHECKED, lo(l) != 0)),
+        TB_PRESSBUTTON => crate::handle(set_state_bit(h, t, w, TBSTATE_PRESSED, lo(l) != 0)),
+        TB_HIDEBUTTON => crate::handle(set_state_bit(h, t, w, TBSTATE_HIDDEN, lo(l) != 0)),
+        TB_INDETERMINATE => crate::handle(set_state_bit(h, t, w, TBSTATE_INDETERMINATE, lo(l) != 0)),
+        TB_MARKBUTTON => crate::handle(set_state_bit(h, t, w, TBSTATE_MARKED, lo(l) != 0)),
+        TB_ISBUTTONENABLED => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_ENABLED != 0) as u32)),
+        TB_ISBUTTONCHECKED => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_CHECKED != 0) as u32)),
+        TB_ISBUTTONPRESSED => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_PRESSED != 0) as u32)),
+        TB_ISBUTTONHIDDEN => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_HIDDEN != 0) as u32)),
+        TB_ISBUTTONINDETERMINATE => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_INDETERMINATE != 0) as u32)),
+        TB_ISBUTTONHIGHLIGHTED => index_of(t, w).map_or(0, |i| crate::handle((t.buttons[i].state & TBSTATE_MARKED != 0) as u32)),
         TB_SETSTATE => {
             let Some(i) = index_of(t, w) else { return 0 };
             let old = t.buttons[i].state;
@@ -1267,7 +1254,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             invalidate(h);
             1
         }
-        TB_GETSTATE => index_of(t, w).map_or(u32::MAX, |i| t.buttons[i].state as u32),
+        TB_GETSTATE => index_of(t, w).map_or(crate::handle(u32::MAX), |i| crate::handle(t.buttons[i].state as u32)),
         TB_SETCMDID => {
             let Some(b) = t.buttons.get_mut(w as usize) else { return 0 };
             b.cmd = l as i32;
@@ -1279,68 +1266,68 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             invalidate(h);
             1
         }
-        TB_GETBITMAP => index_of(t, w).map_or(u32::MAX, |i| t.buttons[i].image as u32),
+        TB_GETBITMAP => index_of(t, w).map_or(crate::handle(u32::MAX), |i| crate::handle(t.buttons[i].image as u32)),
         TB_GETBITMAPFLAGS => 0,
         TB_GETBUTTONTEXTA | TB_GETBUTTONTEXTW => {
-            let Some(i) = index_of(t, w) else { return u32::MAX };
+            let Some(i) = index_of(t, w) else { return crate::handle(u32::MAX) };
             let s = btn_text(t, &t.buttons[i]);
             if l == 0 {
-                return s.len() as u32;
+                return crate::handle(s.len() as u32);
             }
-            put_text(&s, l, i32::MAX, m == TB_GETBUTTONTEXTW)
+            crate::handle(put_text(&s, l, i32::MAX, m == TB_GETBUTTONTEXTW))
         }
-        TB_GETBUTTONINFOA | TB_GETBUTTONINFOW => button_info(h, t, w, l, false, m == TB_GETBUTTONINFOW),
-        TB_SETBUTTONINFOA | TB_SETBUTTONINFOW => (button_info(h, t, w, l, true, m == TB_SETBUTTONINFOW) != u32::MAX) as u32,
-        TB_SETPARENT => core::mem::replace(&mut t.notify_to, w),
-        TB_GETTOOLTIPS => t.tips,
+        TB_GETBUTTONINFOA | TB_GETBUTTONINFOW => crate::handle(button_info(h, t, w, l, false, m == TB_GETBUTTONINFOW)),
+        TB_SETBUTTONINFOA | TB_SETBUTTONINFOW => crate::handle((button_info(h, t, w, l, true, m == TB_SETBUTTONINFOW) != u32::MAX) as u32),
+        TB_SETPARENT => crate::handle(core::mem::replace(&mut t.notify_to, w as u32)),
+        TB_GETTOOLTIPS => crate::handle(t.tips),
         TB_SETTOOLTIPS => {
-            if t.own_tips && t.tips != 0 && t.tips != w {
+            if t.own_tips && t.tips != 0 && t.tips != w as u32 {
                 unsafe { DestroyWindow(t.tips) };
             }
-            t.tips = w;
+            t.tips = w as u32;
             t.own_tips = false;
             t.tip_ids.clear();
             sync_tips(h);
             0
         }
         TB_SETSTYLE => {
-            unsafe { SetWindowLongW(h, GWL_STYLE, l) };
+            unsafe { SetWindowLongW(h, GWL_STYLE, l as u32) };
             layout(h);
             invalidate(h);
             0
         }
-        TB_GETSTYLE => style(h),
+        TB_GETSTYLE => crate::handle(style(h)),
         TB_SETEXTENDEDSTYLE => {
             let old = t.ext;
-            t.ext = l;
+            t.ext = l as u32;
             layout(h);
             invalidate(h);
-            old
+            crate::handle(old)
         }
-        TB_GETEXTENDEDSTYLE => t.ext,
+        TB_GETEXTENDEDSTYLE => crate::handle(t.ext),
         TB_SETPADDING => {
             let old = t.padding;
             t.padding = (lo(l), hi(l));
-            (old.0 as u32 & 0xffff) | (old.1 as u32) << 16
+            crate::handle((old.0 as u32 & 0xffff) | (old.1 as u32) << 16)
         }
-        TB_GETPADDING => (t.padding.0 as u32 & 0xffff) | (t.padding.1 as u32) << 16,
+        TB_GETPADDING => crate::handle((t.padding.0 as u32 & 0xffff) | (t.padding.1 as u32) << 16),
         TB_SETDRAWTEXTFLAGS => {
             let old = t.dt_flags;
-            t.dt_flags = (t.dt_flags & !w) | (l & w);
-            old
+            t.dt_flags = (t.dt_flags & (!w) as u32) | ((l & w)) as u32;
+            crate::handle(old)
         }
-        TB_GETHOTITEM => t.hot as u32,
+        TB_GETHOTITEM => crate::handle(t.hot as u32),
         TB_SETHOTITEM => {
             let old = t.hot;
             set_hot(h, w as i32);
-            old as u32
+            crate::handle(old as u32)
         }
         TB_SETANCHORHIGHLIGHT | TB_GETANCHORHIGHLIGHT => 0,
         TB_SAVERESTOREA | TB_SAVERESTOREW | TB_CUSTOMIZE => 0,
         TB_MAPACCELERATORA | TB_MAPACCELERATORW => 0,
         TB_GETINSERTMARK | TB_SETINSERTMARK | TB_INSERTMARKHITTEST | TB_SETINSERTMARKCOLOR | TB_GETINSERTMARKCOLOR => 0,
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         // WM_SETREDRAW, the control's own: it does not show a hidden one.
         0x000b => 0,
         _ => unsafe { DefWindowProcW(h, m, w, l) },
@@ -1352,10 +1339,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
 fn notify_click(h: u32, code: i32, i: i32, x: i32, y: i32) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let (cmd, data) = if i >= 0 { t.buttons.get(i as usize).map_or((u32::MAX, 0), |b| (b.cmd as u32, b.data)) } else { (u32::MAX, 0) };
-    let mut v = Vec::new();
-    for x in [cmd, data, x as u32, y as u32, 0] {
-        v.extend_from_slice(&x.to_le_bytes());
-    }
-    notify_to(h, target(h, t), code, &v)
+    let v = Fields::new().w(crate::handle(cmd)).w(data).d(x as u32).d(y as u32).w(0);
+    (notify_to(h, target(h, t), code, &v)) as u32
 }
 

@@ -2217,7 +2217,7 @@ fn build_win64() -> Option<image::FileList> {
         return None;
     }
     let dll = |n: &str| (dir.join("target").join(TARGET).join("release").join(format!("{n}.dll")), format!("RS2\\DLL64\\{}.DLL", n.to_uppercase()));
-    Some(["w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32ole"].map(dll).into())
+    Some(["w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32cctl", "w32shell", "w32shlw", "w32sock", "w32ole"].map(dll).into())
 }
 
 /// 4OS2 (JP Software's command processor, open source since 2002) as

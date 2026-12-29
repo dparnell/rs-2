@@ -14,13 +14,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetProcessHeap"]
     fn GetProcessHeap() -> u32;
     #[link_name = "W32KERN.HeapAlloc"]
-    fn HeapAlloc(heap: u32, flags: u32, n: u32) -> *mut u8;
+    fn HeapAlloc(heap: u32, flags: u32, n: usize) -> *mut u8;
     #[link_name = "W32KERN.HeapReAlloc"]
-    fn HeapReAlloc(heap: u32, flags: u32, p: *mut u8, n: u32) -> *mut u8;
+    fn HeapReAlloc(heap: u32, flags: u32, p: *mut u8, n: usize) -> *mut u8;
     #[link_name = "W32KERN.HeapFree"]
     fn HeapFree(heap: u32, flags: u32, p: *mut u8) -> i32;
     #[link_name = "W32KERN.HeapSize"]
-    fn HeapSize(heap: u32, flags: u32, p: *const u8) -> u32;
+    fn HeapSize(heap: u32, flags: u32, p: *const u8) -> usize;
 }
 
 const HEAP_ZERO_MEMORY: u32 = 8;
@@ -35,7 +35,7 @@ fn heap_or_default(h: u32) -> u32 {
 /// Alloc (ordinal 71): zeroed memory from the process heap.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Alloc(n: u32) -> *mut u8 {
-    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n) }
+    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n as usize) }
 }
 
 /// ReAlloc (ordinal 72): grown memory, the new part zeroed; Alloc for none.
@@ -44,7 +44,7 @@ pub extern "stdcall" fn ReAlloc(p: *mut u8, n: u32) -> *mut u8 {
     if p.is_null() {
         return Alloc(n);
     }
-    unsafe { HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, p, n) }
+    unsafe { HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, p, n as usize) }
 }
 
 /// Free (ordinal 73).
@@ -59,7 +59,7 @@ pub extern "stdcall" fn Free(p: *mut u8) -> i32 {
 /// GetSize (ordinal 74).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetSize(p: *mut u8) -> u32 {
-    unsafe { HeapSize(GetProcessHeap(), 0, p) }
+    unsafe { (HeapSize(GetProcessHeap(), 0, p)) as u32 }
 }
 
 unsafe fn len<T: Copy + PartialEq + Default>(s: *const T) -> usize {
@@ -168,7 +168,7 @@ impl Dpa {
             return true;
         }
         let max = (n + self.grow - 1) / self.grow * self.grow;
-        let bytes = (max as u32) * 4;
+        let bytes = max as usize * size_of::<usize>();
         let p = unsafe {
             if self.ptrs.is_null() {
                 HeapAlloc(self.heap, HEAP_ZERO_MEMORY, bytes)
@@ -190,7 +190,7 @@ impl Dpa {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DPA_CreateEx(grow: i32, heap: u32) -> *mut Dpa {
     let heap = heap_or_default(heap);
-    let d = unsafe { HeapAlloc(heap, HEAP_ZERO_MEMORY, core::mem::size_of::<Dpa>() as u32) } as *mut Dpa;
+    let d = unsafe { HeapAlloc(heap, HEAP_ZERO_MEMORY, core::mem::size_of::<Dpa>()) } as *mut Dpa;
     if let Some(d) = dpa(d) {
         d.heap = heap;
         d.grow = grow.max(8);
@@ -242,7 +242,7 @@ pub extern "stdcall" fn DPA_Clone(from: *mut Dpa, to: *mut Dpa) -> *mut Dpa {
 
 /// DPA_GetPtr (ordinal 332): the pointer at `i`, or none.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DPA_GetPtr(h: *mut Dpa, i: i32) -> usize {
+pub extern "stdcall" fn DPA_GetPtr(h: *mut Dpa, i: isize) -> usize {
     dpa(h).and_then(|d| usize::try_from(i).ok().and_then(|i| d.items().get(i).copied())).unwrap_or(0)
 }
 

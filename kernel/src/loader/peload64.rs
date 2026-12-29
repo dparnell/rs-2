@@ -126,6 +126,11 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
         }
     }
 
+    if let Some(Export::At(t)) = names.get("Rs2Ordinals").and_then(|&o| exports.get(o as usize - 1)) {
+        let at = t.flat.wrapping_sub(base) as usize;
+        renumber(img.get(at..).unwrap_or(&[]), &mut exports, &mut names);
+    }
+
     let imports_pe = m.imports().map_err(|e| bad("import table", e))?;
     let mut load_names: Vec<String> = imports_pe.iter().map(|i| load_name(path, &s(i.dll))).collect();
     if !dll && !load_names.iter().any(|n| n.eq_ignore_ascii_case(NTDLL)) {
@@ -232,4 +237,35 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
         image: Some(data.clone()),
         file_sum: None,
     }))
+}
+
+/// Give the exports of one of rs2's 64-bit Win32 DLLs Windows' ordinals,
+/// from the table it exports as Rs2Ordinals (userland-win64/w64build):
+/// WORD ordinal, the name with its NUL, and so on to an ordinal of 0. The
+/// others go after them: a program never gets a wrong function by number.
+fn renumber(table: &[u8], exports: &mut Vec<Export>, names: &mut BTreeMap<String, u16>) {
+    let mut list = Vec::new();
+    let mut p = table;
+    while let [a, b, rest @ ..] = p {
+        let ord = u16::from_le_bytes([*a, *b]);
+        let Some(n) = rest.iter().position(|&c| c == 0).filter(|_| ord != 0) else { break };
+        list.push((ord, &rest[..n]));
+        p = &rest[n + 1..];
+    }
+    let first = list.iter().map(|l| l.0 as usize).max().unwrap_or(0);
+    if first + exports.len() > u16::MAX as usize {
+        return;
+    }
+    let mut all: Vec<Export> = (0..first).map(|_| Export::None).collect();
+    all.append(exports);
+    for o in names.values_mut() {
+        *o += first as u16;
+    }
+    for (ord, name) in list {
+        if let Some(o) = names.get_mut(&s(name)) {
+            all.swap(ord as usize - 1, *o as usize - 1);
+            *o = ord;
+        }
+    }
+    *exports = all;
 }

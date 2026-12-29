@@ -1,0 +1,17 @@
+[package]
+name = "w32shlw"
+description = "The 64-bit W32SHLW.DLL: userland/w32shlw for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32shlw/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+winurl = { path = "../../crates/winurl" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

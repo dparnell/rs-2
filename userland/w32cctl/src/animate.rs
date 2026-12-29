@@ -31,19 +31,19 @@ const WM_COMMAND: u32 = 0x111;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.FindResourceA"]
-    fn FindResourceA(m: u32, name: u32, ty: *const u8) -> u32;
+    fn FindResourceA(m: usize, name: usize, ty: *const u8) -> usize;
     #[link_name = "W32KERN.FindResourceW"]
-    fn FindResourceW(m: u32, name: u32, ty: *const u16) -> u32;
+    fn FindResourceW(m: usize, name: usize, ty: *const u16) -> usize;
     #[link_name = "W32KERN.LoadResource"]
-    fn LoadResource(m: u32, r: u32) -> u32;
+    fn LoadResource(m: usize, r: usize) -> usize;
     #[link_name = "W32KERN.LockResource"]
-    fn LockResource(g: u32) -> *const u8;
+    fn LockResource(g: usize) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
-    fn SizeofResource(m: u32, r: u32) -> u32;
+    fn SizeofResource(m: usize, r: usize) -> u32;
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, t: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, t: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.GetFileSize"]
     fn GetFileSize(h: u32, hi: *mut u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
@@ -232,20 +232,20 @@ fn notify_parent(h: u32, code: u32) {
     let parent = unsafe { GetParent(h) };
     if parent != 0 {
         let id = unsafe { GetWindowLongW(h, GWL_ID) } & 0xffff;
-        unsafe { SendMessageW(parent, WM_COMMAND, id | code << 16, h) };
+        unsafe { SendMessageW(parent, WM_COMMAND, (id | code << 16) as usize, h as usize) };
     }
 }
 
 fn stop(h: u32, a: &mut Anim) -> bool {
     if a.play.take().is_some() {
-        unsafe { KillTimer(h, TIMER_ID) };
+        unsafe { KillTimer(h, TIMER_ID as usize) };
         notify_parent(h, ACN_STOP);
         return true;
     }
     false
 }
 
-fn open(h: u32, a: &mut Anim, inst: u32, name: u32, wide: bool) -> u32 {
+fn open(h: u32, a: &mut Anim, inst: usize, name: usize, wide: bool) -> u32 {
     stop(h, a);
     a.clip = None;
     invalidate(h);
@@ -289,7 +289,7 @@ fn open(h: u32, a: &mut Anim, inst: u32, name: u32, wide: bool) -> u32 {
 }
 
 /// An "AVI" resource's bytes.
-fn resource(inst: u32, name: u32, wide: bool) -> Option<Vec<u8>> {
+fn resource(inst: usize, name: usize, wide: bool) -> Option<Vec<u8>> {
     let r = if wide {
         let t: Vec<u16> = "AVI\0".encode_utf16().collect();
         unsafe { FindResourceW(inst, name, t.as_ptr()) }
@@ -304,7 +304,7 @@ fn resource(inst: u32, name: u32, wide: bool) -> Option<Vec<u8>> {
     (!p.is_null()).then(|| unsafe { core::slice::from_raw_parts(p, n) }.to_vec())
 }
 
-fn play(h: u32, a: &mut Anim, repeat: i32, from: u32, to: u32) -> u32 {
+fn play(h: u32, a: &mut Anim, repeat: i32, from: usize, to: usize) -> u32 {
     let Some(c) = a.clip.as_mut() else { return 0 };
     let last = c.frames.len() - 1;
     let from = (from as usize).min(last);
@@ -313,7 +313,7 @@ fn play(h: u32, a: &mut Anim, repeat: i32, from: u32, to: u32) -> u32 {
         return 0;
     }
     let had = a.play.is_some();
-    unsafe { KillTimer(h, TIMER_ID) };
+    unsafe { KillTimer(h, TIMER_ID as usize) };
     if repeat == 0 {
         // Show the first frame, play nothing.
         decode(c, from);
@@ -323,7 +323,7 @@ fn play(h: u32, a: &mut Anim, repeat: i32, from: u32, to: u32) -> u32 {
     decode(c, from);
     let ms = (c.us / 1000).max(10);
     a.play = Some((from + 1, from, to, repeat));
-    unsafe { SetTimer(h, TIMER_ID, ms, 0) };
+    unsafe { SetTimer(h, TIMER_ID as usize, ms, 0) };
     if !had {
         notify_parent(h, ACN_START);
     }
@@ -357,9 +357,9 @@ fn on_paint(h: u32) {
     paint(h, 0, |hdc| {
         // The background: the parent's colour for a static (or the face).
         let parent = unsafe { GetParent(h) };
-        let brush = if parent != 0 { unsafe { SendMessageW(parent, 0x138, hdc, h) } } else { 0 };
+        let brush = if parent != 0 { unsafe { SendMessageW(parent, 0x138, hdc as usize, h as usize) } } else { 0 };
         if brush != 0 {
-            unsafe { FillRect(hdc, &c_rect, brush) };
+            unsafe { FillRect(hdc, &c_rect, brush as u32) };
         } else {
             fill(hdc, &c_rect, COLOR_BTNFACE);
         }
@@ -397,14 +397,14 @@ fn on_paint(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlAnimateProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlAnimateProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Anim { clip: None, play: None });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         WM_NCDESTROY => {
-            unsafe { KillTimer(h, TIMER_ID) };
+            unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
             drop_state::<Anim>(h);
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
@@ -422,17 +422,17 @@ pub extern "stdcall" fn Rs2CctlAnimateProc(h: u32, m: u32, w: u32, l: u32) -> u3
             invalidate(h);
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             tick(h, a);
             0
         }
-        ACM_OPENA | ACM_OPENW => open(h, a, w, l, m == ACM_OPENW),
-        ACM_PLAY => play(h, a, w as i32, l & 0xffff, l >> 16),
+        ACM_OPENA | ACM_OPENW => crate::handle(open(h, a, w, l, m == ACM_OPENW)),
+        ACM_PLAY => crate::handle(play(h, a, w as i32, l & 0xffff, l >> 16)),
         ACM_STOP => {
             stop(h, a);
             1
         }
-        ACM_ISPLAYING => a.play.is_some() as u32,
+        ACM_ISPLAYING => crate::handle(a.play.is_some() as u32),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

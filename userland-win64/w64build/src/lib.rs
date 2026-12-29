@@ -241,10 +241,17 @@ fn stubs(krate: &Path, code: &mut String) {
     asm(code, &l);
 }
 
-/// exports.extra: forwarders and functions with variable arguments.
-/// exports64.extra: more lines for this build only.
+/// exports.extra: forwarders, functions with variable arguments, other
+/// names for functions (`NAME=__w32t_FUNCTION`) and Windows' ordinals
+/// (`NAME @N`). exports64.extra: more lines for this build only.
+///
+/// The ordinals go to a table the DLL exports as Rs2Ordinals, by which the
+/// loader numbers its exports (the linker is given them all by rustc,
+/// which has no way to say their numbers): WORD ordinal, the name with its
+/// NUL, and so on to an ordinal of 0.
 fn extra(krate: &Path, code: &mut String) {
     let mut directives = Vec::new();
+    let mut ordinals = Vec::new();
     // W32NTDLL's ordinals, for the forwarders.
     let ntdll = std::fs::read_to_string(krate.join("../w32ntdll/exports.def")).unwrap_or_default();
     let by_ordinal: BTreeMap<&str, &str> = ntdll
@@ -260,7 +267,11 @@ fn extra(krate: &Path, code: &mut String) {
             if line.is_empty() || line.starts_with(';') {
                 continue;
             }
-            let line = line.rsplit_once(" @").map_or(line, |(n, _)| n).trim();
+            let (line, ordinal) = line.rsplit_once(" @").map_or((line, None), |(n, o)| (n.trim(), o.trim().parse::<u16>().ok()));
+            if let Some(o) = ordinal {
+                ordinals.push(format!(".short {o}"));
+                ordinals.push(format!(".asciz \"{}\"", line.split(['=', ' ']).next().unwrap()));
+            }
             let Some((name, what)) = line.split_once('=') else { continue };
             if let Some(va) = what.strip_prefix("va ") {
                 let (target, k) = va.split_once(' ').unwrap();
@@ -269,10 +280,19 @@ fn extra(krate: &Path, code: &mut String) {
             } else if let Some(o) = what.strip_prefix("W32NTDLL.") {
                 let to = by_ordinal.get(o).copied().unwrap_or(o);
                 directives.push(format!("-export:{name}=W32NTDLL.{to}"));
+            } else if let Some(f) = what.strip_prefix("__w32t_") {
+                directives.push(format!("-export:{name}={f}"));
             } else if file == "exports64.extra" {
                 directives.push(format!("\\\"-export:{name}={what}\\\""));
             }
         }
+    }
+    if !ordinals.is_empty() {
+        let mut l = vec![".section .rdata,\"dr\"".to_string(), ".globl Rs2Ordinals".into(), "Rs2Ordinals:".into()];
+        l.append(&mut ordinals);
+        l.extend([".short 0", ".text"].map(String::from));
+        asm(code, &l);
+        directives.push("-export:Rs2Ordinals,data".into());
     }
     if !directives.is_empty() {
         let mut l = vec![".section .drectve,\"yni\"".to_string()];

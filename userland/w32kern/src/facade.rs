@@ -85,10 +85,10 @@ fn exports(hmte: u32, prefix: &[u8]) -> Vec<(Vec<u8>, u32, u32)> {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Res {
-    ty: u32,
-    id: u32,
+    ty: usize,
+    id: usize,
     data: *const u8,
-    len: u32,
+    len: usize,
 }
 
 /// DLL `hmte`'s resources as a PE resource section for address `rva` of
@@ -122,7 +122,7 @@ fn resources(hmte: u32, rva: u32) -> Vec<u8> {
     dir(&mut b, types.len());
     let mut at = ids_at;
     for t in &types {
-        put(&mut b, t[0].ty);
+        put(&mut b, t[0].ty as u32);
         put(&mut b, at as u32 | SUBDIR);
         at += 16 + 8 * t.len();
     }
@@ -130,7 +130,7 @@ fn resources(hmte: u32, rva: u32) -> Vec<u8> {
     for t in &types {
         dir(&mut b, t.len());
         for r in t.iter() {
-            put(&mut b, r.id);
+            put(&mut b, r.id as u32);
             put(&mut b, (langs_at + 24 * i) as u32 | SUBDIR);
             i += 1;
         }
@@ -143,13 +143,13 @@ fn resources(hmte: u32, rva: u32) -> Vec<u8> {
     let mut at = data_at;
     for r in &list {
         put(&mut b, rva + at as u32);
-        put(&mut b, r.len);
+        put(&mut b, r.len as u32);
         put(&mut b, 0);
         put(&mut b, 0);
-        at += (r.len as usize).next_multiple_of(4);
+        at += r.len.next_multiple_of(4);
     }
     for r in &list {
-        b.extend_from_slice(unsafe { core::slice::from_raw_parts(r.data, r.len as usize) });
+        b.extend_from_slice(unsafe { core::slice::from_raw_parts(r.data, r.len) });
         b.resize(b.len().next_multiple_of(4), 0);
     }
     b

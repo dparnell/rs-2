@@ -157,7 +157,7 @@ struct Band {
     cy_max_child: i32,
     cy_integral: i32,
     cx_ideal: i32,
-    lparam: u32,
+    lparam: usize,
     /// RBBIM_HEADERSIZE: the header's width (else measured).
     cx_header: Option<i32>,
     // Laid out:
@@ -213,18 +213,19 @@ fn target(h: u32, t: &Rebar) -> u32 {
     t.notify.unwrap_or_else(|| unsafe { GetParent(h) })
 }
 
-fn notify_to(h: u32, code: i32, extra: &[u8]) -> (u32, Vec<u8>) {
+fn notify_to(h: u32, code: i32, extra: &[u8]) -> (usize, Vec<u8>) {
     let to = st(h).map_or(0, |t| target(h, t));
     let id = unsafe { GetWindowLongW(h, GWL_ID) };
-    let mut b = alloc::vec![0u8; 12 + extra.len()];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&id.to_le_bytes());
-    b[8..12].copy_from_slice(&code.to_le_bytes());
-    b[12..].copy_from_slice(extra);
+    let mut b = alloc::vec![0u8; NMHDR + extra.len()];
+    let p = b.as_mut_ptr() as usize;
+    wrw(p, 0, crate::handle(h));
+    wrw(p, W, id as usize);
+    wr32(p, 2 * W, code as u32);
+    b[NMHDR..].copy_from_slice(extra);
     if to == 0 {
         return (0, b);
     }
-    let r = unsafe { SendMessageW(to, WM_NOTIFY, id, b.as_mut_ptr() as u32) };
+    let r = unsafe { SendMessageW(to, WM_NOTIFY, id as usize, p) };
     (r, b)
 }
 
@@ -233,11 +234,8 @@ fn notify_to(h: u32, code: i32, extra: &[u8]) -> (u32, Vec<u8>) {
 fn nm_rebar(h: u32, code: i32, i: usize) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let Some(b) = t.bands.get(i) else { return 0 };
-    let mut e = Vec::new();
-    for v in [7u32, i as u32, b.style, b.id, b.lparam] {
-        e.extend_from_slice(&v.to_le_bytes());
-    }
-    notify_to(h, code, &e).0
+    let e = Fields::new().d(7).d(i as u32).d(b.style).d(b.id).w(b.lparam);
+    (notify_to(h, code, &e).0) as u32
 }
 
 fn image_size(t: &Rebar) -> (i32, i32) {
@@ -428,7 +426,7 @@ fn layout(h: u32) -> i32 {
             e.extend_from_slice(&x.to_le_bytes());
         }
         let (_, out) = notify_to(h, RBN_CHILDSIZE, &e);
-        let rd = |k: usize| i32::from_le_bytes(out[20 + 4 * k..24 + 4 * k].try_into().unwrap());
+        let rd = |k: usize| rd32(out.as_ptr() as usize, NMHDR + 8 + 4 * k) as i32;
         rc = Rect::new(rd(0), rd(1), rd(2), rd(3));
         unsafe { SetWindowPos(b.child, 0, rc.l, rc.t, rc.w().max(0), rc.h().max(0), 0x54) }; // SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
     }
@@ -484,10 +482,10 @@ fn tell_height(h: u32, height: i32) {
 // ---- REBARBANDINFO ----
 
 /// Read the fields `fMask` names from a REBARBANDINFO into `b`.
-fn read_band(p: u32, b: &mut Band, wide: bool) -> Option<u32> {
+fn read_band(p: usize, b: &mut Band, wide: bool) -> Option<u32> {
     let size = rd32(p, 0);
     let mask = rd32(p, 4);
-    let has = |off: u32| size >= off + 4;
+    let has = |off: usize| size as usize >= off + 4;
     if mask & RBBIM_STYLE != 0 {
         b.style = rd32(p, 8);
     }
@@ -496,48 +494,48 @@ fn read_band(p: u32, b: &mut Band, wide: bool) -> Option<u32> {
         b.back = rd32(p, 16);
     }
     if mask & RBBIM_TEXT != 0 {
-        b.text = text_arg(rd32(p, 20), wide).unwrap_or_default();
+        b.text = text_arg(rdw(p, at(20, 24)), wide).unwrap_or_default();
     }
     if mask & RBBIM_IMAGE != 0 {
-        b.image = rd32(p, 28) as i32;
+        b.image = rd32(p, at(28, 36)) as i32;
     }
     if mask & RBBIM_CHILD != 0 {
-        b.child = rd32(p, 32);
+        b.child = rd32(p, at(32, 40));
     }
     if mask & RBBIM_CHILDSIZE != 0 {
-        b.cx_min_child = rd32(p, 36) as i32;
-        b.cy_min_child = rd32(p, 40) as i32;
-        if has(64) {
-            b.cy_child = rd32(p, 56) as i32;
-            b.cy_max_child = rd32(p, 60) as i32;
-            b.cy_integral = rd32(p, 64) as i32;
+        b.cx_min_child = rd32(p, at(36, 48)) as i32;
+        b.cy_min_child = rd32(p, at(40, 52)) as i32;
+        if has(at(64, 84)) {
+            b.cy_child = rd32(p, at(56, 76)) as i32;
+            b.cy_max_child = rd32(p, at(60, 80)) as i32;
+            b.cy_integral = rd32(p, at(64, 84)) as i32;
         }
     }
     if mask & RBBIM_SIZE != 0 {
-        b.cx = rd32(p, 44) as i32;
+        b.cx = rd32(p, at(44, 56)) as i32;
     }
     if mask & RBBIM_BACKGROUND != 0 {
-        b.bmp = rd32(p, 48);
+        b.bmp = rd32(p, at(48, 64));
     }
     if mask & RBBIM_ID != 0 {
-        b.id = rd32(p, 52);
+        b.id = rd32(p, at(52, 72));
     }
-    if mask & RBBIM_IDEALSIZE != 0 && has(68) {
-        b.cx_ideal = rd32(p, 68) as i32;
+    if mask & RBBIM_IDEALSIZE != 0 && has(at(68, 88)) {
+        b.cx_ideal = rd32(p, at(68, 88)) as i32;
     }
-    if mask & RBBIM_LPARAM != 0 && has(72) {
-        b.lparam = rd32(p, 72);
+    if mask & RBBIM_LPARAM != 0 && has(at(72, 96)) {
+        b.lparam = rdw(p, at(72, 96));
     }
-    if mask & RBBIM_HEADERSIZE != 0 && has(76) {
-        b.cx_header = Some(rd32(p, 76) as i32);
+    if mask & RBBIM_HEADERSIZE != 0 && has(at(76, 104)) {
+        b.cx_header = Some(rd32(p, at(76, 104)) as i32);
     }
     Some(mask)
 }
 
-fn write_band(p: u32, b: &Band, wide: bool) {
+fn write_band(p: usize, b: &Band, wide: bool) {
     let size = rd32(p, 0);
     let mask = rd32(p, 4);
-    let has = |off: u32| size >= off + 4;
+    let has = |off: usize| size as usize >= off + 4;
     if mask & RBBIM_STYLE != 0 {
         wr32(p, 8, b.style);
     }
@@ -546,40 +544,40 @@ fn write_band(p: u32, b: &Band, wide: bool) {
         wr32(p, 16, b.back);
     }
     if mask & RBBIM_TEXT != 0 {
-        put_text(&b.text, rd32(p, 20), rd32(p, 24) as i32, wide);
+        put_text(&b.text, rdw(p, at(20, 24)), rd32(p, at(24, 32)) as i32, wide);
     }
     if mask & RBBIM_IMAGE != 0 {
-        wr32(p, 28, b.image as u32);
+        wr32(p, at(28, 36), b.image as u32);
     }
     if mask & RBBIM_CHILD != 0 {
-        wr32(p, 32, b.child);
+        wrw(p, at(32, 40), crate::handle(b.child));
     }
     if mask & RBBIM_CHILDSIZE != 0 {
-        wr32(p, 36, b.cx_min_child as u32);
-        wr32(p, 40, b.cy_min_child as u32);
-        if has(64) {
-            wr32(p, 56, b.cy_child as u32);
-            wr32(p, 60, b.cy_max_child as u32);
-            wr32(p, 64, b.cy_integral as u32);
+        wr32(p, at(36, 48), b.cx_min_child as u32);
+        wr32(p, at(40, 52), b.cy_min_child as u32);
+        if has(at(64, 84)) {
+            wr32(p, at(56, 76), b.cy_child as u32);
+            wr32(p, at(60, 80), b.cy_max_child as u32);
+            wr32(p, at(64, 84), b.cy_integral as u32);
         }
     }
     if mask & RBBIM_SIZE != 0 {
-        wr32(p, 44, b.cx as u32);
+        wr32(p, at(44, 56), b.cx as u32);
     }
     if mask & RBBIM_BACKGROUND != 0 {
-        wr32(p, 48, b.bmp);
+        wrw(p, at(48, 64), crate::handle(b.bmp));
     }
     if mask & RBBIM_ID != 0 {
-        wr32(p, 52, b.id);
+        wr32(p, at(52, 72), b.id);
     }
-    if mask & RBBIM_IDEALSIZE != 0 && has(68) {
-        wr32(p, 68, b.cx_ideal as u32);
+    if mask & RBBIM_IDEALSIZE != 0 && has(at(68, 88)) {
+        wr32(p, at(68, 88), b.cx_ideal as u32);
     }
-    if mask & RBBIM_LPARAM != 0 && has(72) {
-        wr32(p, 72, b.lparam);
+    if mask & RBBIM_LPARAM != 0 && has(at(72, 96)) {
+        wrw(p, at(72, 96), b.lparam);
     }
-    if mask & RBBIM_HEADERSIZE != 0 && has(76) {
-        wr32(p, 76, b.cx_header.unwrap_or(b.header) as u32);
+    if mask & RBBIM_HEADERSIZE != 0 && has(at(76, 104)) {
+        wr32(p, at(76, 104), b.cx_header.unwrap_or(b.header) as u32);
     }
 }
 
@@ -613,7 +611,7 @@ fn release_child(prev: u32, child: u32) {
     }
 }
 
-fn insert(h: u32, at: u32, p: u32, wide: bool) -> u32 {
+fn insert(h: u32, at: usize, p: usize, wide: bool) -> u32 {
     if p == 0 {
         return 0;
     }
@@ -641,10 +639,7 @@ fn delete(h: u32, i: usize) -> u32 {
 }
 
 fn nm_rebar_gone(h: u32, i: usize, b: &Band) {
-    let mut e = Vec::new();
-    for v in [7u32, i as u32, b.style, b.id, b.lparam] {
-        e.extend_from_slice(&v.to_le_bytes());
-    }
+    let e = Fields::new().d(7).d(i as u32).d(b.style).d(b.id).w(b.lparam);
     notify_to(h, RBN_DELETEDBAND, &e);
 }
 
@@ -652,11 +647,8 @@ fn nm_rebar_gone(h: u32, i: usize, b: &Band) {
 
 /// NM_CUSTOMDRAW for the bar or one of its bands: the parent's answer.
 fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, b: Option<&Band>) -> u32 {
-    let mut e = Vec::new();
-    for v in [stage, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, b.map_or(0, |b| b.id), 0, b.map_or(0, |b| b.lparam)] {
-        e.extend_from_slice(&v.to_le_bytes());
-    }
-    notify_to(h, NM_CUSTOMDRAW, &e).0
+    let e = nm_custom_draw(stage, hdc, r, b.map_or(0, |b| b.id as usize), 0, b.map_or(0, |b| b.lparam));
+    notify_to(h, NM_CUSTOMDRAW, &e).0 as u32
 }
 
 fn on_paint(h: u32) {
@@ -740,8 +732,8 @@ fn on_paint(h: u32) {
 
 /// Tile a bitmap over `r`, its pattern starting at `org`.
 fn tile(hdc: u32, bmp: u32, r: &Rect, org: (i32, i32)) {
-    let mut bm = [0u8; 24];
-    if unsafe { GetObjectW(bmp, 24, bm.as_mut_ptr()) } == 0 {
+    let mut bm = [0u8; at(24, 32)];
+    if unsafe { GetObjectW(bmp, bm.len() as i32, bm.as_mut_ptr()) } == 0 {
         return;
     }
     let bw = i32::from_le_bytes(bm[4..8].try_into().unwrap());
@@ -864,7 +856,7 @@ fn end_drag(h: u32, release: bool) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(
@@ -903,11 +895,11 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             relayout(h);
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETCURSOR => {
             let mut p = [0i32; 2];
             unsafe {
@@ -979,7 +971,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             0
         }
         WM_CAPTURECHANGED => {
-            if t.drag.is_some() && l != h {
+            if t.drag.is_some() && l != crate::handle(h) {
                 end_drag(h, false);
             }
             0
@@ -989,9 +981,9 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             let to = target(h, t);
             if to == 0 { 0 } else { unsafe { SendMessageW(to, m, w, l) } }
         }
-        RB_INSERTBANDA => insert(h, w, l, false),
-        RB_INSERTBANDW => insert(h, w, l, true),
-        RB_DELETEBAND => delete(h, w as usize),
+        RB_INSERTBANDA => crate::handle(insert(h, w, l, false)),
+        RB_INSERTBANDW => crate::handle(insert(h, w, l, true)),
+        RB_DELETEBAND => crate::handle(delete(h, w as usize)),
         RB_GETBANDINFOW | RB_GETBANDINFOA | RB_GETBANDINFO_OLD => {
             let Some(b) = t.bands.get(w as usize) else { return 0 };
             if l == 0 {
@@ -1016,7 +1008,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
         }
         RB_GETBARINFO => {
             if l != 0 && rd32(l, 4) & RBIM_IMAGELIST != 0 {
-                wr32(l, 8, t.iml);
+                wrw(l, 8, crate::handle(t.iml));
             }
             1
         }
@@ -1029,43 +1021,43 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
         }
         RB_SETPARENT => {
             let old = target(h, t);
-            t.notify = Some(w);
-            old
+            t.notify = Some(w as u32);
+            crate::handle(old)
         }
         RB_HITTEST => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let (x, y) = flip_pt(vertical(h), rd32(l, 0) as i32, rd32(l, 4) as i32);
             let (i, part) = hit(t, x, y);
             wr32(l, 8, part);
             wr32(l, 12, i as u32);
-            i as u32
+            crate::handle(i as u32)
         }
         RB_GETRECT => {
             let Some(b) = t.bands.get(w as usize) else { return 0 };
             flip(vertical(h), b.rect).write(l);
             1
         }
-        RB_GETBANDCOUNT => t.bands.len() as u32,
-        RB_GETROWCOUNT => t.rows.len() as u32,
-        RB_GETROWHEIGHT => t.bands.get(w as usize).and_then(|b| t.rows.get(b.row)).map_or(0, |r| (r.1 - r.0) as u32),
-        RB_IDTOINDEX => t.bands.iter().position(|b| b.id == w).map_or(u32::MAX, |i| i as u32),
-        RB_GETTOOLTIPS => t.tooltips,
+        RB_GETBANDCOUNT => crate::handle(t.bands.len() as u32),
+        RB_GETROWCOUNT => crate::handle(t.rows.len() as u32),
+        RB_GETROWHEIGHT => t.bands.get(w as usize).and_then(|b| t.rows.get(b.row)).map_or(0, |r| crate::handle((r.1 - r.0) as u32)),
+        RB_IDTOINDEX => t.bands.iter().position(|b| b.id == w as u32).map_or(crate::handle(u32::MAX), |i| crate::handle(i as u32)),
+        RB_GETTOOLTIPS => crate::handle(t.tooltips),
         RB_SETTOOLTIPS => {
-            t.tooltips = w;
+            t.tooltips = w as u32;
             0
         }
         RB_SETBKCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bk, l)
+            crate::handle(core::mem::replace(&mut t.bk, l as u32))
         }
-        RB_GETBKCOLOR => t.bk,
+        RB_GETBKCOLOR => crate::handle(t.bk),
         RB_SETTEXTCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.text, l)
+            crate::handle(core::mem::replace(&mut t.text, l as u32))
         }
-        RB_GETTEXTCOLOR => t.text,
+        RB_GETTEXTCOLOR => crate::handle(t.text),
         RB_SIZETORECT => {
             let Some(r) = Rect::read(l) else { return 0 };
             unsafe { SetWindowPos(h, 0, 0, 0, r.w(), r.h(), 0x16) };
@@ -1080,7 +1072,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                     GetCursorPos(&mut p);
                     ScreenToClient(h, &mut p);
                 }
-                let x = if l == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
+                let x = if l as u32 == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
                 t.drag = Some((i, x - t.bands[i].rect.l, false));
             }
             0
@@ -1092,7 +1084,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                     GetCursorPos(&mut p);
                     ScreenToClient(h, &mut p);
                 }
-                let x = if l == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
+                let x = if l as u32 == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
                 t.drag = Some((i, grab, true));
                 drag_to(h, i, x - grab);
             }
@@ -1102,7 +1094,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             end_drag(h, false);
             0
         }
-        RB_GETBARHEIGHT => t.height as u32,
+        RB_GETBARHEIGHT => crate::handle(t.height as u32),
         RB_MINIMIZEBAND => {
             maximize(h, w as usize, false);
             0
@@ -1149,17 +1141,17 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
         }
         RB_SETEXTENDEDSTYLE => {
             // wParam: the bits to change (0: all).
-            let mask = if w == 0 { u32::MAX } else { w };
+            let mask = if w == 0 { u32::MAX } else { w as u32 };
             let old = t.ex_style;
-            t.ex_style = (t.ex_style & !mask) | (l & mask);
-            old
+            t.ex_style = (t.ex_style & !mask) | ((l & crate::handle(mask))) as u32;
+            crate::handle(old)
         }
-        RB_GETEXTENDEDSTYLE => t.ex_style,
+        RB_GETEXTENDEDSTYLE => crate::handle(t.ex_style),
         RB_SETPALETTE | RB_GETPALETTE | RB_PUSHCHEVRON => 0,
         CCM_SETUNICODEFORMAT => 1,
         CCM_GETUNICODEFORMAT => 1,
-        CCM_SETVERSION => core::mem::replace(&mut t.version, w),
-        CCM_GETVERSION => t.version,
+        CCM_SETVERSION => crate::handle(core::mem::replace(&mut t.version, w as u32)),
+        CCM_GETVERSION => crate::handle(t.version),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

@@ -37,12 +37,12 @@ struct Data {
     dirty: bool,
 }
 
-/// The object: three interfaces, each a vtable pointer (this - 0, 4, 8).
+/// The object: three interfaces, each a vtable pointer (this - 0, W, 2 * W).
 #[repr(C)]
 struct Link {
-    vtbl_a: *const u32,
-    vtbl_w: *const u32,
-    vtbl_pf: *const u32,
+    vtbl_a: *const usize,
+    vtbl_w: *const usize,
+    vtbl_pf: *const usize,
     refs: AtomicU32,
     d: Data,
 }
@@ -52,9 +52,19 @@ type Fp = unsafe extern "C" fn();
 pub struct Vtbl<const N: usize>(pub [Fp; N]);
 unsafe impl<const N: usize> Sync for Vtbl<N> {}
 
+#[cfg(target_arch = "x86")]
 macro_rules! thunks {
     ($($n:ident),* $(,)?) => { unsafe extern "C" { $(fn $n();)* } };
 }
+/// Win64 has no thunks: each name is a jump to the method itself.
+#[cfg(target_arch = "x86_64")]
+macro_rules! thunks {
+    ($($n:ident = $f:ident),* $(,)?) => { $(
+        core::arch::global_asm!(concat!(stringify!($n), ":"), "jmp {f}", f = sym $f);
+        unsafe extern "C" { fn $n(); }
+    )* };
+}
+#[cfg(target_arch = "x86")]
 thunks!(
     __w32t_Rs2LkQueryA, __w32t_Rs2LkAddRefA, __w32t_Rs2LkReleaseA,
     __w32t_Rs2LkGetPathA, __w32t_Rs2LkGetIDList, __w32t_Rs2LkSetIDList, __w32t_Rs2LkGetDescriptionA, __w32t_Rs2LkSetDescriptionA,
@@ -69,6 +79,65 @@ thunks!(
     __w32t_Rs2LkQueryP, __w32t_Rs2LkAddRefP, __w32t_Rs2LkReleaseP,
     __w32t_Rs2LkGetClassID, __w32t_Rs2LkIsDirty, __w32t_Rs2LkLoad, __w32t_Rs2LkSave, __w32t_Rs2LkSaveCompleted, __w32t_Rs2LkGetCurFile,
     __w32t_Rs2CfQuery, __w32t_Rs2CfAddRef, __w32t_Rs2CfRelease, __w32t_Rs2CfCreateInstance, __w32t_Rs2CfLockServer,
+);
+#[cfg(target_arch = "x86_64")]
+thunks!(
+    __w32t_Rs2LkQueryA = Rs2LkQueryA,
+    __w32t_Rs2LkAddRefA = Rs2LkAddRefA,
+    __w32t_Rs2LkReleaseA = Rs2LkReleaseA,
+    __w32t_Rs2LkGetPathA = Rs2LkGetPathA,
+    __w32t_Rs2LkGetIDList = Rs2LkGetIDList,
+    __w32t_Rs2LkSetIDList = Rs2LkSetIDList,
+    __w32t_Rs2LkGetDescriptionA = Rs2LkGetDescriptionA,
+    __w32t_Rs2LkSetDescriptionA = Rs2LkSetDescriptionA,
+    __w32t_Rs2LkGetWorkingDirectoryA = Rs2LkGetWorkingDirectoryA,
+    __w32t_Rs2LkSetWorkingDirectoryA = Rs2LkSetWorkingDirectoryA,
+    __w32t_Rs2LkGetArgumentsA = Rs2LkGetArgumentsA,
+    __w32t_Rs2LkSetArgumentsA = Rs2LkSetArgumentsA,
+    __w32t_Rs2LkGetHotkey = Rs2LkGetHotkey,
+    __w32t_Rs2LkSetHotkey = Rs2LkSetHotkey,
+    __w32t_Rs2LkGetShowCmd = Rs2LkGetShowCmd,
+    __w32t_Rs2LkSetShowCmd = Rs2LkSetShowCmd,
+    __w32t_Rs2LkGetIconLocationA = Rs2LkGetIconLocationA,
+    __w32t_Rs2LkSetIconLocationA = Rs2LkSetIconLocationA,
+    __w32t_Rs2LkSetRelativePathA = Rs2LkSetRelativePathA,
+    __w32t_Rs2LkResolve = Rs2LkResolve,
+    __w32t_Rs2LkSetPathA = Rs2LkSetPathA,
+    __w32t_Rs2LkQueryW = Rs2LkQueryW,
+    __w32t_Rs2LkAddRefW = Rs2LkAddRefW,
+    __w32t_Rs2LkReleaseW = Rs2LkReleaseW,
+    __w32t_Rs2LkGetPathW = Rs2LkGetPathW,
+    __w32t_Rs2LkGetIDListW = Rs2LkGetIDListW,
+    __w32t_Rs2LkSetIDListW = Rs2LkSetIDListW,
+    __w32t_Rs2LkGetDescriptionW = Rs2LkGetDescriptionW,
+    __w32t_Rs2LkSetDescriptionW = Rs2LkSetDescriptionW,
+    __w32t_Rs2LkGetWorkingDirectoryW = Rs2LkGetWorkingDirectoryW,
+    __w32t_Rs2LkSetWorkingDirectoryW = Rs2LkSetWorkingDirectoryW,
+    __w32t_Rs2LkGetArgumentsW = Rs2LkGetArgumentsW,
+    __w32t_Rs2LkSetArgumentsW = Rs2LkSetArgumentsW,
+    __w32t_Rs2LkGetHotkeyW = Rs2LkGetHotkeyW,
+    __w32t_Rs2LkSetHotkeyW = Rs2LkSetHotkeyW,
+    __w32t_Rs2LkGetShowCmdW = Rs2LkGetShowCmdW,
+    __w32t_Rs2LkSetShowCmdW = Rs2LkSetShowCmdW,
+    __w32t_Rs2LkGetIconLocationW = Rs2LkGetIconLocationW,
+    __w32t_Rs2LkSetIconLocationW = Rs2LkSetIconLocationW,
+    __w32t_Rs2LkSetRelativePathW = Rs2LkSetRelativePathW,
+    __w32t_Rs2LkResolveW = Rs2LkResolveW,
+    __w32t_Rs2LkSetPathW = Rs2LkSetPathW,
+    __w32t_Rs2LkQueryP = Rs2LkQueryP,
+    __w32t_Rs2LkAddRefP = Rs2LkAddRefP,
+    __w32t_Rs2LkReleaseP = Rs2LkReleaseP,
+    __w32t_Rs2LkGetClassID = Rs2LkGetClassID,
+    __w32t_Rs2LkIsDirty = Rs2LkIsDirty,
+    __w32t_Rs2LkLoad = Rs2LkLoad,
+    __w32t_Rs2LkSave = Rs2LkSave,
+    __w32t_Rs2LkSaveCompleted = Rs2LkSaveCompleted,
+    __w32t_Rs2LkGetCurFile = Rs2LkGetCurFile,
+    __w32t_Rs2CfQuery = Rs2CfQuery,
+    __w32t_Rs2CfAddRef = Rs2CfAddRef,
+    __w32t_Rs2CfRelease = Rs2CfRelease,
+    __w32t_Rs2CfCreateInstance = Rs2CfCreateInstance,
+    __w32t_Rs2CfLockServer = Rs2CfLockServer,
 );
 
 static VTBL_A: Vtbl<21> = Vtbl([
@@ -94,52 +163,52 @@ static VTBL_CF: Vtbl<5> = Vtbl([__w32t_Rs2CfQuery, __w32t_Rs2CfAddRef, __w32t_Rs
 /// The class factory: one static object.
 #[repr(C)]
 struct Factory {
-    vtbl: *const u32,
+    vtbl: *const usize,
 }
 unsafe impl Sync for Factory {}
-static FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const u32 };
+static FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize };
 /// AutoComplete's.
-static AC_FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const u32 };
+static AC_FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize };
 
 fn new_link() -> *mut Link {
     Box::into_raw(Box::new(Link {
-        vtbl_a: VTBL_A.0.as_ptr() as *const u32,
-        vtbl_w: VTBL_W.0.as_ptr() as *const u32,
-        vtbl_pf: VTBL_PF.0.as_ptr() as *const u32,
+        vtbl_a: VTBL_A.0.as_ptr() as *const usize,
+        vtbl_w: VTBL_W.0.as_ptr() as *const usize,
+        vtbl_pf: VTBL_PF.0.as_ptr() as *const usize,
         refs: AtomicU32::new(1),
         d: Data { show: 1, ..Data::default() },
     }))
 }
 
-fn link<'a>(base: u32) -> &'a mut Link {
+fn link<'a>(base: usize) -> &'a mut Link {
     unsafe { &mut *(base as *mut Link) }
 }
 
-fn query(base: u32, riid: u32, out: *mut u32) -> u32 {
+fn query(base: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     let g = guid(riid);
-    let at = if g == IID_IUNKNOWN || g == IID_ISHELLLINKA {
+    let off = if g == IID_IUNKNOWN || g == IID_ISHELLLINKA {
         0
     } else if g == IID_ISHELLLINKW {
-        4
+        W
     } else if g == IID_IPERSISTFILE || g == IID_IPERSIST {
-        8
+        2 * W
     } else {
         unsafe { *out = 0 };
         return E_NOINTERFACE;
     };
     link(base).refs.fetch_add(1, Ordering::AcqRel);
-    unsafe { *out = base + at };
+    unsafe { *out = base + off };
     S_OK
 }
 
-fn add_ref(base: u32) -> u32 {
+fn add_ref(base: usize) -> u32 {
     link(base).refs.fetch_add(1, Ordering::AcqRel) + 1
 }
 
-fn release(base: u32) -> u32 {
+fn release(base: usize) -> u32 {
     let n = link(base).refs.fetch_sub(1, Ordering::AcqRel) - 1;
     if n == 0 {
         drop(unsafe { Box::from_raw(base as *mut Link) });
@@ -156,7 +225,7 @@ fn w_in(p: *const u16) -> Vec<u8> {
 }
 
 /// A string out: A or W, into `cch` characters.
-fn out(s: &[u8], buf: u32, cch: u32, wide: bool) -> u32 {
+fn out(s: &[u8], buf: usize, cch: u32, wide: bool) -> u32 {
     if wide {
         put_w(s, buf as *mut u16, cch as usize);
     } else {
@@ -165,13 +234,13 @@ fn out(s: &[u8], buf: u32, cch: u32, wide: bool) -> u32 {
     S_OK
 }
 
-fn text_in(p: u32, wide: bool) -> Vec<u8> {
+fn text_in(p: usize, wide: bool) -> Vec<u8> {
     if wide { w_in(p as *const u16) } else { a_in(p as *const u8) }
 }
 
-// ---- IShellLinkA (this = base) and IShellLinkW (this = base + 4) ----
+// ---- IShellLinkA (this = base) and IShellLinkW (this = base + W) ----
 
-fn get_path(base: u32, buf: u32, cch: u32, fd: u32, wide: bool) -> u32 {
+fn get_path(base: usize, buf: usize, cch: u32, fd: usize, wide: bool) -> u32 {
     let d = &link(base).d;
     out(&d.path, buf, cch, wide);
     if fd != 0 {
@@ -184,7 +253,7 @@ fn get_path(base: u32, buf: u32, cch: u32, fd: u32, wide: bool) -> u32 {
     if d.path.is_empty() { S_FALSE } else { S_OK }
 }
 
-fn get_id_list(base: u32, out: *mut *mut u8) -> u32 {
+fn get_id_list(base: usize, out: *mut *mut u8) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -193,7 +262,7 @@ fn get_id_list(base: u32, out: *mut *mut u8) -> u32 {
     if p.is_null() { S_FALSE } else { S_OK }
 }
 
-fn set_id_list(base: u32, pidl: *const u8) -> u32 {
+fn set_id_list(base: usize, pidl: *const u8) -> u32 {
     match items_path(&unsafe { decode(pidl) }) {
         Some(p) => {
             let d = &mut link(base).d;
@@ -205,7 +274,7 @@ fn set_id_list(base: u32, pidl: *const u8) -> u32 {
     }
 }
 
-fn set(base: u32, which: u8, v: Vec<u8>) -> u32 {
+fn set(base: usize, which: u8, v: Vec<u8>) -> u32 {
     let d = &mut link(base).d;
     match which {
         b'p' => d.path = v,
@@ -222,60 +291,60 @@ macro_rules! link_methods {
     ($q:ident, $ar:ident, $rel:ident, $gp:ident, $gid:ident, $sid:ident, $gd:ident, $sd:ident, $gw:ident, $sw:ident, $ga:ident, $sa:ident,
      $gh:ident, $sh:ident, $gs:ident, $ss:ident, $gi:ident, $si:ident, $sr:ident, $res:ident, $sp:ident, $off:expr, $wide:expr) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $q(this: u32, riid: u32, out: *mut u32) -> u32 { query(this - $off, riid, out) }
+        pub extern "stdcall" fn $q(this: usize, riid: usize, out: *mut usize) -> u32 { query(this - $off, riid, out) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $ar(this: u32) -> u32 { add_ref(this - $off) }
+        pub extern "stdcall" fn $ar(this: usize) -> u32 { add_ref(this - $off) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $rel(this: u32) -> u32 { release(this - $off) }
+        pub extern "stdcall" fn $rel(this: usize) -> u32 { release(this - $off) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gp(this: u32, buf: u32, cch: u32, fd: u32, _flags: u32) -> u32 { get_path(this - $off, buf, cch, fd, $wide) }
+        pub extern "stdcall" fn $gp(this: usize, buf: usize, cch: u32, fd: usize, _flags: u32) -> u32 { get_path(this - $off, buf, cch, fd, $wide) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gid(this: u32, out: *mut *mut u8) -> u32 { get_id_list(this - $off, out) }
+        pub extern "stdcall" fn $gid(this: usize, out: *mut *mut u8) -> u32 { get_id_list(this - $off, out) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sid(this: u32, pidl: *const u8) -> u32 { set_id_list(this - $off, pidl) }
+        pub extern "stdcall" fn $sid(this: usize, pidl: *const u8) -> u32 { set_id_list(this - $off, pidl) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gd(this: u32, buf: u32, cch: u32) -> u32 { out(&link(this - $off).d.desc, buf, cch, $wide) }
+        pub extern "stdcall" fn $gd(this: usize, buf: usize, cch: u32) -> u32 { out(&link(this - $off).d.desc, buf, cch, $wide) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sd(this: u32, s: u32) -> u32 { set(this - $off, b'd', text_in(s, $wide)) }
+        pub extern "stdcall" fn $sd(this: usize, s: usize) -> u32 { set(this - $off, b'd', text_in(s, $wide)) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gw(this: u32, buf: u32, cch: u32) -> u32 { out(&link(this - $off).d.dir, buf, cch, $wide) }
+        pub extern "stdcall" fn $gw(this: usize, buf: usize, cch: u32) -> u32 { out(&link(this - $off).d.dir, buf, cch, $wide) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sw(this: u32, s: u32) -> u32 { set(this - $off, b'w', text_in(s, $wide)) }
+        pub extern "stdcall" fn $sw(this: usize, s: usize) -> u32 { set(this - $off, b'w', text_in(s, $wide)) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $ga(this: u32, buf: u32, cch: u32) -> u32 { out(&link(this - $off).d.args, buf, cch, $wide) }
+        pub extern "stdcall" fn $ga(this: usize, buf: usize, cch: u32) -> u32 { out(&link(this - $off).d.args, buf, cch, $wide) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sa(this: u32, s: u32) -> u32 { set(this - $off, b'a', text_in(s, $wide)) }
+        pub extern "stdcall" fn $sa(this: usize, s: usize) -> u32 { set(this - $off, b'a', text_in(s, $wide)) }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gh(this: u32, out: *mut u16) -> u32 {
+        pub extern "stdcall" fn $gh(this: usize, out: *mut u16) -> u32 {
             if !out.is_null() { unsafe { *out = link(this - $off).d.hotkey } }
             S_OK
         }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sh(this: u32, k: u32) -> u32 { link(this - $off).d.hotkey = k as u16; S_OK }
+        pub extern "stdcall" fn $sh(this: usize, k: u32) -> u32 { link(this - $off).d.hotkey = k as u16; S_OK }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gs(this: u32, out: *mut i32) -> u32 {
+        pub extern "stdcall" fn $gs(this: usize, out: *mut i32) -> u32 {
             if !out.is_null() { unsafe { *out = link(this - $off).d.show } }
             S_OK
         }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $ss(this: u32, s: i32) -> u32 { link(this - $off).d.show = s; S_OK }
+        pub extern "stdcall" fn $ss(this: usize, s: i32) -> u32 { link(this - $off).d.show = s; S_OK }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $gi(this: u32, buf: u32, cch: u32, index: *mut i32) -> u32 {
+        pub extern "stdcall" fn $gi(this: usize, buf: usize, cch: u32, index: *mut i32) -> u32 {
             let d = &link(this - $off).d;
             if !index.is_null() { unsafe { *index = d.icon_index } }
             out(&d.icon, buf, cch, $wide)
         }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $si(this: u32, s: u32, index: i32) -> u32 {
+        pub extern "stdcall" fn $si(this: usize, s: usize, index: i32) -> u32 {
             link(this - $off).d.icon_index = index;
             set(this - $off, b'i', text_in(s, $wide))
         }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sr(_this: u32, _s: u32, _res: u32) -> u32 { S_OK }
+        pub extern "stdcall" fn $sr(_this: usize, _s: usize, _res: u32) -> u32 { S_OK }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $res(_this: u32, _hwnd: u32, _flags: u32) -> u32 { S_OK }
+        pub extern "stdcall" fn $res(_this: usize, _hwnd: u32, _flags: u32) -> u32 { S_OK }
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $sp(this: u32, s: u32) -> u32 { set(this - $off, b'p', text_in(s, $wide)) }
+        pub extern "stdcall" fn $sp(this: usize, s: usize) -> u32 { set(this - $off, b'p', text_in(s, $wide)) }
     };
 }
 
@@ -284,24 +353,24 @@ link_methods!(Rs2LkQueryA, Rs2LkAddRefA, Rs2LkReleaseA, Rs2LkGetPathA, Rs2LkGetI
     Rs2LkSetShowCmd, Rs2LkGetIconLocationA, Rs2LkSetIconLocationA, Rs2LkSetRelativePathA, Rs2LkResolve, Rs2LkSetPathA, 0, false);
 link_methods!(Rs2LkQueryW, Rs2LkAddRefW, Rs2LkReleaseW, Rs2LkGetPathW, Rs2LkGetIDListW, Rs2LkSetIDListW, Rs2LkGetDescriptionW, Rs2LkSetDescriptionW,
     Rs2LkGetWorkingDirectoryW, Rs2LkSetWorkingDirectoryW, Rs2LkGetArgumentsW, Rs2LkSetArgumentsW, Rs2LkGetHotkeyW, Rs2LkSetHotkeyW, Rs2LkGetShowCmdW,
-    Rs2LkSetShowCmdW, Rs2LkGetIconLocationW, Rs2LkSetIconLocationW, Rs2LkSetRelativePathW, Rs2LkResolveW, Rs2LkSetPathW, 4, true);
+    Rs2LkSetShowCmdW, Rs2LkGetIconLocationW, Rs2LkSetIconLocationW, Rs2LkSetRelativePathW, Rs2LkResolveW, Rs2LkSetPathW, W, true);
 
-// ---- IPersistFile (this = base + 8) ----
+// ---- IPersistFile (this = base + 2 * W) ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkQueryP(this: u32, riid: u32, out: *mut u32) -> u32 {
-    query(this - 8, riid, out)
+pub extern "stdcall" fn Rs2LkQueryP(this: usize, riid: usize, out: *mut usize) -> u32 {
+    query(this - 2 * W, riid, out)
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkAddRefP(this: u32) -> u32 {
-    add_ref(this - 8)
+pub extern "stdcall" fn Rs2LkAddRefP(this: usize) -> u32 {
+    add_ref(this - 2 * W)
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkReleaseP(this: u32) -> u32 {
-    release(this - 8)
+pub extern "stdcall" fn Rs2LkReleaseP(this: usize) -> u32 {
+    release(this - 2 * W)
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkGetClassID(_this: u32, out: *mut [u8; 16]) -> u32 {
+pub extern "stdcall" fn Rs2LkGetClassID(_this: usize, out: *mut [u8; 16]) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -309,25 +378,25 @@ pub extern "stdcall" fn Rs2LkGetClassID(_this: u32, out: *mut [u8; 16]) -> u32 {
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkIsDirty(this: u32) -> u32 {
-    if link(this - 8).d.dirty { S_OK } else { S_FALSE }
+pub extern "stdcall" fn Rs2LkIsDirty(this: usize) -> u32 {
+    if link(this - 2 * W).d.dirty { S_OK } else { S_FALSE }
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkLoad(this: u32, name: *const u16, _mode: u32) -> u32 {
+pub extern "stdcall" fn Rs2LkLoad(this: usize, name: *const u16, _mode: u32) -> u32 {
     let file = narrow(&wstr(name));
     let Some(bytes) = read_file(&file) else { return E_FILE_NOT_FOUND };
     match parse(&bytes) {
         Some(mut d) => {
             d.file = file;
-            link(this - 8).d = d;
+            link(this - 2 * W).d = d;
             S_OK
         }
         None => E_FAIL,
     }
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkSave(this: u32, name: *const u16, remember: i32) -> u32 {
-    let l = link(this - 8);
+pub extern "stdcall" fn Rs2LkSave(this: usize, name: *const u16, remember: i32) -> u32 {
+    let l = link(this - 2 * W);
     let file = if name.is_null() { l.d.file.clone() } else { narrow(&wstr(name)) };
     if file.is_empty() {
         return E_INVALIDARG;
@@ -342,15 +411,15 @@ pub extern "stdcall" fn Rs2LkSave(this: u32, name: *const u16, remember: i32) ->
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkSaveCompleted(_this: u32, _name: *const u16) -> u32 {
+pub extern "stdcall" fn Rs2LkSaveCompleted(_this: usize, _name: *const u16) -> u32 {
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2LkGetCurFile(this: u32, out: *mut *mut u8) -> u32 {
+pub extern "stdcall" fn Rs2LkGetCurFile(this: usize, out: *mut *mut u8) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
-    let f = &link(this - 8).d.file;
+    let f = &link(this - 2 * W).d.file;
     let mut w: Vec<u8> = to_wide(f).iter().flat_map(|c| c.to_le_bytes()).collect();
     w.extend_from_slice(&[0, 0]);
     unsafe { *out = task_alloc(&w) };
@@ -360,7 +429,7 @@ pub extern "stdcall" fn Rs2LkGetCurFile(this: u32, out: *mut *mut u8) -> u32 {
 // ---- The class factory and DllGetClassObject ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2CfQuery(this: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -373,15 +442,15 @@ pub extern "stdcall" fn Rs2CfQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
     E_NOINTERFACE
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfAddRef(_this: u32) -> u32 {
+pub extern "stdcall" fn Rs2CfAddRef(_this: usize) -> u32 {
     2
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfRelease(_this: u32) -> u32 {
+pub extern "stdcall" fn Rs2CfRelease(_this: usize) -> u32 {
     1
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfCreateInstance(this: u32, outer: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2CfCreateInstance(this: usize, outer: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -389,22 +458,22 @@ pub extern "stdcall" fn Rs2CfCreateInstance(this: u32, outer: u32, riid: u32, ou
     if outer != 0 {
         return CLASS_E_NOAGGREGATION;
     }
-    if this == &AC_FACTORY as *const Factory as u32 {
-        return crate::autocomp::Rs2AcQuery(&crate::autocomp::OBJECT as *const _ as u32, riid, out);
+    if this == &AC_FACTORY as *const Factory as usize {
+        return crate::autocomp::Rs2AcQuery(&crate::autocomp::OBJECT as *const _ as usize, riid, out);
     }
-    let l = new_link() as u32;
+    let l = new_link() as usize;
     let r = query(l, riid, out);
     release(l);
     r
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfLockServer(_this: u32, _lock: i32) -> u32 {
+pub extern "stdcall" fn Rs2CfLockServer(_this: usize, _lock: i32) -> u32 {
     S_OK
 }
 
 /// DllGetClassObject: the ShellLink and AutoComplete classes' factories.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DllGetClassObject(clsid: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn DllGetClassObject(clsid: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -414,7 +483,7 @@ pub extern "stdcall" fn DllGetClassObject(clsid: u32, riid: u32, out: *mut u32) 
         crate::autocomp::CLSID_AUTOCOMPLETE => &AC_FACTORY,
         _ => return CLASS_E_CLASSNOTAVAILABLE,
     };
-    Rs2CfQuery(f as *const Factory as u32, riid, out)
+    Rs2CfQuery(f as *const Factory as usize, riid, out)
 }
 
 /// DllCanUnloadNow: W32SHELL stays.

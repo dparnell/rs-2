@@ -1,11 +1,12 @@
 //! What the controls share: their state (a Box kept in the window's
-//! first 4 extra bytes from WM_NCCREATE to WM_NCDESTROY), notifications
+//! first extra bytes, a pointer's size, from WM_NCCREATE to WM_NCDESTROY), notifications
 //! to the parent (WM_NOTIFY with an NMHDR), text in A and W forms, fonts
 //! and painting.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+pub use crate::{W, at};
 use crate::win::*;
 
 pub const WM_NCCREATE: u32 = 0x81;
@@ -98,17 +99,17 @@ pub const TRANSPARENT: i32 = 1;
 
 /// A control's state.
 pub fn state<T>(h: u32) -> Option<&'static mut T> {
-    let p = unsafe { GetWindowLongW(h, 0) } as *mut T;
+    let p = unsafe { GetWindowLongPtrW(h, 0) } as *mut T;
     (!p.is_null()).then(|| unsafe { &mut *p })
 }
 
 pub fn set_state<T>(h: u32, t: T) {
     let p = Box::into_raw(Box::new(t));
-    unsafe { SetWindowLongW(h, 0, p as u32) };
+    unsafe { SetWindowLongPtrW(h, 0, p as usize) };
 }
 
 pub fn drop_state<T>(h: u32) {
-    let p = unsafe { SetWindowLongW(h, 0, 0) } as *mut T;
+    let p = unsafe { SetWindowLongPtrW(h, 0, 0) } as *mut T;
     if !p.is_null() {
         drop(unsafe { Box::from_raw(p) });
     }
@@ -132,32 +133,91 @@ pub fn invalidate_rect(h: u32, r: &Rect) {
     unsafe { InvalidateRect(h, r, 1) };
 }
 
+/// The size of an NMHDR: the window, its ID, the code.
+pub const NMHDR: usize = crate::at(12, 24);
+
+/// NMCUSTOMDRAW's size, header and all.
+pub const CUSTOM_DRAW: usize = crate::at(48, 80);
+
+/// A structure put together field by field, each on its own boundary
+/// (what follows an NMHDR too: that is a whole number of pointers long).
+pub struct Fields(Vec<u8>);
+
+impl Fields {
+    pub fn new() -> Fields {
+        Fields(Vec::new())
+    }
+
+    /// A 32-bit field.
+    pub fn d(mut self, v: u32) -> Fields {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
+    /// A pointer-sized field.
+    pub fn w(mut self, v: usize) -> Fields {
+        self.0.resize(self.0.len().next_multiple_of(W), 0);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
+    /// The next field is a structure with pointers in it.
+    pub fn align(mut self) -> Fields {
+        self.0.resize(self.0.len().next_multiple_of(W), 0);
+        self
+    }
+
+    /// The structure's address.
+    pub fn ptr(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+}
+
+impl core::ops::Deref for Fields {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// NMCUSTOMDRAW after its header.
+pub fn nm_custom_draw(stage: u32, hdc: u32, r: &Rect, item: usize, state: u32, param: usize) -> Fields {
+    let f = Fields::new().d(stage).w(crate::handle(hdc)).d(r.l as u32).d(r.t as u32).d(r.r as u32).d(r.b as u32);
+    f.w(item).d(state).w(param)
+}
+
+/// A DRAWITEMSTRUCT (ODA_DRAWENTIRE).
+pub fn draw_item(ty: u32, id: u32, item: u32, state: u32, h: u32, hdc: u32, r: &Rect, data: usize) -> Fields {
+    let f = Fields::new().d(ty).d(id).d(item).d(1).d(state).w(crate::handle(h)).w(crate::handle(hdc));
+    f.d(r.l as u32).d(r.t as u32).d(r.r as u32).d(r.b as u32).w(data)
+}
+
 /// Send WM_NOTIFY to the parent: an NMHDR and `extra` (the rest of the
 /// notification's structure). Returns the answer and the structure as
 /// the parent left it.
-pub fn notify_with(h: u32, code: i32, extra: &[u8]) -> (u32, Vec<u8>) {
+pub fn notify_with(h: u32, code: i32, extra: &[u8]) -> (usize, Vec<u8>) {
     let parent = unsafe { GetParent(h) };
     let id = unsafe { GetWindowLongW(h, GWL_ID) };
-    let mut b = alloc::vec![0u8; 12 + extra.len()];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&id.to_le_bytes());
-    b[8..12].copy_from_slice(&code.to_le_bytes());
-    b[12..].copy_from_slice(extra);
+    let mut b = alloc::vec![0u8; NMHDR + extra.len()];
+    b[..W].copy_from_slice(&crate::handle(h).to_le_bytes());
+    b[W..2 * W].copy_from_slice(&(id as usize).to_le_bytes());
+    b[2 * W..2 * W + 4].copy_from_slice(&code.to_le_bytes());
+    b[NMHDR..].copy_from_slice(extra);
     if parent == 0 {
         return (0, b);
     }
-    let r = unsafe { SendMessageW(parent, WM_NOTIFY, id, b.as_mut_ptr() as u32) };
+    let r = unsafe { SendMessageW(parent, WM_NOTIFY, id as usize, b.as_mut_ptr() as usize) };
     (r, b)
 }
 
-pub fn notify(h: u32, code: i32) -> u32 {
+pub fn notify(h: u32, code: i32) -> usize {
     notify_with(h, code, &[]).0
 }
 
 /// A string argument: UTF-16 from a W message, else bytes (ANSI, taken
 /// as Latin-1). None for a null pointer or LPSTR_TEXTCALLBACK (-1).
-pub fn text_arg(p: u32, wide: bool) -> Option<Vec<u16>> {
-    if p == 0 || p == u32::MAX {
+pub fn text_arg(p: usize, wide: bool) -> Option<Vec<u16>> {
+    if p == 0 || p == usize::MAX {
         return None;
     }
     let mut v = Vec::new();
@@ -204,7 +264,7 @@ pub fn wide_to_ansi(c: u16) -> u8 {
 
 /// Copy text into a caller's buffer (`cch` characters with the NUL);
 /// returns the characters copied.
-pub fn put_text(s: &[u16], buf: u32, cch: i32, wide: bool) -> u32 {
+pub fn put_text(s: &[u16], buf: usize, cch: i32, wide: bool) -> u32 {
     if buf == 0 || cch <= 0 {
         return 0;
     }
@@ -298,7 +358,7 @@ pub fn paint(h: u32, font: u32, f: impl FnOnce(u32)) {
         unsafe { SelectObject(given, old) };
         return;
     }
-    let mut ps = [0u32; 16];
+    let mut ps: PaintStruct = Default::default();
     let hdc = unsafe { BeginPaint(h, &mut ps) };
     if hdc != 0 {
         let old = unsafe { SelectObject(hdc, font_or_default(font)) };
@@ -312,14 +372,14 @@ pub const WM_PRINTCLIENT: u32 = 0x318;
 
 /// Note WM_PAINT's or WM_PRINTCLIENT's DC for `paint`; true if the
 /// message is one of them.
-pub fn paint_message(m: u32, w: u32) -> bool {
+pub fn paint_message(m: u32, w: usize) -> bool {
     match m {
         WM_PAINT => {
-            PAINT_DC.store(w, core::sync::atomic::Ordering::Relaxed);
+            PAINT_DC.store(w as u32, core::sync::atomic::Ordering::Relaxed);
             true
         }
         WM_PRINTCLIENT => {
-            PAINT_DC.store(w, core::sync::atomic::Ordering::Relaxed);
+            PAINT_DC.store(w as u32, core::sync::atomic::Ordering::Relaxed);
             true
         }
         _ => false,
@@ -352,7 +412,7 @@ pub fn sys(i: i32) -> u32 {
     unsafe { GetSysColor(i) }
 }
 
-pub fn lo(l: u32) -> i32 {
+pub fn lo(l: usize) -> i32 {
     l as u16 as i16 as i32
 }
 
@@ -371,7 +431,7 @@ pub fn wheel_lines(acc: &mut i32, amount: i32, per_notch: i32) -> i32 {
     lines
 }
 
-pub fn hi(l: u32) -> i32 {
+pub fn hi(l: usize) -> i32 {
     (l >> 16) as u16 as i16 as i32
 }
 
@@ -396,22 +456,31 @@ impl Rect {
         Rect::new(self.l - dx, self.t - dy, self.r + dx, self.b + dy)
     }
 
-    pub fn write(&self, p: u32) {
+    pub fn write(&self, p: usize) {
         if p != 0 {
             unsafe { (p as *mut Rect).write_unaligned(*self) };
         }
     }
 
-    pub fn read(p: u32) -> Option<Rect> {
+    pub fn read(p: usize) -> Option<Rect> {
         (p != 0).then(|| unsafe { (p as *const Rect).read_unaligned() })
     }
 }
 
-pub fn rd32(p: u32, o: u32) -> u32 {
+/// A pointer-sized field of a program's structure.
+pub fn rdw(p: usize, o: usize) -> usize {
+    unsafe { ((p + o) as *const usize).read_unaligned() }
+}
+
+pub fn wrw(p: usize, o: usize, v: usize) {
+    unsafe { ((p + o) as *mut usize).write_unaligned(v) }
+}
+
+pub fn rd32(p: usize, o: usize) -> u32 {
     unsafe { ((p + o) as *const u32).read_unaligned() }
 }
 
-pub fn wr32(p: u32, o: u32, v: u32) {
+pub fn wr32(p: usize, o: usize, v: u32) {
     unsafe { ((p + o) as *mut u32).write_unaligned(v) }
 }
 

@@ -64,6 +64,50 @@ pub fn call32(f: u32, args: &[u32]) -> u32 {
     unsafe { rs2_w64_call32(f, a.as_ptr()) }
 }
 
+/// What a 32-bit function takes: the lower half of anything.
+pub trait Arg32 {
+    fn arg32(self) -> u32;
+}
+
+impl Arg32 for u32 {
+    fn arg32(self) -> u32 {
+        self
+    }
+}
+
+impl Arg32 for i32 {
+    fn arg32(self) -> u32 {
+        self as u32
+    }
+}
+
+impl<T> Arg32 for *const T {
+    fn arg32(self) -> u32 {
+        self as usize as u32
+    }
+}
+
+impl<T> Arg32 for *mut T {
+    fn arg32(self) -> u32 {
+        self as usize as u32
+    }
+}
+
+/// `fn32!(address, [names] [types] [])`: the 32-bit function there as a
+/// closure with arguments of these types; it gives a u32.
+#[allow(unused_macros)]
+macro_rules! fn32 {
+    ($f:expr, [$n:ident $($ns:ident)*] [$t:ty $(, $ts:ty)*] [$($a:ident $at:ty,)*]) => {
+        $crate::callback::fn32!($f, [$($ns)*] [$($ts),*] [$($a $at,)* $n $t,])
+    };
+    ($f:expr, [$($ns:ident)*] [] [$($a:ident $at:ty,)*]) => {{
+        let address = $f as u32;
+        move |$($a: $at),*| $crate::callback::call32(address, &[$($crate::callback::Arg32::arg32($a)),*])
+    }};
+}
+#[allow(unused_imports)]
+pub(crate) use fn32;
+
 unsafe extern "C" {
     static rs2_w64_entry: u8;
     fn rs2_w64_call32(f: u32, args: *const u32) -> u32;

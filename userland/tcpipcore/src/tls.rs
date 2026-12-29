@@ -27,7 +27,7 @@ static SLOT: [AtomicPtr<ThreadData>; SLOTS] = [const { AtomicPtr::new(null_mut()
 pub fn tid() -> u32 {
     let t: u32;
     unsafe {
-        core::arch::asm!("mov {0}, dword ptr fs:[0x0c]", "mov {0}, dword ptr [{0}]", out(reg) t, options(nostack, readonly));
+        core::arch::asm!("mov {0:e}, dword ptr fs:[0x0c]", "mov {0:e}, dword ptr [{0}]", out(reg) t, options(nostack, readonly));
     }
     t
 }

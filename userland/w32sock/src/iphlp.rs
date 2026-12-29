@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use os2::net::{self, IfInfo, IF_LINK, IF_LOOPBACK, IF_UP};
 
-use crate::{wr16, wr32};
+use crate::{at, wr16, wr32, wrw, W};
 
 const NO_ERROR: u32 = 0;
 const ERROR_INVALID_PARAMETER: u32 = 87;
@@ -70,42 +70,42 @@ fn ip(a: [u8; 4]) -> u32 {
     u32::from_le_bytes(a)
 }
 
-fn put(p: u32, o: u32, b: &[u8]) {
+fn put(p: usize, o: usize, b: &[u8]) {
     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (p + o) as *mut u8, b.len()) };
 }
 
-fn put_w(p: u32, o: u32, b: &[u8]) {
+fn put_w(p: usize, o: usize, b: &[u8]) {
     for (i, &c) in b.iter().enumerate() {
-        wr16(p, o + 2 * i as u32, c as u16);
+        wr16(p, o + 2 * i, c as u16);
     }
 }
 
-fn clear(p: u32, n: u32) {
-    unsafe { core::ptr::write_bytes(p as *mut u8, 0, n as usize) };
+fn clear(p: usize, n: usize) {
+    unsafe { core::ptr::write_bytes(p as *mut u8, 0, n) };
 }
 
 /// Whether the caller's buffer holds `need` bytes; `*size` becomes what
 /// it takes, as these calls answer.
-fn room(buf: u32, size: *mut u32, need: u32, short: u32) -> Result<(), u32> {
+fn room(buf: usize, size: *mut u32, need: usize, short: u32) -> Result<(), u32> {
     if size.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    let have = unsafe { *size };
-    unsafe { *size = need };
+    let have = unsafe { *size } as usize;
+    unsafe { *size = need as u32 };
     if buf == 0 || have < need { Err(short) } else { Ok(()) }
 }
 
 // ---- Interfaces ----
 
-const IFROW: u32 = 860;
+const IFROW: usize = 860;
 
 /// MIB_IFROW.
-fn ifrow(p: u32, f: &Iface) {
+fn ifrow(p: usize, f: &Iface) {
     clear(p, IFROW);
     put_w(p, 0, &f.name);
     let d = f.descr();
     let up = f.up();
-    let o: [(u32, u32); 17] = [
+    let o: [(usize, u32); 17] = [
         (512, f.index),
         (516, f.kind()),
         (520, f.i.mtu),
@@ -125,8 +125,8 @@ fn ifrow(p: u32, f: &Iface) {
         (572, 0),
         (600, d.len() as u32 + 1),
     ];
-    for (at, v) in o {
-        wr32(p, at, v);
+    for (k, v) in o {
+        wr32(p, k, v);
     }
     if !f.loopback() {
         put(p, 532, &f.i.mac);
@@ -145,21 +145,21 @@ pub extern "stdcall" fn GetNumberOfInterfaces(n: *mut u32) -> u32 {
 
 /// GetIfTable(table, &size, order): the rows are in the index's order.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIfTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+pub extern "stdcall" fn GetIfTable(table: usize, size: *mut u32, _order: i32) -> u32 {
     let v = ifaces();
-    if let Err(e) = room(table, size, 4 + IFROW * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+    if let Err(e) = room(table, size, 4 + IFROW * v.len(), ERROR_INSUFFICIENT_BUFFER) {
         return e;
     }
     wr32(table, 0, v.len() as u32);
     for (k, f) in v.iter().enumerate() {
-        ifrow(table + 4 + IFROW * k as u32, f);
+        ifrow(table + 4 + IFROW * k, f);
     }
     NO_ERROR
 }
 
 /// GetIfEntry(row): the interface whose dwIndex the row has.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIfEntry(row: u32) -> u32 {
+pub extern "stdcall" fn GetIfEntry(row: usize) -> u32 {
     if row == 0 {
         return ERROR_INVALID_PARAMETER;
     }
@@ -175,17 +175,17 @@ pub extern "stdcall" fn GetIfEntry(row: u32) -> u32 {
 
 /// GetIpAddrTable(table, &size, order): MIB_IPADDRROW per address.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIpAddrTable(table: u32, size: *mut u32, order: i32) -> u32 {
+pub extern "stdcall" fn GetIpAddrTable(table: usize, size: *mut u32, order: i32) -> u32 {
     let mut v: Vec<(u32, [u8; 4], [u8; 4])> = ifaces().iter().flat_map(|f| f.addrs().into_iter().map(|(a, m)| (f.index, a, m)).collect::<Vec<_>>()).collect();
     if order != 0 {
         v.sort_by_key(|x| x.1);
     }
-    if let Err(e) = room(table, size, 4 + 24 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+    if let Err(e) = room(table, size, 4 + 24 * v.len(), ERROR_INSUFFICIENT_BUFFER) {
         return e;
     }
     wr32(table, 0, v.len() as u32);
     for (k, (index, a, m)) in v.iter().enumerate() {
-        let p = table + 4 + 24 * k as u32;
+        let p = table + 4 + 24 * k;
         wr32(p, 0, ip(*a));
         wr32(p, 4, *index);
         wr32(p, 8, ip(*m));
@@ -201,51 +201,57 @@ pub extern "stdcall" fn GetIpAddrTable(table: u32, size: *mut u32, order: i32) -
 
 // ---- Adapters ----
 
-/// IP_ADDR_STRING (40 bytes): the address and mask as text.
-fn addr_string(p: u32, a: [u8; 4], m: [u8; 4], next: u32) {
-    clear(p, 40);
-    wr32(p, 0, next);
-    put(p, 4, net::ip(a).as_bytes());
-    put(p, 20, net::ip(m).as_bytes());
-    wr32(p, 36, ip(a));
+/// IP_ADDR_STRING: the next one, the address and mask as text, the
+/// address.
+const ADDR_STRING: usize = at(40, 48);
+
+fn addr_string(p: usize, a: [u8; 4], m: [u8; 4], next: usize) {
+    clear(p, ADDR_STRING);
+    wrw(p, 0, next);
+    put(p, W, net::ip(a).as_bytes());
+    put(p, W + 16, net::ip(m).as_bytes());
+    wr32(p, W + 32, ip(a));
 }
 
-const ADAPTER_INFO: u32 = 640;
+const ADAPTER_INFO: usize = at(640, 704);
 
 /// GetAdaptersInfo(list, &size): IP_ADAPTER_INFO per adapter (not the
 /// loopback), each followed by its further addresses.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAdaptersInfo(buf: u32, size: *mut u32) -> u32 {
+pub extern "stdcall" fn GetAdaptersInfo(buf: usize, size: *mut u32) -> u32 {
     let v: Vec<(Iface, Vec<([u8; 4], [u8; 4])>)> = ifaces().into_iter().filter(|f| !f.loopback()).map(|f| { let a = f.addrs(); (f, a) }).collect();
     if v.is_empty() {
         return ERROR_NO_DATA;
     }
-    let need: u32 = v.iter().map(|(_, a)| ADAPTER_INFO + 40 * a.len().saturating_sub(1) as u32).sum();
+    let need: usize = v.iter().map(|(_, a)| ADAPTER_INFO + ADDR_STRING * a.len().saturating_sub(1)).sum();
     if let Err(e) = room(buf, size, need, ERROR_BUFFER_OVERFLOW) {
         return e;
     }
+    // After the pointer to the next, everything is 4 bytes further on in
+    // Win64, up to the address lists.
+    const LIST: usize = at(428, 440);
     let mut p = buf;
     let n = v.len();
     for (k, (f, addrs)) in v.iter().enumerate() {
-        let len = ADAPTER_INFO + 40 * addrs.len().saturating_sub(1) as u32;
+        let len = ADAPTER_INFO + ADDR_STRING * addrs.len().saturating_sub(1);
         clear(p, len);
-        wr32(p, 0, if k + 1 < n { p + len } else { 0 });
-        wr32(p, 4, f.index);
-        put(p, 8, &f.name);
-        put(p, 268, &f.descr());
-        wr32(p, 400, 6);
-        put(p, 404, &f.i.mac);
-        wr32(p, 412, f.index);
-        wr32(p, 416, IF_TYPE_ETHERNET);
+        wrw(p, 0, if k + 1 < n { p + len } else { 0 });
+        wr32(p, at(4, 8), f.index);
+        put(p, at(8, 12), &f.name);
+        put(p, at(268, 272), &f.descr());
+        wr32(p, at(400, 404), 6);
+        put(p, at(404, 408), &f.i.mac);
+        wr32(p, at(412, 416), f.index);
+        wr32(p, at(416, 420), IF_TYPE_ETHERNET);
         if addrs.is_empty() {
-            addr_string(p + 428, [0; 4], [0; 4], 0);
+            addr_string(p + LIST, [0; 4], [0; 4], 0);
         }
         for (j, (a, m)) in addrs.iter().enumerate() {
-            let at = if j == 0 { p + 428 } else { p + ADAPTER_INFO + 40 * (j as u32 - 1) };
-            let next = if j + 1 < addrs.len() { p + ADAPTER_INFO + 40 * j as u32 } else { 0 };
-            addr_string(at, *a, *m, next);
+            let to = if j == 0 { p + LIST } else { p + ADAPTER_INFO + ADDR_STRING * (j - 1) };
+            let next = if j + 1 < addrs.len() { p + ADAPTER_INFO + ADDR_STRING * j } else { 0 };
+            addr_string(to, *a, *m, next);
         }
-        addr_string(p + 468, f.i.gateway, if f.i.gateway == [0; 4] { [0; 4] } else { [255; 4] }, 0);
+        addr_string(p + LIST + ADDR_STRING, f.i.gateway, if f.i.gateway == [0; 4] { [0; 4] } else { [255; 4] }, 0);
         p += len;
     }
     NO_ERROR
@@ -254,12 +260,12 @@ pub extern "stdcall" fn GetAdaptersInfo(buf: u32, size: *mut u32) -> u32 {
 /// The buffer of GetAdaptersAddresses as it fills: with no buffer, only
 /// counted.
 struct Out {
-    base: u32,
-    at: u32,
+    base: usize,
+    at: usize,
 }
 
 impl Out {
-    fn take(&mut self, n: u32) -> u32 {
+    fn take(&mut self, n: usize) -> usize {
         let p = self.base + self.at;
         self.at += (n + 7) & !7;
         if self.base != 0 {
@@ -268,101 +274,107 @@ impl Out {
         p
     }
 
-    fn w32(&self, p: u32, o: u32, v: u32) {
+    fn w32(&self, p: usize, o: usize, v: u32) {
         if self.base != 0 {
             wr32(p, o, v);
         }
     }
 
-    fn wide(&mut self, s: &[u8]) -> u32 {
-        let p = self.take(2 * s.len() as u32 + 2);
+    fn word(&self, p: usize, o: usize, v: usize) {
+        if self.base != 0 {
+            wrw(p, o, v);
+        }
+    }
+
+    fn wide(&mut self, s: &[u8]) -> usize {
+        let p = self.take(2 * s.len() + 2);
         if self.base != 0 {
             put_w(p, 0, s);
         }
         p
     }
 
-    /// A SOCKET_ADDRESS (at `p` + 12) to a sockaddr_in.
-    fn sockaddr(&mut self, p: u32, a: [u8; 4]) {
+    /// A SOCKET_ADDRESS (at `p` + 12, or 16) to a sockaddr_in.
+    fn sockaddr(&mut self, p: usize, a: [u8; 4]) {
         let s = self.take(16);
         if self.base != 0 {
             wr16(s, 0, 2);
             put(s, 4, &a);
         }
-        self.w32(p, 12, s);
-        self.w32(p, 16, 16);
+        self.word(p, at(12, 16), s);
+        self.w32(p, at(16, 24), 16);
     }
 }
 
-/// IP_ADAPTER_ADDRESSES as Windows XP has it (144 bytes), per interface.
+/// IP_ADAPTER_ADDRESSES as Windows XP has it, per interface.
 fn adapters(o: &mut Out, flags: u32) {
     let dns = servers();
     let suffix = domain();
     let mut link = 0;
     for f in ifaces() {
-        let p = o.take(144);
+        let p = o.take(at(144, 184));
         if link != 0 {
-            o.w32(link, 0, p);
+            o.word(link, 0, p);
         }
         link = p + 8;
-        o.w32(p, 0, 144);
+        o.w32(p, 0, at(144, 184) as u32);
         o.w32(p, 4, f.index);
-        let name = o.take(f.name.len() as u32 + 1);
+        let name = o.take(f.name.len() + 1);
         if o.base != 0 {
             put(name, 0, &f.name);
         }
-        o.w32(p, 12, name);
+        o.word(p, at(12, 16), name);
         // GAA_FLAG_SKIP_UNICAST, GAA_FLAG_SKIP_DNS_SERVER.
         if flags & 1 == 0 {
-            let mut at = p + 16;
+            let mut last = p + at(16, 24);
             for (a, _) in f.addrs() {
-                let u = o.take(48);
-                o.w32(at, 0, u);
-                at = u + 8;
-                o.w32(u, 0, 48);
+                let u = o.take(at(48, 64));
+                o.word(last, 0, u);
+                last = u + 8;
+                o.w32(u, 0, at(48, 64) as u32);
                 // IP_ADAPTER_ADDRESS_DNS_ELIGIBLE
                 o.w32(u, 4, !f.loopback() as u32);
                 o.sockaddr(u, a);
-                o.w32(u, 20, 1);
-                o.w32(u, 24, 1);
+                o.w32(u, at(20, 32), 1);
+                o.w32(u, at(24, 36), 1);
                 // IpDadStatePreferred, for ever.
-                o.w32(u, 28, 4);
-                o.w32(u, 32, u32::MAX);
-                o.w32(u, 36, u32::MAX);
-                o.w32(u, 40, u32::MAX);
+                o.w32(u, at(28, 40), 4);
+                o.w32(u, at(32, 44), u32::MAX);
+                o.w32(u, at(36, 48), u32::MAX);
+                o.w32(u, at(40, 52), u32::MAX);
             }
         }
         if flags & 8 == 0 && !f.loopback() {
-            let mut at = p + 28;
+            let mut last = p + at(28, 48);
             for a in &dns {
-                let d = o.take(24);
-                o.w32(at, 0, d);
-                at = d + 8;
-                o.w32(d, 0, 20);
+                let d = o.take(at(24, 32));
+                o.word(last, 0, d);
+                last = d + 8;
+                o.w32(d, 0, at(20, 32) as u32);
                 o.sockaddr(d, *a);
             }
         }
         let s = o.wide(if f.loopback() { b"" } else { &suffix });
-        o.w32(p, 32, s);
+        o.word(p, at(32, 56), s);
         let s = o.wide(&f.descr());
-        o.w32(p, 36, s);
+        o.word(p, at(36, 64), s);
         let s = o.wide(&f.name);
-        o.w32(p, 40, s);
+        o.word(p, at(40, 72), s);
         if !f.loopback() {
             if o.base != 0 {
-                put(p, 44, &f.i.mac);
+                put(p, at(44, 80), &f.i.mac);
             }
-            o.w32(p, 52, 6);
+            o.w32(p, at(52, 88), 6);
         }
-        o.w32(p, 60, f.i.mtu);
-        o.w32(p, 64, f.kind());
-        o.w32(p, 68, if f.up() { 1 } else { 2 });
+        o.w32(p, at(60, 96), f.i.mtu);
+        o.w32(p, at(64, 100), f.kind());
+        o.w32(p, at(68, 104), if f.up() { 1 } else { 2 });
     }
 }
 
 /// GetAdaptersAddresses(family, flags, 0, list, &size): IPv4 only.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAdaptersAddresses(family: u32, flags: u32, _r: u32, buf: u32, size: *mut u32) -> u32 {
+pub extern "stdcall" fn GetAdaptersAddresses(family: u32, flags: u32, _r: usize, buf: usize, size: *mut u32) -> u32 {
     if family != 0 && family != 2 {
         return ERROR_NO_DATA;
     }
@@ -392,9 +404,10 @@ fn domain() -> Vec<u8> {
 /// GetNetworkParams(info, &size): FIXED_INFO, the host's name and
 /// domain and the DNS servers.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetNetworkParams(buf: u32, size: *mut u32) -> u32 {
+pub extern "stdcall" fn GetNetworkParams(buf: usize, size: *mut u32) -> u32 {
     let dns = servers();
-    let need = 584 + 40 * dns.len().saturating_sub(1) as u32;
+    const INFO: usize = at(584, 600);
+    let need = INFO + ADDR_STRING * dns.len().saturating_sub(1);
     if let Err(e) = room(buf, size, need, ERROR_BUFFER_OVERFLOW) {
         return e;
     }
@@ -404,13 +417,13 @@ pub extern "stdcall" fn GetNetworkParams(buf: u32, size: *mut u32) -> u32 {
     let d = domain();
     put(buf, 132, &d[..d.len().min(131)]);
     for (k, a) in dns.iter().enumerate() {
-        let at = if k == 0 { buf + 268 } else { buf + 584 + 40 * (k as u32 - 1) };
-        let next = if k + 1 < dns.len() { buf + 584 + 40 * k as u32 } else { 0 };
-        addr_string(at, *a, [0; 4], next);
+        let to = if k == 0 { buf + at(268, 272) } else { buf + INFO + ADDR_STRING * (k - 1) };
+        let next = if k + 1 < dns.len() { buf + INFO + ADDR_STRING * k } else { 0 };
+        addr_string(to, *a, [0; 4], next);
     }
     // BROADCAST_NODETYPE; DNS for NetBIOS names.
-    wr32(buf, 308, 1);
-    wr32(buf, 580, 1);
+    wr32(buf, at(308, 320), 1);
+    wr32(buf, at(580, 592), 1);
     NO_ERROR
 }
 
@@ -418,14 +431,14 @@ pub extern "stdcall" fn GetNetworkParams(buf: u32, size: *mut u32) -> u32 {
 
 /// GetIpForwardTable(table, &size, order): MIB_IPFORWARDROW per route.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIpForwardTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+pub extern "stdcall" fn GetIpForwardTable(table: usize, size: *mut u32, _order: i32) -> u32 {
     let v = net::routes();
-    if let Err(e) = room(table, size, 4 + 56 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+    if let Err(e) = room(table, size, 4 + 56 * v.len(), ERROR_INSUFFICIENT_BUFFER) {
         return e;
     }
     wr32(table, 0, v.len() as u32);
     for (k, r) in v.iter().enumerate() {
-        let p = table + 4 + 56 * k as u32;
+        let p = table + 4 + 56 * k;
         clear(p, 56);
         wr32(p, 0, ip(r.dest));
         wr32(p, 4, ip(r.mask));
@@ -466,17 +479,17 @@ pub extern "stdcall" fn GetBestInterface(addr: u32, index: *mut u32) -> u32 {
 
 /// GetIpNetTable(table, &size, order): the ARP cache.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIpNetTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+pub extern "stdcall" fn GetIpNetTable(table: usize, size: *mut u32, _order: i32) -> u32 {
     let v: Vec<net::ArpEntry> = net::arp_table().into_iter().filter(|e| e.complete).collect();
     if v.is_empty() {
         return ERROR_NO_DATA;
     }
-    if let Err(e) = room(table, size, 4 + 24 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+    if let Err(e) = room(table, size, 4 + 24 * v.len(), ERROR_INSUFFICIENT_BUFFER) {
         return e;
     }
     wr32(table, 0, v.len() as u32);
     for (k, e) in v.iter().enumerate() {
-        let p = table + 4 + 24 * k as u32;
+        let p = table + 4 + 24 * k;
         clear(p, 24);
         wr32(p, 0, e.index + 1);
         wr32(p, 4, 6);

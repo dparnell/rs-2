@@ -26,9 +26,9 @@ fn s32(s: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn socket(af: i32, ty: i32, proto: i32) -> u32 {
+pub extern "stdcall" fn socket(af: i32, ty: i32, proto: i32) -> usize {
     let s = ret(sock::socket(af, ty, proto));
-    if s < 0 { INVALID_SOCKET } else { s as u32 }
+    if s < 0 { handle(INVALID_SOCKET) } else { s as usize }
 }
 
 #[unsafe(no_mangle)]
@@ -56,15 +56,15 @@ pub extern "stdcall" fn listen(s: u32, backlog: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> u32 {
+pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> usize {
     let r = ret(unsafe { sock::accept(ABI, s32(s), addr, len) });
     crate::events::rearm(s, crate::events::FD_ACCEPT);
     if r < 0 {
-        return INVALID_SOCKET;
+        return handle(INVALID_SOCKET);
     }
     // A socket accepted from one with WSAAsyncSelect has the same.
     crate::events::inherit(s, r as u32);
-    r as u32
+    r as usize
 }
 
 #[unsafe(no_mangle)]
@@ -136,7 +136,7 @@ pub unsafe extern "stdcall" fn setsockopt(s: u32, level: i32, opt: i32, val: *co
                 if val.is_null() || len < 4 {
                     return fail(WSAEFAULT);
                 }
-                let (on, secs) = (rd16(val as u32, 0) as i32, rd16(val as u32, 2) as i32);
+                let (on, secs) = (rd16(val as usize, 0) as i32, rd16(val as usize, 2) as i32);
                 let l = [on, secs];
                 return ret(unsafe { sock::setsockopt(s32(s), level, SO_LINGER, l.as_ptr() as *const u8, 8) });
             }
@@ -175,22 +175,22 @@ pub unsafe extern "stdcall" fn getsockopt(s: u32, level: i32, opt: i32, val: *mu
                     if unsafe { *len } < 4 {
                         return fail(WSAEFAULT);
                     }
-                    wr16(val as u32, 0, (l[0] != 0) as u16);
-                    wr16(val as u32, 2, l[1] as u16);
+                    wr16(val as usize, 0, (l[0] != 0) as u16);
+                    wr16(val as usize, 2, l[1] as u16);
                     unsafe { *len = 4 };
                 } else {
-                    wr32(val as u32, 0, (l[0] == 0) as u32);
+                    wr32(val as usize, 0, (l[0] == 0) as u32);
                     unsafe { *len = 4 };
                 }
                 return 0;
             }
             SO_CONNECT_TIME => {
-                wr32(val as u32, 0, u32::MAX);
+                wr32(val as usize, 0, u32::MAX);
                 unsafe { *len = 4 };
                 return 0;
             }
             SO_MAX_MSG_SIZE => {
-                wr32(val as u32, 0, 65507);
+                wr32(val as usize, 0, 65507);
                 unsafe { *len = 4 };
                 return 0;
             }
@@ -214,17 +214,17 @@ fn read_set(p: *const u8) -> Vec<i32> {
     if p.is_null() {
         return Vec::new();
     }
-    let n = rd32(p as u32, 0).min(4096);
-    (0..n).map(|i| rd32(p as u32, 4 + 4 * i) as i32).collect()
+    let n = rd32(p as usize, 0).min(4096) as usize;
+    (0..n).map(|i| rd32(p as usize, W + W * i) as i32).collect()
 }
 
 fn write_set(p: *mut u8, l: &[i32]) {
     if p.is_null() {
         return;
     }
-    wr32(p as u32, 0, l.len() as u32);
+    wr32(p as usize, 0, l.len() as u32);
     for (i, s) in l.iter().enumerate() {
-        wr32(p as u32, 4 + 4 * i as u32, *s as u32);
+        wrw(p as usize, W + W * i, *s as usize);
     }
 }
 
@@ -308,7 +308,7 @@ pub extern "stdcall" fn inet_ntoa(a: u32) -> *const u8 {
 /// offset, else the file's position; `bytes` 0: to its end), the tail,
 /// sent here before it returns (an overlapped call is done at once).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_send: u32, ov: *mut u32, bufs: *const u32, _flags: u32) -> i32 {
+pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_send: u32, ov: usize, bufs: usize, _flags: u32) -> i32 {
     let send_all = |p: *const u8, n: u32| -> bool {
         let mut off = 0u32;
         while off < n {
@@ -320,29 +320,30 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
         }
         true
     };
-    let (head, head_n, tail, tail_n) = if bufs.is_null() {
+    let (head, head_n, tail, tail_n) = if bufs == 0 {
         (0, 0, 0, 0)
     } else {
-        unsafe { (bufs.read(), bufs.add(1).read(), bufs.add(2).read(), bufs.add(3).read()) }
+        (rdw(bufs, 0), rd32(bufs, W), rdw(bufs, 2 * W), rd32(bufs, 3 * W))
     };
     if head != 0 && !send_all(head as *const u8, head_n) {
         return 0;
     }
     let mut total = head_n;
     if file != 0 {
-        let mut pos = if ov.is_null() { None } else { Some(unsafe { (ov.add(2).read() as u64) | ((ov.add(3).read() as u64) << 32) }) };
+        let mut pos = if ov == 0 { None } else { Some(rd32(ov, 2 * W) as u64 | (rd32(ov, 2 * W + 4) as u64) << 32) };
         let mut left = if bytes == 0 { u32::MAX } else { bytes };
         let mut buf = alloc::vec![0u8; 65536];
         while left > 0 {
             let want = left.min(buf.len() as u32);
             let mut got = 0u32;
             // A positioned read: an OVERLAPPED of our own with the offset.
-            let mut o = [0u32; 5];
+            let mut o = [0usize; at(5, 4)];
+            let oa = o.as_mut_ptr() as usize;
             let op = match pos {
                 Some(p) => {
-                    o[2] = p as u32;
-                    o[3] = (p >> 32) as u32;
-                    o.as_mut_ptr() as u32
+                    wr32(oa, 2 * W, p as u32);
+                    wr32(oa, 2 * W + 4, (p >> 32) as u32);
+                    oa
                 }
                 None => 0,
             };
@@ -361,14 +362,12 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
         return 0;
     }
     total = total.wrapping_add(tail_n);
-    if !ov.is_null() {
-        unsafe {
-            ov.write(0);
-            ov.add(1).write(total);
-            let ev = ov.add(4).read();
-            if ev != 0 {
-                crate::SetEvent(ev & !1);
-            }
+    if ov != 0 {
+        wrw(ov, 0, 0);
+        wrw(ov, W, total as usize);
+        let ev = rd32(ov, 2 * W + 8);
+        if ev != 0 {
+            unsafe { crate::SetEvent(ev & !1) };
         }
     }
     1
@@ -376,14 +375,14 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
 
 /// AcceptEx: overlapped accepts are not done; the caller uses accept.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AcceptEx(_listen: u32, _s: u32, _buf: u32, _n: u32, _local: u32, _remote: u32, _got: u32, _ov: u32) -> i32 {
+pub extern "stdcall" fn AcceptEx(_listen: u32, _s: u32, _buf: usize, _n: u32, _local: u32, _remote: u32, _got: usize, _ov: usize) -> i32 {
     crate::set_error(10045); // WSAEOPNOTSUPP
     0
 }
 
 /// GetAcceptExSockaddrs, of an AcceptEx that never was: none.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetAcceptExSockaddrs(_buf: u32, _n: u32, _local: u32, _remote: u32, l: *mut u32, ln: *mut i32, r: *mut u32, rn: *mut i32) {
+pub unsafe extern "stdcall" fn GetAcceptExSockaddrs(_buf: usize, _n: u32, _local: u32, _remote: u32, l: *mut usize, ln: *mut i32, r: *mut usize, rn: *mut i32) {
     unsafe {
         *l = 0;
         *ln = 0;

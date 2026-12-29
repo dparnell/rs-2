@@ -231,7 +231,7 @@ fn step(h: u32, up: bool, n: u32) {
     let (r, out) = notify_with(h, UDN_DELTAPOS, &b);
     let Some(t) = st(h) else { return };
     if r == 0 {
-        let d = i32::from_le_bytes(out[16..20].try_into().unwrap());
+        let d = rd32(out.as_ptr() as usize, NMHDR + 4) as i32;
         if offset(h, t, d) {
             set_buddy_int(h);
         }
@@ -244,7 +244,7 @@ fn scroll_notify(h: u32, code: u32) {
     let parent = unsafe { GetParent(h) };
     if parent != 0 {
         let m = if horz(h) { WM_HSCROLL } else { WM_VSCROLL };
-        unsafe { SendMessageW(parent, m, code | (t.pos as u32) << 16, h) };
+        unsafe { SendMessageW(parent, m, (code | (t.pos as u32) << 16) as usize, h as usize) };
     }
 }
 
@@ -257,13 +257,13 @@ fn accel_step(t: &UpDown, ms: u32) -> u32 {
 /// Attach a buddy (0: none): with UDS_ALIGNLEFT or UDS_ALIGNRIGHT the
 /// buddy gives up the control's width on that side and the control takes
 /// its place, as tall as the buddy.
-fn set_buddy(h: u32, b: u32) -> u32 {
+fn set_buddy(h: u32, b: usize) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let old = t.buddy;
-    if b != old {
+    if b != old as usize {
         unsubclass(old);
     }
-    t.buddy = if b != 0 && unsafe { IsWindow(b) } != 0 { b } else { 0 };
+    t.buddy = if b != 0 && unsafe { IsWindow(b as u32) } != 0 { b as u32 } else { 0 };
     let b = t.buddy;
     if b == 0 {
         return old;
@@ -307,23 +307,24 @@ const OLD_PROC: &str = "Rs2UpDownOld";
 const CONTROL: &str = "Rs2UpDownCtl";
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CctlUpDownBuddyProc")]
     fn __w32t_Rs2CctlUpDownBuddyProc();
 }
 
 fn prop(b: u32, n: &str) -> u32 {
     let z = wz(n);
-    unsafe { GetPropW(b, z.as_ptr()) }
+    unsafe { (GetPropW(b, z.as_ptr())) as u32 }
 }
 
 fn subclass(b: u32, h: u32) {
     if prop(b, OLD_PROC) != 0 {
-        unsafe { SetPropW(b, wz(CONTROL).as_ptr(), h) };
+        unsafe { SetPropW(b, wz(CONTROL).as_ptr(), h as usize) };
         return;
     }
-    let old = unsafe { SetWindowLongW(b, GWL_WNDPROC, (__w32t_Rs2CctlUpDownBuddyProc as unsafe extern "C" fn()) as usize as u32) };
+    let old = unsafe { SetWindowLongPtrW(b, GWL_WNDPROC, (__w32t_Rs2CctlUpDownBuddyProc as unsafe extern "C" fn()) as usize) };
     unsafe {
         SetPropW(b, wz(OLD_PROC).as_ptr(), old);
-        SetPropW(b, wz(CONTROL).as_ptr(), h);
+        SetPropW(b, wz(CONTROL).as_ptr(), h as usize);
     }
 }
 
@@ -336,26 +337,26 @@ fn unsubclass(b: u32) {
         return;
     }
     unsafe {
-        SetWindowLongW(b, GWL_WNDPROC, old);
+        SetWindowLongPtrW(b, GWL_WNDPROC, old as usize);
         RemovePropW(b, wz(OLD_PROC).as_ptr());
         RemovePropW(b, wz(CONTROL).as_ptr());
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlUpDownBuddyProc(b: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlUpDownBuddyProc(b: u32, m: u32, w: usize, l: usize) -> usize {
     let old = prop(b, OLD_PROC);
     let h = prop(b, CONTROL);
     if old == 0 {
         return unsafe { DefWindowProcW(b, m, w, l) };
     }
     match m {
-        WM_KEYDOWN | WM_KEYUP if matches!(w, VK_UP | VK_DOWN) && h != 0 => {
+        WM_KEYDOWN | WM_KEYUP if matches!(w as u32, VK_UP | VK_DOWN) && h != 0 => {
             return Rs2CctlUpDownProc(h, m, w, l);
         }
         WM_NCDESTROY => {
             unsafe {
-                SetWindowLongW(b, GWL_WNDPROC, old);
+                SetWindowLongPtrW(b, GWL_WNDPROC, crate::handle(old));
                 RemovePropW(b, wz(OLD_PROC).as_ptr());
                 RemovePropW(b, wz(CONTROL).as_ptr());
             }
@@ -367,7 +368,7 @@ pub extern "stdcall" fn Rs2CctlUpDownBuddyProc(b: u32, m: u32, w: u32, l: u32) -
         }
         _ => {}
     }
-    unsafe { CallWindowProcW(old, b, m, w, l) }
+    unsafe { CallWindowProcW(crate::handle(old), b, m, w, l) }
 }
 
 fn on_paint(h: u32) {
@@ -390,13 +391,13 @@ fn release(h: u32) {
         return;
     }
     t.held = 0;
-    unsafe { KillTimer(h, TIMER_ID) };
+    unsafe { KillTimer(h, TIMER_ID as usize) };
     invalidate(h);
     scroll_notify(h, SB_ENDSCROLL);
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, UpDown { min: 100, max: 0, pos: 0, buddy: 0, base: 10, accel: alloc::vec![(0, 1), (2, 5), (5, 20)], held: 0, since: 0, key: false });
@@ -416,7 +417,7 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
         WM_CREATE => {
             if style(h) & UDS_AUTOBUDDY != 0 {
                 let prev = unsafe { GetWindow(h, GW_HWNDPREV) };
-                set_buddy(h, prev);
+                set_buddy(h, crate::handle(prev));
             }
             0
         }
@@ -448,7 +449,7 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
             let n = accel_step(t, 0);
             unsafe {
                 SetCapture(h);
-                SetTimer(h, TIMER_ID, FIRST_DELAY, 0);
+                SetTimer(h, crate::handle(TIMER_ID), FIRST_DELAY, 0);
             }
             invalidate(h);
             step(h, which == 1, n);
@@ -461,12 +462,12 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
             }
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             if t.held == 0 {
-                unsafe { KillTimer(h, TIMER_ID) };
+                unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
                 return 0;
             }
-            unsafe { SetTimer(h, TIMER_ID, REPEAT, 0) };
+            unsafe { SetTimer(h, crate::handle(TIMER_ID), REPEAT, 0) };
             // Repeat only while the pointer is over the arrow held.
             let mut p = [0i32; 2];
             unsafe {
@@ -493,13 +494,13 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
             release(h);
             0
         }
-        WM_KEYDOWN if style(h) & UDS_ARROWKEYS != 0 && matches!(w, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) => {
+        WM_KEYDOWN if style(h) & UDS_ARROWKEYS != 0 && matches!(w as u32, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) => {
             if !t.key {
                 t.key = true;
                 t.since = unsafe { GetTickCount() };
             }
             let n = accel_step(t, unsafe { GetTickCount() }.wrapping_sub(t.since));
-            step(h, matches!(w, VK_UP | VK_RIGHT), n);
+            step(h, matches!(w as u32, VK_UP | VK_RIGHT), n);
             0
         }
         WM_KEYUP if t.key => {
@@ -513,7 +514,7 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
             t.min = (l >> 16) as u16 as i16 as i32;
             0
         }
-        UDM_GETRANGE => (t.max as u32 & 0xffff) | (t.min as u32) << 16,
+        UDM_GETRANGE => crate::handle((t.max as u32 & 0xffff) | (t.min as u32) << 16),
         UDM_SETRANGE32 => {
             t.min = w as i32;
             t.max = l as i32;
@@ -533,31 +534,31 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
             let old = t.pos;
             t.pos = clamp(t, v);
             set_buddy_int(h);
-            if m == UDM_SETPOS { old as u32 & 0xffff } else { old as u32 }
+            if m == UDM_SETPOS { crate::handle(old as u32 & 0xffff) } else { crate::handle(old as u32) }
         }
         UDM_GETPOS => {
             let ok = get_buddy_int(h) || style(h) & UDS_SETBUDDYINT == 0 || st(h).is_some_and(|t| t.buddy == 0);
             let pos = st(h).map_or(0, |t| t.pos);
-            (pos as u32 & 0xffff) | if ok { 0 } else { 1 << 16 }
+            crate::handle((pos as u32 & 0xffff) | if ok { 0 } else { 1 << 16 })
         }
         UDM_GETPOS32 => {
             let ok = get_buddy_int(h) || style(h) & UDS_SETBUDDYINT == 0 || st(h).is_some_and(|t| t.buddy == 0);
             if l != 0 {
                 wr32(l, 0, !ok as u32);
             }
-            st(h).map_or(0, |t| t.pos as u32)
+            st(h).map_or(0, |t| crate::handle(t.pos as u32))
         }
-        UDM_SETBUDDY => set_buddy(h, w),
-        UDM_GETBUDDY => t.buddy,
+        UDM_SETBUDDY => crate::handle(set_buddy(h, w)),
+        UDM_GETBUDDY => crate::handle(t.buddy),
         UDM_SETBASE => {
             if w != 10 && w != 16 {
                 return 0;
             }
-            let old = core::mem::replace(&mut t.base, w);
+            let old = core::mem::replace(&mut t.base, w as u32);
             set_buddy_int(h);
-            old
+            crate::handle(old)
         }
-        UDM_GETBASE => t.base,
+        UDM_GETBASE => crate::handle(t.base),
         UDM_SETACCEL => {
             if w == 0 || l == 0 {
                 return 0;
@@ -570,11 +571,11 @@ pub extern "stdcall" fn Rs2CctlUpDownProc(h: u32, m: u32, w: u32, l: u32) -> u32
         UDM_GETACCEL => {
             if l != 0 {
                 for (i, a) in t.accel.iter().enumerate().take(w as usize) {
-                    wr32(l, i as u32 * 8, a.0);
-                    wr32(l, i as u32 * 8 + 4, a.1);
+                    wr32(l, i * 8, a.0);
+                    wr32(l, i * 8 + 4, a.1);
                 }
             }
-            t.accel.len() as u32
+            crate::handle(t.accel.len() as u32)
         }
         CCM_SETUNICODEFORMAT => 1,
         CCM_GETUNICODEFORMAT => 1,

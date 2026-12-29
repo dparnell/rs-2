@@ -1,7 +1,7 @@
 //! The 64-bit W32OLE.DLL (docs/WIN64.md), as far as console programs need
 //! it: OLEAUT32's BSTRs (userland/w32ole's bstr.rs) and simple VARIANTs,
-//! and OLE32's task memory. No COM yet: the rest is W32STUB's polite
-//! stubs.
+//! OLE32's task memory, and what is in com.rs. No classes yet: the rest
+//! is W32STUB's polite stubs.
 
 #![no_std]
 #![no_main]
@@ -15,6 +15,7 @@ include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 #[path = "../../../userland/w32ole/src/bstr.rs"]
 mod bstr;
+mod com;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
@@ -28,6 +29,8 @@ unsafe extern "C" {
     fn HeapAlloc(heap: usize, fl: u32, n: usize) -> *mut u8;
     #[link_name = "W32KERN.HeapReAlloc"]
     fn HeapReAlloc(heap: usize, fl: u32, p: *mut u8, n: usize) -> *mut u8;
+    #[link_name = "W32KERN.HeapSize"]
+    fn HeapSize(heap: usize, fl: u32, p: *const u8) -> usize;
     #[link_name = "W32KERN.HeapFree"]
     fn HeapFree(heap: usize, fl: u32, p: *mut u8) -> i32;
 }

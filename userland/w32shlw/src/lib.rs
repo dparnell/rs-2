@@ -19,8 +19,25 @@ mod path;
 mod reg;
 mod stream;
 mod string;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod url;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const W: usize = size_of::<usize>();
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if W == 8 { o64 } else { o32 }
+}
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetFileAttributesA"]
@@ -28,7 +45,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetFileAttributesW"]
     pub fn GetFileAttributesW(name: *const u16) -> u32;
     #[link_name = "W32KERN.LocalAlloc"]
-    pub fn LocalAlloc(flags: u32, n: u32) -> *mut u8;
+    pub fn LocalAlloc(flags: u32, n: usize) -> *mut u8;
     #[link_name = "W32KERN.GetStringTypeExW"]
     fn GetStringTypeExW(lcid: u32, ty: u32, s: *const u16, n: i32, out: *mut u16) -> i32;
     #[link_name = "W32KERN.GetUserDefaultUILanguage"]

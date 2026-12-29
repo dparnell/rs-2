@@ -119,8 +119,8 @@ else
     echo "win32test: x86_64-w64-mingw32-g++ or clang not found: no HELLO64W"
 fi
 
-# The x64 builds of W32TEST, MTEST, MTESTM and MCPP: W32TST64, MTEST64,
-# MTESTM64, MCPP64.
+# The x64 builds of W32TEST, MTEST, MTESTM, MCPP and GUI32: W32TST64,
+# MTEST64, MTESTM64, MCPP64, GUI64.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
     # (W32TEST has __try, which GCC does not know.)
@@ -134,6 +134,9 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
         -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt-os -lkernel32 -luser32 -ladvapi32 \
         -lmingw32 -lgcc -lmingwex -lmsvcrt-os -lkernel32
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
+    # GUI64: GUI32 for x64.
+    (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
+    x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32
 fi
 
 # MSCXX64: Visual C++'s exceptions for x64 (clang's MSVC target).

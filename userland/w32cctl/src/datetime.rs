@@ -314,7 +314,7 @@ fn drop_down(h: u32) {
     let Some(t) = st(h) else { return };
     t.cal = cal;
     let sel = t.t.bytes();
-    unsafe { SendMessageW(cal, MCM_SETCURSEL, 0, sel.as_ptr() as u32) };
+    unsafe { SendMessageW(cal, MCM_SETCURSEL, 0, sel.as_ptr() as usize) };
     // The range, the colours and the font.
     let mut r = [0u8; 32];
     let mut fl = 0;
@@ -326,20 +326,20 @@ fn drop_down(h: u32) {
         r[16..].copy_from_slice(&m.bytes());
         fl |= GDTR_MAX;
     }
-    unsafe { SendMessageW(cal, MCM_SETRANGE, fl, r.as_ptr() as u32) };
+    unsafe { SendMessageW(cal, MCM_SETRANGE, fl as usize, r.as_ptr() as usize) };
     for (i, &c) in t.mc_colours.iter().enumerate() {
         if c != u32::MAX {
-            unsafe { SendMessageW(cal, MCM_SETCOLOR, i as u32, c) };
+            unsafe { SendMessageW(cal, MCM_SETCOLOR, (i as u32) as usize, c as usize) };
         }
     }
     let f = if t.mc_font != 0 { t.mc_font } else { t.font };
     if f != 0 {
-        unsafe { SendMessageW(cal, WM_SETFONT, f, 0) };
+        unsafe { SendMessageW(cal, WM_SETFONT, f as usize, 0) };
     }
     notify(h, DTN_DROPDOWN);
     // Below the picker (above it if the screen ends), as big as it needs.
     let mut need = Rect::default();
-    unsafe { SendMessageW(cal, MCM_GETMINREQRECT, 0, &mut need as *mut Rect as u32) };
+    unsafe { SendMessageW(cal, MCM_GETMINREQRECT, 0, &mut need as *mut Rect as usize) };
     let (w, hh) = (need.w() + 2, need.h() + 2);
     let mut me = Rect::default();
     unsafe { GetWindowRect(h, &mut me) };
@@ -362,7 +362,7 @@ fn close_up(h: u32, take: bool) {
     }
     let mut d = [0u8; 16];
     if take {
-        unsafe { SendMessageW(cal, MCM_GETCURSEL, 0, d.as_mut_ptr() as u32) };
+        unsafe { SendMessageW(cal, MCM_GETCURSEL, 0, d.as_mut_ptr() as usize) };
     }
     if unsafe { GetCapture() } == cal {
         unsafe { ReleaseCapture() };
@@ -450,7 +450,7 @@ fn make_updown(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(
@@ -514,19 +514,19 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             layout(h);
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         // The text shown (empty with no date).
         WM_GETTEXT | WM_GETTEXTLENGTH => {
             let none = style(h) & DTS_SHOWNONE != 0 && !t.checked;
             let s = if none { Vec::new() } else { format(&t.t, &format_now(h, t)) };
-            if m == WM_GETTEXTLENGTH { s.len() as u32 } else { put_text(&s, l, w as i32, true) }
+            if m == WM_GETTEXTLENGTH { crate::handle(s.len() as u32) } else { crate::handle(put_text(&s, l, w as i32, true)) }
         }
         WM_SETFOCUS | WM_KILLFOCUS => {
             if m == WM_KILLFOCUS {
@@ -633,12 +633,12 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
             0
         }
         WM_CHAR => {
-            if (b'0' as u32..=b'9' as u32).contains(&w) && t.cal == 0 {
+            if (b'0' as u32..=b'9' as u32).contains(&(w as u32)) && t.cal == 0 {
                 type_digit(h, w as u16);
-            } else if (w == b'/' as u32 || w == b':' as u32 || w == b'.' as u32 || w == b'-' as u32) && t.cal == 0 {
+            } else if (w == crate::handle(b'/' as u32) || w == crate::handle(b':' as u32) || w == crate::handle(b'.' as u32) || w == crate::handle(b'-' as u32)) && t.cal == 0 {
                 next_field(h, 1);
-            } else if t.fields.get(t.sel).is_some_and(|f| f.c == b't') && (w | 0x20 == b'a' as u32 || w | 0x20 == b'p' as u32) {
-                let pm = w | 0x20 == b'p' as u32;
+            } else if t.fields.get(t.sel).is_some_and(|f| f.c == b't') && (w | 0x20 == crate::handle(b'a' as u32) || w | 0x20 == crate::handle(b'p' as u32)) {
+                let pm = w | 0x20 == crate::handle(b'p' as u32);
                 let cur = t.t;
                 if (cur.h >= 12) != pm {
                     set_value(h, Dt { h: (cur.h + 12) % 24, ..cur });
@@ -648,7 +648,7 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
         }
         WM_NOTIFY if l != 0 => {
             let from = rd32(l, 0);
-            let code = rd32(l, 8) as i32;
+            let code = rd32(l, 2 * W) as i32;
             if from == t.cal && t.cal != 0 {
                 match code {
                     MCN_SELECT => close_up(h, true),
@@ -660,7 +660,7 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
             if from == t.updown && t.updown != 0 && code == UDN_DELTAPOS {
                 // The up-down steps the chosen field; its own position
                 // stays.
-                let delta = rd32(l, 16) as i32;
+                let delta = rd32(l, NMHDR + 4) as i32;
                 step(h, if delta > 0 { 1 } else { -1 });
                 return 1;
             }
@@ -669,13 +669,13 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
         WM_VSCROLL => 0,
         DTM_GETSYSTEMTIME => {
             if style(h) & DTS_SHOWNONE != 0 && !t.checked {
-                return GDT_NONE;
+                return crate::handle(GDT_NONE);
             }
             t.t.write(l);
-            GDT_VALID
+            crate::handle(GDT_VALID)
         }
         DTM_SETSYSTEMTIME => {
-            if w == GDT_NONE {
+            if w == crate::handle(GDT_NONE) {
                 if style(h) & DTS_SHOWNONE == 0 {
                     return 0;
                 }
@@ -702,11 +702,11 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
                 }
                 r |= GDTR_MAX;
             }
-            r
+            crate::handle(r)
         }
         DTM_SETRANGE => {
-            t.min = if w & GDTR_MIN != 0 && l != 0 { Dt::read(l) } else { None };
-            t.max = if w & GDTR_MAX != 0 && l != 0 { Dt::read(l + 16) } else { None };
+            t.min = if w & crate::handle(GDTR_MIN) != 0 && l != 0 { Dt::read(l) } else { None };
+            t.max = if w & crate::handle(GDTR_MAX) != 0 && l != 0 { Dt::read(l + 16) } else { None };
             let d = clamp_range(t, t.t);
             t.t = d;
             layout(h);
@@ -720,20 +720,20 @@ pub extern "stdcall" fn Rs2CctlDateTimeProc(h: u32, m: u32, w: u32, l: u32) -> u
             1
         }
         DTM_SETMCCOLOR => {
-            let Some(c) = t.mc_colours.get_mut(w as usize) else { return u32::MAX };
-            let old = core::mem::replace(c, l);
+            let Some(c) = t.mc_colours.get_mut(w as usize) else { return crate::handle(u32::MAX) };
+            let old = core::mem::replace(c, l as u32);
             if t.cal != 0 {
                 unsafe { SendMessageW(t.cal, MCM_SETCOLOR, w, l) };
             }
-            old
+            crate::handle(old)
         }
-        DTM_GETMCCOLOR => t.mc_colours.get(w as usize).copied().unwrap_or(u32::MAX),
-        DTM_GETMONTHCAL => t.cal,
+        DTM_GETMCCOLOR => crate::handle(t.mc_colours.get(w as usize).copied().unwrap_or(u32::MAX)),
+        DTM_GETMONTHCAL => crate::handle(t.cal),
         DTM_SETMCFONT => {
-            t.mc_font = w;
+            t.mc_font = w as u32;
             0
         }
-        DTM_GETMCFONT => t.mc_font,
+        DTM_GETMCFONT => crate::handle(t.mc_font),
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }

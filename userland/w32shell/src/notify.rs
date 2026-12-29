@@ -23,11 +23,11 @@ struct MenuItemInfo {
     ty: u32,
     state: u32,
     id: u32,
-    sub: u32,
-    checked: u32,
-    unchecked: u32,
-    data: u32,
-    text: u32,
+    sub: usize,
+    checked: usize,
+    unchecked: usize,
+    data: usize,
+    text: usize,
     cch: u32,
 }
 
@@ -46,7 +46,7 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 /// SHChangeNotifyRegister (2): accepted; no notifications are sent (rs2's
 /// shell does not watch the file system).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SHChangeNotifyRegister(_hwnd: u32, _sources: i32, _events: i32, _msg: u32, _n: i32, _entries: u32) -> u32 {
+pub extern "stdcall" fn SHChangeNotifyRegister(_hwnd: u32, _sources: i32, _events: i32, _msg: u32, _n: i32, _entries: usize) -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -88,13 +88,13 @@ pub unsafe extern "stdcall" fn Shell_MergeMenus(dst: u32, src: u32, insert: u32,
     }
     let mut at = if insert == u32::MAX { unsafe { GetMenuItemCount(dst).max(0) as u32 } } else { insert };
     if flags & MM_ADDSEPARATOR != 0 && at > 0 {
-        let sep = MenuItemInfo { size: 44, mask: MIIM_TYPE, ty: MFT_SEPARATOR, ..Default::default() };
+        let sep = MenuItemInfo { size: size_of::<MenuItemInfo>() as u32, mask: MIIM_TYPE, ty: MFT_SEPARATOR, ..Default::default() };
         unsafe { InsertMenuItemA(dst, at, 1, &sep) };
         at += 1;
     }
     for i in 0..n as u32 {
         let mut text = [0u8; 256];
-        let mut mi = MenuItemInfo { size: 44, mask: MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_DATA | MIIM_TYPE, text: text.as_mut_ptr() as u32, cch: 255, ..Default::default() };
+        let mut mi = MenuItemInfo { size: size_of::<MenuItemInfo>() as u32, mask: MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_DATA | MIIM_TYPE, text: text.as_mut_ptr() as usize, cch: 255, ..Default::default() };
         if unsafe { GetMenuItemInfoA(src, i, 1, &mut mi) } == 0 {
             continue;
         }
@@ -109,8 +109,8 @@ pub unsafe extern "stdcall" fn Shell_MergeMenus(dst: u32, src: u32, insert: u32,
         if mi.sub != 0 {
             // A copy of the submenu, so `src` can be destroyed.
             let copy = unsafe { CreatePopupMenu() };
-            top = top.max(unsafe { Shell_MergeMenus(copy, mi.sub, u32::MAX, add, max, flags & MM_SUBMENUSHAVEIDS) });
-            mi.sub = copy;
+            top = top.max(unsafe { Shell_MergeMenus(copy, mi.sub as u32, u32::MAX, add, max, flags & MM_SUBMENUSHAVEIDS) });
+            mi.sub = crate::handle(copy);
         }
         mi.cch = 0;
         unsafe { InsertMenuItemA(dst, at, 1, &mi) };
@@ -121,13 +121,13 @@ pub unsafe extern "stdcall" fn Shell_MergeMenus(dst: u32, src: u32, insert: u32,
 
 /// SHShellFolderView_Message (73): rs2 has no shell folder views.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SHShellFolderView_Message(_hwnd: u32, _msg: u32, _lparam: u32) -> u32 {
+pub extern "stdcall" fn SHShellFolderView_Message(_hwnd: u32, _msg: u32, _lparam: usize) -> usize {
     0
 }
 
 /// SHCreateShellFolderViewEx (174).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHCreateShellFolderViewEx(_csfv: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SHCreateShellFolderViewEx(_csfv: usize, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -136,7 +136,7 @@ pub unsafe extern "stdcall" fn SHCreateShellFolderViewEx(_csfv: u32, out: *mut u
 
 /// SHAlloc (196) and SHFree (195): the COM task allocator.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHAlloc(n: u32) -> *mut u8 {
+pub unsafe extern "stdcall" fn SHAlloc(n: usize) -> *mut u8 {
     unsafe { crate::CoTaskMemAlloc(n) }
 }
 

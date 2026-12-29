@@ -51,7 +51,7 @@ const COMPUTER_GUID: &[u8] = b"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 #[repr(C)]
 struct Folder {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: AtomicU32,
     /// The folder's absolute item list.
     items: Vec<Item>,
@@ -59,7 +59,7 @@ struct Folder {
 
 #[repr(C)]
 struct Enum {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: AtomicU32,
     /// The items (one level each) and the next one.
     list: Vec<Item>,
@@ -67,32 +67,59 @@ struct Enum {
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfQuery")]
     fn __w32t_Rs2SfQuery();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfAddRef")]
     fn __w32t_Rs2SfAddRef();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfRelease")]
     fn __w32t_Rs2SfRelease();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfParseDisplayName")]
     fn __w32t_Rs2SfParseDisplayName();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfEnumObjects")]
     fn __w32t_Rs2SfEnumObjects();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfBindToObject")]
     fn __w32t_Rs2SfBindToObject();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfBindToStorage")]
     fn __w32t_Rs2SfBindToStorage();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfCompareIDs")]
     fn __w32t_Rs2SfCompareIDs();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfCreateViewObject")]
     fn __w32t_Rs2SfCreateViewObject();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetAttributesOf")]
     fn __w32t_Rs2SfGetAttributesOf();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetUIObjectOf")]
     fn __w32t_Rs2SfGetUIObjectOf();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDisplayNameOf")]
     fn __w32t_Rs2SfGetDisplayNameOf();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfSetNameOf")]
     fn __w32t_Rs2SfSetNameOf();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDefaultSearchGUID")]
     fn __w32t_Rs2SfGetDefaultSearchGUID();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfEnumSearches")]
     fn __w32t_Rs2SfEnumSearches();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDefaultColumn")]
     fn __w32t_Rs2SfGetDefaultColumn();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDefaultColumnState")]
     fn __w32t_Rs2SfGetDefaultColumnState();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDetailsEx")]
     fn __w32t_Rs2SfGetDetailsEx();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfGetDetailsOf")]
     fn __w32t_Rs2SfGetDetailsOf();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2SfMapColumnToSCID")]
     fn __w32t_Rs2SfMapColumnToSCID();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnQuery")]
     fn __w32t_Rs2EnQuery();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnAddRef")]
     fn __w32t_Rs2EnAddRef();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnRelease")]
     fn __w32t_Rs2EnRelease();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnNext")]
     fn __w32t_Rs2EnNext();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnSkip")]
     fn __w32t_Rs2EnSkip();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnReset")]
     fn __w32t_Rs2EnReset();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EnClone")]
     fn __w32t_Rs2EnClone();
 }
 
@@ -127,21 +154,21 @@ static FOLDER_VTBL: Vtbl<20> = Vtbl([
 
 static ENUM_VTBL: Vtbl<7> = Vtbl([__w32t_Rs2EnQuery, __w32t_Rs2EnAddRef, __w32t_Rs2EnRelease, __w32t_Rs2EnNext, __w32t_Rs2EnSkip, __w32t_Rs2EnReset, __w32t_Rs2EnClone]);
 
-pub fn new_folder(items: Vec<Item>) -> u32 {
-    Box::into_raw(Box::new(Folder { vtbl: FOLDER_VTBL.0.as_ptr() as *const u32, refs: AtomicU32::new(1), items })) as u32
+pub fn new_folder(items: Vec<Item>) -> usize {
+    Box::into_raw(Box::new(Folder { vtbl: FOLDER_VTBL.0.as_ptr() as *const usize, refs: AtomicU32::new(1), items })) as usize
 }
 
-fn new_enum(list: Vec<Item>) -> u32 {
-    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.0.as_ptr() as *const u32, refs: AtomicU32::new(1), list, at: 0 })) as u32
+fn new_enum(list: Vec<Item>) -> usize {
+    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.0.as_ptr() as *const usize, refs: AtomicU32::new(1), list, at: 0 })) as usize
 }
 
-fn folder<'a>(this: u32) -> &'a Folder {
+fn folder<'a>(this: usize) -> &'a Folder {
     unsafe { &*(this as *const Folder) }
 }
 
 /// SHGetDesktopFolder(IShellFolder **).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHGetDesktopFolder(out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SHGetDesktopFolder(out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -327,12 +354,12 @@ pub fn display_name(full: &[Item], flags: u32) -> Vec<u8> {
     }
 }
 
-fn put_strret(p: u32, s: &[u8]) {
+fn put_strret(p: usize, s: &[u8]) {
     if p == 0 {
         return;
     }
     wr32(p, 0, STRRET_CSTR);
-    put_a(s, (p + 4) as *mut u8, 260);
+    put_a(s, (p + W) as *mut u8, 260);
 }
 
 /// The type shown for an item.
@@ -450,7 +477,7 @@ fn is_folder_iid(g: &[u8; 16]) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2SfQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2SfQuery(this: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -464,12 +491,12 @@ pub unsafe extern "stdcall" fn Rs2SfQuery(this: u32, riid: u32, out: *mut u32) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfAddRef(this: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfAddRef(this: usize) -> u32 {
     folder(this).refs.fetch_add(1, Ordering::AcqRel) + 1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfRelease(this: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfRelease(this: usize) -> u32 {
     let n = folder(this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
     if n == 0 {
         drop(unsafe { Box::from_raw(this as *mut Folder) });
@@ -480,7 +507,7 @@ pub extern "stdcall" fn Rs2SfRelease(this: u32) -> u32 {
 /// ParseDisplayName(hwnd, bindctx, name, eaten, ppidl, attributes): a
 /// path (absolute, or within this folder) or My Computer's GUID.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2SfParseDisplayName(this: u32, _hwnd: u32, _bc: u32, name: *const u16, eaten: *mut u32, out: *mut *mut u8, attrs: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2SfParseDisplayName(this: usize, _hwnd: u32, _bc: usize, name: *const u16, eaten: *mut u32, out: *mut *mut u8, attrs: *mut u32) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -513,7 +540,7 @@ pub unsafe extern "stdcall" fn Rs2SfParseDisplayName(this: u32, _hwnd: u32, _bc:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfEnumObjects(this: u32, _hwnd: u32, flags: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfEnumObjects(this: usize, _hwnd: u32, flags: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -529,14 +556,14 @@ pub extern "stdcall" fn Rs2SfEnumObjects(this: u32, _hwnd: u32, flags: u32, out:
     }
 }
 
-fn full_of(this: u32, rel: *const u8) -> Vec<Item> {
+fn full_of(this: usize, rel: *const u8) -> Vec<Item> {
     let mut v = folder(this).items.clone();
     v.extend(unsafe { decode(rel) });
     v
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfBindToObject(this: u32, rel: *const u8, _bc: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfBindToObject(this: usize, rel: *const u8, _bc: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -553,7 +580,7 @@ pub extern "stdcall" fn Rs2SfBindToObject(this: u32, rel: *const u8, _bc: u32, r
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfBindToStorage(_this: u32, _rel: *const u8, _bc: u32, _riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfBindToStorage(_this: usize, _rel: *const u8, _bc: usize, _riid: usize, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -563,9 +590,9 @@ pub extern "stdcall" fn Rs2SfBindToStorage(_this: u32, _rel: *const u8, _bc: u32
 /// CompareIDs(lParam (the column), pidl1, pidl2): folders first, then
 /// the column's order; the result in the HRESULT's code (a short).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfCompareIDs(this: u32, lparam: u32, a: *const u8, b: *const u8) -> u32 {
+pub extern "stdcall" fn Rs2SfCompareIDs(this: usize, lparam: usize, a: *const u8, b: *const u8) -> u32 {
     let (ia, ib) = (unsafe { decode(a) }, unsafe { decode(b) });
-    let col = lparam & 0xffff;
+    let col = lparam as u32 & 0xffff;
     let base = &folder(this).items;
     for (x, y) in ia.iter().zip(ib.iter()) {
         let o = match (x, y) {
@@ -599,7 +626,7 @@ fn kind_rank(i: &Item) -> u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfCreateViewObject(_this: u32, _hwnd: u32, _riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfCreateViewObject(_this: usize, _hwnd: u32, _riid: usize, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -609,7 +636,7 @@ pub extern "stdcall" fn Rs2SfCreateViewObject(_this: u32, _hwnd: u32, _riid: u32
 /// GetAttributesOf(count, pidls, in/out attributes): those all the items
 /// have.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetAttributesOf(this: u32, n: u32, pidls: *const u32, inout: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetAttributesOf(this: usize, n: u32, pidls: *const usize, inout: *mut u32) -> u32 {
     if inout.is_null() {
         return E_INVALIDARG;
     }
@@ -629,7 +656,7 @@ pub extern "stdcall" fn Rs2SfGetAttributesOf(this: u32, n: u32, pidls: *const u3
 /// GetUIObjectOf: a folder for IShellFolder; no menus, icons or data
 /// objects (programs fall back to SHGetFileInfo).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetUIObjectOf(this: u32, _hwnd: u32, n: u32, pidls: *const u32, riid: u32, _r: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetUIObjectOf(this: usize, _hwnd: u32, n: u32, pidls: *const usize, riid: usize, _r: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -641,7 +668,7 @@ pub extern "stdcall" fn Rs2SfGetUIObjectOf(this: u32, _hwnd: u32, n: u32, pidls:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDisplayNameOf(this: u32, rel: *const u8, flags: u32, out: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDisplayNameOf(this: usize, rel: *const u8, flags: u32, out: usize) -> u32 {
     if out == 0 {
         return E_INVALIDARG;
     }
@@ -651,7 +678,7 @@ pub extern "stdcall" fn Rs2SfGetDisplayNameOf(this: u32, rel: *const u8, flags: 
 
 /// SetNameOf(hwnd, pidl, name, flags, new pidl): a rename.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2SfSetNameOf(this: u32, _hwnd: u32, rel: *const u8, name: *const u16, _flags: u32, out: *mut *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn Rs2SfSetNameOf(this: usize, _hwnd: u32, rel: *const u8, name: *const u16, _flags: u32, out: *mut *mut u8) -> u32 {
     let full = full_of(this, rel);
     let Some(old) = items_path(&full) else { return E_FAIL };
     let Some(dir) = items_path(&folder(this).items) else { return E_FAIL };
@@ -668,12 +695,12 @@ pub unsafe extern "stdcall" fn Rs2SfSetNameOf(this: u32, _hwnd: u32, rel: *const
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDefaultSearchGUID(_this: u32, _g: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDefaultSearchGUID(_this: usize, _g: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfEnumSearches(_this: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfEnumSearches(_this: usize, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -681,7 +708,7 @@ pub extern "stdcall" fn Rs2SfEnumSearches(_this: u32, out: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDefaultColumn(_this: u32, _r: u32, sort: *mut u32, display: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDefaultColumn(_this: usize, _r: usize, sort: *mut u32, display: *mut u32) -> u32 {
     unsafe {
         if !sort.is_null() {
             *sort = 0;
@@ -695,7 +722,7 @@ pub extern "stdcall" fn Rs2SfGetDefaultColumn(_this: u32, _r: u32, sort: *mut u3
 
 /// GetDefaultColumnState: shown by default; text, a number or a date.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDefaultColumnState(this: u32, col: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDefaultColumnState(this: usize, col: u32, out: *mut u32) -> u32 {
     let cols = columns(&folder(this).items);
     let Some(c) = cols.get(col as usize) else { return E_INVALIDARG };
     if !out.is_null() {
@@ -706,14 +733,14 @@ pub extern "stdcall" fn Rs2SfGetDefaultColumnState(this: u32, col: u32, out: *mu
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDetailsEx(_this: u32, _p: u32, _scid: u32, _v: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDetailsEx(_this: usize, _p: usize, _scid: usize, _v: usize) -> u32 {
     E_NOTIMPL
 }
 
 /// GetDetailsOf(pidl (NULL: the column's title), column, SHELLDETAILS
 /// {fmt, cxChar, str}).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfGetDetailsOf(this: u32, rel: *const u8, col: u32, out: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfGetDetailsOf(this: usize, rel: *const u8, col: u32, out: usize) -> u32 {
     let f = folder(this);
     let cols = columns(&f.items);
     let Some(c) = cols.get(col as usize) else { return E_FAIL };
@@ -735,18 +762,18 @@ pub extern "stdcall" fn Rs2SfGetDetailsOf(this: u32, rel: *const u8, col: u32, o
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2SfMapColumnToSCID(_this: u32, _c: u32, _scid: u32) -> u32 {
+pub extern "stdcall" fn Rs2SfMapColumnToSCID(_this: usize, _c: u32, _scid: usize) -> u32 {
     E_NOTIMPL
 }
 
 // ---- IEnumIDList ----
 
-fn en<'a>(this: u32) -> &'a mut Enum {
+fn en<'a>(this: usize) -> &'a mut Enum {
     unsafe { &mut *(this as *mut Enum) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2EnQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2EnQuery(this: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -761,12 +788,12 @@ pub unsafe extern "stdcall" fn Rs2EnQuery(this: u32, riid: u32, out: *mut u32) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2EnAddRef(this: u32) -> u32 {
+pub extern "stdcall" fn Rs2EnAddRef(this: usize) -> u32 {
     en(this).refs.fetch_add(1, Ordering::AcqRel) + 1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2EnRelease(this: u32) -> u32 {
+pub extern "stdcall" fn Rs2EnRelease(this: usize) -> u32 {
     let n = en(this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
     if n == 0 {
         drop(unsafe { Box::from_raw(this as *mut Enum) });
@@ -777,7 +804,7 @@ pub extern "stdcall" fn Rs2EnRelease(this: u32) -> u32 {
 /// Next(count, pidls, fetched): each a list of its own (the caller frees
 /// it with the task allocator).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2EnNext(this: u32, n: u32, out: *mut *mut u8, fetched: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2EnNext(this: usize, n: u32, out: *mut *mut u8, fetched: *mut u32) -> u32 {
     let e = en(this);
     let mut k = 0;
     while k < n && e.at < e.list.len() {
@@ -792,20 +819,20 @@ pub unsafe extern "stdcall" fn Rs2EnNext(this: u32, n: u32, out: *mut *mut u8, f
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2EnSkip(this: u32, n: u32) -> u32 {
+pub extern "stdcall" fn Rs2EnSkip(this: usize, n: u32) -> u32 {
     let e = en(this);
     e.at = (e.at + n as usize).min(e.list.len());
     if e.at < e.list.len() { S_OK } else { S_FALSE }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2EnReset(this: u32) -> u32 {
+pub extern "stdcall" fn Rs2EnReset(this: usize) -> u32 {
     en(this).at = 0;
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2EnClone(this: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2EnClone(this: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }

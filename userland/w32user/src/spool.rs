@@ -21,6 +21,7 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 /// OpenPrinter's handles: this plus the printer's index.
 const HANDLE_BASE: u32 = 0x5350_0000;
 const DRIVER: &[u8] = b"PSCRIPT";
+pub const ENVIRONMENT: &[u8] = if crate::W == 8 { b"Windows x64" } else { b"Windows NT x86" };
 
 fn wr32(p: usize, v: u32) {
     if p != 0 {
@@ -42,11 +43,32 @@ pub struct Packer {
     /// (record, field, bytes): what a pointer field points to.
     data: Vec<(usize, usize, Vec<u8>)>,
     wide: bool,
+    /// The fields that are pointers (bit 0: the first), in every record:
+    /// in Win64 they are 8 bytes, the others 4.
+    ptrs: u32,
 }
 
 impl Packer {
-    pub fn new(wide: bool) -> Self {
-        Packer { recs: Vec::new(), data: Vec::new(), wide }
+    pub fn new(wide: bool, ptrs: u32) -> Self {
+        Packer { recs: Vec::new(), data: Vec::new(), wide, ptrs }
+    }
+
+    fn is_ptr(&self, field: usize) -> bool {
+        self.ptrs >> field & 1 != 0
+    }
+
+    /// Where the fields of a record of `n` are, and its size.
+    fn layout(&self, n: usize) -> (Vec<usize>, usize) {
+        let mut o = 0usize;
+        let at = (0..n)
+            .map(|i| {
+                let size = if self.is_ptr(i) { crate::W } else { 4 };
+                let at = o.next_multiple_of(size);
+                o = at + size;
+                at
+            })
+            .collect();
+        (at, if self.ptrs != 0 { o.next_multiple_of(crate::W) } else { o })
     }
 
     pub fn string(&mut self, rec: usize, field: usize, s: &[u8]) {
@@ -67,8 +89,8 @@ impl Packer {
     }
 
     fn size(&self) -> usize {
-        let head: usize = self.recs.iter().map(|r| r.len() * 4).sum();
-        head + self.data.iter().map(|d| d.2.len().next_multiple_of(4)).sum::<usize>()
+        let head: usize = self.recs.iter().map(|r| self.layout(r.len()).1).sum();
+        head + self.data.iter().map(|d| d.2.len().next_multiple_of(crate::W)).sum::<usize>()
     }
 
     /// Write into `buf` (which has room for `size()`).
@@ -77,19 +99,28 @@ impl Packer {
         let mut o = 0usize;
         for r in &self.recs {
             offs.push(o);
-            o += r.len() * 4;
+            o += self.layout(r.len()).1;
         }
         let mut recs = self.recs.clone();
         for (rec, field, b) in &self.data {
             recs[*rec][*field] = (buf + o as usize) as u32;
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (buf as usize + o) as *mut u8, b.len()) };
-            o += b.len().next_multiple_of(4);
+            o += b.len().next_multiple_of(crate::W);
         }
         for (r, off) in recs.iter().zip(offs) {
-            for (i, v) in r.iter().enumerate() {
-                wr32(buf + (off + i * 4) as usize, *v);
+            for (i, (v, at)) in r.iter().zip(self.layout(r.len()).0).enumerate() {
+                if self.is_ptr(i) { crate::wrw(buf, off + at, *v as usize) } else { wr32(buf + off + at, *v) }
             }
         }
+    }
+}
+
+/// The pointers of a PRINTER_INFO_`level`.
+fn printer_ptrs(level: u32) -> u32 {
+    match level {
+        1 => 0xe,
+        2 => 0x1fff,
+        _ => 3,
     }
 }
 
@@ -162,7 +193,7 @@ fn deliver(pk: &Packer, buf: usize, cb: u32, needed: usize) -> i32 {
 pub fn enum_printers(flags: u32, level: u32, buf: usize, cb: u32, needed: usize, returned: usize, wide: bool) -> i32 {
     wr32(returned, 0);
     let list = print::printers();
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, printer_ptrs(level));
     for p in list.iter().filter(|p| flags & PRINTER_ENUM_DEFAULT == 0 || p.default) {
         if !add(&mut pk, level, p) {
             return crate::fail(ERROR_INVALID_LEVEL, 0);
@@ -201,11 +232,14 @@ fn by_handle(h: u32) -> Option<Printer> {
 }
 
 pub fn open_printer(name: usize, out: usize, wide: bool) -> i32 {
-    wr32(out, 0);
+    if out == 0 {
+        return crate::fail(87, 0);
+    }
+    crate::wrw(out, 0, 0);
     let Some(n) = arg(name, wide) else { return crate::fail(ERROR_INVALID_PRINTER_NAME, 0) };
     match by_name(&n) {
         Some(i) => {
-            wr32(out, HANDLE_BASE + i as u32);
+            crate::wrw(out, 0, crate::handle(HANDLE_BASE + i as u32));
             1
         }
         None => crate::fail(ERROR_INVALID_PRINTER_NAME, 0),
@@ -218,7 +252,7 @@ pub fn close_printer(h: u32) -> i32 {
 
 pub fn get_printer(h: u32, level: u32, buf: usize, cb: u32, needed: usize, wide: bool) -> i32 {
     let Some(p) = by_handle(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, printer_ptrs(level));
     if !add(&mut pk, level, &p) {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
@@ -231,13 +265,22 @@ pub fn get_printer_driver(h: u32, level: u32, buf: usize, cb: u32, needed: usize
     if by_handle(h).is_none() {
         return crate::fail(ERROR_INVALID_HANDLE, 0);
     }
-    const DIR: &[u8] = b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86\\3\\";
+    const DIR: &[u8] = if crate::W == 8 { b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\X64\\3\\" } else { b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86\\3\\" };
+    // DRIVER_INFO_6: dwlDriverVersion, on 8 bytes after 13 fields.
+    const V6: usize = crate::at(14, 13);
     let path = |f: &[u8]| {
         let mut v = DIR.to_vec();
         v.extend_from_slice(f);
         v
     };
-    let mut pk = Packer::new(wide);
+    let ptrs = match level {
+        1 => 1,
+        2 | 5 => 0x3e,
+        3 => 0x3fe,
+        4 => 0x7fe,
+        _ => 0x7fe | 0xf << (V6 + 2),
+    };
+    let mut pk = Packer::new(wide, ptrs);
     // Fields: cVersion, pName, pEnvironment, pDriverPath, pDataFile,
     // pConfigFile, then (3+) pHelpFile, pDependentFiles, pMonitorName,
     // pDefaultDataType, then (4+) pszzPreviousNames, then (6) the date,
@@ -248,7 +291,7 @@ pub fn get_printer_driver(h: u32, level: u32, buf: usize, cb: u32, needed: usize
         3 => 10,
         4 => 11,
         5 => 9,
-        6 => 18,
+        6 => V6 + 6,
         _ => return crate::fail(ERROR_INVALID_LEVEL, 0),
     };
     if level == 1 {
@@ -260,7 +303,7 @@ pub fn get_printer_driver(h: u32, level: u32, buf: usize, cb: u32, needed: usize
     rec[0] = 3;
     pk.recs.push(rec);
     pk.string(0, 1, DRIVER);
-    pk.string(0, 2, b"Windows NT x86");
+    pk.string(0, 2, ENVIRONMENT);
     pk.string(0, 3, &path(b"PSCRIPT5.DLL"));
     pk.string(0, 4, &path(b"PSCRIPT.PPD"));
     pk.string(0, 5, &path(b"PS5UI.DLL"));
@@ -284,8 +327,8 @@ pub fn get_printer_driver(h: u32, level: u32, buf: usize, cb: u32, needed: usize
         pk.string(0, 9, b"RAW");
     }
     if level == 6 {
-        pk.string(0, 15, b"rs2");
-        pk.string(0, 17, b"rs2");
+        pk.string(0, V6 + 2, b"rs2");
+        pk.string(0, V6 + 5, b"rs2");
     }
     deliver(&pk, buf, cb, needed)
 }
