@@ -285,6 +285,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 725) => super::api64::vm_discard,
         (8, 726) => super::api64::interrupt_thread,
         (8, 732) => super::fslog::rs2_fs_changes,
+        (8, 740) => crate::linux::rs2_linux,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,

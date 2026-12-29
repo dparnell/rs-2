@@ -235,6 +235,11 @@ impl Module {
         }
     }
 
+    /// The program of a process the loader did not load: a Linux one.
+    pub fn foreign(name: String, path: String) -> Arc<Module> {
+        Arc::new(Module { is_dll: false, ..Module::empty(0, name, path) })
+    }
+
     /// What is still asked about the program of an ended process (its name,
     /// path and type), without its image and the DLLs it imports.
     pub fn stand_in(&self) -> Module {

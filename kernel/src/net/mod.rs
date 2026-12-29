@@ -151,6 +151,13 @@ pub fn unsubscribe(ids: &[usize], w: &Arc<Waiter>) {
     }
 }
 
+/// Socket `id` is about to be closed: its waiters are woken and not told
+/// of the socket that gets the number next.
+pub fn forget(id: usize) {
+    let ws = WAITERS.lock().remove(&id).unwrap_or_default();
+    ws.iter().for_each(|w| w.fire());
+}
+
 /// Wake the waiters of socket `id` (so_cancel, close).
 pub fn wake_socket(id: usize) {
     let ws: Vec<Arc<Waiter>> = WAITERS.lock().get(&id).cloned().unwrap_or_default();

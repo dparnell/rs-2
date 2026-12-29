@@ -123,6 +123,32 @@ pub fn count(root: u64, lo: u64, hi: u64) -> (u64, u64) {
     (present, swapped)
 }
 
+/// Call `f` with every level-1 entry in `[lo, hi)` that is not empty.
+/// The caller flushes what it changes.
+pub fn for_each(root: u64, lo: u64, hi: u64, f: &mut dyn FnMut(u64, &mut u64)) {
+    let mut va = lo;
+    'next: while va < hi {
+        let mut t = root;
+        for level in (1..4).rev() {
+            let e = table(t)[idx(va, level)];
+            if e & PRESENT == 0 || e & HUGE != 0 {
+                let span = 1u64 << (12 + 9 * level);
+                va = (va & !(span - 1)) + span;
+                continue 'next;
+            }
+            t = e & ADDR_MASK;
+        }
+        let end = ((va | 0x1f_ffff) + 1).min(hi);
+        while va < end {
+            let e = &mut table(t)[idx(va, 0)];
+            if *e != 0 {
+                f(va, e);
+            }
+            va += 4096;
+        }
+    }
+}
+
 /// Update flags of an existing mapping.
 pub fn set_entry(root: u64, va: u64, value: u64) -> bool {
     match walk(root, va, false, 0) {

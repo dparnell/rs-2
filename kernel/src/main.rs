@@ -37,6 +37,7 @@ mod irq;
 mod kbd;
 mod keychain;
 mod klog;
+mod linux;
 mod loader;
 mod lockdep;
 mod pipe;

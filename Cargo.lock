@@ -327,6 +327,7 @@ dependencies = [
  "hpfs",
  "jfs",
  "keychain",
+ "linux",
  "ninep",
  "ntfs",
  "os2-exe",

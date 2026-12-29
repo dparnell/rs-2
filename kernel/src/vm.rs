@@ -587,6 +587,14 @@ impl AddressSpace {
         Some(s)
     }
 
+    /// An address space with nothing of OS/2 in it: a Linux process's,
+    /// whose user half linux::mm looks after (it empties it again).
+    pub fn bare() -> Option<Self> {
+        let root = paging::new_root()?;
+        let ldt: Box<[u64; LDT_ENTRIES]> = unsafe { Box::new_zeroed().assume_init() };
+        Some(AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false, pinned: false, aliases: Vec::new() })
+    }
+
     fn map_gate(&mut self) {
         let gate = crate::loader::gate::shared();
         self.insert(Region {
@@ -1778,7 +1786,7 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
 }
 
 /// Flush the TLBs of the other CPUs that run the process (`cpus`).
-fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
+pub(crate) fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
     // The page-table stores before must be visible before the mask is
     // read (a CPU joining sets its bit, then loads CR3 and walks the
     // tables): a full fence, which a SeqCst load alone is not on x86.
