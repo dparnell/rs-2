@@ -160,11 +160,7 @@ pub fn hwnd_of_pm(client: u32) -> u32 {
     TAG | client
 }
 
-pub fn this_pid() -> u32 {
-    let p: u32;
-    unsafe { core::arch::asm!("mov {0}, dword ptr fs:[0x20]", out(reg) p, options(nostack, readonly)) };
-    p
-}
+pub use crate::this_pid;
 
 fn pm_class(h: u32) -> Vec<u8> {
     let mut b = [0u8; 64];
@@ -216,13 +212,14 @@ pub fn find(class: Option<&ClassName>, title: Option<&[u8]>, after: u32) -> u32 
 }
 
 /// SendMessage to another process's window: its thread runs the procedure.
-pub fn send(p: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
+pub fn send(p: u32, m: u32, wp: usize, lp: usize, wide: bool) -> usize {
     if crate::dde::is_dde(m) {
         return crate::dde::send(p, m, wp, lp);
     }
     // WM_COPYDATA's data goes in shared memory the receiver takes.
     if m & 0xffff == W_COPYDATA && lp != 0 {
-        let (data, cb, src) = unsafe { ((lp as *const u32).read(), (lp as *const u32).add(1).read(), (lp as *const u32).add(2).read()) };
+        let crate::layout::CopyData { data, cb, p: src } = unsafe { (lp as *const crate::layout::CopyData).read_unaligned() };
+        // (In 32-bit form there, whatever the two programs are.)
         let mut s: *mut u8 = core::ptr::null_mut();
         let fl = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT | os2::OBJ_GETTABLE;
         if unsafe { os2::DosAllocSharedMem(&mut s, core::ptr::null(), 12 + cb.max(1), fl) } != 0 {
@@ -230,14 +227,14 @@ pub fn send(p: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
         }
         unsafe {
             let q = s as *mut u32;
-            q.write(data);
+            q.write(data as u32);
             q.add(1).write(cb);
             q.add(2).write(if cb != 0 && src != 0 { s as u32 + 12 } else { 0 });
             if cb != 0 && src != 0 {
                 core::ptr::copy_nonoverlapping(src as *const u8, s.add(12), cb as usize);
             }
         }
-        let r = unsafe { WinSendMsg(p, XCOPY, wp, s as u32) };
+        let r = unsafe { WinSendMsg(p, XCOPY, wp as u32, s as u32) };
         if crate::tracing() {
             let n = cb.min(40) as usize;
             let b = if src != 0 { unsafe { core::slice::from_raw_parts(src as *const u8, n) } } else { &[] };
@@ -248,28 +245,30 @@ pub fn send(p: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
             crate::pm::trace(format_args!("W32 WM_COPYDATA to {p:#x} data {data:#x} cb {cb} -> {r:#x}: {hex}"));
         }
         unsafe { os2::DosFreeMem(s) };
-        return r;
+        return r as usize;
     }
-    unsafe { WinSendMsg(p, if wide { XSEND_W } else { XSEND_A } | (m & 0xffff), wp, lp) }
+    unsafe { (WinSendMsg(p, if wide { XSEND_W } else { XSEND_A } | (m & 0xffff), wp as u32, lp as u32)) as usize }
 }
 
 /// The receiver's side of XCOPY: the shared data taken, the procedure
 /// called with WM_COPYDATA, the data given back.
-pub fn receive_copydata(h: u16, wp: u32, shared: u32) -> u32 {
+pub fn receive_copydata(h: u16, wp: usize, shared: u32) -> u32 {
     let got = unsafe { os2::DosGetSharedMem(shared as *mut u8, os2::PAG_READ | os2::PAG_WRITE) } == 0;
     let Some((p, uni)) = crate::wnd::wnd(h).map(|w| (w.proc_, w.unicode)) else { return 0 };
-    let r = crate::wnd::call_conv(p, uni, h, W_COPYDATA as u16, wp, shared, false);
+    let q = shared as usize;
+    let cd = crate::layout::CopyData { data: crate::rd32(q, 0) as usize, cb: crate::rd32(q, 4), p: crate::rd32(q, 8) as usize };
+    let r = crate::wnd::call_conv(p, uni, h, W_COPYDATA as u16, wp, &cd as *const _ as usize, false);
     if got {
         unsafe { os2::DosFreeMem(shared as *mut u8) };
     }
-    r
+    r as u32
 }
 
-pub fn post(p: u32, m: u32, wp: u32, lp: u32) -> bool {
+pub fn post(p: u32, m: u32, wp: usize, lp: usize) -> bool {
     if crate::dde::is_dde(m) {
         return crate::dde::post(p, m, wp, lp);
     }
-    unsafe { WinPostMsg(p, POSTED | (m & 0xffff), wp, lp) != 0 }
+    unsafe { WinPostMsg(p, POSTED | (m & 0xffff), wp as u32, lp as u32) != 0 }
 }
 
 /// GetWindowThreadProcessId: (thread, process).

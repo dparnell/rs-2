@@ -228,11 +228,11 @@ pub fn activate(h: u16, child: u16) {
         if old != 0 && wnd(old).is_some() {
             hilite(old, false);
             user::send(old, W_NCACTIVATE, 0, 0);
-            user::send(old, W_MDIACTIVATE, old as u32, child as u32);
+            user::send(old, W_MDIACTIVATE, old as usize, child as usize);
         }
         hilite(child, true);
         user::send(child, W_NCACTIVATE, 1, 0);
-        user::send(child, W_MDIACTIVATE, old as u32, child as u32);
+        user::send(child, W_MDIACTIVATE, old as usize, child as usize);
     }
     if let Some(f) = wnd(child).map(|w| w.frame) {
         unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER) };
@@ -277,14 +277,14 @@ fn next(h: u16, from: u16, back: bool) -> u16 {
 
 /// WM_MDICREATE: MDICREATESTRUCT szClass, szTitle, hOwner, x, y, cx,
 /// cy, style, lParam (`wide`: the strings are W ones).
-pub fn create(h: u16, p: u32, wide: bool) -> u16 {
+pub fn create(h: u16, p: usize, wide: bool) -> u16 {
     if p == 0 {
         return 0;
     }
-    let l = |o: u32| rd32(p, o);
-    let (class, title, owner) = (l(0), l(4), l(8));
-    let (mut x, mut y, mut cx, mut cy) = (l(12) as i32, l(16) as i32, l(20) as i32, l(24) as i32);
-    let style = l(28);
+    let mc = unsafe { (p as *const crate::layout::MdiCreate).read_unaligned() };
+    let (class, title, owner) = (mc.class, mc.title, mc.owner);
+    let (mut x, mut y, mut cx, mut cy) = (mc.x, mc.y, mc.cx, mc.cy);
+    let style = mc.style;
     let Some(c) = client(h) else { return 0 };
     let (cw, ch) = user::client_size(h);
     let step = cascade_step();
@@ -345,7 +345,7 @@ fn remove_child(h: u16, child: u16, destroy: bool) {
     let (first, kids) = (c.first_id, c.children.clone());
     for (k, &w) in kids.iter().enumerate() {
         if let Some(x) = wnd(w) {
-            x.id = (first + k as u16) as u32;
+            x.id = (first + k as u16) as usize;
         }
     }
     if was_max {
@@ -369,7 +369,7 @@ fn remove_child(h: u16, child: u16, destroy: bool) {
                     user::show_window(child, 0);
                     hilite(child, false);
                     user::send(child, W_NCACTIVATE, 0, 0);
-                    user::send(child, W_MDIACTIVATE, child as u32, 0);
+                    user::send(child, W_MDIACTIVATE, child as usize, 0);
                     if user::is_child(child, user::focus()) || user::focus() == child {
                         user::set_focus(h);
                     }
@@ -694,18 +694,18 @@ pub fn pm_syscommand(child: u16, pm_sc: u32) -> bool {
         0x8004 => SC_CLOSE,
         _ => return false,
     };
-    user::send(child, W_SYSCOMMAND, sc as u32, 0);
+    user::send(child, W_SYSCOMMAND, sc as usize, 0);
     true
 }
 
 /// The MDICLIENT window procedure (Rs2MDIClientProc).
-pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn client_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     match m {
         // CREATESTRUCT's lpCreateParams: CLIENTCREATESTRUCT hWindowMenu,
         // idFirstChild.
         W_CREATE => {
-            let params = if lp == 0 { 0 } else { rd32(lp, 0) };
-            let (menu, first) = if params == 0 { (0, 0) } else { (rd32(params, 0) as u16, rd32(params, 4) as u16) };
+            let params = if lp == 0 { 0 } else { crate::rdw(lp, 0) };
+            let (menu, first) = if params == 0 { (0, 0) } else { (rd32(params, 0) as u16, rd32(params, crate::W) as u16) };
             // Its scroll bars show only when children are out of view.
             crate::scroll::set_range(h, 0, 0, 0);
             crate::scroll::set_range(h, 1, 0, 0);
@@ -725,13 +725,13 @@ pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        W_MDICREATE => create(h, lp, false) as u32,
+        W_MDICREATE => create(h, lp, false) as usize,
         W_MDIDESTROY => {
-            destroy(h, hw(wp));
+            destroy(h, hw(wp as u32));
             0
         }
         W_MDIACTIVATE => {
-            activate(h, hw(wp));
+            activate(h, hw(wp as u32));
             0
         }
         // A press in a child's windows: that child comes up.
@@ -749,10 +749,10 @@ pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if lp != 0 {
                 wr32(lp, 0, (a != 0 && a == max) as u32);
             }
-            a as u32
+            a as usize
         }
         W_MDINEXT => {
-            let from = if wp != 0 { hw(wp) } else { client(h).map_or(0, |c| c.active) };
+            let from = if wp != 0 { hw(wp as u32) } else { client(h).map_or(0, |c| c.active) };
             let n = next(h, from, lp != 0);
             if n != 0 {
                 activate(h, n);
@@ -760,12 +760,12 @@ pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             0
         }
         W_MDIMAXIMIZE => {
-            maximize(h, hw(wp));
-            activate(h, hw(wp));
+            maximize(h, hw(wp as u32));
+            activate(h, hw(wp as u32));
             0
         }
         W_MDIRESTORE => {
-            restore_child(h, hw(wp));
+            restore_child(h, hw(wp as u32));
             0
         }
         W_MDITILE | W_MDICASCADE => {
@@ -783,10 +783,10 @@ pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             user::def_window_proc(h, m, wp, lp)
         }
         // WM_MDISETMENU(hMenuFrame, hMenuWindow): the frame's old menu.
-        W_MDISETMENU => set_menu(h, wp as u16, lp as u16),
+        W_MDISETMENU => set_menu(h, wp as u16, lp as u16) as usize,
         W_MDIREFRESHMENU => {
             update_menu(h);
-            wnd(frame_of(h)).map_or(0, |w| w.menu)
+            wnd(frame_of(h)).map_or(0, |w| w.menu as usize)
         }
         W_SETFOCUS => {
             if let Some(a) = client(h).map(|c| c.active).filter(|&a| a != 0) {
@@ -826,7 +826,7 @@ pub fn set_menu(h: u16, frame_menu: u16, window_menu: u16) -> u32 {
 }
 
 /// DefFrameProc(hwnd, hwndMDIClient, msg, wParam, lParam)
-pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: usize, lp: usize) -> usize {
     match m {
         // The Window menu's children; system commands of a maximized
         // child (its items in the menu bar).
@@ -843,7 +843,7 @@ pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 }
                 let a = c.active;
                 if id >= 0xf000 && a != 0 && c.maximized == a {
-                    return user::send(a, W_SYSCOMMAND, id as u32, lp);
+                    return user::send(a, W_SYSCOMMAND, id as usize, lp);
                 }
             }
             user::def_window_proc(h, m, wp, lp)
@@ -876,7 +876,7 @@ pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: u32, lp: u32) -> u32 {
 }
 
 /// DefMDIChildProc(hwnd, msg, wParam, lParam)
-pub fn def_child_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn def_child_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let mc = client_of(h);
     match m {
         W_SETFOCUS | W_CHILDACTIVATE => {
@@ -890,12 +890,12 @@ pub fn def_child_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             1
         }
         W_CLOSE => {
-            user::send(mc, W_MDIDESTROY, h as u32, 0);
+            user::send(mc, W_MDIDESTROY, h as usize, 0);
             0
         }
         W_SYSCOMMAND => match wp as u16 & 0xfff0 {
             SC_NEXTWINDOW => {
-                client_proc(mc, W_MDINEXT, h as u32, 0);
+                client_proc(mc, W_MDINEXT, h as usize, 0);
                 0
             }
             SC_CLOSE => {
@@ -942,11 +942,11 @@ pub fn translate_accel(mc: u16, m: &user::Msg) -> bool {
     let Some(a) = client(mc).map(|c| c.active).filter(|&a| a != 0) else { return false };
     match wp {
         0x73 => {
-            user::send(a, W_SYSCOMMAND, SC_CLOSE as u32, 0);
+            user::send(a, W_SYSCOMMAND, SC_CLOSE as usize, 0);
             true
         }
         0x75 | 0x09 => {
-            client_proc(mc, W_MDINEXT, a as u32, user::key_down(0x10) as u32);
+            client_proc(mc, W_MDINEXT, a as usize, user::key_down(0x10) as usize);
             true
         }
         _ => false,

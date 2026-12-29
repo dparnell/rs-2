@@ -22,13 +22,13 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 const HANDLE_BASE: u32 = 0x5350_0000;
 const DRIVER: &[u8] = b"PSCRIPT";
 
-fn wr32(p: u32, v: u32) {
+fn wr32(p: usize, v: u32) {
     if p != 0 {
         unsafe { (p as *mut u32).write_unaligned(v) };
     }
 }
 
-fn arg(p: u32, wide: bool) -> Option<Vec<u8>> {
+fn arg(p: usize, wide: bool) -> Option<Vec<u8>> {
     if p == 0 {
         return None;
     }
@@ -72,7 +72,7 @@ impl Packer {
     }
 
     /// Write into `buf` (which has room for `size()`).
-    fn write(&self, buf: u32) {
+    fn write(&self, buf: usize) {
         let mut offs = Vec::new();
         let mut o = 0usize;
         for r in &self.recs {
@@ -81,13 +81,13 @@ impl Packer {
         }
         let mut recs = self.recs.clone();
         for (rec, field, b) in &self.data {
-            recs[*rec][*field] = buf + o as u32;
+            recs[*rec][*field] = (buf + o as usize) as u32;
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (buf as usize + o) as *mut u8, b.len()) };
             o += b.len().next_multiple_of(4);
         }
         for (r, off) in recs.iter().zip(offs) {
             for (i, v) in r.iter().enumerate() {
-                wr32(buf + (off + i * 4) as u32, *v);
+                wr32(buf + (off + i * 4) as usize, *v);
             }
         }
     }
@@ -147,7 +147,7 @@ fn add(pk: &mut Packer, level: u32, p: &Printer) -> bool {
 
 /// Hand a packed result to the caller: TRUE, or FALSE with
 /// ERROR_INSUFFICIENT_BUFFER and the size needed.
-fn deliver(pk: &Packer, buf: u32, cb: u32, needed: u32) -> i32 {
+fn deliver(pk: &Packer, buf: usize, cb: u32, needed: usize) -> i32 {
     let n = pk.size() as u32;
     wr32(needed, n);
     if n > cb || buf == 0 && n > 0 {
@@ -159,7 +159,7 @@ fn deliver(pk: &Packer, buf: u32, cb: u32, needed: u32) -> i32 {
     1
 }
 
-pub fn enum_printers(flags: u32, level: u32, buf: u32, cb: u32, needed: u32, returned: u32, wide: bool) -> i32 {
+pub fn enum_printers(flags: u32, level: u32, buf: usize, cb: u32, needed: usize, returned: usize, wide: bool) -> i32 {
     wr32(returned, 0);
     let list = print::printers();
     let mut pk = Packer::new(wide);
@@ -181,7 +181,7 @@ fn by_name(name: &[u8]) -> Option<usize> {
 }
 
 /// deliver as a bool (spool2.rs).
-pub fn deliver_pub(pk: &Packer, buf: u32, cb: u32, needed: u32) -> bool {
+pub fn deliver_pub(pk: &Packer, buf: usize, cb: u32, needed: usize) -> bool {
     deliver(pk, buf, cb, needed) != 0
 }
 
@@ -200,7 +200,7 @@ fn by_handle(h: u32) -> Option<Printer> {
     print::printers().into_iter().nth(i)
 }
 
-pub fn open_printer(name: u32, out: u32, wide: bool) -> i32 {
+pub fn open_printer(name: usize, out: usize, wide: bool) -> i32 {
     wr32(out, 0);
     let Some(n) = arg(name, wide) else { return crate::fail(ERROR_INVALID_PRINTER_NAME, 0) };
     match by_name(&n) {
@@ -216,7 +216,7 @@ pub fn close_printer(h: u32) -> i32 {
     if h >= HANDLE_BASE && h < HANDLE_BASE + 0x1000 { 1 } else { crate::fail(ERROR_INVALID_HANDLE, 0) }
 }
 
-pub fn get_printer(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wide: bool) -> i32 {
+pub fn get_printer(h: u32, level: u32, buf: usize, cb: u32, needed: usize, wide: bool) -> i32 {
     let Some(p) = by_handle(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
     let mut pk = Packer::new(wide);
     if !add(&mut pk, level, &p) {
@@ -227,7 +227,7 @@ pub fn get_printer(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wide: boo
 
 /// GetPrinterDriver: a DRIVER_INFO_`level` (1 to 6) describing rs2's one
 /// driver, the PostScript one, as Windows NT's PSCRIPT5 would be.
-pub fn get_printer_driver(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wide: bool) -> i32 {
+pub fn get_printer_driver(h: u32, level: u32, buf: usize, cb: u32, needed: usize, wide: bool) -> i32 {
     if by_handle(h).is_none() {
         return crate::fail(ERROR_INVALID_HANDLE, 0);
     }
@@ -290,7 +290,7 @@ pub fn get_printer_driver(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wi
     deliver(&pk, buf, cb, needed)
 }
 
-pub fn get_default_printer(buf: u32, size: u32, wide: bool) -> i32 {
+pub fn get_default_printer(buf: usize, size: usize, wide: bool) -> i32 {
     let list = print::printers();
     let Some(p) = list.iter().find(|p| p.default) else { return crate::fail(ERROR_FILE_NOT_FOUND, 0) };
     let name = print::device_name(p);
@@ -322,7 +322,7 @@ const DM_IN_BUFFER: u32 = 8;
 /// DM_OUT_BUFFER fills `out` with its defaults, DM_IN_BUFFER's changes
 /// (orientation, paper, copies) applied, DM_IN_PROMPT asking first with
 /// the driver's job properties dialog. IDOK (1), IDCANCEL (2) or -1.
-pub fn document_properties(h: u32, dev: u32, out: u32, inp: u32, mode: u32, wide: bool) -> i32 {
+pub fn document_properties(h: u32, dev: usize, out: usize, inp: usize, mode: u32, wide: bool) -> i32 {
     let p = match by_handle(h) {
         Some(p) => p,
         None => match arg(dev, wide).and_then(|n| by_name(&n)) {
@@ -365,7 +365,7 @@ pub fn document_properties(h: u32, dev: u32, out: u32, inp: u32, mode: u32, wide
 
 /// DeviceCapabilities: what rs2's PostScript driver can do (its forms,
 /// one paper bin, 300 dpi, portrait and landscape, colour).
-pub fn device_capabilities(dev: u32, cap: u16, out: u32, wide: bool) -> i32 {
+pub fn device_capabilities(dev: usize, cap: u16, out: usize, wide: bool) -> i32 {
     if arg(dev, wide).and_then(|n| by_name(&n)).is_none() {
         return -1;
     }

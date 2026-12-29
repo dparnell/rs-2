@@ -501,7 +501,7 @@ fn key(h: u16, vk: u16) {
     // Up, down and F4 in a combo box's edit control are the combo's.
     let parent = wnd(h).map_or(0, |w| w.parent);
     if matches!(vk, 0x26 | 0x28 | 0x73) && crate::listbox::is_combo(parent) {
-        send(parent, W_KEYDOWN, vk as u32, 0);
+        send(parent, W_KEYDOWN, vk as usize, 0);
         return;
     }
     let vis = visible_lines(h);
@@ -766,7 +766,7 @@ fn scroll(h: u16, vert: bool, code: u16, pos: i32) {
     place_caret(h);
 }
 
-pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn proc_(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
@@ -826,7 +826,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        W_GETFONT => ed(h).map_or(0, |e| e.font as u32),
+        W_GETFONT => ed(h).map_or(0, |e| e.font as usize),
         W_SETTEXT => {
             let t = crate::far_str(lp).unwrap_or(b"").to_vec();
             let Some(e) = ed(h) else { return 0 };
@@ -848,15 +848,15 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_GETTEXT => {
             let t = ed(h).map(|e| e.text.clone()).unwrap_or_default();
-            crate::copy_out(&t, lp as *mut u8, wp as i32) as u32
+            crate::copy_out(&t, lp as *mut u8, wp as i32) as usize
         }
-        W_GETTEXTLENGTH => ed(h).map_or(0, |e| e.text.len() as u32),
+        W_GETTEXTLENGTH => ed(h).map_or(0, |e| e.text.len() as usize),
         W_GETDLGCODE => {
             let mut c = DLGC_WANTCHARS | DLGC_HASSETSEL | DLGC_WANTARROWS;
             if multi(h) && style(h) & ES_WANTRETURN != 0 {
                 c |= DLGC_WANTALLKEYS;
             }
-            c
+            c as usize
         }
         W_SETFOCUS => {
             let lh = ed(h).map_or(16, |e| e.lh);
@@ -981,7 +981,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             replace_sel(h, b"", true);
             0
         }
-        W_UNDO | EM_UNDO => undo(h) as u32,
+        W_UNDO | EM_UNDO => undo(h) as usize,
         // EM_GETSEL(lpStart, lpEnd): start | end << 16.
         EM_GETSEL => ed(h).map_or(0, |e| {
             let (lo, hi) = e.sel();
@@ -991,7 +991,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if lp != 0 {
                 crate::wr32(lp, 0, hi as u32);
             }
-            (hi as u32 & 0xffff) << 16 | lo as u32 & 0xffff
+            ((hi as u32 & 0xffff) << 16 | lo as u32 & 0xffff) as usize
         }),
         // EM_SETSEL(start, end): -1 for the start deselects, for the end
         // means the end of the text.
@@ -1032,31 +1032,31 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             1
         }
         // EM_GETLIMITTEXT
-        0x00d5 => ed(h).map_or(0, |e| e.limit as u32),
+        0x00d5 => ed(h).map_or(0, |e| e.limit as usize),
         // EM_SETMARGINS, EM_GETMARGINS
         0x00d3 => 0,
         0x00d4 => 0,
         // EM_POSFROMCHAR(index): x | y << 16 in the client area.
         0x00d6 => {
-            let Some(e) = ed(h) else { return 0xffff_ffff };
+            let Some(e) = ed(h) else { return usize::MAX };
             let saved = e.caret;
             e.caret = (wp as usize).min(e.text.len());
             let (x, y) = caret_xy(h);
             if let Some(e) = ed(h) {
                 e.caret = saved;
             }
-            (y as u32 & 0xffff) << 16 | x as u32 & 0xffff
+            ((y as u32 & 0xffff) << 16 | x as u32 & 0xffff) as usize
         }
         // EM_CHARFROMPOS(0, x | y << 16): the character | line << 16.
         0x00d7 => {
             let i = hit(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
             let l = ed(h).map_or(0, |e| e.line_of(i));
-            (l as u32 & 0xffff) << 16 | i as u32 & 0xffff
+            ((l as u32 & 0xffff) << 16 | i as u32 & 0xffff) as usize
         }
         // EM_SETWORDBREAKPROC, EM_GETWORDBREAKPROC
         0x00d0 | 0x00d1 => 0,
         // EM_GETTHUMB
-        0x00be => ed(h).map_or(0, |e| e.top as u32),
+        0x00be => ed(h).map_or(0, |e| e.top as usize),
         EM_GETRECT => {
             crate::write_rect(lp, rect(h));
             0
@@ -1085,18 +1085,18 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             place_caret(h);
             1
         }
-        EM_GETMODIFY => ed(h).is_some_and(|e| e.modified) as u32,
+        EM_GETMODIFY => ed(h).is_some_and(|e| e.modified) as usize,
         EM_SETMODIFY => {
             if let Some(e) = ed(h) {
                 e.modified = wp != 0;
             }
             0
         }
-        EM_GETLINECOUNT => ed(h).map_or(1, |e| e.lines.len().max(1) as u32),
+        EM_GETLINECOUNT => ed(h).map_or(1, |e| e.lines.len().max(1) as usize),
         EM_LINEINDEX => {
-            let Some(e) = ed(h) else { return 0xffff_ffff };
+            let Some(e) = ed(h) else { return usize::MAX };
             let l = if wp as i32 == -1 { e.line_of(e.caret) } else { wp as usize };
-            e.lines.get(l).map_or(0xffff_ffff, |&(s, _)| s as u32)
+            e.lines.get(l).map_or(usize::MAX, |&(s, _)| s as usize)
         }
         EM_LINELENGTH => {
             let Some(e) = ed(h) else { return 0 };
@@ -1105,10 +1105,10 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 let (l0, l1) = (e.line_of(lo), e.line_of(hi));
                 let (s0, _) = e.lines[l0];
                 let (_, e1) = e.lines[l1];
-                return ((lo - s0) + (e1 - hi.min(e1))) as u32;
+                return ((lo - s0) + (e1 - hi.min(e1))) as usize;
             }
             let l = e.line_of(wp as usize);
-            e.lines.get(l).map_or(0, |&(s, en)| (en - s) as u32)
+            e.lines.get(l).map_or(0, |&(s, en)| (en - s) as usize)
         }
         EM_REPLACESEL => {
             let t = crate::far_str(lp).unwrap_or(b"").to_vec();
@@ -1125,7 +1125,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let Some(&(s, en)) = e.lines.get(wp as usize) else { return 0 };
             let n = (en - s).min(max);
             unsafe { core::ptr::copy_nonoverlapping(e.text[s..].as_ptr(), p, n) };
-            n as u32
+            n as usize
         }
         EM_LIMITTEXT => {
             if let Some(e) = ed(h) {
@@ -1133,18 +1133,18 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        EM_CANUNDO => ed(h).is_some_and(|e| e.undo.is_some()) as u32,
+        EM_CANUNDO => ed(h).is_some_and(|e| e.undo.is_some()) as usize,
         EM_EMPTYUNDOBUFFER => {
             if let Some(e) = ed(h) {
                 e.undo = None;
             }
             0
         }
-        EM_FMTLINES => wp as u32,
+        EM_FMTLINES => wp as usize,
         EM_LINEFROMCHAR => {
             let Some(e) = ed(h) else { return 0 };
             let i = if wp as i32 == -1 { e.sel().0 } else { wp as usize };
-            e.line_of(i) as u32
+            e.line_of(i) as usize
         }
         EM_SETTABSTOPS => {
             let (bx, _) = base_units();
@@ -1168,8 +1168,8 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             invalidate(h, None);
             0
         }
-        EM_GETPASSWORDCHAR => ed(h).map_or(0, |e| e.pw as u32),
-        EM_GETFIRSTVISIBLELINE => ed(h).map_or(0, |e| e.top as u32),
+        EM_GETPASSWORDCHAR => ed(h).map_or(0, |e| e.pw as usize),
+        EM_GETFIRSTVISIBLELINE => ed(h).map_or(0, |e| e.top as usize),
         EM_SETREADONLY => {
             if let Some(w) = wnd(h) {
                 if wp != 0 {

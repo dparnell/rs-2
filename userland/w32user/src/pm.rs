@@ -3,7 +3,28 @@
 
 #![allow(dead_code)]
 
+/// A PM window procedure of ours, and as PM's calls take it: PM is 32-bit
+/// code, which cannot call 64-bit code itself.
 pub type WndProc = extern "C" fn(u32, u32, u32, u32) -> u32;
+#[cfg(target_arch = "x86")]
+pub type PmProc = WndProc;
+#[cfg(target_arch = "x86_64")]
+pub type PmProc = u32;
+
+pub fn pm_proc(f: WndProc) -> PmProc {
+    #[cfg(target_arch = "x86")]
+    return f;
+    #[cfg(target_arch = "x86_64")]
+    crate::callback::to32(f)
+}
+
+/// Call the procedure WinSubclassWindow gave.
+pub fn call_pm_proc(p: usize, h: u32, m: u32, mp1: u32, mp2: u32) -> u32 {
+    #[cfg(target_arch = "x86")]
+    return unsafe { core::mem::transmute::<usize, WndProc>(p) }(h, m, mp1, mp2);
+    #[cfg(target_arch = "x86_64")]
+    crate::callback::call32(p as u32, &[h, m, mp1, mp2])
+}
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -68,7 +89,7 @@ unsafe extern "C" {
     #[link_name = "PMWIN.9031"]
     pub fn Rs2QueryIdleTime() -> u32;
     #[link_name = "PMWIN.929"]
-    pub fn WinSubclassWindow(h: u32, proc_: WndProc) -> usize;
+    pub fn WinSubclassWindow(h: u32, proc_: PmProc) -> usize;
     #[link_name = "PMWIN.716"]
     pub fn WinCreateMsgQueue(hab: u32, n: i32) -> u32;
     #[link_name = "PMWIN.9045"]
@@ -78,7 +99,7 @@ unsafe extern "C" {
     #[link_name = "PMWIN.888"]
     pub fn WinTerminate(hab: u32) -> u32;
     #[link_name = "PMWIN.926"]
-    pub fn WinRegisterClass(hab: u32, name: *const u8, proc_: WndProc, style: u32, words: u32) -> u32;
+    pub fn WinRegisterClass(hab: u32, name: *const u8, proc_: PmProc, style: u32, words: u32) -> u32;
     #[link_name = "PMWIN.908"]
     pub fn WinCreateStdWindow(parent: u32, style: u32, fcf: *mut u32, class: *const u8, title: *const u8, cstyle: u32, hmod: u32, id: u32, client: *mut u32) -> u32;
     #[link_name = "PMWIN.717"]

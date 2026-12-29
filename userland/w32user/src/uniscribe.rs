@@ -28,12 +28,12 @@ const DIGITS: u16 = 2;
 const CONTROL: u16 = 3;
 const NO_GLYPH_INDEX: u16 = 0x8000;
 
-fn rd16(p: u32, i: u32) -> u16 {
-    unsafe { ((p + i * 2) as *const u16).read_unaligned() }
+fn rd16(p: usize, i: u32) -> u16 {
+    unsafe { ((p + (i * 2) as usize) as *const u16).read_unaligned() }
 }
 
-fn wr16(p: u32, i: u32, v: u16) {
-    unsafe { ((p + i * 2) as *mut u16).write_unaligned(v) }
+fn wr16(p: usize, i: u32, v: u16) {
+    unsafe { ((p + (i * 2) as usize) as *mut u16).write_unaligned(v) }
 }
 
 fn kind(c: u16) -> u16 {
@@ -98,7 +98,7 @@ fn itemize(s: &[u16]) -> Vec<(usize, u16)> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptItemize(s: u32, n: i32, max: i32, _control: u32, _state: u32, items: u32, count: u32) -> u32 {
+pub extern "stdcall" fn ScriptItemize(s: usize, n: i32, max: i32, _control: usize, _state: usize, items: usize, count: usize) -> u32 {
     if s == 0 || n <= 0 || max < 2 || items == 0 {
         return E_INVALIDARG;
     }
@@ -107,8 +107,8 @@ pub extern "stdcall" fn ScriptItemize(s: u32, n: i32, max: i32, _control: u32, _
         return E_OUTOFMEMORY;
     }
     for (i, &(at, k)) in v.iter().chain(core::iter::once(&(n as usize, 0))).enumerate() {
-        wr32(items, i as u32 * 8, at as u32);
-        wr32(items, i as u32 * 8 + 4, k as u32);
+        wr32(items, (i as u32 * 8) as usize, at as u32);
+        wr32(items, (i as u32 * 8 + 4) as usize, k as u32);
     }
     if count != 0 {
         wr32(count, 0, v.len() as u32);
@@ -119,7 +119,7 @@ pub extern "stdcall" fn ScriptItemize(s: u32, n: i32, max: i32, _control: u32, _
 /// ScriptLayout: the order of runs from their embedding levels (the
 /// Unicode bidirectional algorithm's rule L2).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptLayout(n: i32, levels: u32, v2l: u32, l2v: u32) -> u32 {
+pub extern "stdcall" fn ScriptLayout(n: i32, levels: usize, v2l: usize, l2v: usize) -> u32 {
     if n <= 0 || levels == 0 || (v2l == 0 && l2v == 0) {
         return E_INVALIDARG;
     }
@@ -135,17 +135,17 @@ pub extern "stdcall" fn ScriptLayout(n: i32, levels: u32, v2l: u32, l2v: u32) ->
     }
     for (v, &l) in order.iter().enumerate() {
         if v2l != 0 {
-            wr32(v2l, v as u32 * 4, l as u32);
+            wr32(v2l, (v as u32 * 4) as usize, l as u32);
         }
         if l2v != 0 {
-            wr32(l2v, l as u32 * 4, v as u32);
+            wr32(l2v, (l as u32 * 4) as usize, v as u32);
         }
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptShape(hdc: u32, _cache: u32, s: u32, n: i32, max: i32, sa: u32, glyphs: u32, clusters: u32, vis: u32, count: u32) -> u32 {
+pub extern "stdcall" fn ScriptShape(hdc: u32, _cache: usize, s: usize, n: i32, max: i32, sa: usize, glyphs: usize, clusters: usize, vis: usize, count: usize) -> u32 {
     if s == 0 || n <= 0 || glyphs == 0 || vis == 0 || count == 0 {
         return E_INVALIDARG;
     }
@@ -179,12 +179,12 @@ pub extern "stdcall" fn ScriptShape(hdc: u32, _cache: u32, s: u32, n: i32, max: 
 }
 
 /// The widths of `n` characters, or glyphs.
-fn widths(hdc: u32, p: u32, n: u32, glyphs: bool) -> Vec<i32> {
+fn widths(hdc: u32, p: usize, n: u32, glyphs: bool) -> Vec<i32> {
     if n == 0 {
         return Vec::new();
     }
     let (mut dx, mut size) = (vec![0i32; n as usize], [0u32; 2]);
-    let (d, z) = (dx.as_mut_ptr() as u32, size.as_mut_ptr() as u32);
+    let (d, z) = (dx.as_mut_ptr() as usize, size.as_mut_ptr() as usize);
     if glyphs {
         GetTextExtentExPointI(hdc, p, n as i32, 0, 0, d, z);
     } else {
@@ -197,7 +197,7 @@ fn widths(hdc: u32, p: u32, n: u32, glyphs: bool) -> Vec<i32> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptPlace(hdc: u32, _cache: u32, glyphs: u32, n: i32, vis: u32, sa: u32, advance: u32, offsets: u32, abc: u32) -> u32 {
+pub extern "stdcall" fn ScriptPlace(hdc: u32, _cache: usize, glyphs: usize, n: i32, vis: usize, sa: usize, advance: usize, offsets: usize, abc: usize) -> u32 {
     if glyphs == 0 || n < 0 || advance == 0 {
         return E_INVALIDARG;
     }
@@ -208,10 +208,10 @@ pub extern "stdcall" fn ScriptPlace(hdc: u32, _cache: u32, glyphs: u32, n: i32, 
     let mut sum = 0;
     for (i, w) in widths(hdc, glyphs, n as u32, !raw).into_iter().enumerate() {
         let w = if vis != 0 && rd16(vis, i as u32) & 0x40 != 0 { 0 } else { w };
-        wr32(advance, i as u32 * 4, w as u32);
+        wr32(advance, (i as u32 * 4) as usize, w as u32);
         if offsets != 0 {
-            wr32(offsets, i as u32 * 8, 0);
-            wr32(offsets, i as u32 * 8 + 4, 0);
+            wr32(offsets, (i as u32 * 8) as usize, 0);
+            wr32(offsets, (i as u32 * 8 + 4) as usize, 0);
         }
         sum += w;
     }
@@ -225,22 +225,22 @@ pub extern "stdcall" fn ScriptPlace(hdc: u32, _cache: u32, glyphs: u32, n: i32, 
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn ScriptTextOut(hdc: u32, _cache: u32, x: i32, y: i32, opts: u32, rect: u32, sa: u32, _res: u32, _nres: i32, glyphs: u32, n: i32, advance: u32, justify: u32, offsets: u32) -> u32 {
+pub extern "stdcall" fn ScriptTextOut(hdc: u32, _cache: usize, x: i32, y: i32, opts: u32, rect: usize, sa: usize, _res: usize, _nres: i32, glyphs: usize, n: i32, advance: usize, justify: usize, offsets: usize) -> u32 {
     if hdc == 0 || glyphs == 0 || n < 0 {
         return E_INVALIDARG;
     }
     let raw = sa != 0 && rd16(sa, 0) & NO_GLYPH_INDEX != 0;
     let dx = if justify != 0 { justify } else { advance };
     let mut opts = opts & (ETO_OPAQUE | ETO_CLIPPED) | if raw { 0 } else { ETO_GLYPH_INDEX };
-    let moved = offsets != 0 && (0..n as u32 * 2).any(|i| rd32(offsets, i * 4) != 0);
+    let moved = offsets != 0 && (0..n as u32 * 2).any(|i| rd32(offsets, (i * 4) as usize) != 0);
     if moved && dx != 0 {
         // Each glyph where its GOFFSET puts it.
         let mut at = x;
         for i in 0..n as u32 {
-            let (du, dv) = (rd32(offsets, i * 8) as i32, rd32(offsets, i * 8 + 4) as i32);
-            ExtTextOutW(hdc, at + du, y - dv, opts, rect, glyphs + i * 2, 1, 0);
+            let (du, dv) = (rd32(offsets, (i * 8) as usize) as i32, rd32(offsets, (i * 8 + 4) as usize) as i32);
+            ExtTextOutW(hdc, at + du, y - dv, opts, rect, glyphs + (i * 2) as usize, 1, 0);
             opts &= !ETO_OPAQUE;
-            at += rd32(dx, i * 4) as i32;
+            at += rd32(dx, (i * 4) as usize) as i32;
         }
         return 0;
     }
@@ -248,7 +248,7 @@ pub extern "stdcall" fn ScriptTextOut(hdc: u32, _cache: u32, x: i32, y: i32, opt
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptJustify(vis: u32, advance: u32, n: i32, extra: i32, _kashida: i32, out: u32) -> u32 {
+pub extern "stdcall" fn ScriptJustify(vis: usize, advance: usize, n: i32, extra: i32, _kashida: i32, out: usize) -> u32 {
     if vis == 0 || advance == 0 || out == 0 || n <= 0 {
         return E_INVALIDARG;
     }
@@ -258,18 +258,18 @@ pub extern "stdcall" fn ScriptJustify(vis: u32, advance: u32, n: i32, extra: i32
     let places = if blanks > 0 { blanks } else { n - 1 };
     let (mut left, mut k) = (extra, places);
     for i in 0..n as u32 {
-        let mut w = rd32(advance, i * 4) as i32;
+        let mut w = rd32(advance, (i * 4) as usize) as i32;
         if k > 0 && (blanks == 0 || blank(i)) {
             let d = left / k;
             (w, left, k) = ((w + d).max(0), left - d, k - 1);
         }
-        wr32(out, i * 4, w as u32);
+        wr32(out, (i * 4) as usize, w as u32);
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptBreak(s: u32, n: i32, _sa: u32, out: u32) -> u32 {
+pub extern "stdcall" fn ScriptBreak(s: usize, n: i32, _sa: usize, out: usize) -> u32 {
     if s == 0 || out == 0 || n <= 0 {
         return E_INVALIDARG;
     }
@@ -303,48 +303,48 @@ fn x_to_cp(x: i32, n: i32, w: impl Fn(u32) -> i32) -> (i32, i32) {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn ScriptCPtoX(cp: i32, trailing: i32, n: i32, _ng: i32, _clust: u32, _vis: u32, advance: u32, _sa: u32, x: u32) -> u32 {
+pub extern "stdcall" fn ScriptCPtoX(cp: i32, trailing: i32, n: i32, _ng: i32, _clust: usize, _vis: usize, advance: usize, _sa: usize, x: usize) -> u32 {
     if advance == 0 || x == 0 {
         return E_INVALIDARG;
     }
-    wr32(x, 0, cp_to_x(cp, trailing != 0, n, |i| rd32(advance, i * 4) as i32) as u32);
+    wr32(x, 0, cp_to_x(cp, trailing != 0, n, |i| rd32(advance, (i * 4) as usize) as i32) as u32);
     0
 }
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn ScriptXtoCP(x: i32, n: i32, _ng: i32, _clust: u32, _vis: u32, advance: u32, _sa: u32, cp: u32, trailing: u32) -> u32 {
+pub extern "stdcall" fn ScriptXtoCP(x: i32, n: i32, _ng: i32, _clust: usize, _vis: usize, advance: usize, _sa: usize, cp: usize, trailing: usize) -> u32 {
     if advance == 0 || cp == 0 || trailing == 0 {
         return E_INVALIDARG;
     }
-    let (c, t) = x_to_cp(x, n, |i| rd32(advance, i * 4) as i32);
+    let (c, t) = x_to_cp(x, n, |i| rd32(advance, (i * 4) as usize) as i32);
     wr32(cp, 0, c as u32);
     wr32(trailing, 0, t as u32);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptGetLogicalWidths(_sa: u32, n: i32, _ng: i32, advance: u32, _clust: u32, _vis: u32, out: u32) -> u32 {
+pub extern "stdcall" fn ScriptGetLogicalWidths(_sa: usize, n: i32, _ng: i32, advance: usize, _clust: usize, _vis: usize, out: usize) -> u32 {
     if advance == 0 || out == 0 {
         return E_INVALIDARG;
     }
     for i in 0..n.max(0) as u32 {
-        wr32(out, i * 4, rd32(advance, i * 4));
+        wr32(out, (i * 4) as usize, rd32(advance, (i * 4) as usize));
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptFreeCache(cache: u32) -> u32 {
+pub extern "stdcall" fn ScriptFreeCache(cache: usize) -> u32 {
     if cache == 0 {
         return E_INVALIDARG;
     }
-    wr32(cache, 0, 0);
+    crate::wrw(cache, 0, 0);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptCacheGetHeight(hdc: u32, _cache: u32, h: u32) -> u32 {
+pub extern "stdcall" fn ScriptCacheGetHeight(hdc: u32, _cache: usize, h: usize) -> u32 {
     if h == 0 {
         return E_INVALIDARG;
     }
@@ -352,13 +352,13 @@ pub extern "stdcall" fn ScriptCacheGetHeight(hdc: u32, _cache: u32, h: u32) -> u
         return E_PENDING;
     }
     let mut tm = [0u32; 15];
-    GetTextMetricsW(hdc, tm.as_mut_ptr() as u32);
+    GetTextMetricsW(hdc, tm.as_mut_ptr() as usize);
     wr32(h, 0, tm[0]);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptGetGlyphABCWidth(hdc: u32, _cache: u32, glyph: u32, abc: u32) -> u32 {
+pub extern "stdcall" fn ScriptGetGlyphABCWidth(hdc: u32, _cache: usize, glyph: u32, abc: usize) -> u32 {
     if hdc == 0 {
         return E_PENDING;
     }
@@ -367,7 +367,7 @@ pub extern "stdcall" fn ScriptGetGlyphABCWidth(hdc: u32, _cache: u32, glyph: u32
 
 /// The characters' glyphs, S_FALSE if the font lacks one (its glyph 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptGetCMap(hdc: u32, _cache: u32, s: u32, n: i32, _flags: u32, out: u32) -> u32 {
+pub extern "stdcall" fn ScriptGetCMap(hdc: u32, _cache: usize, s: usize, n: i32, _flags: u32, out: usize) -> u32 {
     if s == 0 || out == 0 || n <= 0 {
         return E_INVALIDARG;
     }
@@ -387,7 +387,7 @@ pub extern "stdcall" fn ScriptGetCMap(hdc: u32, _cache: u32, s: u32, n: i32, _fl
 /// SCRIPT_FONTPROPERTIES: the blank, default and invalid glyphs, no
 /// kashida.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptGetFontProperties(hdc: u32, _cache: u32, p: u32) -> u32 {
+pub extern "stdcall" fn ScriptGetFontProperties(hdc: u32, _cache: usize, p: usize) -> u32 {
     if p == 0 || rd32(p, 0) != 16 {
         return E_INVALIDARG;
     }
@@ -395,7 +395,7 @@ pub extern "stdcall" fn ScriptGetFontProperties(hdc: u32, _cache: u32, p: u32) -
         return E_PENDING;
     }
     let (c, mut g) = ([0x20u16], [0u16]);
-    GetGlyphIndicesW(hdc, c.as_ptr() as u32, 1, g.as_mut_ptr() as u32, 0);
+    GetGlyphIndicesW(hdc, c.as_ptr() as usize, 1, g.as_mut_ptr() as usize, 0);
     wr16(p, 2, g[0]);
     wr16(p, 3, 0);
     wr16(p, 4, 0);
@@ -412,9 +412,9 @@ unsafe impl Sync for Ptrs {}
 static PROP_PTRS: Ptrs = Ptrs([&PROPS[0], &PROPS[1], &PROPS[2], &PROPS[3]]);
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptGetProperties(p: u32, n: u32) -> u32 {
+pub extern "stdcall" fn ScriptGetProperties(p: usize, n: usize) -> u32 {
     if p != 0 {
-        wr32(p, 0, PROP_PTRS.0.as_ptr() as u32);
+        crate::wrw(p, 0, PROP_PTRS.0.as_ptr() as usize);
     }
     if n != 0 {
         wr32(n, 0, 4);
@@ -425,7 +425,7 @@ pub extern "stdcall" fn ScriptGetProperties(p: u32, n: u32) -> u32 {
 /// S_OK if the text needs Uniscribe (right to left or shaped letters),
 /// else S_FALSE.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptIsComplex(s: u32, n: i32, flags: u32) -> u32 {
+pub extern "stdcall" fn ScriptIsComplex(s: usize, n: i32, flags: u32) -> u32 {
     if s == 0 {
         return E_INVALIDARG;
     }
@@ -438,7 +438,7 @@ pub extern "stdcall" fn ScriptIsComplex(s: u32, n: i32, flags: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptRecordDigitSubstitution(_lcid: u32, p: u32) -> u32 {
+pub extern "stdcall" fn ScriptRecordDigitSubstitution(_lcid: u32, p: usize) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -450,7 +450,7 @@ pub extern "stdcall" fn ScriptRecordDigitSubstitution(_lcid: u32, p: u32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptApplyDigitSubstitution(_p: u32, control: u32, state: u32) -> u32 {
+pub extern "stdcall" fn ScriptApplyDigitSubstitution(_p: usize, control: usize, state: usize) -> u32 {
     if control != 0 {
         wr32(control, 0, 9);
     }
@@ -473,13 +473,13 @@ struct Line {
 }
 
 /// A SCRIPT_STRING_ANALYSIS: given by value, but to ScriptStringFree.
-fn line<'a>(p: u32) -> Option<&'a Line> {
+fn line<'a>(p: usize) -> Option<&'a Line> {
     unsafe { (p as *const Line).as_ref() }
 }
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn ScriptStringAnalyse(hdc: u32, s: u32, n: i32, _glyphs: i32, charset: i32, flags: u32, want: i32, _control: u32, _state: u32, dx: u32, tabs: u32, _class: u32, out: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringAnalyse(hdc: u32, s: usize, n: i32, _glyphs: i32, charset: i32, flags: u32, want: i32, _control: usize, _state: usize, dx: usize, tabs: usize, _class: usize, out: usize) -> u32 {
     const SSA_PASSWORD: u32 = 1;
     const SSA_TAB: u32 = 2;
     const SSA_CLIP: u32 = 4;
@@ -498,20 +498,20 @@ pub extern "stdcall" fn ScriptStringAnalyse(hdc: u32, s: u32, n: i32, _glyphs: i
     if flags & SSA_PASSWORD != 0 {
         text.fill(b'*' as u16);
     }
-    let mut w = widths(hdc, text.as_ptr() as u32, text.len() as u32, false);
+    let mut w = widths(hdc, text.as_ptr() as usize, text.len() as u32, false);
     let mut tm = [0u32; 15];
-    GetTextMetricsW(hdc, tm.as_mut_ptr() as u32);
+    GetTextMetricsW(hdc, tm.as_mut_ptr() as usize);
     if dx != 0 {
         for (i, w) in w.iter_mut().enumerate() {
-            *w = rd32(dx, i as u32 * 4) as i32;
+            *w = rd32(dx, (i as u32 * 4) as usize) as i32;
         }
     }
     if flags & SSA_TAB != 0 {
         // SCRIPT_TABDEF: cTabStops, iScale, pTabStops, iTabOrigin.
         let ave = (tm[5] as i32).max(1);
-        let (stops, scale, list, origin) = if tabs == 0 { (0, 0, 0, 0) } else { (rd32(tabs, 0), rd32(tabs, 4) as i32, rd32(tabs, 8), rd32(tabs, 12) as i32) };
+        let (stops, scale, list, origin) = if tabs == 0 { (0, 0, 0, 0) } else { (rd32(tabs, 0), rd32(tabs, 4) as i32, crate::rdw(tabs, 8), rd32(tabs, crate::at(12, 16)) as i32) };
         let stop = |i: u32| {
-            let v = rd32(list, i * 4) as i32;
+            let v = rd32(list, (i * 4) as usize) as i32;
             if scale == 0 { v } else { v * scale / 4 }
         };
         let mut at = -origin;
@@ -543,17 +543,17 @@ pub extern "stdcall" fn ScriptStringAnalyse(hdc: u32, s: u32, n: i32, _glyphs: i
     }
     let width = w[..fit as usize].iter().sum();
     let l = Line { hdc, attrs: attrs(&text), text, dx: w, fit, size: [width, tm[0] as i32] };
-    wr32(out, 0, Box::into_raw(Box::new(l)) as u32);
+    crate::wrw(out, 0, Box::into_raw(Box::new(l)) as usize);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringFree(p: u32) -> u32 {
-    if p == 0 || rd32(p, 0) == 0 {
+pub extern "stdcall" fn ScriptStringFree(p: usize) -> u32 {
+    if p == 0 || crate::rdw(p, 0) == 0 {
         return E_INVALIDARG;
     }
-    drop(unsafe { Box::from_raw(rd32(p, 0) as *mut Line) });
-    wr32(p, 0, 0);
+    drop(unsafe { Box::from_raw(crate::rdw(p, 0) as *mut Line) });
+    crate::wrw(p, 0, 0);
     0
 }
 
@@ -561,19 +561,19 @@ pub extern "stdcall" fn ScriptStringFree(p: u32) -> u32 {
 /// colours).
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn ScriptStringOut(p: u32, x: i32, y: i32, opts: u32, rect: u32, lo: i32, hi: i32, disabled: i32) -> u32 {
+pub extern "stdcall" fn ScriptStringOut(p: usize, x: i32, y: i32, opts: u32, rect: usize, lo: i32, hi: i32, disabled: i32) -> u32 {
     const COLOR_HIGHLIGHT: i32 = 13;
     const COLOR_HIGHLIGHTTEXT: i32 = 14;
     const COLOR_GRAYTEXT: i32 = 17;
     let Some(l) = line(p) else { return E_INVALIDARG };
     let (lo, hi) = (lo.clamp(0, l.fit), hi.clamp(0, l.fit));
     let mut opts = opts & (ETO_OPAQUE | ETO_CLIPPED);
-    let mut part = |a: i32, b: i32, opts: u32, rect: u32| {
+    let part = |a: i32, b: i32, opts: u32, rect: usize| {
         // Control characters (tabs) leave their space only.
         let (a, b) = (a as usize, b as usize);
         let t: Vec<u16> = l.text[a..b].iter().map(|&c| if kind(c) == CONTROL { 0x20 } else { c }).collect();
         let at = x + l.dx[..a].iter().sum::<i32>();
-        ExtTextOutW(l.hdc, at, y, opts, rect, t.as_ptr() as u32, t.len() as u32, l.dx[a..b].as_ptr() as u32);
+        ExtTextOutW(l.hdc, at, y, opts, rect, t.as_ptr() as usize, t.len() as u32, l.dx[a..b].as_ptr() as usize);
     };
     let old = (disabled != 0).then(|| SetTextColor(l.hdc, GetSysColor(COLOR_GRAYTEXT)));
     part(0, l.fit, opts, rect);
@@ -585,13 +585,13 @@ pub extern "stdcall" fn ScriptStringOut(p: u32, x: i32, y: i32, opts: u32, rect:
         let x1 = x0 + l.dx[lo as usize..hi as usize].iter().sum::<i32>();
         let mut r = [x0, y, x1, y + l.size[1]];
         if rect != 0 && opts & ETO_CLIPPED != 0 {
-            let c: [i32; 4] = core::array::from_fn(|i| rd32(rect, i as u32 * 4) as i32);
+            let c: [i32; 4] = core::array::from_fn(|i| rd32(rect, (i as u32 * 4) as usize) as i32);
             r = [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[2]), r[3].min(c[3])];
         }
         opts = ETO_OPAQUE | ETO_CLIPPED;
         let (t, b, m) = (SetTextColor(l.hdc, GetSysColor(COLOR_HIGHLIGHTTEXT)), SetBkColor(l.hdc, GetSysColor(COLOR_HIGHLIGHT)), SetBkMode(l.hdc, 1));
         if r[0] < r[2] && r[1] < r[3] {
-            part(lo, hi, opts, r.as_ptr() as u32);
+            part(lo, hi, opts, r.as_ptr() as usize);
         }
         SetTextColor(l.hdc, t);
         SetBkColor(l.hdc, b);
@@ -601,14 +601,14 @@ pub extern "stdcall" fn ScriptStringOut(p: u32, x: i32, y: i32, opts: u32, rect:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringCPtoX(p: u32, cp: i32, trailing: i32, x: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringCPtoX(p: usize, cp: i32, trailing: i32, x: usize) -> u32 {
     let Some(l) = line(p) else { return E_INVALIDARG };
     wr32(x, 0, cp_to_x(cp, trailing != 0, l.dx.len() as i32, |i| l.dx[i as usize]) as u32);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringXtoCP(p: u32, x: i32, cp: u32, trailing: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringXtoCP(p: usize, x: i32, cp: usize, trailing: usize) -> u32 {
     let Some(l) = line(p) else { return E_INVALIDARG };
     let (c, t) = x_to_cp(x, l.dx.len() as i32, |i| l.dx[i as usize]);
     wr32(cp, 0, c as u32);
@@ -617,42 +617,42 @@ pub extern "stdcall" fn ScriptStringXtoCP(p: u32, x: i32, cp: u32, trailing: u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringGetLogicalWidths(p: u32, dx: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringGetLogicalWidths(p: usize, dx: usize) -> u32 {
     let Some(l) = line(p) else { return E_INVALIDARG };
     for (i, &w) in l.dx.iter().enumerate() {
-        wr32(dx, i as u32 * 4, w as u32);
+        wr32(dx, (i as u32 * 4) as usize, w as u32);
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringGetOrder(p: u32, order: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringGetOrder(p: usize, order: usize) -> u32 {
     let Some(l) = line(p) else { return E_INVALIDARG };
     for i in 0..l.dx.len() as u32 {
-        wr32(order, i * 4, i);
+        wr32(order, (i * 4) as usize, i);
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScriptStringValidate(p: u32) -> u32 {
+pub extern "stdcall" fn ScriptStringValidate(p: usize) -> u32 {
     if line(p).is_some() { 0 } else { E_INVALIDARG }
 }
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub extern "stdcall" fn ScriptString_pSize(p: u32) -> u32 {
-    line(p).map_or(0, |l| l.size.as_ptr() as u32)
+pub extern "stdcall" fn ScriptString_pSize(p: usize) -> usize {
+    line(p).map_or(0, |l| l.size.as_ptr() as usize)
 }
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub extern "stdcall" fn ScriptString_pcOutChars(p: u32) -> u32 {
-    line(p).map_or(0, |l| &l.fit as *const i32 as u32)
+pub extern "stdcall" fn ScriptString_pcOutChars(p: usize) -> usize {
+    line(p).map_or(0, |l| &l.fit as *const i32 as usize)
 }
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub extern "stdcall" fn ScriptString_pLogAttr(p: u32) -> u32 {
-    line(p).map_or(0, |l| l.attrs.as_ptr() as u32)
+pub extern "stdcall" fn ScriptString_pLogAttr(p: usize) -> usize {
+    line(p).map_or(0, |l| l.attrs.as_ptr() as usize)
 }

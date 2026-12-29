@@ -1,3 +1,3 @@
 fn main() {
-    w64build::run_part("w32user");
+    w64build::run("w32user");
 }

@@ -32,7 +32,7 @@ const PI: f32 = core::f32::consts::PI;
 
 pub fn sin(x: f32) -> f32 {
     // Range-reduced Taylor series: plenty for pels.
-    let mut x = x % (2.0 * PI);
+    let mut x = x - (x / (2.0 * PI)) as i32 as f32 * (2.0 * PI);
     if x > PI {
         x -= 2.0 * PI;
     } else if x < -PI {

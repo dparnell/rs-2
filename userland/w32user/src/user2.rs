@@ -17,15 +17,15 @@ fn fail<T>(e: u32, v: T) -> T {
     crate::fail(e, v)
 }
 
-fn wr(p: u32, o: u32, v: u32) {
-    crate::wr32(p, o, v)
+fn wr(p: usize, o: u32, v: u32) {
+    crate::wr32(p, o as usize, v)
 }
 
-fn rd(p: u32, o: u32) -> u32 {
-    crate::rd32(p, o)
+fn rd(p: usize, o: u32) -> u32 {
+    crate::rd32(p, o as usize)
 }
 
-fn str_arg(p: u32, wide: bool) -> Vec<u8> {
+fn str_arg(p: usize, wide: bool) -> Vec<u8> {
     match (p, wide) {
         (0, _) => Vec::new(),
         (_, true) => crate::narrow(unsafe { crate::wstr(p as *const u16) }),
@@ -34,7 +34,7 @@ fn str_arg(p: u32, wide: bool) -> Vec<u8> {
 }
 
 /// Text out to an A or W buffer of `max` characters (with the NUL).
-fn out_str(t: &[u8], buf: u32, max: u32, wide: bool) -> usize {
+fn out_str(t: &[u8], buf: usize, max: u32, wide: bool) -> usize {
     if wide { crate::copy_out_w(&crate::to_wide(t), buf as *mut u16, max as i32) } else { crate::copy_out(t, buf as *mut u8, max as i32) }
 }
 
@@ -52,7 +52,7 @@ fn kept(what: &'static str, k: u32) -> Option<u32> {
 // ---- Windows ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdjustWindowRectExForDpi(r: u32, style: u32, menu: i32, ex: u32, _dpi: u32) -> i32 {
+pub extern "stdcall" fn AdjustWindowRectExForDpi(r: usize, style: u32, menu: i32, ex: u32, _dpi: u32) -> i32 {
     u32_::AdjustWindowRectEx(r, style, menu, ex)
 }
 
@@ -83,7 +83,7 @@ pub extern "stdcall" fn AnimateWindow(h: u32, _ms: u32, fl: u32) -> i32 {
 /// TPM_RIGHTALIGN 8, TPM_VCENTERALIGN 0x10, TPM_BOTTOMALIGN 0x20), kept
 /// on the screen.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CalculatePopupWindowPosition(anchor: u32, size: u32, fl: u32, _ex: u32, out: u32) -> i32 {
+pub extern "stdcall" fn CalculatePopupWindowPosition(anchor: usize, size: usize, fl: u32, _ex: usize, out: usize) -> i32 {
     if anchor == 0 || size == 0 || out == 0 {
         return fail(87, 0);
     }
@@ -101,9 +101,9 @@ pub extern "stdcall" fn CalculatePopupWindowPosition(anchor: u32, size: u32, fl:
 /// The windows CascadeWindows and TileWindows arrange: those listed, or
 /// the visible, not minimized children of `parent` (the top-level
 /// windows for none).
-fn arrange_list(parent: u32, n: u32, kids: u32) -> Vec<u32> {
+fn arrange_list(parent: u32, n: u32, kids: usize) -> Vec<u32> {
     if kids != 0 && n > 0 {
-        return (0..n).map(|i| rd(kids, 4 * i)).collect();
+        return (0..n).map(|i| crate::rdw(kids, crate::W * i as usize) as u32).collect();
     }
     let p = hw(parent);
     wnd::all_windows()
@@ -112,17 +112,17 @@ fn arrange_list(parent: u32, n: u32, kids: u32) -> Vec<u32> {
         .filter(|&h| u32_::IsWindowVisible(h) != 0 && u32_::IsIconic(h) == 0)
         .filter(|&h| {
             let par = u32_::GetParent(h);
-            if p == 0 { par == 0 } else { par == parent }
+            if p == 0 { par == 0 } else { par == parent as usize }
         })
         .collect()
 }
 
-fn area(parent: u32, r: u32) -> [i32; 4] {
+fn area(parent: u32, r: usize) -> [i32; 4] {
     if let Some(r) = crate::read_rect(r) {
         return r;
     }
     let mut a = [0i32; 4];
-    if parent != 0 && u32_::GetClientRect(parent, a.as_mut_ptr() as u32) != 0 {
+    if parent != 0 && u32_::GetClientRect(parent, a.as_mut_ptr() as usize) != 0 {
         return a;
     }
     [0, 0, u32_::GetSystemMetrics(0), u32_::GetSystemMetrics(1)]
@@ -132,9 +132,9 @@ fn area(parent: u32, r: u32) -> [i32; 4] {
 /// its children (WM_MDICASCADE); others step down and right by the
 /// caption's height. Returns how many were arranged.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CascadeWindows(parent: u32, how: u32, r: u32, n: u32, kids: u32) -> u16 {
+pub extern "stdcall" fn CascadeWindows(parent: u32, how: u32, r: usize, n: u32, kids: usize) -> u16 {
     if parent != 0 && kids == 0 && crate::mdi::is_client(hw(parent)) {
-        u32_::SendMessageA(parent, 0x0227, how, 0);
+        u32_::SendMessageA(parent, 0x0227, how as usize, 0);
         return arrange_list(parent, 0, 0).len() as u16;
     }
     let list = arrange_list(parent, n, kids);
@@ -151,9 +151,9 @@ pub extern "stdcall" fn CascadeWindows(parent: u32, how: u32, r: u32, n: u32, ki
 /// TileWindows(parent, how, rect, n, kids): side by side
 /// (MDITILE_HORIZONTAL 1: one above another), in a grid for more.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TileWindows(parent: u32, how: u32, r: u32, n: u32, kids: u32) -> u16 {
+pub extern "stdcall" fn TileWindows(parent: u32, how: u32, r: usize, n: u32, kids: usize) -> u16 {
     if parent != 0 && kids == 0 && crate::mdi::is_client(hw(parent)) {
-        u32_::SendMessageA(parent, 0x0226, how, 0);
+        u32_::SendMessageA(parent, 0x0226, how as usize, 0);
         return arrange_list(parent, 0, 0).len() as u16;
     }
     let list = arrange_list(parent, n, kids);
@@ -190,34 +190,34 @@ pub extern "stdcall" fn TileChildWindows(parent: u32, how: u32) -> u16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawAnimatedRects(_h: u32, _id: i32, _from: u32, _to: u32) -> i32 {
+pub extern "stdcall" fn DrawAnimatedRects(_h: u32, _id: i32, _from: usize, _to: usize) -> i32 {
     1
 }
 
 /// DrawCaption(hwnd, hdc, rect, flags): the caption's colour (DC_ACTIVE
 /// 1), the small icon (DC_ICON 4) and the window's text (DC_TEXT 8).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawCaption(h: u32, hdc: u32, r: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn DrawCaption(h: u32, hdc: u32, r: usize, fl: u32) -> i32 {
     let Some(mut rc) = crate::read_rect(r) else { return 0 };
     let active = fl & 1 != 0;
     let br = u32_::GetSysColorBrush(if active { 2 } else { 3 });
-    u32_::FillRect(hdc, rc.as_ptr() as u32, br);
+    u32_::FillRect(hdc, rc.as_ptr() as usize, br as u32);
     if fl & 4 != 0 {
         let icon = u32_::SendMessageA(h, 0x007f, 2, 0);
         let icon = if icon != 0 { icon } else { u32_::SendMessageA(h, 0x007f, 0, 0) };
         let s = rc[3] - rc[1] - 2;
         if icon != 0 && s > 0 {
-            u32_::DrawIconEx(hdc, rc[0] + 1, rc[1] + 1, icon, s, s, 0, 0, 3);
+            u32_::DrawIconEx(hdc, rc[0] + 1, rc[1] + 1, icon as u32, s, s, 0, 0, 3);
         }
         rc[0] += rc[3] - rc[1];
     }
     if fl & 8 != 0 {
         let mut t = [0u8; 256];
-        let n = u32_::GetWindowTextA(h, t.as_mut_ptr() as u32, 256);
+        let n = u32_::GetWindowTextA(h, t.as_mut_ptr() as usize, 256);
         let old_mode = crate::gdi32::SetBkMode(hdc, 1);
         let old = crate::gdi32::SetTextColor(hdc, u32_::GetSysColor(if active { 9 } else { 19 }));
         rc[0] += 2;
-        u32_::DrawTextA(hdc, t.as_ptr() as u32, n, rc.as_mut_ptr() as u32, 0x8024);
+        u32_::DrawTextA(hdc, t.as_ptr() as usize, n, rc.as_mut_ptr() as usize, 0x8024);
         crate::gdi32::SetTextColor(hdc, old);
         crate::gdi32::SetBkMode(hdc, old_mode as u32);
     }
@@ -227,12 +227,12 @@ pub extern "stdcall" fn DrawCaption(h: u32, hdc: u32, r: u32, fl: u32) -> i32 {
 /// GetTitleBarInfo(hwnd, TITLEBARINFO): the caption's rectangle and the
 /// states of it and its buttons (invisible where the style has none).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTitleBarInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetTitleBarInfo(h: u32, p: usize) -> i32 {
     if p == 0 || wnd::wnd(hw(h)).is_none() {
         return fail(1400, 0);
     }
     let mut wr_ = [0i32; 4];
-    u32_::GetWindowRect(h, wr_.as_mut_ptr() as u32);
+    u32_::GetWindowRect(h, wr_.as_mut_ptr() as usize);
     let style = u32_::GetWindowLongA(h, -16);
     let ex = u32_::GetWindowLongA(h, -20);
     let has = style & 0x00c0_0000 == 0x00c0_0000;
@@ -260,7 +260,7 @@ pub extern "stdcall" fn GetTitleBarInfo(h: u32, p: u32) -> i32 {
 /// GetMenuBarInfo(hwnd, OBJID_MENU -3 or OBJID_SYSMENU -1, item,
 /// MENUBARINFO): the bar's (or an item's) rectangle and the menu.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuBarInfo(h: u32, obj: i32, item: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetMenuBarInfo(h: u32, obj: i32, item: i32, p: usize) -> i32 {
     if p == 0 {
         return fail(87, 0);
     }
@@ -274,83 +274,83 @@ pub extern "stdcall" fn GetMenuBarInfo(h: u32, obj: i32, item: i32, p: u32) -> i
     }
     let mut r = [0i32; 4];
     if item > 0 {
-        if u32_::GetMenuItemRect(h, menu, item as u32 - 1, r.as_mut_ptr() as u32) == 0 {
+        if u32_::GetMenuItemRect(h, menu as u32, item as u32 - 1, r.as_mut_ptr() as usize) == 0 {
             return 0;
         }
     } else {
         let mut wr_ = [0i32; 4];
-        u32_::GetWindowRect(h, wr_.as_mut_ptr() as u32);
+        u32_::GetWindowRect(h, wr_.as_mut_ptr() as usize);
         let mut cr = [0i32; 4];
-        u32_::GetClientRect(h, cr.as_mut_ptr() as u32);
+        u32_::GetClientRect(h, cr.as_mut_ptr() as usize);
         let mut pt = [0i32, 0];
-        u32_::ClientToScreen(h, pt.as_mut_ptr() as u32);
+        u32_::ClientToScreen(h, pt.as_mut_ptr() as usize);
         let mh = u32_::GetSystemMetrics(15);
         r = [wr_[0], pt[1] - mh, wr_[2], pt[1]];
     }
     crate::write_rect(p + 4, r);
-    wr(p, 20, menu);
-    wr(p, 24, 0);
-    wr(p, 28, 0);
+    crate::wrw(p, crate::at(20, 24), menu);
+    crate::wrw(p, crate::at(24, 32), 0);
+    wr(p, crate::at(28, 40) as u32, 0);
     1
 }
 
 /// GetComboBoxInfo(hwnd, COMBOBOXINFO): the combo box, its edit (its
 /// first child) and its list.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetComboBoxInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetComboBoxInfo(h: u32, p: usize) -> i32 {
     if p == 0 || wnd::wnd(hw(h)).is_none() {
         return 0;
     }
     let mut r = [0i32; 4];
-    u32_::GetClientRect(h, r.as_mut_ptr() as u32);
+    u32_::GetClientRect(h, r.as_mut_ptr() as usize);
     let bw = u32_::GetSystemMetrics(2);
     crate::write_rect(p + 4, [r[0] + 2, r[1] + 2, r[2] - bw - 2, r[3] - 2]);
     crate::write_rect(p + 20, [r[2] - bw - 2, r[1] + 2, r[2] - 2, r[3] - 2]);
     wr(p, 36, 0);
-    wr(p, 40, h);
-    wr(p, 44, u32_::GetWindow(h, 5));
+    crate::wrw(p, 40, crate::handle(h));
+    crate::wrw(p, crate::at(44, 48), u32_::GetWindow(h, 5));
     let list = u32_::SendMessageA(h, 0x0164, 0, 0);
-    wr(p, 48, list);
+    crate::wrw(p, crate::at(48, 56), list);
     1
 }
 
 /// GetListBoxInfo(hwnd): the items a column shows.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetListBoxInfo(h: u32) -> u32 {
-    u32_::SendMessageA(h, 0x01b2, 0, 0)
+    u32_::SendMessageA(h, 0x01b2, 0, 0) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAltTabInfoA(_h: u32, _i: i32, _p: u32, _t: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn GetAltTabInfoA(_h: u32, _i: i32, _p: usize, _t: usize, _n: u32) -> i32 {
     fail(1400, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAltTabInfoW(h: u32, i: i32, p: u32, t: u32, n: u32) -> i32 {
+pub extern "stdcall" fn GetAltTabInfoW(h: u32, i: i32, p: usize, t: usize, n: u32) -> i32 {
     GetAltTabInfoA(h, i, p, t, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAltTabInfo(h: u32, i: i32, p: u32, t: u32, n: u32) -> i32 {
+pub extern "stdcall" fn GetAltTabInfo(h: u32, i: i32, p: usize, t: usize, n: u32) -> i32 {
     GetAltTabInfoA(h, i, p, t, n)
 }
 
 /// GetCursorInfo(CURSORINFO): shown, the cursor and where it is.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCursorInfo(p: u32) -> i32 {
+pub extern "stdcall" fn GetCursorInfo(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
     wr(p, 4, 1);
-    wr(p, 8, u32_::GetCursor());
-    u32_::GetCursorPos(p + 12);
+    crate::wrw(p, 8, u32_::GetCursor());
+    u32_::GetCursorPos(p + crate::at(12, 16));
     1
 }
 
 /// GetLastInputInfo(LASTINPUTINFO): the tick count of the last input
 /// (PM's idle time).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetLastInputInfo(p: u32) -> i32 {
+pub extern "stdcall" fn GetLastInputInfo(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -368,7 +368,7 @@ pub fn set_layered(h: u32, key: u32, alpha: u8, fl: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetLayeredWindowAttributes(h: u32, key: u32, alpha: *mut u8, fl: u32) -> i32 {
+pub extern "stdcall" fn GetLayeredWindowAttributes(h: u32, key: usize, alpha: *mut u8, fl: usize) -> i32 {
     if u32_::GetWindowLongA(h, -20) & 0x0008_0000 == 0 {
         return fail(87, 0);
     }
@@ -392,7 +392,7 @@ pub extern "stdcall" fn GetLayeredWindowAttributes(h: u32, key: u32, alpha: *mut
 /// alpha not 0; otherwise all of it), and the source's pixels. Partial
 /// transparency is drawn opaque. Microsoft Agent draws its characters
 /// this way.
-pub fn update_layered(h: u32, _dst: u32, ppt: u32, psize: u32, src: u32, psrc: u32, key: u32, blend: u32, fl: u32) -> i32 {
+pub fn update_layered(h: u32, _dst: u32, ppt: usize, psize: usize, src: u32, psrc: usize, key: u32, blend: usize, fl: u32) -> i32 {
     let hh = hw(h);
     if wnd::wnd(hh).is_none() {
         return fail(1400, 0);
@@ -446,8 +446,8 @@ pub fn update_layered(h: u32, _dst: u32, ppt: u32, psize: u32, src: u32, psrc: u
         wnd::set_window_rgn(hh, rg, false);
     }
     let dc = u32_::GetWindowDC(h);
-    crate::gdi32::BitBlt(dc, 0, 0, cx, cy, src, sx, sy, 0x00cc_0020);
-    u32_::ReleaseDC(h, dc);
+    crate::gdi32::BitBlt(dc as u32, 0, 0, cx, cy, src, sx, sy, 0x00cc_0020);
+    u32_::ReleaseDC(h, dc as u32);
     1
 }
 
@@ -468,7 +468,7 @@ fn layered_mask(src: u32, sx: i32, sy: i32, cx: i32, cy: i32, colorkey: bool, ke
     let mut bits: Vec<u32> = Vec::new();
     bits.try_reserve_exact(bw as usize * bh as usize).ok()?;
     bits.resize(bw as usize * bh as usize, 0);
-    if crate::gdi32::GetDIBits(src, hbm, 0, bh as u32, bits.as_mut_ptr() as *mut u8, bmi.as_mut_ptr(), 0) <= 0 {
+    if crate::gdi32::GetDIBits(src, hbm as u32, 0, bh as u32, bits.as_mut_ptr() as *mut u8, bmi.as_mut_ptr(), 0) <= 0 {
         return None;
     }
     // The key as the 0x00RRGGBB a 32-bit DIB holds; PALETTEINDEX(n) is
@@ -477,7 +477,7 @@ fn layered_mask(src: u32, sx: i32, sy: i32, cx: i32, cy: i32, colorkey: bool, ke
         let k = if key >> 24 == 1 {
             let mut pe = [0u8; 4];
             let pal = crate::gdi32::GetCurrentObject(src, 5);
-            if pal == 0 || crate::gdi32::GetPaletteEntries(pal, key & 0xffff, 1, pe.as_mut_ptr() as u32) == 0 {
+            if pal == 0 || crate::gdi32::GetPaletteEntries(pal as u32, key & 0xffff, 1, pe.as_mut_ptr() as usize) == 0 {
                 return None;
             }
             pe[0] as u32 | (pe[1] as u32) << 8 | (pe[2] as u32) << 16
@@ -530,11 +530,12 @@ fn layered_mask(src: u32, sx: i32, sy: i32, cx: i32, cy: i32, colorkey: bool, ke
 
 /// UpdateLayeredWindowIndirect(hwnd, UPDATELAYEREDWINDOWINFO).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateLayeredWindowIndirect(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn UpdateLayeredWindowIndirect(h: u32, p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
-    u32_::UpdateLayeredWindow(h, rd(p, 4), rd(p, 8), rd(p, 12), rd(p, 16), rd(p, 20), rd(p, 24), rd(p, 28), rd(p, 32))
+    let w = |o32, o64| crate::rdw(p, crate::at(o32, o64));
+    u32_::UpdateLayeredWindow(h, w(4, 8) as u32, w(8, 16), w(12, 24), w(16, 32) as u32, w(20, 40), rd(p, crate::at(24, 48) as u32), w(28, 56), rd(p, crate::at(32, 64) as u32))
 }
 
 #[unsafe(no_mangle)]
@@ -547,7 +548,7 @@ pub extern "stdcall" fn SetWindowDisplayAffinity(h: u32, a: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowDisplayAffinity(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetWindowDisplayAffinity(h: u32, p: usize) -> i32 {
     if wnd::wnd(hw(h)).is_none() || p == 0 {
         return fail(1400, 0);
     }
@@ -556,31 +557,31 @@ pub extern "stdcall" fn GetWindowDisplayAffinity(h: u32, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowModuleFileName(h: u32, b: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetWindowModuleFileName(h: u32, b: usize, n: u32) -> u32 {
     u32_::GetWindowModuleFileNameA(h, b, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowModuleFileNameW(h: u32, b: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetWindowModuleFileNameW(h: u32, b: usize, n: u32) -> u32 {
     let mut t = [0u8; 260];
-    let k = u32_::GetWindowModuleFileNameA(h, t.as_mut_ptr() as u32, 260) as usize;
+    let k = u32_::GetWindowModuleFileNameA(h, t.as_mut_ptr() as usize, 260) as usize;
     out_str(&t[..k.min(260)], b, n, true) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RealGetWindowClass(h: u32, b: u32, m: u32) -> u32 {
+pub extern "stdcall" fn RealGetWindowClass(h: u32, b: usize, m: u32) -> u32 {
     u32_::RealGetWindowClassA(h, b, m)
 }
 
 /// GetWindowRgnBox(hwnd, rect): the window region's bounds.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowRgnBox(h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn GetWindowRgnBox(h: u32, r: usize) -> i32 {
     let rgn = crate::gdi32::CreateRectRgn(0, 0, 0, 0);
-    let k = u32_::GetWindowRgn(h, rgn);
+    let k = u32_::GetWindowRgn(h, rgn as u32);
     if k != 0 && r != 0 {
-        crate::gdi32::GetRgnBox(rgn, r);
+        crate::gdi32::GetRgnBox(rgn as u32, r);
     }
-    crate::gdi32::DeleteObject(rgn);
+    crate::gdi32::DeleteObject(rgn as u32);
     k
 }
 
@@ -598,12 +599,12 @@ pub extern "stdcall" fn PrintWindow(h: u32, hdc: u32, fl: u32) -> i32 {
     }
     let (src, mut r) = if fl & 1 != 0 { (u32_::GetDC(h), [0i32; 4]) } else { (u32_::GetWindowDC(h), [0i32; 4]) };
     if fl & 1 != 0 {
-        u32_::GetClientRect(h, r.as_mut_ptr() as u32);
+        u32_::GetClientRect(h, r.as_mut_ptr() as usize);
     } else {
-        u32_::GetWindowRect(h, r.as_mut_ptr() as u32);
+        u32_::GetWindowRect(h, r.as_mut_ptr() as usize);
     }
-    let ok = crate::gdi32::BitBlt(hdc, 0, 0, r[2] - r[0], r[3] - r[1], src, 0, 0, 0x00cc_0020);
-    u32_::ReleaseDC(h, src);
+    let ok = crate::gdi32::BitBlt(hdc, 0, 0, r[2] - r[0], r[3] - r[1], src as u32, 0, 0, 0x00cc_0020);
+    u32_::ReleaseDC(h, src as u32);
     ok
 }
 
@@ -654,7 +655,7 @@ pub extern "stdcall" fn SetProcessDefaultLayout(l: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetProcessDefaultLayout(p: u32) -> i32 {
+pub extern "stdcall" fn GetProcessDefaultLayout(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -672,7 +673,7 @@ pub extern "stdcall" fn LockWorkStation() -> i32 {
 static REASONS: crate::Global<BTreeMap<u32, Vec<u16>>> = crate::Global::new(BTreeMap::new());
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ShutdownBlockReasonCreate(h: u32, s: u32) -> i32 {
+pub extern "stdcall" fn ShutdownBlockReasonCreate(h: u32, s: usize) -> i32 {
     if wnd::wnd(hw(h)).is_none() || s == 0 {
         return fail(87, 0);
     }
@@ -687,7 +688,7 @@ pub extern "stdcall" fn ShutdownBlockReasonDestroy(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ShutdownBlockReasonQuery(h: u32, buf: u32, n: u32) -> i32 {
+pub extern "stdcall" fn ShutdownBlockReasonQuery(h: u32, buf: usize, n: usize) -> i32 {
     let Some(r) = REASONS.get().get(&h) else { return fail(1168, 0) };
     if n == 0 {
         return 0;
@@ -701,7 +702,7 @@ pub extern "stdcall" fn ShutdownBlockReasonQuery(h: u32, buf: u32, n: u32) -> i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterPowerSettingNotification(_h: u32, _g: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn RegisterPowerSettingNotification(_h: u32, _g: usize, _f: u32) -> usize {
     0x00ea_0101
 }
 
@@ -711,7 +712,7 @@ pub extern "stdcall" fn UnregisterPowerSettingNotification(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterSuspendResumeNotification(_h: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn RegisterSuspendResumeNotification(_h: u32, _f: u32) -> usize {
     0x00ea_0102
 }
 
@@ -734,36 +735,36 @@ pub extern "stdcall" fn GetMenuContextHelpId(m: u32) -> u32 {
 /// ChangeMenu(A/W)(menu, cmd, item, insert, flags): Windows 2's call:
 /// MF_CHANGE 0x80, MF_APPEND 0x100, MF_DELETE 0x200, MF_REMOVE 0x1000,
 /// else an insertion before `cmd`.
-fn change_menu(m: u32, cmd: u32, item: u32, ins: u32, fl: u32, wide: bool) -> i32 {
+fn change_menu(m: u32, cmd: u32, item: usize, ins: u32, fl: u32, wide: bool) -> i32 {
     let f = fl & !(0x80 | 0x100 | 0x200 | 0x1000);
     match () {
         _ if fl & 0x100 != 0 => {
-            if wide { crate::user32::AppendMenuW(m, f, ins, item) } else { crate::user32::AppendMenuA(m, f, ins, item) }
+            if wide { crate::user32::AppendMenuW(m, f, ins as usize, item) } else { crate::user32::AppendMenuA(m, f, ins as usize, item) }
         }
         _ if fl & 0x200 != 0 => crate::user32::DeleteMenu(m, cmd, f),
         _ if fl & 0x1000 != 0 => crate::user32::RemoveMenu(m, cmd, f),
         _ if fl & 0x80 != 0 => {
-            if wide { crate::user32::ModifyMenuW(m, cmd, f, ins, item) } else { crate::user32::ModifyMenuA(m, cmd, f, ins, item) }
+            if wide { crate::user32::ModifyMenuW(m, cmd, f, ins as usize, item) } else { crate::user32::ModifyMenuA(m, cmd, f, ins as usize, item) }
         }
         _ => {
-            if wide { crate::user32::InsertMenuW(m, cmd, f, ins, item) } else { crate::user32::InsertMenuA(m, cmd, f, ins, item) }
+            if wide { crate::user32::InsertMenuW(m, cmd, f, ins as usize, item) } else { crate::user32::InsertMenuA(m, cmd, f, ins as usize, item) }
         }
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeMenuA(m: u32, cmd: u32, item: u32, ins: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn ChangeMenuA(m: u32, cmd: u32, item: usize, ins: u32, fl: u32) -> i32 {
     change_menu(m, cmd, item, ins, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeMenuW(m: u32, cmd: u32, item: u32, ins: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn ChangeMenuW(m: u32, cmd: u32, item: usize, ins: u32, fl: u32) -> i32 {
     change_menu(m, cmd, item, ins, fl, true)
 }
 
 /// DragObject: Windows 3.x's File Manager drag; not done (0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DragObject(_p: u32, _f: u32, _fmt: u32, _d: u32, _c: u32) -> u32 {
+pub extern "stdcall" fn DragObject(_p: u32, _f: u32, _fmt: u32, _d: usize, _c: u32) -> u32 {
     0
 }
 
@@ -782,20 +783,20 @@ pub extern "stdcall" fn SetLastErrorEx(e: u32, _t: u32) {
 /// The DPI everything is drawn at (the display's).
 fn system_dpi() -> u32 {
     let dc = u32_::GetDC(0);
-    let d = crate::gdi32::GetDeviceCaps(dc, 88);
-    u32_::ReleaseDC(0, dc);
+    let d = crate::gdi32::GetDeviceCaps(dc as u32, 88);
+    u32_::ReleaseDC(0, dc as u32);
     if d > 0 { d as u32 } else { 96 }
 }
 
-const UNAWARE: i32 = -1;
-const SYSTEM_AWARE: i32 = -2;
-const PER_MONITOR: i32 = -3;
-const PER_MONITOR_V2: i32 = -4;
-const GDI_SCALED: i32 = -5;
+const UNAWARE: isize = -1;
+const SYSTEM_AWARE: isize = -2;
+const PER_MONITOR: isize = -3;
+const PER_MONITOR_V2: isize = -4;
+const GDI_SCALED: isize = -5;
 
-static CONTEXT: crate::Global<i32> = crate::Global::new(SYSTEM_AWARE);
+static CONTEXT: crate::Global<isize> = crate::Global::new(SYSTEM_AWARE);
 
-fn valid_ctx(c: i32) -> bool {
+fn valid_ctx(c: isize) -> bool {
     (GDI_SCALED..=UNAWARE).contains(&c)
 }
 
@@ -825,17 +826,17 @@ pub extern "stdcall" fn GetSystemMetricsForDpi(i: i32, dpi: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SystemParametersInfoForDpi(a: u32, p: u32, pv: u32, ini: u32, _dpi: u32) -> i32 {
+pub extern "stdcall" fn SystemParametersInfoForDpi(a: u32, p: u32, pv: usize, ini: u32, _dpi: u32) -> i32 {
     u32_::SystemParametersInfoW(a, p, pv, ini)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetThreadDpiAwarenessContext() -> i32 {
+pub extern "stdcall" fn GetThreadDpiAwarenessContext() -> isize {
     *CONTEXT.get()
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetThreadDpiAwarenessContext(c: i32) -> i32 {
+pub extern "stdcall" fn SetThreadDpiAwarenessContext(c: isize) -> isize {
     if !valid_ctx(c) {
         return fail(87, 0);
     }
@@ -843,28 +844,28 @@ pub extern "stdcall" fn SetThreadDpiAwarenessContext(c: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetProcessDpiAwarenessContext(c: i32) -> i32 {
+pub extern "stdcall" fn SetProcessDpiAwarenessContext(c: isize) -> i32 {
     if !valid_ctx(c) {
         return fail(87, 0);
     }
-    *CONTEXT.get() = c;
+    *CONTEXT.get() = (c as i32) as isize;
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowDpiAwarenessContext(h: u32) -> i32 {
+pub extern "stdcall" fn GetWindowDpiAwarenessContext(h: u32) -> isize {
     if wnd::wnd(hw(h)).is_none() { 0 } else { *CONTEXT.get() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDpiAwarenessContextForProcess(_p: u32) -> i32 {
+pub extern "stdcall" fn GetDpiAwarenessContextForProcess(_p: u32) -> isize {
     *CONTEXT.get()
 }
 
 /// The DPI_AWARENESS of a context: UNAWARE 0, SYSTEM_AWARE 1,
 /// PER_MONITOR_AWARE 2; INVALID -1.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAwarenessFromDpiAwarenessContext(c: i32) -> i32 {
+pub extern "stdcall" fn GetAwarenessFromDpiAwarenessContext(c: isize) -> i32 {
     match c {
         UNAWARE | GDI_SCALED => 0,
         SYSTEM_AWARE => 1,
@@ -874,7 +875,7 @@ pub extern "stdcall" fn GetAwarenessFromDpiAwarenessContext(c: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDpiFromDpiAwarenessContext(c: i32) -> u32 {
+pub extern "stdcall" fn GetDpiFromDpiAwarenessContext(c: isize) -> u32 {
     match c {
         UNAWARE | GDI_SCALED => 96,
         SYSTEM_AWARE => system_dpi(),
@@ -883,12 +884,12 @@ pub extern "stdcall" fn GetDpiFromDpiAwarenessContext(c: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AreDpiAwarenessContextsEqual(a: i32, b: i32) -> i32 {
+pub extern "stdcall" fn AreDpiAwarenessContextsEqual(a: isize, b: isize) -> i32 {
     (valid_ctx(a) && a == b) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsValidDpiAwarenessContext(c: i32) -> i32 {
+pub extern "stdcall" fn IsValidDpiAwarenessContext(c: isize) -> i32 {
     valid_ctx(c) as i32
 }
 
@@ -941,26 +942,26 @@ pub extern "stdcall" fn EnableNonClientDpiScaling(_h: u32) -> i32 {
 
 /// Logical and physical points are the same (nothing is scaled).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LogicalToPhysicalPoint(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn LogicalToPhysicalPoint(h: u32, _p: usize) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PhysicalToLogicalPoint(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn PhysicalToLogicalPoint(h: u32, _p: usize) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LogicalToPhysicalPointForPerMonitorDPI(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn LogicalToPhysicalPointForPerMonitorDPI(h: u32, _p: usize) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PhysicalToLogicalPointForPerMonitorDPI(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn PhysicalToLogicalPointForPerMonitorDPI(h: u32, _p: usize) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn WindowFromPhysicalPoint(x: i32, y: i32) -> u32 {
     u32_::WindowFromPoint(x, y)
 }
@@ -972,14 +973,15 @@ const RAW_KEYBOARD: u32 = 0x00ea_0002;
 
 /// RegisterRawInputDevices' registrations (RAWINPUTDEVICE: usage page,
 /// usage, flags, target).
+const RAW_DEVICE: usize = crate::at(12, 16);
 static RAW: crate::Global<Vec<[u32; 3]>> = crate::Global::new(Vec::new());
 
-pub fn register_raw(p: u32, n: u32, size: u32) -> i32 {
-    if p == 0 || size != 12 {
+pub fn register_raw(p: usize, n: u32, size: u32) -> i32 {
+    if p == 0 || size as usize != RAW_DEVICE {
         return fail(87, 0);
     }
     for i in 0..n {
-        let o = p + 12 * i;
+        let o = p + RAW_DEVICE * i as usize;
         let (page_usage, fl, target) = (rd(o, 0), rd(o, 4), rd(o, 8));
         let raw = RAW.get();
         raw.retain(|r| r[0] != page_usage);
@@ -992,8 +994,8 @@ pub fn register_raw(p: u32, n: u32, size: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRegisteredRawInputDevices(p: u32, n: u32, size: u32) -> i32 {
-    if n == 0 || size != 12 {
+pub extern "stdcall" fn GetRegisteredRawInputDevices(p: usize, n: usize, size: u32) -> i32 {
+    if n == 0 || size as usize != RAW_DEVICE {
         return fail(87, -1);
     }
     let raw = RAW.get();
@@ -1002,17 +1004,17 @@ pub extern "stdcall" fn GetRegisteredRawInputDevices(p: u32, n: u32, size: u32) 
         return if p == 0 { 0 } else { fail(122, -1) };
     }
     for (i, r) in raw.iter().enumerate() {
-        let o = p + 12 * i as u32;
+        let o = p + RAW_DEVICE * i;
         wr(o, 0, r[0]);
         wr(o, 4, r[1]);
-        wr(o, 8, r[2]);
+        crate::wrw(o, 8, crate::handle(r[2]));
     }
     raw.len() as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawInputDeviceList(p: u32, n: u32, size: u32) -> i32 {
-    if n == 0 || size != 8 {
+pub extern "stdcall" fn GetRawInputDeviceList(p: usize, n: usize, size: u32) -> i32 {
+    if n == 0 || size as usize != 2 * crate::W {
         return fail(87, -1);
     }
     if p == 0 {
@@ -1023,16 +1025,16 @@ pub extern "stdcall" fn GetRawInputDeviceList(p: u32, n: u32, size: u32) -> i32 
         wr(n, 0, 2);
         return fail(122, -1);
     }
-    wr(p, 0, RAW_MOUSE);
-    wr(p, 4, 0);
-    wr(p, 8, RAW_KEYBOARD);
-    wr(p, 12, 1);
+    crate::wrw(p, 0, RAW_MOUSE as usize);
+    crate::wrw(p, crate::W, 0);
+    crate::wrw(p, 2 * crate::W, RAW_KEYBOARD as usize);
+    crate::wrw(p, 3 * crate::W, 1);
     2
 }
 
 /// GetRawInputDeviceInfo(A/W)(device, RIDI_DEVICENAME or
 /// RIDI_DEVICEINFO, data, &size).
-fn raw_info(h: u32, cmd: u32, p: u32, n: u32, wide: bool) -> i32 {
+fn raw_info(h: u32, cmd: u32, p: usize, n: usize, wide: bool) -> i32 {
     if (h != RAW_MOUSE && h != RAW_KEYBOARD) || n == 0 {
         return fail(6, -1);
     }
@@ -1067,23 +1069,23 @@ fn raw_info(h: u32, cmd: u32, p: u32, n: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawInputDeviceInfoA(h: u32, cmd: u32, p: u32, n: u32) -> i32 {
+pub extern "stdcall" fn GetRawInputDeviceInfoA(h: u32, cmd: u32, p: usize, n: usize) -> i32 {
     raw_info(h, cmd, p, n, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawInputDeviceInfoW(h: u32, cmd: u32, p: u32, n: u32) -> i32 {
+pub extern "stdcall" fn GetRawInputDeviceInfoW(h: u32, cmd: u32, p: usize, n: usize) -> i32 {
     raw_info(h, cmd, p, n, true)
 }
 
 /// No WM_INPUT is ever sent, so no raw input handle is valid.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawInputData(_h: u32, _c: u32, _p: u32, _n: u32, _hs: u32) -> i32 {
+pub extern "stdcall" fn GetRawInputData(_h: u32, _c: u32, _p: usize, _n: usize, _hs: u32) -> i32 {
     fail(6, -1)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawInputBuffer(_p: u32, n: u32, _hs: u32) -> i32 {
+pub extern "stdcall" fn GetRawInputBuffer(_p: usize, n: usize, _hs: u32) -> i32 {
     if n != 0 {
         wr(n, 0, 0);
     }
@@ -1091,19 +1093,19 @@ pub extern "stdcall" fn GetRawInputBuffer(_p: u32, n: u32, _hs: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefRawInputProc(_p: u32, _n: i32, _hs: u32) -> u32 {
+pub extern "stdcall" fn DefRawInputProc(_p: usize, _n: i32, _hs: u32) -> usize {
     0
 }
 
 /// GetMouseMovePointsEx(size, in, buf, n, resolution): the pointer's
 /// position now (one point).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMouseMovePointsEx(size: u32, _in: u32, buf: u32, n: i32, _res: u32) -> i32 {
+pub extern "stdcall" fn GetMouseMovePointsEx(size: u32, _in: usize, buf: usize, n: i32, _res: u32) -> i32 {
     if size != 16 || buf == 0 || n < 1 {
         return fail(87, -1);
     }
     let mut pt = [0i32; 2];
-    u32_::GetCursorPos(pt.as_mut_ptr() as u32);
+    u32_::GetCursorPos(pt.as_mut_ptr() as usize);
     wr(buf, 0, pt[0] as u32);
     wr(buf, 4, pt[1] as u32);
     wr(buf, 8, crate::kern::tick_count());
@@ -1133,7 +1135,7 @@ pub extern "stdcall" fn UnloadKeyboardLayout(_h: u32) -> i32 {
 
 /// The input's source: unknown (IMDT_UNAVAILABLE, IMO_UNAVAILABLE).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCurrentInputMessageSource(p: u32) -> i32 {
+pub extern "stdcall" fn GetCurrentInputMessageSource(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -1143,7 +1145,7 @@ pub extern "stdcall" fn GetCurrentInputMessageSource(p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCIMSSM(p: u32) -> i32 {
+pub extern "stdcall" fn GetCIMSSM(p: usize) -> i32 {
     GetCurrentInputMessageSource(p)
 }
 
@@ -1161,7 +1163,7 @@ pub extern "stdcall" fn IsMouseInPointerEnabled() -> i32 {
 
 /// GetPointerDevices(&count, devices): none.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerDevices(n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerDevices(n: usize, _p: usize) -> i32 {
     if n == 0 {
         return fail(87, 0);
     }
@@ -1171,102 +1173,102 @@ pub extern "stdcall" fn GetPointerDevices(n: u32, _p: u32) -> i32 {
 
 /// The pointer queries: no pointer ID is valid (ERROR_INVALID_PARAMETER).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerType(_id: u32, _t: u32) -> i32 {
+pub extern "stdcall" fn GetPointerType(_id: u32, _t: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerCursorId(_id: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn GetPointerCursorId(_id: u32, _c: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerInfo(_id: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerInfo(_id: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerInfoHistory(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFrameInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFrameInfo(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFrameInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFrameInfoHistory(_id: u32, _e: usize, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerPenInfo(_id: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerPenInfo(_id: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerPenInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerPenInfoHistory(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFramePenInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFramePenInfo(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFramePenInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFramePenInfoHistory(_id: u32, _e: usize, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerTouchInfo(_id: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerTouchInfo(_id: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerTouchInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerTouchInfoHistory(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFrameTouchInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFrameTouchInfo(_id: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerFrameTouchInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerFrameTouchInfoHistory(_id: u32, _e: usize, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerInputTransform(_id: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerInputTransform(_id: u32, _n: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerDevice(_d: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerDevice(_d: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerDeviceProperties(_d: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerDeviceProperties(_d: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerDeviceRects(_d: u32, _a: u32, _b: u32) -> i32 {
+pub extern "stdcall" fn GetPointerDeviceRects(_d: u32, _a: usize, _b: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPointerDeviceCursors(_d: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetPointerDeviceCursors(_d: u32, _n: usize, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetRawPointerDeviceData(_id: u32, _h: u32, _n: u32, _pr: u32, _v: u32) -> i32 {
+pub extern "stdcall" fn GetRawPointerDeviceData(_id: u32, _h: u32, _n: u32, _pr: usize, _v: usize) -> i32 {
     fail(87, 0)
 }
 
@@ -1306,17 +1308,17 @@ pub extern "stdcall" fn InitializeTouchInjection(_n: u32, _m: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InjectTouchInput(_n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn InjectTouchInput(_n: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InjectSyntheticPointerInput(_d: u32, _p: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn InjectSyntheticPointerInput(_d: u32, _p: usize, _n: u32) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTouchInputInfo(_h: u32, _n: u32, _p: u32, _s: u32) -> i32 {
+pub extern "stdcall" fn GetTouchInputInfo(_h: u32, _n: u32, _p: usize, _s: u32) -> i32 {
     fail(87, 0)
 }
 
@@ -1326,7 +1328,7 @@ pub extern "stdcall" fn CloseTouchInputHandle(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGestureInfo(_h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetGestureInfo(_h: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
@@ -1336,23 +1338,23 @@ pub extern "stdcall" fn CloseGestureInfoHandle(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGestureExtraArgs(_h: u32, _n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetGestureExtraArgs(_h: u32, _n: u32, _p: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EvaluateProximityToRect(_b: u32, _i: u32, _r: u32) -> i32 {
+pub extern "stdcall" fn EvaluateProximityToRect(_b: usize, _i: usize, _r: usize) -> i32 {
     fail(87, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EvaluateProximityToPolygon(_n: u32, _c: u32, _i: u32, _r: u32) -> i32 {
+pub extern "stdcall" fn EvaluateProximityToPolygon(_n: u32, _c: usize, _i: usize, _r: usize) -> i32 {
     fail(87, 0)
 }
 
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateSyntheticPointerDevice(_t: u32, _n: u32, _m: u32) -> u32 {
+pub extern "stdcall" fn CreateSyntheticPointerDevice(_t: u32, _n: u32, _m: u32) -> usize {
     fail(50, 0)
 }
 
@@ -1360,7 +1362,7 @@ pub extern "stdcall" fn CreateSyntheticPointerDevice(_t: u32, _n: u32, _m: u32) 
 pub extern "stdcall" fn DestroySyntheticPointerDevice(_d: u32) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PackTouchHitTestingProximityEvaluation(_i: u32, _r: u32) -> u32 {
+pub extern "stdcall" fn PackTouchHitTestingProximityEvaluation(_i: usize, _r: usize) -> usize {
     0
 }
 
@@ -1386,7 +1388,7 @@ pub extern "stdcall" fn UnregisterTouchWindow(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsTouchWindow(h: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn IsTouchWindow(h: u32, fl: usize) -> i32 {
     match kept("touch", h) {
         Some(v) => {
             if fl != 0 {
@@ -1401,13 +1403,13 @@ pub extern "stdcall" fn IsTouchWindow(h: u32, fl: u32) -> i32 {
 /// GetGestureConfig: the defaults (every gesture on); SetGestureConfig
 /// takes them.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGestureConfig(_h: u32, _r: u32, _f: u32, n: u32, p: u32, size: u32) -> i32 {
+pub extern "stdcall" fn GetGestureConfig(_h: u32, _r: u32, _f: u32, n: usize, p: usize, size: u32) -> i32 {
     if n == 0 || size != 12 {
         return fail(87, 0);
     }
     if p != 0 {
         for i in 0..rd(n, 0) {
-            let o = p + 12 * i;
+            let o = p + (12 * i) as usize;
             wr(o, 4, 0xffff_ffff);
             wr(o, 8, 0);
         }
@@ -1416,7 +1418,7 @@ pub extern "stdcall" fn GetGestureConfig(_h: u32, _r: u32, _f: u32, n: u32, p: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetGestureConfig(_h: u32, _r: u32, _n: u32, _p: u32, _s: u32) -> i32 {
+pub extern "stdcall" fn SetGestureConfig(_h: u32, _r: u32, _n: u32, _p: usize, _s: u32) -> i32 {
     1
 }
 
@@ -1439,24 +1441,24 @@ pub extern "stdcall" fn GetKBCodePage() -> u32 {
 // ---- Messages ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BroadcastSystemMessage(f: u32, r: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn BroadcastSystemMessage(f: u32, r: usize, m: u32, wp: usize, lp: usize) -> i32 {
     u32_::BroadcastSystemMessageA(f, r, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BroadcastSystemMessageExA(f: u32, r: u32, m: u32, wp: u32, lp: u32, _info: u32) -> i32 {
+pub extern "stdcall" fn BroadcastSystemMessageExA(f: u32, r: usize, m: u32, wp: usize, lp: usize, _info: usize) -> i32 {
     u32_::BroadcastSystemMessageA(f, r, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BroadcastSystemMessageExW(f: u32, r: u32, m: u32, wp: u32, lp: u32, _info: u32) -> i32 {
+pub extern "stdcall" fn BroadcastSystemMessageExW(f: u32, r: usize, m: u32, wp: usize, lp: usize, _info: usize) -> i32 {
     u32_::BroadcastSystemMessageW(f, r, m, wp, lp)
 }
 
 /// SendMessageCallback(A/W)(hwnd, msg, wp, lp, proc, data): sent, then
 /// proc(hwnd, msg, data, result) (for each top-level window with
 /// HWND_BROADCAST).
-fn send_callback(h: u32, m: u32, wp: u32, lp: u32, f: u32, data: u32, wide: bool) -> i32 {
+fn send_callback(h: u32, m: u32, wp: usize, lp: usize, f: usize, data: usize, wide: bool) -> i32 {
     let targets: Vec<u32> = if h == 0xffff {
         wnd::all_windows().into_iter().map(|w| w as u32).filter(|&w| u32_::GetParent(w) == 0).collect()
     } else {
@@ -1468,39 +1470,39 @@ fn send_callback(h: u32, m: u32, wp: u32, lp: u32, f: u32, data: u32, wide: bool
     for t in targets {
         let r = if wide { u32_::SendMessageW(t, m, wp, lp) } else { u32_::SendMessageA(t, m, wp, lp) };
         if f != 0 {
-            crate::call4(f, t, m, data, r);
+            crate::call4(f, t as usize, m as usize, data, r);
         }
     }
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageCallbackA(h: u32, m: u32, wp: u32, lp: u32, f: u32, d: u32) -> i32 {
+pub extern "stdcall" fn SendMessageCallbackA(h: u32, m: u32, wp: usize, lp: usize, f: usize, d: usize) -> i32 {
     send_callback(h, m, wp, lp, f, d, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageCallbackW(h: u32, m: u32, wp: u32, lp: u32, f: u32, d: u32) -> i32 {
+pub extern "stdcall" fn SendMessageCallbackW(h: u32, m: u32, wp: usize, lp: usize, f: usize, d: usize) -> i32 {
     send_callback(h, m, wp, lp, f, d, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallMsgFilter(p: u32, code: i32) -> i32 {
+pub extern "stdcall" fn CallMsgFilter(p: usize, code: i32) -> i32 {
     u32_::CallMsgFilterA(p, code)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsDialogMessage(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn IsDialogMessage(h: u32, p: usize) -> i32 {
     crate::dialog::IsDialogMessageA(h, p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateAccelerator(h: u32, a: u32, p: u32) -> i32 {
+pub extern "stdcall" fn TranslateAccelerator(h: u32, a: u32, p: usize) -> i32 {
     u32_::TranslateAcceleratorA(h, a, p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowsHookW(id: i32, f: u32) -> u32 {
+pub extern "stdcall" fn SetWindowsHookW(id: i32, f: u32) -> usize {
     u32_::SetWindowsHookA(id, f)
 }
 
@@ -1512,7 +1514,7 @@ pub extern "stdcall" fn ChangeWindowMessageFilter(_m: u32, _f: u32) -> i32 {
 /// ChangeWindowMessageFilterEx(hwnd, msg, action, CHANGEFILTERSTRUCT):
 /// every message is let through (MSGFLTINFO_NONE).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeWindowMessageFilterEx(h: u32, _m: u32, _a: u32, p: u32) -> i32 {
+pub extern "stdcall" fn ChangeWindowMessageFilterEx(h: u32, _m: u32, _a: u32, p: usize) -> i32 {
     if wnd::wnd(hw(h)).is_none() {
         return fail(1400, 0);
     }
@@ -1538,8 +1540,8 @@ pub extern "stdcall" fn DeregisterShellHookWindow(h: u32) -> i32 {
 }
 
 /// Packed DDE lParams: (low, high) by handle.
-static DDE: crate::Global<Vec<Option<(u32, u32)>>> = crate::Global::new(Vec::new());
-const DDE_BASE: u32 = 0x00e9_0001;
+static DDE: crate::Global<Vec<Option<(usize, usize)>>> = crate::Global::new(Vec::new());
+const DDE_BASE: usize = 0x00e9_0001;
 
 /// The messages whose lParam is packed: WM_DDE_ACK (0x3e4), ADVISE
 /// (0x3e2), DATA (0x3e5), POKE (0x3e7).
@@ -1548,7 +1550,7 @@ fn packed(m: u32) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PackDDElParam(m: u32, lo: u32, hi: u32) -> u32 {
+pub extern "stdcall" fn PackDDElParam(m: u32, lo: usize, hi: usize) -> usize {
     if !packed(m) {
         return (lo & 0xffff) | (hi << 16);
     }
@@ -1563,7 +1565,7 @@ pub extern "stdcall" fn PackDDElParam(m: u32, lo: u32, hi: u32) -> u32 {
             d.len() - 1
         }
     };
-    DDE_BASE + i as u32
+    DDE_BASE + i
 }
 
 /// ImpersonateDdeClientWindow(client, server): rs2 has no security
@@ -1574,16 +1576,16 @@ pub extern "stdcall" fn ImpersonateDdeClientWindow(client: u32, server: u32) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnpackDDElParam(m: u32, lp: u32, lo: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn UnpackDDElParam(m: u32, lp: usize, lo: usize, hi: usize) -> i32 {
     let (a, b) = if packed(m) {
         match lp.checked_sub(DDE_BASE).and_then(|i| DDE.get().get(i as usize).copied().flatten()) {
             Some(v) => v,
             None => {
                 if lo != 0 {
-                    wr(lo, 0, 0);
+                    crate::wrw(lo, 0, 0);
                 }
                 if hi != 0 {
-                    wr(hi, 0, 0);
+                    crate::wrw(hi, 0, 0);
                 }
                 return 0;
             }
@@ -1592,16 +1594,16 @@ pub extern "stdcall" fn UnpackDDElParam(m: u32, lp: u32, lo: u32, hi: u32) -> i3
         (lp & 0xffff, lp >> 16)
     };
     if lo != 0 {
-        wr(lo, 0, a);
+        crate::wrw(lo, 0, a);
     }
     if hi != 0 {
-        wr(hi, 0, b);
+        crate::wrw(hi, 0, b);
     }
     1
 }
 
 /// A DDE message's lParam as (low, high): unpacked if packed.
-pub fn unpack_dde(m: u32, lp: u32) -> (u32, u32) {
+pub fn unpack_dde(m: u32, lp: usize) -> (usize, usize) {
     if packed(m) {
         return lp.checked_sub(DDE_BASE).and_then(|i| DDE.get().get(i as usize).copied().flatten()).unwrap_or((lp & 0xffff, lp >> 16));
     }
@@ -1609,7 +1611,7 @@ pub fn unpack_dde(m: u32, lp: u32) -> (u32, u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeDDElParam(m: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn FreeDDElParam(m: u32, lp: usize) -> i32 {
     if packed(m)
         && let Some(e) = lp.checked_sub(DDE_BASE).and_then(|i| DDE.get().get_mut(i as usize))
     {
@@ -1619,7 +1621,7 @@ pub extern "stdcall" fn FreeDDElParam(m: u32, lp: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReuseDDElParam(lp: u32, min: u32, mout: u32, lo: u32, hi: u32) -> u32 {
+pub extern "stdcall" fn ReuseDDElParam(lp: usize, min: u32, mout: u32, lo: usize, hi: usize) -> usize {
     FreeDDElParam(min, lp);
     PackDDElParam(mout, lo, hi)
 }
@@ -1634,7 +1636,7 @@ pub extern "stdcall" fn UserHandleGrantAccess(_h: u32, _j: u32, _g: i32) -> i32 
 /// EnumProps(Ex)(A/W): proc(hwnd, name, data[, lParam]) for each
 /// property (an atom's name is the atom) until it returns FALSE; the
 /// last result, -1 for none.
-fn enum_props(h: u32, f: u32, lp: u32, ex: bool, wide: bool) -> i32 {
+fn enum_props(h: u32, f: usize, lp: usize, ex: bool, wide: bool) -> i32 {
     let Some(w) = wnd::wnd(hw(h)) else { return -1 };
     let props = w.props.clone();
     let mut r = -1;
@@ -1645,11 +1647,11 @@ fn enum_props(h: u32, f: u32, lp: u32, ex: bool, wide: bool) -> i32 {
         let mut wn = crate::to_wide(&name);
         wn.push(0);
         let np = match atom {
-            Some(at) => at as u32,
-            None if wide => wn.as_ptr() as u32,
-            None => a.as_ptr() as u32,
+            Some(at) => at as usize,
+            None if wide => wn.as_ptr() as usize,
+            None => a.as_ptr() as usize,
         };
-        r = if ex { crate::call4(f, h, np, v, lp) } else { crate::call4_3(f, h, np, v) } as i32;
+        r = if ex { crate::call4(f, h as usize, np as usize, v, lp) } else { crate::call4_3(f, h as usize, np as usize, v) } as i32;
         if r == 0 {
             break;
         }
@@ -1658,22 +1660,22 @@ fn enum_props(h: u32, f: u32, lp: u32, ex: bool, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPropsA(h: u32, f: u32) -> i32 {
+pub extern "stdcall" fn EnumPropsA(h: u32, f: usize) -> i32 {
     enum_props(h, f, 0, false, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPropsW(h: u32, f: u32) -> i32 {
+pub extern "stdcall" fn EnumPropsW(h: u32, f: usize) -> i32 {
     enum_props(h, f, 0, false, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPropsExA(h: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumPropsExA(h: u32, f: usize, lp: usize) -> i32 {
     enum_props(h, f, lp, true, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPropsExW(h: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumPropsExW(h: u32, f: usize, lp: usize) -> i32 {
     enum_props(h, f, lp, true, true)
 }
 
@@ -1687,27 +1689,27 @@ fn desktop(name: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDesktopA(n: u32, _d: u32, _m: u32, _f: u32, _a: u32, _s: u32) -> u32 {
-    desktop(str_arg(n, false))
+pub extern "stdcall" fn CreateDesktopA(n: usize, _d: usize, _m: usize, _f: u32, _a: u32, _s: usize) -> usize {
+    crate::handle(desktop(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDesktopW(n: u32, _d: u32, _m: u32, _f: u32, _a: u32, _s: u32) -> u32 {
-    desktop(str_arg(n, true))
+pub extern "stdcall" fn CreateDesktopW(n: usize, _d: usize, _m: usize, _f: u32, _a: u32, _s: usize) -> usize {
+    crate::handle(desktop(str_arg(n, true)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDesktopExA(n: u32, _d: u32, _m: u32, _f: u32, _a: u32, _s: u32, _h: u32, _p: u32) -> u32 {
-    desktop(str_arg(n, false))
+pub extern "stdcall" fn CreateDesktopExA(n: usize, _d: usize, _m: usize, _f: u32, _a: u32, _s: usize, _h: u32, _p: usize) -> usize {
+    crate::handle(desktop(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDesktopExW(n: u32, _d: u32, _m: u32, _f: u32, _a: u32, _s: u32, _h: u32, _p: u32) -> u32 {
-    desktop(str_arg(n, true))
+pub extern "stdcall" fn CreateDesktopExW(n: usize, _d: usize, _m: usize, _f: u32, _a: u32, _s: usize, _h: u32, _p: usize) -> usize {
+    crate::handle(desktop(str_arg(n, true)))
 }
 
 /// EnumDesktops(A/W)(winsta, proc, lParam): "Default".
-fn enum_desktops(f: u32, lp: u32, wide: bool, name: &[u8]) -> i32 {
+fn enum_desktops(f: usize, lp: usize, wide: bool, name: &[u8]) -> i32 {
     if f == 0 {
         return 0;
     }
@@ -1715,26 +1717,26 @@ fn enum_desktops(f: u32, lp: u32, wide: bool, name: &[u8]) -> i32 {
     a.push(0);
     let mut w = crate::to_wide(name);
     w.push(0);
-    crate::call4_2(f, if wide { w.as_ptr() as u32 } else { a.as_ptr() as u32 }, lp) as i32
+    crate::call4_2(f, if wide { w.as_ptr() as usize } else { a.as_ptr() as usize }, lp) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDesktopsA(_ws: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumDesktopsA(_ws: u32, f: usize, lp: usize) -> i32 {
     enum_desktops(f, lp, false, b"Default")
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDesktopsW(_ws: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumDesktopsW(_ws: u32, f: usize, lp: usize) -> i32 {
     enum_desktops(f, lp, true, b"Default")
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumWindowStationsA(f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumWindowStationsA(f: usize, lp: usize) -> i32 {
     enum_desktops(f, lp, false, b"WinSta0")
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumWindowStationsW(f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumWindowStationsW(f: usize, lp: usize) -> i32 {
     enum_desktops(f, lp, true, b"WinSta0")
 }
 
@@ -1743,23 +1745,23 @@ fn winsta(name: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenWindowStationA(n: u32, _i: i32, _a: u32) -> u32 {
-    winsta(str_arg(n, false))
+pub extern "stdcall" fn OpenWindowStationA(n: usize, _i: i32, _a: u32) -> usize {
+    crate::handle(winsta(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenWindowStationW(n: u32, _i: i32, _a: u32) -> u32 {
-    winsta(str_arg(n, true))
+pub extern "stdcall" fn OpenWindowStationW(n: usize, _i: i32, _a: u32) -> usize {
+    crate::handle(winsta(str_arg(n, true)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateWindowStationA(n: u32, _f: u32, _a: u32, _s: u32) -> u32 {
-    if str_arg(n, false).is_empty() { WINSTA } else { winsta(str_arg(n, false)) }
+pub extern "stdcall" fn CreateWindowStationA(n: usize, _f: u32, _a: u32, _s: usize) -> usize {
+    if str_arg(n, false).is_empty() { crate::handle(WINSTA) } else { crate::handle(winsta(str_arg(n, false))) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateWindowStationW(n: u32, _f: u32, _a: u32, _s: u32) -> u32 {
-    if str_arg(n, true).is_empty() { WINSTA } else { winsta(str_arg(n, true)) }
+pub extern "stdcall" fn CreateWindowStationW(n: usize, _f: u32, _a: u32, _s: usize) -> usize {
+    if str_arg(n, true).is_empty() { crate::handle(WINSTA) } else { crate::handle(winsta(str_arg(n, true))) }
 }
 
 #[unsafe(no_mangle)]
@@ -1768,19 +1770,19 @@ pub extern "stdcall" fn SetProcessWindowStation(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetUserObjectInformationA(h: u32, _i: u32, _p: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn SetUserObjectInformationA(h: u32, _i: u32, _p: usize, _n: u32) -> i32 {
     (h == WINSTA || h == DESKTOP) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetUserObjectInformationW(h: u32, i: u32, p: u32, n: u32) -> i32 {
+pub extern "stdcall" fn SetUserObjectInformationW(h: u32, i: u32, p: usize, n: u32) -> i32 {
     SetUserObjectInformationA(h, i, p, n)
 }
 
 /// GetUserObjectSecurity: an empty self-relative security descriptor
 /// (everyone may do everything).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUserObjectSecurity(h: u32, _si: u32, p: u32, n: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetUserObjectSecurity(h: u32, _si: usize, p: usize, n: u32, need: usize) -> i32 {
     if h != WINSTA && h != DESKTOP {
         return fail(6, 0);
     }
@@ -1796,18 +1798,18 @@ pub extern "stdcall" fn GetUserObjectSecurity(h: u32, _si: u32, p: u32, n: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetUserObjectSecurity(h: u32, _si: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn SetUserObjectSecurity(h: u32, _si: usize, _p: usize) -> i32 {
     (h == WINSTA || h == DESKTOP) as i32
 }
 
 // ---- Cursors and icons ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateCursor(_hi: u32, x: i32, y: i32, w: i32, h: i32, and: *const u8, xor: *const u8) -> u32 {
+pub extern "stdcall" fn CreateCursor(_hi: usize, x: i32, y: i32, w: i32, h: i32, and: *const u8, xor: *const u8) -> usize {
     if and.is_null() || xor.is_null() {
         return 0;
     }
-    crate::icon::create_cursor(w, h, (x, y), and, xor) as u32
+    crate::handle(crate::icon::create_cursor(w, h, (x, y), and, xor) as u32)
 }
 
 /// LoadCursorFromFile(A/W): a .cur (or .ico) file.
@@ -1819,17 +1821,17 @@ fn cursor_file(path: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadCursorFromFileA(n: u32) -> u32 {
-    cursor_file(str_arg(n, false))
+pub extern "stdcall" fn LoadCursorFromFileA(n: usize) -> usize {
+    crate::handle(cursor_file(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadCursorFromFileW(n: u32) -> u32 {
-    cursor_file(str_arg(n, true))
+pub extern "stdcall" fn LoadCursorFromFileW(n: usize) -> usize {
+    crate::handle(cursor_file(str_arg(n, true)))
 }
 
 /// GetIconInfoEx(A/W)(icon, ICONINFOEX): GetIconInfo's, no resource.
-fn icon_info_ex(h: u32, p: u32, wide: bool) -> i32 {
+fn icon_info_ex(h: u32, p: usize, wide: bool) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -1839,23 +1841,23 @@ fn icon_info_ex(h: u32, p: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIconInfoExA(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetIconInfoExA(h: u32, p: usize) -> i32 {
     icon_info_ex(h, p, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIconInfoExW(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetIconInfoExW(h: u32, p: usize) -> i32 {
     icon_info_ex(h, p, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LookupIconIdFromDirectory(p: u32, f: i32) -> i32 {
+pub extern "stdcall" fn LookupIconIdFromDirectory(p: usize, f: i32) -> i32 {
     u32_::LookupIconIdFromDirectoryEx(p, f, 0, 0, 0)
 }
 
 /// PrivateExtractIcons(A/W)(file, index, cx, cy, icons, ids, n, flags):
 /// an .ico or .cur file's icon (index 0); with no buffer, how many.
-fn extract_icons(file: Vec<u8>, index: i32, icons: u32, ids: u32, n: u32) -> u32 {
+fn extract_icons(file: Vec<u8>, index: i32, icons: usize, ids: usize, n: u32) -> u32 {
     let Some(d) = crate::emf::read_path(&file) else { return 0 };
     let is_ico = d.len() >= 6 && d[0] == 0 && d[1] == 0 && (d[2] == 1 || d[2] == 2);
     if !is_ico {
@@ -1868,7 +1870,7 @@ fn extract_icons(file: Vec<u8>, index: i32, icons: u32, ids: u32, n: u32) -> u32
         return 0;
     }
     let h = crate::icon::from_file(&d) as u32;
-    wr(icons, 0, h);
+    crate::wrw(icons, 0, crate::handle(h));
     if ids != 0 {
         wr(ids, 0, 0);
     }
@@ -1876,22 +1878,22 @@ fn extract_icons(file: Vec<u8>, index: i32, icons: u32, ids: u32, n: u32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrivateExtractIconsA(f: u32, i: i32, _cx: i32, _cy: i32, icons: u32, ids: u32, n: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn PrivateExtractIconsA(f: usize, i: i32, _cx: i32, _cy: i32, icons: usize, ids: usize, n: u32, _fl: u32) -> u32 {
     extract_icons(str_arg(f, false), i, icons, ids, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrivateExtractIconsW(f: u32, i: i32, _cx: i32, _cy: i32, icons: u32, ids: u32, n: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn PrivateExtractIconsW(f: usize, i: i32, _cx: i32, _cy: i32, icons: usize, ids: usize, n: u32, _fl: u32) -> u32 {
     extract_icons(str_arg(f, true), i, icons, ids, n)
 }
 
 /// InternalGetWindowIcon(hwnd, ICON_BIG 1 or ICON_SMALL 0): the window's
 /// icon, else its class's.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InternalGetWindowIcon(h: u32, t: u32) -> u32 {
+pub extern "stdcall" fn InternalGetWindowIcon(h: u32, t: usize) -> u32 {
     let i = u32_::SendMessageA(h, 0x007f, t, 0);
     if i != 0 {
-        return i;
+        return i as u32;
     }
     u32_::GetClassLongA(h, if t == 0 { -34 } else { -14 })
 }
@@ -1904,18 +1906,18 @@ pub extern "stdcall" fn SetSystemCursor(_c: u32, _id: u32) -> i32 {
 // ---- Display configuration: one display ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeDisplaySettingsExA(_d: u32, m: u32, _h: u32, f: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn ChangeDisplaySettingsExA(_d: usize, m: usize, _h: u32, f: u32, _p: usize) -> i32 {
     u32_::ChangeDisplaySettingsA(m, f)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeDisplaySettingsExW(_d: u32, m: u32, _h: u32, f: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn ChangeDisplaySettingsExW(_d: usize, m: usize, _h: u32, f: u32, _p: usize) -> i32 {
     u32_::ChangeDisplaySettingsW(m, f)
 }
 
 /// GetDisplayConfigBufferSizes: one path, a source and a target mode.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDisplayConfigBufferSizes(_f: u32, paths: u32, modes: u32) -> i32 {
+pub extern "stdcall" fn GetDisplayConfigBufferSizes(_f: u32, paths: usize, modes: usize) -> i32 {
     if paths == 0 || modes == 0 {
         return 87;
     }
@@ -1927,7 +1929,7 @@ pub extern "stdcall" fn GetDisplayConfigBufferSizes(_f: u32, paths: u32, modes: 
 /// QueryDisplayConfig(flags, &paths, PATH_INFO, &modes, MODE_INFO,
 /// &topology): the display at the screen's size, 60 Hz.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn QueryDisplayConfig(_f: u32, np: u32, paths: u32, nm: u32, modes: u32, topo: u32) -> i32 {
+pub extern "stdcall" fn QueryDisplayConfig(_f: u32, np: usize, paths: usize, nm: usize, modes: usize, topo: usize) -> i32 {
     if np == 0 || nm == 0 || paths == 0 || modes == 0 {
         return 87;
     }
@@ -1989,7 +1991,7 @@ pub extern "stdcall" fn QueryDisplayConfig(_f: u32, np: u32, paths: u32, nm: u32
 /// DisplayConfigGetDeviceInfo: the source's GDI name ("\\.\DISPLAY1")
 /// and the target's ("rs2 display"); others ERROR_NOT_SUPPORTED.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DisplayConfigGetDeviceInfo(p: u32) -> i32 {
+pub extern "stdcall" fn DisplayConfigGetDeviceInfo(p: usize) -> i32 {
     if p == 0 {
         return 87;
     }
@@ -2008,20 +2010,20 @@ pub extern "stdcall" fn DisplayConfigGetDeviceInfo(p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DisplayConfigSetDeviceInfo(_p: u32) -> i32 {
+pub extern "stdcall" fn DisplayConfigSetDeviceInfo(_p: usize) -> i32 {
     50
 }
 
 /// SetDisplayConfig: validation passes (SDC_VALIDATE 0x40); changes are
 /// not supported.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDisplayConfig(_np: u32, _p: u32, _nm: u32, _m: u32, f: u32) -> i32 {
+pub extern "stdcall" fn SetDisplayConfig(_np: u32, _p: usize, _nm: u32, _m: usize, f: u32) -> i32 {
     if f & 0x40 != 0 { 0 } else { 50 }
 }
 
 /// GetAutoRotationState: no sensor (AR_NOSENSOR 0x10).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAutoRotationState(p: u32) -> i32 {
+pub extern "stdcall" fn GetAutoRotationState(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -2030,7 +2032,7 @@ pub extern "stdcall" fn GetAutoRotationState(p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDisplayAutoRotationPreferences(p: u32) -> i32 {
+pub extern "stdcall" fn GetDisplayAutoRotationPreferences(p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -2068,12 +2070,12 @@ pub extern "stdcall" fn IsImmersiveProcess(_p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowFeedbackSetting(_h: u32, _f: u32, _fl: u32, _n: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn GetWindowFeedbackSetting(_h: u32, _f: u32, _fl: u32, _n: usize, _c: usize) -> i32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowFeedbackSetting(h: u32, _f: u32, _fl: u32, _n: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn SetWindowFeedbackSetting(h: u32, _f: u32, _fl: u32, _n: u32, _c: usize) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
@@ -2151,5 +2153,5 @@ pub extern "stdcall" fn MB_GetString(i: u32) -> u32 {
         &[b'&' as u16, b'T' as u16, b'r' as u16, b'y' as u16, b' ' as u16, b'A' as u16, b'g' as u16, b'a' as u16, b'i' as u16, b'n' as u16, 0],
         &[b'&' as u16, b'C' as u16, b'o' as u16, b'n' as u16, b't' as u16, b'i' as u16, b'n' as u16, b'u' as u16, b'e' as u16, 0],
     ];
-    NAMES.get(i as usize).map_or(0, |s| s.as_ptr() as u32)
+    NAMES.get(i as usize).map_or(0, |s| s.as_ptr() as _)
 }

@@ -12,31 +12,46 @@ use crate::{far_str, read_rect, rd32, wide_str, wr32, write_point, write_rect};
 
 
 /// A string argument (A or W) in the process code page; None for an ID.
-fn str_arg(p: u32, wide: bool) -> Option<Vec<u8>> {
+fn str_arg(p: usize, wide: bool) -> Option<Vec<u8>> {
     if wide { wide_str(p) } else { far_str(p).map(|s| s.to_vec()) }
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "DefWindowProcA")]
     fn __w32t_DefWindowProcA();
+    #[cfg_attr(target_arch = "x86_64", link_name = "DefWindowProcW")]
     fn __w32t_DefWindowProcW();
+    #[cfg_attr(target_arch = "x86_64", link_name = "DefDlgProcA")]
     fn __w32t_DefDlgProcA();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2ScrollBarProc")]
     fn __w32t_Rs2ScrollBarProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2ButtonProc")]
     fn __w32t_Rs2ButtonProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2StaticProc")]
     fn __w32t_Rs2StaticProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2EditProc")]
     fn __w32t_Rs2EditProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2ListBoxProc")]
     fn __w32t_Rs2ListBoxProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2ComboBoxProc")]
     fn __w32t_Rs2ComboBoxProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2MDIClientProc")]
     fn __w32t_Rs2MDIClientProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2DefFrameNative")]
     fn __w32t_Rs2DefFrameNative();
+    #[cfg_attr(target_arch = "x86_64", link_name = "DefMDIChildProcA")]
     fn __w32t_DefMDIChildProcA();
+    #[cfg_attr(target_arch = "x86_64", link_name = "DefMDIChildProcW")]
     fn __w32t_DefMDIChildProcW();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2DdemlProc")]
     fn __w32t_Rs2DdemlProc();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2ProgmanProc")]
     fn __w32t_Rs2ProgmanProc();
 }
 
 /// The address programs see of an exported procedure (its entry thunk).
-pub fn thunk(f: unsafe extern "C" fn()) -> u32 {
-    f as *const () as usize as u32
+pub fn thunk(f: unsafe extern "C" fn()) -> usize {
+    f as *const () as usize
 }
 
 /// DefDlgProcA's entry.
@@ -64,7 +79,7 @@ pub fn register_builtin() {
         (b"MDICLIENT", 0x8087, __w32t_Rs2MDIClientProc, crate::mdi::client_proc, 0, 0, 13),
         (b"#32770", 0x8002, __w32t_DefDlgProcA, crate::dialog::def_dlg_proc, wnd::CS_DBLCLKS | 0x0800, crate::dialog::DLGWINDOWEXTRA, 0),
     ];
-    wnd::add_native(crate::comdlg::proc_addr(), crate::comdlg::dlg_proc);
+    wnd::add_native(crate::comdlg::proc_addr() as usize, crate::comdlg::dlg_proc);
     // DDEML's windows (ddeml.rs).
     wnd::add_native(thunk(__w32t_Rs2DdemlProc), crate::ddeml::wnd_proc);
     wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, crate::icon::cursor_handle(32512), 0);
@@ -80,70 +95,70 @@ pub fn register_builtin() {
 
 /// DefWindowProcW as a native procedure (it takes the W form: natives
 /// are given the A form, so this is DefWindowProcA).
-fn def_window_proc_w(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn def_window_proc_w(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     wnd::def_window_proc(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2ButtonProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2ButtonProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::ctl::button(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2StaticProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2StaticProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::ctl::static_(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2EditProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2EditProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::edit::proc_(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2ListBoxProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2ListBoxProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::listbox::proc_(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2ComboBoxProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2ComboBoxProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::listbox::combo_proc(hw(h), m as u16, wp, lp)
 }
 
 /// The procedure of DDEML's windows (ddeml.rs).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2DdemlProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2DdemlProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::ddeml::wnd_proc(hw(h), m as u16, wp, lp)
 }
 
 /// The procedure of the Program Manager stand-in's windows (progman.rs).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2ProgmanProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2ProgmanProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::progman::wnd_proc(hw(h), m as u16, wp, lp)
 }
 
 /// The MDICLIENT class's procedure.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MDIClientProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2MDIClientProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::mdi::client_proc(hw(h), m as u16, wp, lp)
 }
 
 // ---- MDI (mdi.rs) ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefFrameProcA(h: u32, mc: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefFrameProcA(h: u32, mc: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::mdi::def_frame_proc(hw(h), hw(mc), m as u16, wp, lp)
 }
 
 /// The MDI client of the DefFrameProcW being converted.
 static FRAME_CLIENT: crate::Global<u16> = crate::Global::new(0);
 
-fn def_frame_native(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn def_frame_native(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::mdi::def_frame_proc(h, *FRAME_CLIENT.get(), m, wp, lp)
 }
 
 /// DefFrameProcW: the text messages converted to the A form.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefFrameProcW(h: u32, mc: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefFrameProcW(h: u32, mc: u32, m: u32, wp: usize, lp: usize) -> usize {
     let saved = core::mem::replace(FRAME_CLIENT.get(), hw(mc));
     let r = wnd::call_conv(thunk(__w32t_Rs2DefFrameNative), false, hw(h), m as u16, wp, lp, true);
     *FRAME_CLIENT.get() = saved;
@@ -152,38 +167,38 @@ pub extern "stdcall" fn DefFrameProcW(h: u32, mc: u32, m: u32, wp: u32, lp: u32)
 
 /// DefFrameProcW's A side, a native (call_conv calls it with the A form).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2DefFrameNative(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2DefFrameNative(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     def_frame_native(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefMDIChildProcA(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefMDIChildProcA(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::mdi::def_child_proc(hw(h), m as u16, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefMDIChildProcW(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefMDIChildProcW(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     wnd::call_conv(thunk(__w32t_DefMDIChildProcA), false, hw(h), m as u16, wp, lp, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateMDISysAccel(mc: u32, p: u32) -> i32 {
+pub extern "stdcall" fn TranslateMDISysAccel(mc: u32, p: usize) -> i32 {
     wnd::Msg::read(p).is_some_and(|m| crate::mdi::translate_accel(hw(mc), &m)) as i32
 }
 
-fn create_mdi_window(class: u32, title: u32, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: u32, lp: u32, wide: bool) -> u32 {
-    let cs = [class, title, hi, x as u32, y as u32, cx as u32, cy as u32, style, lp];
-    crate::mdi::create(hw(mc), cs.as_ptr() as u32, wide) as u32
+fn create_mdi_window(class: usize, title: usize, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: usize, lp: usize, wide: bool) -> u32 {
+    let cs = crate::layout::MdiCreate { class, title, owner: hi, x, y, cx, cy, style, param: lp };
+    crate::mdi::create(hw(mc), &cs as *const _ as usize, wide) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMDIWindowA(class: u32, title: u32, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: u32, lp: u32) -> u32 {
-    create_mdi_window(class, title, style, x, y, cx, cy, mc, hi, lp, false)
+pub extern "stdcall" fn CreateMDIWindowA(class: usize, title: usize, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: usize, lp: usize) -> usize {
+    crate::handle(create_mdi_window(class, title, style, x, y, cx, cy, mc, hi, lp, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMDIWindowW(class: u32, title: u32, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: u32, lp: u32) -> u32 {
-    create_mdi_window(class, title, style, x, y, cx, cy, mc, hi, lp, true)
+pub extern "stdcall" fn CreateMDIWindowW(class: usize, title: usize, style: u32, x: i32, y: i32, cx: i32, cy: i32, mc: u32, hi: usize, lp: usize) -> usize {
+    crate::handle(create_mdi_window(class, title, style, x, y, cx, cy, mc, hi, lp, true))
 }
 
 #[unsafe(no_mangle)]
@@ -193,168 +208,161 @@ pub extern "stdcall" fn ArrangeIconicWindows(h: u32) -> u32 {
 
 /// The SCROLLBAR class's procedure (programs see its address).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2ScrollBarProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2ScrollBarProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::scroll::control_proc(hw(h), m as u16, wp, lp)
 }
 
 // ---- Classes ----
 
 /// WNDCLASS(A/W) (Ex: cbSize first, hIconSm last).
-fn register(p: u32, ex: bool, wide: bool) -> u32 {
+fn register(p: usize, ex: bool, wide: bool) -> u32 {
     if p == 0 {
         return 0;
     }
-    let o = if ex { 4 } else { 0 };
-    let r = |i: u32| rd32(p, o + 4 * i);
-    let Some(name) = (if r(9) >> 16 == 0 { None } else { str_arg(r(9), wide) }) else { return crate::fail(87, 0) };
+    let c = crate::layout::WndClassEx::read(p, ex);
+    let Some(name) = (if c.name >> 16 == 0 { None } else { str_arg(c.name, wide) }) else { return crate::fail(87, 0) };
     wnd::register_class(NewClass {
         name,
-        style: r(0),
-        proc_: r(1),
+        style: c.style,
+        proc_: c.proc_,
         unicode: wide,
-        cls_extra: r(2),
-        wnd_extra: r(3),
-        hinst: r(4),
-        icon: r(5),
-        icon_sm: if ex { r(10) } else { 0 },
-        cursor: r(6),
-        brush: r(7),
-        menu: unsafe { Name::of(r(8), wide) },
+        cls_extra: c.cls_extra,
+        wnd_extra: c.wnd_extra,
+        hinst: c.hinst,
+        icon: c.icon as u32,
+        icon_sm: c.icon_sm as u32,
+        cursor: c.cursor as u32,
+        brush: c.brush as u32,
+        menu: unsafe { Name::of(c.menu, wide) },
     }) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClassA(p: u32) -> u32 {
+pub extern "stdcall" fn RegisterClassA(p: usize) -> u32 {
     register(p, false, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClassW(p: u32) -> u32 {
+pub extern "stdcall" fn RegisterClassW(p: usize) -> u32 {
     register(p, false, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClassExA(p: u32) -> u32 {
+pub extern "stdcall" fn RegisterClassExA(p: usize) -> u32 {
     register(p, true, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClassExW(p: u32) -> u32 {
+pub extern "stdcall" fn RegisterClassExW(p: usize) -> u32 {
     register(p, true, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnregisterClassA(n: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn UnregisterClassA(n: usize, hi: usize) -> i32 {
     wnd::unregister_class(&ClassName::of(n, false), hi) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnregisterClassW(n: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn UnregisterClassW(n: usize, hi: usize) -> i32 {
     wnd::unregister_class(&ClassName::of(n, true), hi) as i32
 }
 
 /// GetClassInfo(Ex): the class's WNDCLASS(EX); the atom.
-fn class_info(hi: u32, n: u32, p: u32, ex: bool, wide: bool) -> u32 {
+fn class_info(hi: usize, n: usize, p: usize, ex: bool, wide: bool) -> u32 {
     let Some(ci) = wnd::find_class(&ClassName::of(n, wide), hi) else { return crate::fail(1411, 0) };
     let Some(c) = wnd::class(ci) else { return 0 };
     if p == 0 {
         return 0;
     }
-    let o = if ex { 4 } else { 0 };
-    let v = [c.style, c.proc_, c.cls_extra.len() as u32, c.wnd_extra, c.hinst, c.icon, c.cursor, c.brush, 0, n];
-    for (i, x) in v.iter().enumerate() {
-        wr32(p, o + 4 * i as u32, *x);
-    }
-    if ex {
-        wr32(p, 44, c.icon_sm);
-    }
+    let hx = |h: u32| crate::handle(h);
+    crate::layout::WndClassEx { size: 0, style: c.style, proc_: c.proc_, cls_extra: c.cls_extra.len() as u32, wnd_extra: c.wnd_extra, hinst: c.hinst, icon: hx(c.icon), cursor: hx(c.cursor), brush: hx(c.brush), menu: 0, name: n, icon_sm: hx(c.icon_sm) }.write(p, ex);
     c.atom as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassInfoA(hi: u32, n: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetClassInfoA(hi: usize, n: usize, p: usize) -> i32 {
     class_info(hi, n, p, false, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassInfoW(hi: u32, n: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetClassInfoW(hi: usize, n: usize, p: usize) -> i32 {
     class_info(hi, n, p, false, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassInfoExA(hi: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetClassInfoExA(hi: usize, n: usize, p: usize) -> u32 {
     class_info(hi, n, p, true, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassInfoExW(hi: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetClassInfoExW(hi: usize, n: usize, p: usize) -> u32 {
     class_info(hi, n, p, true, true)
 }
 
-fn class_name(h: u32, buf: u32, max: i32, wide: bool) -> i32 {
+fn class_name(h: u32, buf: usize, max: i32, wide: bool) -> i32 {
     let Some(ci) = wnd(hw(h)).map(|w| w.class) else { return crate::fail(1400, 0) };
     let name = wnd::class(ci).map_or(Vec::new(), |c| c.name.clone());
     out_text(&name, buf, max, wide)
 }
 
 /// Text into an A or W buffer of `max` characters: the characters.
-fn out_text(t: &[u8], buf: u32, max: i32, wide: bool) -> i32 {
+fn out_text(t: &[u8], buf: usize, max: i32, wide: bool) -> i32 {
     if wide { crate::copy_out_w(&crate::to_wide(t), buf as *mut u16, max) as i32 } else { crate::copy_out(t, buf as *mut u8, max) as i32 }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassNameA(h: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetClassNameA(h: u32, b: usize, m: i32) -> i32 {
     class_name(h, b, m, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClassNameW(h: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetClassNameW(h: u32, b: usize, m: i32) -> i32 {
     class_name(h, b, m, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RealGetWindowClassA(h: u32, b: u32, m: u32) -> u32 {
+pub extern "stdcall" fn RealGetWindowClassA(h: u32, b: usize, m: u32) -> u32 {
     class_name(h, b, m as i32, false) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RealGetWindowClassW(h: u32, b: u32, m: u32) -> u32 {
+pub extern "stdcall" fn RealGetWindowClassW(h: u32, b: usize, m: u32) -> u32 {
     class_name(h, b, m as i32, true) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetClassLongA(h: u32, i: i32) -> u32 {
-    wnd::class_value(hw(h), i, None, 4)
+    (wnd::class_value(hw(h), i, None, 4)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetClassLongW(h: u32, i: i32) -> u32 {
-    wnd::class_value(hw(h), i, None, 4)
+    (wnd::class_value(hw(h), i, None, 4)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetClassLongA(h: u32, i: i32, v: u32) -> u32 {
-    wnd::class_value(hw(h), i, Some(v), 4)
+    (wnd::class_value(hw(h), i, Some(v as usize), 4)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetClassLongW(h: u32, i: i32, v: u32) -> u32 {
-    wnd::class_value(hw(h), i, Some(v), 4)
+    (wnd::class_value(hw(h), i, Some(v as usize), 4)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetClassWord(h: u32, i: i32) -> u32 {
-    wnd::class_value(hw(h), i, None, 2) & 0xffff
+    (wnd::class_value(hw(h), i, None, 2) & 0xffff) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetClassWord(h: u32, i: i32, v: u32) -> u32 {
-    wnd::class_value(hw(h), i, Some(v & 0xffff), 2) & 0xffff
+    (wnd::class_value(hw(h), i, Some((v & 0xffff) as usize), 2) & 0xffff) as u32
 }
 
 // ---- Windows ----
 
-pub fn create_window(ex: u32, class: u32, title: u32, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: u32, menu: u32, hi: u32, param: u32, wide: bool) -> u32 {
+pub fn create_window(ex: u32, class: usize, title: usize, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: u32, menu: u32, hi: usize, param: usize, wide: bool) -> u32 {
     let cname = ClassName::of(class, wide);
     let Some(ci) = wnd::find_class(&cname, hi) else {
         if crate::tracing() {
@@ -369,8 +377,8 @@ pub fn create_window(ex: u32, class: u32, title: u32, style: u32, x: i32, y: i32
     let text = str_arg(title, wide).unwrap_or_default();
     // WS_EX_MDICHILD: lpCreateParams is an MDICREATESTRUCT with the
     // caller's parameter in its lParam.
-    let mcs = [class, title, hi, x as u32, y as u32, cx as u32, cy as u32, style, param];
-    let param = if ex & 0x40 != 0 && crate::mdi::is_client(hw(parent)) { mcs.as_ptr() as u32 } else { param };
+    let mcs = crate::layout::MdiCreate { class, title, owner: hi, x, y, cx, cy, style, param };
+    let param = if ex & 0x40 != 0 && crate::mdi::is_client(hw(parent)) { &mcs as *const _ as usize } else { param };
     // HWND_MESSAGE (-3): a message-only window, a hidden top-level one.
     let parent = if parent == 0xffff_fffd { 0 } else { hw(parent) };
     wnd::create(&wnd::Create {
@@ -390,13 +398,13 @@ pub fn create_window(ex: u32, class: u32, title: u32, style: u32, x: i32, y: i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateWindowExA(ex: u32, c: u32, t: u32, s: u32, x: i32, y: i32, cx: i32, cy: i32, p: u32, m: u32, hi: u32, lp: u32) -> u32 {
-    create_window(ex, c, t, s, x, y, cx, cy, p, m, hi, lp, false)
+pub extern "stdcall" fn CreateWindowExA(ex: u32, c: usize, t: usize, s: u32, x: i32, y: i32, cx: i32, cy: i32, p: u32, m: u32, hi: usize, lp: usize) -> usize {
+    crate::handle(create_window(ex, c, t, s, x, y, cx, cy, p, m, hi, lp, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateWindowExW(ex: u32, c: u32, t: u32, s: u32, x: i32, y: i32, cx: i32, cy: i32, p: u32, m: u32, hi: u32, lp: u32) -> u32 {
-    create_window(ex, c, t, s, x, y, cx, cy, p, m, hi, lp, true)
+pub extern "stdcall" fn CreateWindowExW(ex: u32, c: usize, t: usize, s: u32, x: i32, y: i32, cx: i32, cy: i32, p: u32, m: u32, hi: usize, lp: usize) -> usize {
+    crate::handle(create_window(ex, c, t, s, x, y, cx, cy, p, m, hi, lp, true))
 }
 
 #[unsafe(no_mangle)]
@@ -441,14 +449,14 @@ pub extern "stdcall" fn SetWindowPos(h: u32, after: u32, x: i32, y: i32, cx: i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BeginDeferWindowPos(_n: i32) -> u32 {
+pub extern "stdcall" fn BeginDeferWindowPos(_n: i32) -> usize {
     0x00ee_0001
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeferWindowPos(d: u32, h: u32, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> u32 {
+pub extern "stdcall" fn DeferWindowPos(d: u32, h: u32, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> usize {
     wnd::set_window_pos(hw(h), after, x, y, cx, cy, fl);
-    d
+    crate::handle(d)
 }
 
 #[unsafe(no_mangle)]
@@ -457,7 +465,7 @@ pub extern "stdcall" fn EndDeferWindowPos(_d: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowRect(h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn GetWindowRect(h: u32, r: usize) -> i32 {
     if h == 0 || h == DESKTOP {
         let (cx, cy) = wnd::screen_size();
         write_rect(r, [0, 0, cx, cy]);
@@ -471,7 +479,7 @@ pub extern "stdcall" fn GetWindowRect(h: u32, r: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClientRect(h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn GetClientRect(h: u32, r: usize) -> i32 {
     if h == 0 || h == DESKTOP {
         let (cx, cy) = wnd::screen_size();
         write_rect(r, [0, 0, cx, cy]);
@@ -490,7 +498,7 @@ pub extern "stdcall" fn GetClientRect(h: u32, r: u32) -> i32 {
 /// dwExStyle, dwWindowStatus, cxWindowBorders, cyWindowBorders,
 /// atomWindowType, wCreatorVersion).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetWindowInfo(h: u32, p: usize) -> i32 {
     let Some((style, ex, ci)) = wnd(hw(h)).map(|w| (w.style, w.exstyle, w.class)) else { return 0 };
     write_rect(p + 4, wnd::window_screen_rect(hw(h)));
     let (cx, cy) = wnd::client_size(hw(h));
@@ -508,35 +516,35 @@ pub extern "stdcall" fn GetWindowInfo(h: u32, p: u32) -> i32 {
 const DESKTOP: u32 = 0x0001_0010;
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDesktopWindow() -> u32 {
-    DESKTOP
+pub extern "stdcall" fn GetDesktopWindow() -> usize {
+    crate::handle(DESKTOP)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetShellWindow() -> u32 {
+pub extern "stdcall" fn GetShellWindow() -> usize {
     0
 }
 
-fn map_points(from: u32, to: u32, p: u32, n: u32) -> i32 {
+fn map_points(from: u32, to: u32, p: usize, n: u32) -> i32 {
     let (f, t) = (if from == DESKTOP { 0 } else { hw(from) }, if to == DESKTOP { 0 } else { hw(to) });
     let (fx, fy) = if f == 0 { (0, 0) } else { wnd::to_screen(f, 0, 0) };
     let (tx, ty) = if t == 0 { (0, 0) } else { wnd::to_screen(t, 0, 0) };
     let (dx, dy) = (fx - tx, fy - ty);
     for i in 0..n {
-        if let Some((x, y)) = crate::read_point(p + 8 * i) {
-            write_point(p + 8 * i, (x + dx, y + dy));
+        if let Some((x, y)) = crate::read_point(p + (8 * i) as usize) {
+            write_point(p + (8 * i) as usize, (x + dx, y + dy));
         }
     }
     ((dy as u32 & 0xffff) << 16 | dx as u32 & 0xffff) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MapWindowPoints(from: u32, to: u32, p: u32, n: u32) -> i32 {
+pub extern "stdcall" fn MapWindowPoints(from: u32, to: u32, p: usize, n: u32) -> i32 {
     map_points(from, to, p, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ClientToScreen(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn ClientToScreen(h: u32, p: usize) -> i32 {
     if wnd(hw(h)).is_none() {
         return 0;
     }
@@ -545,7 +553,7 @@ pub extern "stdcall" fn ClientToScreen(h: u32, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScreenToClient(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn ScreenToClient(h: u32, p: usize) -> i32 {
     if wnd(hw(h)).is_none() {
         return 0;
     }
@@ -553,41 +561,41 @@ pub extern "stdcall" fn ScreenToClient(h: u32, p: u32) -> i32 {
     1
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn WindowFromPoint(x: i32, y: i32) -> u32 {
     let sy = wnd::screen_size().1;
     let pm = unsafe { WinWindowFromPoint(HWND_DESKTOP, &PointL { x, y: sy - 1 - y }, 1) };
     wnd::hwnd_above(pm) as u32
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn ChildWindowFromPoint(h: u32, x: i32, y: i32) -> u32 {
     wnd::child_from_point(hw(h), x, y, 0) as u32
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn ChildWindowFromPointEx(h: u32, x: i32, y: i32, fl: u32) -> u32 {
     wnd::child_from_point(hw(h), x, y, fl) as u32
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn RealChildWindowFromPoint(h: u32, x: i32, y: i32) -> u32 {
     wnd::child_from_point(hw(h), x, y, 1) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetParent(h: u32) -> u32 {
+pub extern "stdcall" fn GetParent(h: u32) -> usize {
     // A child's parent, a pop-up's owner.
-    wnd(hw(h)).map_or(0, |w| if w.style & (wnd::WS_CHILD | wnd::WS_POPUP) != 0 { w.parent as u32 } else { 0 })
+    wnd(hw(h)).map_or(0, |w| if w.style & (wnd::WS_CHILD | wnd::WS_POPUP) != 0 { crate::handle(w.parent as u32) } else { 0 })
 }
 
 /// GetAncestor(hwnd, GA_PARENT 1, GA_ROOT 2, GA_ROOTOWNER 3).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAncestor(h: u32, how: u32) -> u32 {
+pub extern "stdcall" fn GetAncestor(h: u32, how: u32) -> usize {
     let h = hw(h);
     match how {
-        1 => wnd(h).map_or(0, |w| if w.style & wnd::WS_CHILD != 0 { w.parent as u32 } else { DESKTOP }),
-        2 => wnd::top_level(h) as u32,
+        1 => wnd(h).map_or(0, |w| if w.style & wnd::WS_CHILD != 0 { crate::handle(w.parent as u32) } else { crate::handle(DESKTOP) }),
+        2 => crate::handle(wnd::top_level(h) as u32),
         _ => {
             let mut t = wnd::top_level(h);
             for _ in 0..32 {
@@ -596,7 +604,7 @@ pub extern "stdcall" fn GetAncestor(h: u32, how: u32) -> u32 {
                     None => break,
                 }
             }
-            t as u32
+            crate::handle(t as u32)
         }
     }
 }
@@ -604,7 +612,7 @@ pub extern "stdcall" fn GetAncestor(h: u32, how: u32) -> u32 {
 /// SetParent: a child window moves to another parent (its PM window
 /// too); the old parent.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetParent(h: u32, p: u32) -> u32 {
+pub extern "stdcall" fn SetParent(h: u32, p: u32) -> usize {
     let (h, p) = (hw(h), hw(p));
     let Some((old, f, child)) = wnd(h).map(|w| (w.parent, w.frame, w.style & wnd::WS_CHILD != 0)) else { return 0 };
     let pm = if p == 0 { HWND_DESKTOP } else { wnd(p).map_or(HWND_DESKTOP, |w| w.client) };
@@ -634,20 +642,20 @@ pub extern "stdcall" fn SetParent(h: u32, p: u32) -> u32 {
     if let Some(r) = at {
         wnd::move_window(h, r[0], r[1], r[2] - r[0], r[3] - r[1], crate::pm::SWP_MOVE);
     }
-    old as u32
+    crate::handle(old as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindow(h: u32, cmd: u32) -> u32 {
-    wnd::get_window(hw(h), cmd) as u32
+pub extern "stdcall" fn GetWindow(h: u32, cmd: u32) -> usize {
+    crate::handle(wnd::get_window(hw(h), cmd) as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTopWindow(h: u32) -> u32 {
+pub extern "stdcall" fn GetTopWindow(h: u32) -> usize {
     if h == 0 || h == DESKTOP {
-        return wnd::top_levels().first().copied().unwrap_or(0) as u32;
+        return crate::handle(wnd::top_levels().first().copied().unwrap_or(0) as u32);
     }
-    wnd::children(hw(h)).first().copied().unwrap_or(0) as u32
+    crate::handle(wnd::children(hw(h)).first().copied().unwrap_or(0) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -656,8 +664,8 @@ pub extern "stdcall" fn GetNextWindow(h: u32, cmd: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetLastActivePopup(h: u32) -> u32 {
-    h
+pub extern "stdcall" fn GetLastActivePopup(h: u32) -> usize {
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -735,7 +743,7 @@ pub extern "stdcall" fn LockWindowUpdate(_h: u32) -> i32 {
     1
 }
 
-fn find(class: u32, title: u32, parent: Option<u16>, after: u32, wide: bool) -> u32 {
+fn find(class: usize, title: usize, parent: Option<u16>, after: u32, wide: bool) -> u32 {
     let name = (class != 0).then(|| ClassName::of(class, wide));
     let ci = name.as_ref().and_then(|n| wnd::find_class(n, 0));
     let t = if title != 0 { str_arg(title, wide) } else { None };
@@ -752,28 +760,28 @@ fn find(class: u32, title: u32, parent: Option<u16>, after: u32, wide: bool) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindWindowA(c: u32, t: u32) -> u32 {
-    find(c, t, None, 0, false)
+pub extern "stdcall" fn FindWindowA(c: usize, t: usize) -> usize {
+    crate::handle(find(c, t, None, 0, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindWindowW(c: u32, t: u32) -> u32 {
-    find(c, t, None, 0, true)
+pub extern "stdcall" fn FindWindowW(c: usize, t: usize) -> usize {
+    crate::handle(find(c, t, None, 0, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindWindowExA(p: u32, after: u32, c: u32, t: u32) -> u32 {
-    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, false)
+pub extern "stdcall" fn FindWindowExA(p: u32, after: u32, c: usize, t: usize) -> usize {
+    crate::handle(find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindWindowExW(p: u32, after: u32, c: u32, t: u32) -> u32 {
-    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, true)
+pub extern "stdcall" fn FindWindowExW(p: u32, after: u32, c: usize, t: usize) -> usize {
+    crate::handle(find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, true))
 }
 
-fn enum_list(list: Vec<u16>, f: u32, lp: u32) -> i32 {
+fn enum_list(list: Vec<u16>, f: usize, lp: usize) -> i32 {
     for w in list {
-        if wnd(w).is_some() && crate::call4_2(f, w as u32, lp) == 0 {
+        if wnd(w).is_some() && crate::call4_2(f, w as usize, lp) == 0 {
             return 0;
         }
     }
@@ -781,55 +789,55 @@ fn enum_list(list: Vec<u16>, f: u32, lp: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumWindows(f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumWindows(f: usize, lp: usize) -> i32 {
     enum_list(wnd::top_levels(), f, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumChildWindows(h: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumChildWindows(h: u32, f: usize, lp: usize) -> i32 {
     let list = if h == 0 || h == DESKTOP { wnd::top_levels() } else { wnd::descendants(hw(h)) };
     enum_list(list, f, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumThreadWindows(t: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumThreadWindows(t: u32, f: usize, lp: usize) -> i32 {
     let list = wnd::top_levels().into_iter().filter(|&w| wnd(w).is_some_and(|x| x.tid == t)).collect();
     enum_list(list, f, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDesktopWindows(_d: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumDesktopWindows(_d: u32, f: usize, lp: usize) -> i32 {
     enum_list(wnd::top_levels(), f, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowTextA(h: u32, buf: u32, max: i32) -> i32 {
+pub extern "stdcall" fn GetWindowTextA(h: u32, buf: usize, max: i32) -> i32 {
     if buf == 0 || max <= 0 {
         return 0;
     }
-    wnd::deliver(hw(h), wnd::W_GETTEXT, max as u32, buf, false) as i32
+    wnd::deliver(hw(h), wnd::W_GETTEXT, max as usize, buf, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowTextW(h: u32, buf: u32, max: i32) -> i32 {
+pub extern "stdcall" fn GetWindowTextW(h: u32, buf: usize, max: i32) -> i32 {
     if buf == 0 || max <= 0 {
         return 0;
     }
-    wnd::deliver(hw(h), wnd::W_GETTEXT, max as u32, buf, true) as i32
+    wnd::deliver(hw(h), wnd::W_GETTEXT, max as usize, buf, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InternalGetWindowText(h: u32, buf: u32, max: i32) -> i32 {
+pub extern "stdcall" fn InternalGetWindowText(h: u32, buf: usize, max: i32) -> i32 {
     out_text(&wnd::window_text(hw(h)), buf, max, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowTextA(h: u32, t: u32) -> i32 {
+pub extern "stdcall" fn SetWindowTextA(h: u32, t: usize) -> i32 {
     wnd::deliver(hw(h), wnd::W_SETTEXT, 0, t, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowTextW(h: u32, t: u32) -> i32 {
+pub extern "stdcall" fn SetWindowTextW(h: u32, t: usize) -> i32 {
     wnd::deliver(hw(h), wnd::W_SETTEXT, 0, t, true) as i32
 }
 
@@ -845,32 +853,32 @@ pub extern "stdcall" fn GetWindowTextLengthW(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowLongA(h: u32, i: i32) -> u32 {
-    wnd::window_value(hw(h), i, None, 4, false)
+    (wnd::window_value(hw(h), i, None, 4, false)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowLongW(h: u32, i: i32) -> u32 {
-    wnd::window_value(hw(h), i, None, 4, true)
+    (wnd::window_value(hw(h), i, None, 4, true)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetWindowLongA(h: u32, i: i32, v: u32) -> u32 {
-    wnd::window_value(hw(h), i, Some(v), 4, false)
+    (wnd::window_value(hw(h), i, Some(v as usize), 4, false)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32 {
-    wnd::window_value(hw(h), i, Some(v), 4, true)
+    (wnd::window_value(hw(h), i, Some(v as usize), 4, true)) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowWord(h: u32, i: i32) -> u32 {
-    wnd::window_value(hw(h), i, None, 2, false) & 0xffff
+    (wnd::window_value(hw(h), i, None, 2, false) & 0xffff) as u32
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetWindowWord(h: u32, i: i32, v: u32) -> u32 {
-    wnd::window_value(hw(h), i, Some(v & 0xffff), 2, false) & 0xffff
+    (wnd::window_value(hw(h), i, Some((v & 0xffff) as usize), 2, false) & 0xffff) as u32
 }
 
 /// A thread ends (W32KERN's ExitThread): its windows are destroyed, as
@@ -890,7 +898,7 @@ pub extern "stdcall" fn Rs2W32UserThreadEnd(_tid: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32 {
+pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: usize) -> u32 {
     if let Some(p) = crate::foreign::pm(h) {
         let (t, pr) = crate::foreign::owner(p);
         if pid != 0 {
@@ -900,9 +908,7 @@ pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32 {
     }
     let Some(t) = wnd(hw(h)).map(|w| w.tid) else { return 0 };
     if pid != 0 {
-        let p: u32;
-        unsafe { core::arch::asm!("mov {0}, dword ptr fs:[0x20]", out(reg) p, options(nostack, readonly)) };
-        wr32(pid, 0, p);
+        wr32(pid, 0, crate::this_pid());
     }
     t
 }
@@ -930,11 +936,11 @@ pub extern "stdcall" fn SetForegroundWindow(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetForegroundWindow() -> u32 {
+pub extern "stdcall" fn GetForegroundWindow() -> usize {
     let a = unsafe { WinQueryActiveWindow(HWND_DESKTOP) };
     match wnd::hwnd_of(a) {
-        0 => foreign_hwnd(a),
-        h => h as u32,
+        0 => crate::handle(foreign_hwnd(a)),
+        h => crate::handle(h as u32),
     }
 }
 
@@ -971,7 +977,7 @@ fn foreign_hwnd(a: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetActiveWindow(h: u32) -> u32 {
+pub extern "stdcall" fn SetActiveWindow(h: u32) -> usize {
     let old = GetForegroundWindow();
     if let Some(f) = wnd(wnd::top_level(hw(h))).map(|w| w.frame).or_else(|| foreign_frame(h)) {
         unsafe { WinSetActiveWindow(HWND_DESKTOP, f) };
@@ -980,8 +986,8 @@ pub extern "stdcall" fn SetActiveWindow(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetActiveWindow() -> u32 {
-    wnd::hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) }) as u32
+pub extern "stdcall" fn GetActiveWindow() -> usize {
+    crate::handle(wnd::hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) }) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -996,22 +1002,22 @@ pub extern "stdcall" fn BringWindowToTop(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetFocus(h: u32) -> u32 {
+pub extern "stdcall" fn SetFocus(h: u32) -> usize {
     let r = wnd::set_focus(hw(h)) as u32;
     if crate::tracing() {
         crate::trace(format_args!("W32 SetFocus {h:#x} -> {r:#x}"));
     }
-    r
+    crate::handle(r)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFocus() -> u32 {
-    wnd::focus() as u32
+pub extern "stdcall" fn GetFocus() -> usize {
+    crate::handle(wnd::focus() as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetCapture(h: u32) -> u32 {
-    wnd::set_capture(hw(h)) as u32
+pub extern "stdcall" fn SetCapture(h: u32) -> usize {
+    crate::handle(wnd::set_capture(hw(h)) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -1021,8 +1027,8 @@ pub extern "stdcall" fn ReleaseCapture() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCapture() -> u32 {
-    wnd::hwnd_above(unsafe { WinQueryCapture(HWND_DESKTOP) }) as u32
+pub extern "stdcall" fn GetCapture() -> usize {
+    crate::handle(wnd::hwnd_above(unsafe { WinQueryCapture(HWND_DESKTOP) }) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -1031,9 +1037,9 @@ pub extern "stdcall" fn GetDlgCtrlID(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDlgItem(h: u32, id: i32) -> u32 {
+pub extern "stdcall" fn GetDlgItem(h: u32, id: i32) -> usize {
     let h = hw(h);
-    wnd::children(h).into_iter().find(|&c| wnd(c).is_some_and(|w| w.id == id as u32)).map_or_else(|| crate::fail(1421, 0), |c| c as u32)
+    crate::handle(wnd::children(h).into_iter().find(|&c| wnd(c).is_some_and(|w| w.id == crate::handle(id as u32))).map_or_else(|| crate::fail(1421, 0), |c| c as u32))
 }
 
 #[unsafe(no_mangle)]
@@ -1052,7 +1058,7 @@ pub extern "stdcall" fn GetWindowRgn(h: u32, r: u32) -> i32 {
 /// WINDOWPLACEMENT: length, flags, showCmd, ptMinPosition,
 /// ptMaxPosition, rcNormalPosition.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowPlacement(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetWindowPlacement(h: u32, p: usize) -> i32 {
     let h = hw(h);
     if wnd(h).is_none() || p == 0 {
         return 0;
@@ -1067,7 +1073,7 @@ pub extern "stdcall" fn GetWindowPlacement(h: u32, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowPlacement(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn SetWindowPlacement(h: u32, p: usize) -> i32 {
     let h = hw(h);
     if wnd(h).is_none() || p == 0 {
         return 0;
@@ -1079,7 +1085,7 @@ pub extern "stdcall" fn SetWindowPlacement(h: u32, p: u32) -> i32 {
     1
 }
 
-fn adjust(r: u32, style: u32, menu: i32, ex: u32) -> i32 {
+fn adjust(r: usize, style: u32, menu: i32, ex: u32) -> i32 {
     let Some(rc) = read_rect(r) else { return 0 };
     // (By the style's bits alone: WS_OVERLAPPED, which is 0, adds no caption
     // here, though CreateWindow gives such a window one. Office's docks and
@@ -1090,12 +1096,12 @@ fn adjust(r: u32, style: u32, menu: i32, ex: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdjustWindowRect(r: u32, style: u32, menu: i32) -> i32 {
+pub extern "stdcall" fn AdjustWindowRect(r: usize, style: u32, menu: i32) -> i32 {
     adjust(r, style, menu, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdjustWindowRectEx(r: u32, style: u32, menu: i32, ex: u32) -> i32 {
+pub extern "stdcall" fn AdjustWindowRectEx(r: usize, style: u32, menu: i32, ex: u32) -> i32 {
     adjust(r, style, menu, ex)
 }
 
@@ -1108,60 +1114,60 @@ pub extern "stdcall" fn FlashWindow(h: u32, on: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlashWindowEx(p: u32) -> i32 {
-    FlashWindow(rd32(p, 4), (rd32(p, 8) != 0) as i32)
+pub extern "stdcall" fn FlashWindowEx(p: usize) -> i32 {
+    FlashWindow(rd32(p, crate::at(4, 8)), (rd32(p, crate::at(8, 16)) != 0) as i32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowModuleFileNameA(_h: u32, b: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetWindowModuleFileNameA(_h: u32, b: usize, n: u32) -> u32 {
     crate::kern::module_file_name(0, b, n)
 }
 
 // ---- Properties ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPropA(h: u32, n: u32, v: u32) -> i32 {
+pub extern "stdcall" fn SetPropA(h: u32, n: usize, v: usize) -> i32 {
     wnd::set_prop(hw(h), wnd::prop_name(n, false), v) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPropW(h: u32, n: u32, v: u32) -> i32 {
+pub extern "stdcall" fn SetPropW(h: u32, n: usize, v: usize) -> i32 {
     wnd::set_prop(hw(h), wnd::prop_name(n, true), v) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPropA(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetPropA(h: u32, n: usize) -> usize {
     wnd::get_prop(hw(h), &wnd::prop_name(n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPropW(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetPropW(h: u32, n: usize) -> usize {
     wnd::get_prop(hw(h), &wnd::prop_name(n, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RemovePropA(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn RemovePropA(h: u32, n: usize) -> usize {
     wnd::remove_prop(hw(h), &wnd::prop_name(n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RemovePropW(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn RemovePropW(h: u32, n: usize) -> usize {
     wnd::remove_prop(hw(h), &wnd::prop_name(n, true))
 }
 
 // ---- Messages ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageA(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn SendMessageA(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     send(h, m, wp, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageW(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn SendMessageW(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     send(h, m, wp, lp, true)
 }
 
-fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
+fn send(h: u32, m: u32, wp: usize, lp: usize, wide: bool) -> usize {
     // DDEML's monitors (MF_SENDMSGS; WIN16 tells its own).
     if (0x3e0..=0x3e8).contains(&(m & 0xffff)) {
         crate::ddeml::monitor_msg(false, h, m, wp, lp);
@@ -1176,7 +1182,7 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
         if m & 0xffff == crate::dde::WM_DDE_INITIATE && crate::kern::host().is_none() {
             crate::dde::broadcast(m, wp, lp);
             if crate::progman::acks() == acks {
-                crate::progman::initiate(wp, lp);
+                crate::progman::initiate(wp as u32, lp);
             }
         }
         return 1;
@@ -1191,41 +1197,41 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
 }
 
 /// SendMessageTimeout: sent (and waited for), the result stored.
-fn send_timeout(h: u32, m: u32, wp: u32, lp: u32, res: u32, wide: bool) -> u32 {
+fn send_timeout(h: u32, m: u32, wp: usize, lp: usize, res: usize, wide: bool) -> usize {
     if wnd(hw(h)).is_none() && h != 0xffff && crate::foreign::pm(h).is_none() {
         return 0;
     }
     let r = send(h, m, wp, lp, wide);
     if res != 0 {
-        wr32(res, 0, r);
+        crate::wrw(res, 0, r);
     }
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageTimeoutA(h: u32, m: u32, wp: u32, lp: u32, _f: u32, _t: u32, res: u32) -> u32 {
+pub extern "stdcall" fn SendMessageTimeoutA(h: u32, m: u32, wp: usize, lp: usize, _f: u32, _t: u32, res: usize) -> usize {
     send_timeout(h, m, wp, lp, res, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendMessageTimeoutW(h: u32, m: u32, wp: u32, lp: u32, _f: u32, _t: u32, res: u32) -> u32 {
+pub extern "stdcall" fn SendMessageTimeoutW(h: u32, m: u32, wp: usize, lp: usize, _f: u32, _t: u32, res: usize) -> usize {
     send_timeout(h, m, wp, lp, res, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendNotifyMessageA(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn SendNotifyMessageA(h: u32, m: u32, wp: usize, lp: usize) -> i32 {
     send(h, m, wp, lp, false);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendNotifyMessageW(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn SendNotifyMessageW(h: u32, m: u32, wp: usize, lp: usize) -> i32 {
     send(h, m, wp, lp, true);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PostMessageA(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn PostMessageA(h: u32, m: u32, wp: usize, lp: usize) -> i32 {
     if (0x3e0..=0x3e8).contains(&(m & 0xffff)) {
         crate::ddeml::monitor_msg(true, h, m, wp, lp);
     }
@@ -1236,12 +1242,12 @@ pub extern "stdcall" fn PostMessageA(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PostMessageW(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn PostMessageW(h: u32, m: u32, wp: usize, lp: usize) -> i32 {
     PostMessageA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PostThreadMessageA(t: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn PostThreadMessageA(t: u32, m: u32, wp: usize, lp: usize) -> i32 {
     let r = wnd::post_thread(t, m as u16, wp, lp) as i32;
     if crate::tracing() {
         crate::trace(format_args!("W32 PostThreadMessage {t} {m:#x} {wp:#x} {lp:#x} -> {r}"));
@@ -1250,7 +1256,7 @@ pub extern "stdcall" fn PostThreadMessageA(t: u32, m: u32, wp: u32, lp: u32) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PostThreadMessageW(t: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn PostThreadMessageW(t: u32, m: u32, wp: usize, lp: usize) -> i32 {
     wnd::post_thread(t, m as u16, wp, lp) as i32
 }
 
@@ -1262,11 +1268,11 @@ pub extern "stdcall" fn PostQuitMessage(code: i32) {
 /// A MSG for a W caller: a character message's character in UTF-16.
 fn widen(m: &mut Msg) {
     if matches!(m.msg as u16, wnd::W_CHAR | wnd::W_SYSCHAR | wnd::W_DEADCHAR) && m.wp < 0x100 {
-        m.wp = crate::to_wide(&[m.wp as u8]).first().copied().unwrap_or(0x3f) as u32;
+        m.wp = crate::to_wide(&[m.wp as u8]).first().copied().unwrap_or(0x3f) as usize;
     }
 }
 
-fn get(p: u32, h: u32, lo: u32, hi: u32, wide: bool) -> i32 {
+fn get(p: usize, h: u32, lo: u32, hi: u32, wide: bool) -> i32 {
     let Some(mut m) = wnd::get_message(hw(h), lo, hi, None) else { return -1 };
     if wide {
         widen(&mut m);
@@ -1276,16 +1282,16 @@ fn get(p: u32, h: u32, lo: u32, hi: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMessageA(p: u32, h: u32, lo: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn GetMessageA(p: usize, h: u32, lo: u32, hi: u32) -> i32 {
     get(p, h, lo, hi, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMessageW(p: u32, h: u32, lo: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn GetMessageW(p: usize, h: u32, lo: u32, hi: u32) -> i32 {
     get(p, h, lo, hi, true)
 }
 
-fn peek(p: u32, h: u32, lo: u32, hi: u32, fl: u32, wide: bool) -> i32 {
+fn peek(p: usize, h: u32, lo: u32, hi: u32, fl: u32, wide: bool) -> i32 {
     let h = if h == 0xffff_ffff { 0 } else { hw(h) };
     match wnd::get_message(h, lo, hi, Some(fl)) {
         Some(mut m) => {
@@ -1304,27 +1310,27 @@ fn peek(p: u32, h: u32, lo: u32, hi: u32, fl: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PeekMessageA(p: u32, h: u32, lo: u32, hi: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn PeekMessageA(p: usize, h: u32, lo: u32, hi: u32, fl: u32) -> i32 {
     peek(p, h, lo, hi, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PeekMessageW(p: u32, h: u32, lo: u32, hi: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn PeekMessageW(p: usize, h: u32, lo: u32, hi: u32, fl: u32) -> i32 {
     peek(p, h, lo, hi, fl, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateMessage(p: u32) -> i32 {
+pub extern "stdcall" fn TranslateMessage(p: usize) -> i32 {
     Msg::read(p).is_some_and(|m| wnd::translate(&m)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DispatchMessageA(p: u32) -> u32 {
+pub extern "stdcall" fn DispatchMessageA(p: usize) -> usize {
     Msg::read(p).map_or(0, |m| wnd::dispatch(&m, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DispatchMessageW(p: u32) -> u32 {
+pub extern "stdcall" fn DispatchMessageW(p: usize) -> usize {
     Msg::read(p).map_or(0, |m| wnd::dispatch(&m, true))
 }
 
@@ -1338,7 +1344,7 @@ pub extern "stdcall" fn WaitMessage() -> i32 {
 /// handle's index) or a message of the mask's kinds (QS_*) waits
 /// (WAIT_OBJECT_0 + n): waiting for the handles, and looking for messages
 /// every 10 ms.
-fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32, alertable: bool) -> u32 {
+fn msg_wait(n: u32, hs: *const usize, all: bool, timeout: u32, mask: u32, alertable: bool) -> u32 {
     let start = crate::kern::tick_count();
     let mut ms = 0;
     loop {
@@ -1367,7 +1373,7 @@ fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32, alertabl
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32, mask: u32) -> u32 {
+pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const usize, all: i32, timeout: u32, mask: u32) -> u32 {
     let r = msg_wait(n, hs, all != 0, timeout, mask, false);
     if crate::tracing() && n > 0 {
         crate::trace(format_args!("W32 MsgWaitForMultipleObjects {n} {:#x} timeout {timeout:#x} -> {r:#x}", unsafe { *hs }));
@@ -1376,7 +1382,7 @@ pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsgWaitForMultipleObjectsEx(n: u32, hs: *const u32, timeout: u32, mask: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn MsgWaitForMultipleObjectsEx(n: u32, hs: *const usize, timeout: u32, mask: u32, fl: u32) -> u32 {
     msg_wait(n, hs, fl & 1 != 0, timeout, mask, fl & 2 != 0)
 }
 
@@ -1391,12 +1397,12 @@ pub extern "stdcall" fn GetMessageTime() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMessageExtraInfo() -> u32 {
+pub extern "stdcall" fn GetMessageExtraInfo() -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMessageExtraInfo(_v: u32) -> u32 {
+pub extern "stdcall" fn SetMessageExtraInfo(_v: usize) -> usize {
     0
 }
 
@@ -1418,40 +1424,40 @@ pub extern "stdcall" fn InSendMessage() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InSendMessageEx(_r: u32) -> u32 {
+pub extern "stdcall" fn InSendMessageEx(_r: usize) -> u32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReplyMessage(_r: u32) -> i32 {
+pub extern "stdcall" fn ReplyMessage(_r: usize) -> i32 {
     0
 }
 
 /// CallWindowProc(A/W): a procedure in its own form (a known one's, or
 /// the caller's).
-fn call_window_proc(p: u32, h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
+fn call_window_proc(p: usize, h: u32, m: u32, wp: usize, lp: usize, wide: bool) -> usize {
     let form = wnd::proc_form(p).unwrap_or(wide);
     wnd::call_conv(p, form, hw(h), m as u16, wp, lp, wide)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallWindowProcA(p: u32, h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn CallWindowProcA(p: usize, h: u32, m: u32, wp: usize, lp: usize) -> usize {
     call_window_proc(p, h, m, wp, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallWindowProcW(p: u32, h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn CallWindowProcW(p: usize, h: u32, m: u32, wp: usize, lp: usize) -> usize {
     call_window_proc(p, h, m, wp, lp, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefWindowProcA(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefWindowProcA(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     wnd::def_window_proc(hw(h), m as u16, wp, lp)
 }
 
 /// DefWindowProcW: the text messages converted to the A form.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefWindowProcW(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefWindowProcW(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     wnd::call_conv(thunk(__w32t_DefWindowProcA), false, hw(h), m as u16, wp, lp, true)
 }
 
@@ -1477,23 +1483,23 @@ pub fn register_message(name: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterWindowMessageA(n: u32) -> u32 {
+pub extern "stdcall" fn RegisterWindowMessageA(n: usize) -> u32 {
     register_message(far_str(n).unwrap_or(b""))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterWindowMessageW(n: u32) -> u32 {
+pub extern "stdcall" fn RegisterWindowMessageW(n: usize) -> u32 {
     register_message(&wide_str(n).unwrap_or_default())
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BroadcastSystemMessageA(_f: u32, _r: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn BroadcastSystemMessageA(_f: u32, _r: usize, m: u32, wp: usize, lp: usize) -> i32 {
     send(0xffff, m, wp, lp, false);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BroadcastSystemMessageW(_f: u32, _r: u32, m: u32, wp: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn BroadcastSystemMessageW(_f: u32, _r: usize, m: u32, wp: usize, lp: usize) -> i32 {
     send(0xffff, m, wp, lp, true);
     1
 }
@@ -1501,19 +1507,19 @@ pub extern "stdcall" fn BroadcastSystemMessageW(_f: u32, _r: u32, m: u32, wp: u3
 // ---- Hooks (hook.rs) ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowsHookExA(id: i32, f: u32, _hi: u32, t: u32) -> u32 {
-    crate::hook::set(id, f, t)
+pub extern "stdcall" fn SetWindowsHookExA(id: i32, f: u32, _hi: usize, t: u32) -> usize {
+    crate::handle(crate::hook::set(id, crate::handle(f), t))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowsHookExW(id: i32, f: u32, _hi: u32, t: u32) -> u32 {
-    crate::hook::set(id, f, t)
+pub extern "stdcall" fn SetWindowsHookExW(id: i32, f: u32, _hi: usize, t: u32) -> usize {
+    crate::handle(crate::hook::set(id, crate::handle(f), t))
 }
 
 /// SetWindowsHook(kind, proc): the old form, for the thread.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowsHookA(id: i32, f: u32) -> u32 {
-    crate::hook::set(id, f, crate::tid())
+pub extern "stdcall" fn SetWindowsHookA(id: i32, f: u32) -> usize {
+    crate::handle(crate::hook::set(id, crate::handle(f), crate::tid()))
 }
 
 #[unsafe(no_mangle)]
@@ -1522,28 +1528,28 @@ pub extern "stdcall" fn UnhookWindowsHookEx(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnhookWindowsHook(id: i32, f: u32) -> i32 {
+pub extern "stdcall" fn UnhookWindowsHook(id: i32, f: usize) -> i32 {
     crate::hook::unhook_proc(id, f) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallNextHookEx(h: u32, c: i32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn CallNextHookEx(h: u32, c: i32, wp: usize, lp: usize) -> usize {
     crate::hook::call_next(h, c, wp, lp)
 }
 
 /// CallMsgFilter(lpMsg, code): WH_MSGFILTER hooks see the message.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallMsgFilterA(p: u32, code: i32) -> i32 {
+pub extern "stdcall" fn CallMsgFilterA(p: usize, code: i32) -> i32 {
     wnd::Msg::read(p).is_some_and(|m| crate::hook::filter(&m, code)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CallMsgFilterW(p: u32, code: i32) -> i32 {
+pub extern "stdcall" fn CallMsgFilterW(p: usize, code: i32) -> i32 {
     CallMsgFilterA(p, code)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWinEventHook(_a: u32, _b: u32, _m: u32, _f: u32, _p: u32, _t: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn SetWinEventHook(_a: u32, _b: u32, _m: usize, _f: usize, _p: u32, _t: u32, _fl: u32) -> usize {
     0x00ec_0002
 }
 
@@ -1568,16 +1574,16 @@ pub extern "stdcall" fn WaitForInputIdle(_p: u32, _t: u32) -> u32 {
 // ---- Painting ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BeginPaint(h: u32, ps: u32) -> u32 {
+pub extern "stdcall" fn BeginPaint(h: u32, ps: usize) -> usize {
     let dc = wnd::begin_paint(hw(h), ps) as u32;
     if crate::tracing() {
         crate::pm::trace(format_args!("W32 BeginPaint {h:#x} -> {dc:#x} {:?}", if ps != 0 { read_rect(ps + 8) } else { None }));
     }
-    dc
+    crate::handle(dc)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EndPaint(_h: u32, ps: u32) -> i32 {
+pub extern "stdcall" fn EndPaint(_h: u32, ps: usize) -> i32 {
     if ps != 0 {
         gdi::end_paint(rd32(ps, 0) as u16);
     }
@@ -1585,29 +1591,29 @@ pub extern "stdcall" fn EndPaint(_h: u32, ps: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDC(h: u32) -> u32 {
+pub extern "stdcall" fn GetDC(h: u32) -> usize {
     let dc = wnd::get_dc(if h == DESKTOP { 0 } else { hw(h) }) as u32;
     if crate::tracing() {
         crate::pm::trace(format_args!("W32 GetDC {h:#x} -> {dc:#x}"));
     }
-    dc
+    crate::handle(dc)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDCEx(h: u32, _r: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn GetDCEx(h: u32, _r: u32, fl: u32) -> usize {
     // DCX_CACHE: not the window's own DC.
     if fl & 2 != 0 && h != 0 && h != DESKTOP {
-        return wnd::cache_dc(hw(h)) as u32;
+        return crate::handle(wnd::cache_dc(hw(h)) as u32);
     }
     GetDC(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowDC(h: u32) -> u32 {
+pub extern "stdcall" fn GetWindowDC(h: u32) -> usize {
     if h == 0 || h == DESKTOP || wnd(hw(h)).is_none() {
         return GetDC(h);
     }
-    wnd::get_window_dc(hw(h)) as u32
+    crate::handle(wnd::get_window_dc(hw(h)) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -1619,12 +1625,12 @@ pub extern "stdcall" fn ReleaseDC(_h: u32, hdc: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WindowFromDC(hdc: u32) -> u32 {
-    gdi::dc(hdc as u16).map_or(0, |d| wnd::hwnd_of(d.pmwnd) as u32)
+pub extern "stdcall" fn WindowFromDC(hdc: u32) -> usize {
+    gdi::dc(hdc as u16).map_or(0, |d| crate::handle(wnd::hwnd_of(d.pmwnd) as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InvalidateRect(h: u32, r: u32, _erase: i32) -> i32 {
+pub extern "stdcall" fn InvalidateRect(h: u32, r: usize, _erase: i32) -> i32 {
     if crate::tracing() {
         crate::pm::trace(format_args!("W32 InvalidateRect {h:#x} {:?}", read_rect(r)));
     }
@@ -1638,7 +1644,7 @@ pub extern "stdcall" fn InvalidateRect(h: u32, r: u32, _erase: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ValidateRect(h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn ValidateRect(h: u32, r: usize) -> i32 {
     if crate::tracing() {
         crate::pm::trace(format_args!("W32 ValidateRect {h:#x} {:?}", read_rect(r)));
     }
@@ -1672,7 +1678,7 @@ pub extern "stdcall" fn ValidateRgn(h: u32, r: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUpdateRect(h: u32, r: u32, _erase: i32) -> i32 {
+pub extern "stdcall" fn GetUpdateRect(h: u32, r: usize, _erase: i32) -> i32 {
     match wnd::update_rect(hw(h)) {
         Some(u) => {
             write_rect(r, u);
@@ -1709,7 +1715,7 @@ pub extern "stdcall" fn ExcludeUpdateRgn(hdc: u32, h: u32) -> i32 {
 /// RedrawWindow(hwnd, rect, rgn, flags): RDW_INVALIDATE 1, RDW_VALIDATE
 /// 8, RDW_UPDATENOW 0x100, RDW_ERASENOW 0x200, RDW_ALLCHILDREN 0x80.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RedrawWindow(h: u32, r: u32, rgn: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn RedrawWindow(h: u32, r: usize, rgn: u32, fl: u32) -> i32 {
     if h == 0 || h == DESKTOP {
         // The desktop, with the windows on it (Vermin's bugs crawl over
         // all of them, and are wiped so).
@@ -1749,7 +1755,7 @@ pub extern "stdcall" fn RedrawWindow(h: u32, r: u32, rgn: u32, fl: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScrollWindow(h: u32, dx: i32, dy: i32, r: u32, c: u32) -> i32 {
+pub extern "stdcall" fn ScrollWindow(h: u32, dx: i32, dy: i32, r: usize, c: usize) -> i32 {
     wnd::scroll_window(hw(h), dx, dy, read_rect(r), read_rect(c), false);
     1
 }
@@ -1757,7 +1763,7 @@ pub extern "stdcall" fn ScrollWindow(h: u32, dx: i32, dy: i32, r: u32, c: u32) -
 /// ScrollWindowEx(hwnd, dx, dy, scroll, clip, hrgnUpdate, lprcUpdate,
 /// flags): SW_SCROLLCHILDREN 1, SW_INVALIDATE 2.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScrollWindowEx(h: u32, dx: i32, dy: i32, r: u32, c: u32, _rgn: u32, up: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn ScrollWindowEx(h: u32, dx: i32, dy: i32, r: usize, c: usize, _rgn: u32, up: usize, fl: u32) -> i32 {
     wnd::scroll_window(hw(h), dx, dy, read_rect(r), read_rect(c), fl & 1 != 0);
     if up != 0 {
         let (cx, cy) = wnd::client_size(hw(h));
@@ -1771,7 +1777,7 @@ pub extern "stdcall" fn ScrollWindowEx(h: u32, dx: i32, dy: i32, r: u32, c: u32,
 /// window (the Office Assistant over Excel's sheet), or from a part not
 /// painted yet, nothing is copied, and the update region has that too.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ScrollDC(hdc: u32, dx: i32, dy: i32, sr: u32, cr: u32, rgn: u32, up: u32) -> i32 {
+pub extern "stdcall" fn ScrollDC(hdc: u32, dx: i32, dy: i32, sr: usize, cr: usize, rgn: u32, up: usize) -> i32 {
     use crate::region::{combine, rect};
     const AND: u16 = 1;
     const OR: u16 = 2;
@@ -1845,11 +1851,11 @@ pub extern "stdcall" fn ScrollDC(hdc: u32, dx: i32, dy: i32, sr: u32, cr: u32, r
     1
 }
 
-fn draw_text(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
+fn draw_text(hdc: u32, s: usize, n: i32, r: usize, fmt: u32, wide: bool) -> i32 {
     crate::gdi32::drawing(hdc as u16, hdc as u16, || draw_text_(hdc, s, n, r, fmt, wide))
 }
 
-fn draw_text_(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
+fn draw_text_(hdc: u32, s: usize, n: i32, r: usize, fmt: u32, wide: bool) -> i32 {
     let Some(rect) = read_rect(r) else { return 0 };
     let text = crate::gdi32::text_arg(s, n, wide);
     if crate::tracing() {
@@ -1866,27 +1872,27 @@ fn draw_text_(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawTextA(hdc: u32, s: u32, n: i32, r: u32, fmt: u32) -> i32 {
+pub extern "stdcall" fn DrawTextA(hdc: u32, s: usize, n: i32, r: usize, fmt: u32) -> i32 {
     draw_text(hdc, s, n, r, fmt, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawTextW(hdc: u32, s: u32, n: i32, r: u32, fmt: u32) -> i32 {
+pub extern "stdcall" fn DrawTextW(hdc: u32, s: usize, n: i32, r: usize, fmt: u32) -> i32 {
     draw_text(hdc, s, n, r, fmt, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawTextExA(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DrawTextExA(hdc: u32, s: usize, n: i32, r: usize, fmt: u32, _p: usize) -> i32 {
     draw_text(hdc, s, n, r, fmt, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawTextExW(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DrawTextExW(hdc: u32, s: usize, n: i32, r: usize, fmt: u32, _p: usize) -> i32 {
     draw_text(hdc, s, n, r, fmt, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FillRect(hdc: u32, r: u32, br: u32) -> i32 {
+pub extern "stdcall" fn FillRect(hdc: u32, r: usize, br: u32) -> i32 {
     if let Some(rc) = read_rect(r) { crate::emf::fill_rect(hdc as u16, rc, br as u16); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
@@ -1898,7 +1904,7 @@ pub extern "stdcall" fn FillRect(hdc: u32, r: u32, br: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FrameRect(hdc: u32, r: u32, br: u32) -> i32 {
+pub extern "stdcall" fn FrameRect(hdc: u32, r: usize, br: u32) -> i32 {
     if crate::tracing() {
         crate::trace(format_args!("W32 FrameRect {hdc:#x} {:?}", read_rect(r)));
     }
@@ -1915,7 +1921,7 @@ pub extern "stdcall" fn FrameRect(hdc: u32, r: u32, br: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InvertRect(hdc: u32, r: u32) -> i32 {
+pub extern "stdcall" fn InvertRect(hdc: u32, r: usize) -> i32 {
     if let Some(rc) = read_rect(r) { crate::emf::pat_blt(hdc as u16, rc[0], rc[1], rc[2] - rc[0], rc[3] - rc[1], 0x0055_0009); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
@@ -1927,7 +1933,7 @@ pub extern "stdcall" fn InvertRect(hdc: u32, r: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawFocusRect(hdc: u32, r: u32) -> i32 {
+pub extern "stdcall" fn DrawFocusRect(hdc: u32, r: usize) -> i32 {
     if crate::tracing() {
         crate::trace(format_args!("W32 DrawFocusRect {hdc:#x} {:?}", read_rect(r)));
     }
@@ -1945,7 +1951,7 @@ pub extern "stdcall" fn DrawFocusRect(hdc: u32, r: u32) -> i32 {
 /// BF_RIGHT 4, BF_BOTTOM 8, BF_MIDDLE 0x800, BF_ADJUST 0x2000, BF_FLAT
 /// 0x4000, BF_MONO 0x8000.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawEdge(hdc: u32, r: u32, edge: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn DrawEdge(hdc: u32, r: usize, edge: u32, fl: u32) -> i32 {
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         let Some(mut rc) = read_rect(r) else { return 0 };
@@ -1997,7 +2003,7 @@ pub extern "stdcall" fn DrawEdge(hdc: u32, r: u32, edge: u32, fl: u32) -> i32 {
 /// push, check, radio), scroll arrows (DFC_SCROLL 3), caption buttons
 /// (DFC_CAPTION 1), menu marks (DFC_MENU 2), drawn in the 3.1 style.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawFrameControl(hdc: u32, r: u32, ty: u32, st: u32) -> i32 {
+pub extern "stdcall" fn DrawFrameControl(hdc: u32, r: usize, ty: u32, st: u32) -> i32 {
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         let Some(rc) = read_rect(r) else { return 0 };
@@ -2073,15 +2079,15 @@ pub extern "stdcall" fn DrawIconEx(hdc: u32, x: i32, y: i32, h: u32, cx: i32, cy
 
 /// GrayString(hdc, hbr, proc, data, n, x, y, cx, cy): the text (or what
 /// the procedure draws) in the gray text colour.
-fn gray_string(hdc: u32, p: u32, data: u32, n: i32, x: i32, y: i32, wide: bool) -> i32 {
+fn gray_string(hdc: u32, p: usize, data: usize, n: i32, x: i32, y: i32, wide: bool) -> i32 {
     crate::gdi32::drawing(hdc as u16, hdc as u16, || gray_string_(hdc, p, data, n, x, y, wide))
 }
 
-fn gray_string_(hdc: u32, p: u32, data: u32, n: i32, x: i32, y: i32, wide: bool) -> i32 {
+fn gray_string_(hdc: u32, p: usize, data: usize, n: i32, x: i32, y: i32, wide: bool) -> i32 {
     let h = hdc as u16;
     let old = gdi::set_text_color(h, gdi::sys_color(gdi::COLOR_GRAYTEXT));
     let r = if p != 0 {
-        crate::call4_3(p, hdc, data, n as u32) != 0
+        crate::call4_3(p, hdc as usize, data, n as usize) != 0
     } else {
         let s = crate::gdi32::text_arg(data, if n > 0 { n } else { -1 }, wide);
         gdi::text_at(h, x, y, &s);
@@ -2092,12 +2098,12 @@ fn gray_string_(hdc: u32, p: u32, data: u32, n: i32, x: i32, y: i32, wide: bool)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GrayStringA(hdc: u32, _br: u32, p: u32, d: u32, n: i32, x: i32, y: i32, _cx: i32, _cy: i32) -> i32 {
+pub extern "stdcall" fn GrayStringA(hdc: u32, _br: u32, p: usize, d: usize, n: i32, x: i32, y: i32, _cx: i32, _cy: i32) -> i32 {
     gray_string(hdc, p, d, n, x, y, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GrayStringW(hdc: u32, _br: u32, p: u32, d: u32, n: i32, x: i32, y: i32, _cx: i32, _cy: i32) -> i32 {
+pub extern "stdcall" fn GrayStringW(hdc: u32, _br: u32, p: usize, d: usize, n: i32, x: i32, y: i32, _cx: i32, _cy: i32) -> i32 {
     gray_string(hdc, p, d, n, x, y, true)
 }
 
@@ -2147,7 +2153,7 @@ fn draw_embossed(h: u16, x: i32, y: i32, icon: bool, image: u32) {
     }
 }
 
-pub fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32, wide: bool) -> i32 {
+pub fn draw_state(hdc: u32, p: usize, data: usize, wd: usize, x: i32, y: i32, cx: i32, cy: i32, fl: u32, wide: bool) -> i32 {
     let h = hdc as u16;
     let old = if fl & 0x20 != 0 { Some(gdi::set_text_color(h, gdi::sys_color(gdi::COLOR_GRAYTEXT))) } else { None };
     match fl & 0xf {
@@ -2156,9 +2162,9 @@ pub fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32,
             let f = if fl & 0xf == 1 { gdi::DT_NOPREFIX } else { 0 };
             gdi::draw_text_bytes(h, &s, [x, y, x + cx.max(1000), y + cy.max(100)], f | gdi::DT_SINGLELINE);
         }
-        3 | 4 if fl & 0x20 != 0 => draw_embossed(h, x, y, fl & 0xf == 3, data),
+        3 | 4 if fl & 0x20 != 0 => draw_embossed(h, x, y, fl & 0xf == 3, data as u32),
         3 => {
-            crate::icon::draw(h, x, y, data);
+            crate::icon::draw(h, x, y, data as u32);
         }
         4 => {
             let mem = crate::bitmap::create_memory_dc();
@@ -2171,7 +2177,7 @@ pub fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32,
         }
         _ => {
             if p != 0 {
-                crate::call4_5(p, hdc, data, wd, cx as u32, cy as u32);
+                crate::call4_5(p, hdc as usize, data, wd, cx as usize, cy as usize);
             }
         }
     }
@@ -2182,42 +2188,42 @@ pub fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32,
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawStateA(hdc: u32, _br: u32, p: u32, d: u32, wd: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> i32 {
+pub extern "stdcall" fn DrawStateA(hdc: u32, _br: u32, p: usize, d: usize, wd: usize, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> i32 {
     draw_state(hdc, p, d, wd, x, y, cx, cy, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawStateW(hdc: u32, _br: u32, p: u32, d: u32, wd: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> i32 {
+pub extern "stdcall" fn DrawStateW(hdc: u32, _br: u32, p: usize, d: usize, wd: usize, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> i32 {
     draw_state(hdc, p, d, wd, x, y, cx, cy, fl, true)
 }
 
-fn tabbed(hdc: u32, x: i32, y: i32, s: u32, n: i32, nt: i32, tp: u32, origin: i32, draw: bool, wide: bool) -> u32 {
+fn tabbed(hdc: u32, x: i32, y: i32, s: usize, n: i32, nt: i32, tp: usize, origin: i32, draw: bool, wide: bool) -> u32 {
     let text = crate::gdi32::text_arg(s, n.max(0), wide);
     if !draw {
-        let tabs: Vec<i32> = if tp == 0 { Vec::new() } else { (0..nt.max(0) as u32).map(|i| rd32(tp, 4 * i) as i32).collect() };
+        let tabs: Vec<i32> = if tp == 0 { Vec::new() } else { (0..nt.max(0) as u32).map(|i| rd32(tp, (4 * i) as usize) as i32).collect() };
         return crate::draw::tabbed(hdc as u16, x, y, &text, &tabs, origin, false);
     }
-    let tabs: Vec<i32> = if tp == 0 { Vec::new() } else { (0..nt.max(0) as u32).map(|i| rd32(tp, 4 * i) as i32).collect() };
+    let tabs: Vec<i32> = if tp == 0 { Vec::new() } else { (0..nt.max(0) as u32).map(|i| rd32(tp, (4 * i) as usize) as i32).collect() };
     crate::gdi32::drawing(hdc as u16, hdc as u16, || crate::draw::tabbed(hdc as u16, x, y, &text, &tabs, origin, draw))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TabbedTextOutA(hdc: u32, x: i32, y: i32, s: u32, n: i32, nt: i32, tp: u32, o: i32) -> u32 {
+pub extern "stdcall" fn TabbedTextOutA(hdc: u32, x: i32, y: i32, s: usize, n: i32, nt: i32, tp: usize, o: i32) -> u32 {
     tabbed(hdc, x, y, s, n, nt, tp, o, true, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TabbedTextOutW(hdc: u32, x: i32, y: i32, s: u32, n: i32, nt: i32, tp: u32, o: i32) -> u32 {
+pub extern "stdcall" fn TabbedTextOutW(hdc: u32, x: i32, y: i32, s: usize, n: i32, nt: i32, tp: usize, o: i32) -> u32 {
     tabbed(hdc, x, y, s, n, nt, tp, o, true, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTabbedTextExtentA(hdc: u32, s: u32, n: i32, nt: i32, tp: u32) -> u32 {
+pub extern "stdcall" fn GetTabbedTextExtentA(hdc: u32, s: usize, n: i32, nt: i32, tp: usize) -> u32 {
     tabbed(hdc, 0, 0, s, n, nt, tp, 0, false, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTabbedTextExtentW(hdc: u32, s: u32, n: i32, nt: i32, tp: u32) -> u32 {
+pub extern "stdcall" fn GetTabbedTextExtentW(hdc: u32, s: usize, n: i32, nt: i32, tp: usize) -> u32 {
     tabbed(hdc, 0, 0, s, n, nt, tp, 0, false, true)
 }
 
@@ -2229,19 +2235,19 @@ pub extern "stdcall" fn PaintDesktop(_hdc: u32) -> i32 {
 // ---- Rectangles ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetRect(r: u32, l: i32, t: i32, rr: i32, b: i32) -> i32 {
+pub extern "stdcall" fn SetRect(r: usize, l: i32, t: i32, rr: i32, b: i32) -> i32 {
     write_rect(r, [l, t, rr, b]);
     (r != 0) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetRectEmpty(r: u32) -> i32 {
+pub extern "stdcall" fn SetRectEmpty(r: usize) -> i32 {
     write_rect(r, [0; 4]);
     (r != 0) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyRect(d: u32, s: u32) -> i32 {
+pub extern "stdcall" fn CopyRect(d: usize, s: usize) -> i32 {
     match read_rect(s) {
         Some(r) if d != 0 => {
             write_rect(d, r);
@@ -2256,31 +2262,31 @@ fn empty(r: [i32; 4]) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsRectEmpty(r: u32) -> i32 {
+pub extern "stdcall" fn IsRectEmpty(r: usize) -> i32 {
     read_rect(r).is_none_or(empty) as i32
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn PtInRect(r: u32, x: i32, y: i32) -> i32 {
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
+pub extern "stdcall" fn PtInRect(r: usize, x: i32, y: i32) -> i32 {
     read_rect(r).is_some_and(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OffsetRect(p: u32, dx: i32, dy: i32) -> i32 {
+pub extern "stdcall" fn OffsetRect(p: usize, dx: i32, dy: i32) -> i32 {
     let Some(r) = read_rect(p) else { return 0 };
     write_rect(p, [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy]);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InflateRect(p: u32, dx: i32, dy: i32) -> i32 {
+pub extern "stdcall" fn InflateRect(p: usize, dx: i32, dy: i32) -> i32 {
     let Some(r) = read_rect(p) else { return 0 };
     write_rect(p, [r[0] - dx, r[1] - dy, r[2] + dx, r[3] + dy]);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IntersectRect(d: u32, a: u32, b: u32) -> i32 {
+pub extern "stdcall" fn IntersectRect(d: usize, a: usize, b: usize) -> i32 {
     let (Some(x), Some(y)) = (read_rect(a), read_rect(b)) else { return 0 };
     let r = [x[0].max(y[0]), x[1].max(y[1]), x[2].min(y[2]), x[3].min(y[3])];
     let r = if empty(r) { [0; 4] } else { r };
@@ -2289,7 +2295,7 @@ pub extern "stdcall" fn IntersectRect(d: u32, a: u32, b: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UnionRect(d: u32, a: u32, b: u32) -> i32 {
+pub extern "stdcall" fn UnionRect(d: usize, a: usize, b: usize) -> i32 {
     let (Some(x), Some(y)) = (read_rect(a), read_rect(b)) else { return 0 };
     let r = if empty(x) {
         y
@@ -2306,7 +2312,7 @@ pub extern "stdcall" fn UnionRect(d: u32, a: u32, b: u32) -> i32 {
 /// SubtractRect: `a` less `b` when that is a rectangle (b covers a whole
 /// side of a), else `a`.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SubtractRect(d: u32, a: u32, b: u32) -> i32 {
+pub extern "stdcall" fn SubtractRect(d: usize, a: usize, b: usize) -> i32 {
     let (Some(mut x), Some(y)) = (read_rect(a), read_rect(b)) else { return 0 };
     if y[1] <= x[1] && y[3] >= x[3] {
         if y[0] <= x[0] && y[2] > x[0] {
@@ -2328,7 +2334,7 @@ pub extern "stdcall" fn SubtractRect(d: u32, a: u32, b: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EqualRect(a: u32, b: u32) -> i32 {
+pub extern "stdcall" fn EqualRect(a: usize, b: usize) -> i32 {
     match (read_rect(a), read_rect(b)) {
         (Some(x), Some(y)) => (x == y) as i32,
         _ => 0,
@@ -2338,17 +2344,17 @@ pub extern "stdcall" fn EqualRect(a: u32, b: u32) -> i32 {
 // ---- Timers ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetTimer(h: u32, id: u32, ms: u32, p: u32) -> u32 {
+pub extern "stdcall" fn SetTimer(h: u32, id: usize, ms: u32, p: usize) -> usize {
     wnd::set_timer(hw(h), id, ms, p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn KillTimer(h: u32, id: u32) -> i32 {
+pub extern "stdcall" fn KillTimer(h: u32, id: usize) -> i32 {
     wnd::kill_timer(hw(h), id) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetCoalescableTimer(h: u32, id: u32, ms: u32, p: u32, _t: u32) -> u32 {
+pub extern "stdcall" fn SetCoalescableTimer(h: u32, id: usize, ms: u32, p: usize, _t: u32) -> usize {
     wnd::set_timer(hw(h), id, ms, p)
 }
 
@@ -2502,7 +2508,7 @@ fn vk_char(vk: u32, shift: bool, caps: bool, ctrl: bool) -> Option<u8> {
 /// editor key bindings (Code Insight's Ctrl+Space) turn keys into
 /// characters with it.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ToAscii(vk: u32, scan: u32, state: u32, out: u32, _fl: u32) -> i32 {
+pub extern "stdcall" fn ToAscii(vk: u32, scan: u32, state: usize, out: usize, _fl: u32) -> i32 {
     if scan & 0x8000 != 0 || out == 0 {
         return 0; // a release
     }
@@ -2522,18 +2528,18 @@ pub extern "stdcall" fn ToAscii(vk: u32, scan: u32, state: u32, out: u32, _fl: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ToAsciiEx(vk: u32, scan: u32, state: u32, out: u32, fl: u32, _hkl: u32) -> i32 {
+pub extern "stdcall" fn ToAsciiEx(vk: u32, scan: u32, state: usize, out: usize, fl: u32, _hkl: u32) -> i32 {
     ToAscii(vk, scan, state, out, fl)
 }
 
 /// ToUnicode: as ToAscii, into a buffer of WCHARs.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ToUnicode(vk: u32, scan: u32, state: u32, out: u32, n: i32, fl: u32) -> i32 {
+pub extern "stdcall" fn ToUnicode(vk: u32, scan: u32, state: usize, out: usize, n: i32, fl: u32) -> i32 {
     if n < 1 {
         return 0;
     }
     let mut w = 0u16;
-    let r = ToAscii(vk, scan, state, &mut w as *mut u16 as u32, fl);
+    let r = ToAscii(vk, scan, state, &mut w as *mut u16 as usize, fl);
     if r == 1 && out != 0 {
         unsafe { *(out as *mut u16) = w };
     }
@@ -2541,7 +2547,7 @@ pub extern "stdcall" fn ToUnicode(vk: u32, scan: u32, state: u32, out: u32, n: i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ToUnicodeEx(vk: u32, scan: u32, state: u32, out: u32, n: i32, fl: u32, _hkl: u32) -> i32 {
+pub extern "stdcall" fn ToUnicodeEx(vk: u32, scan: u32, state: usize, out: usize, n: i32, fl: u32, _hkl: u32) -> i32 {
     ToUnicode(vk, scan, state, out, n, fl)
 }
 
@@ -2585,9 +2591,9 @@ pub extern "stdcall" fn VkKeyScanExW(c: u32, _l: u32) -> i16 {
     VkKeyScanW(c)
 }
 
-fn key_name(lp: u32, buf: u32, max: i32, wide: bool) -> i32 {
+fn key_name(lp: usize, buf: usize, max: i32, wide: bool) -> i32 {
     let scan = (lp >> 16) & 0xff;
-    let vk = MapVirtualKeyA(scan, 1);
+    let vk = MapVirtualKeyA(scan as u32, 1);
     let name: Vec<u8> = match scan {
         0x01 => b"Esc".to_vec(),
         0x0e => b"Backspace".to_vec(),
@@ -2605,23 +2611,23 @@ fn key_name(lp: u32, buf: u32, max: i32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyNameTextA(lp: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetKeyNameTextA(lp: usize, b: usize, m: i32) -> i32 {
     key_name(lp, b, m, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyNameTextW(lp: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetKeyNameTextW(lp: usize, b: usize, m: i32) -> i32 {
     key_name(lp, b, m, true)
 }
 
 /// GetKeyboardLayout: US English (0x04090409).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyboardLayout(_t: u32) -> u32 {
+pub extern "stdcall" fn GetKeyboardLayout(_t: u32) -> usize {
     0x0409_0409
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyboardLayoutList(n: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetKeyboardLayoutList(n: i32, p: usize) -> i32 {
     if n > 0 && p != 0 {
         wr32(p, 0, 0x0409_0409);
     }
@@ -2629,29 +2635,29 @@ pub extern "stdcall" fn GetKeyboardLayoutList(n: i32, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyboardLayoutNameA(p: u32) -> i32 {
+pub extern "stdcall" fn GetKeyboardLayoutNameA(p: usize) -> i32 {
     crate::copy_out(b"00000409", p as *mut u8, 9);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKeyboardLayoutNameW(p: u32) -> i32 {
+pub extern "stdcall" fn GetKeyboardLayoutNameW(p: usize) -> i32 {
     crate::copy_out_w(&crate::to_wide(b"00000409"), p as *mut u16, 9);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ActivateKeyboardLayout(_h: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn ActivateKeyboardLayout(_h: u32, _f: u32) -> usize {
     0x0409_0409
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadKeyboardLayoutA(_n: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn LoadKeyboardLayoutA(_n: usize, _f: u32) -> usize {
     0x0409_0409
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadKeyboardLayoutW(_n: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn LoadKeyboardLayoutW(_n: usize, _f: u32) -> usize {
     0x0409_0409
 }
 
@@ -2666,7 +2672,7 @@ pub extern "stdcall" fn GetKeyboardType(i: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCursorPos(p: u32) -> i32 {
+pub extern "stdcall" fn GetCursorPos(p: usize) -> i32 {
     let mut pt = PointL::default();
     unsafe { WinQueryPointerPos(HWND_DESKTOP, &mut pt) };
     let sy = wnd::screen_size().1;
@@ -2675,7 +2681,7 @@ pub extern "stdcall" fn GetCursorPos(p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPhysicalCursorPos(p: u32) -> i32 {
+pub extern "stdcall" fn GetPhysicalCursorPos(p: usize) -> i32 {
     GetCursorPos(p)
 }
 
@@ -2687,13 +2693,13 @@ pub extern "stdcall" fn SetCursorPos(x: i32, y: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetCursor(c: u32) -> u32 {
-    wnd::set_cursor(c)
+pub extern "stdcall" fn SetCursor(c: u32) -> usize {
+    crate::handle(wnd::set_cursor(c))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCursor() -> u32 {
-    wnd::cursor()
+pub extern "stdcall" fn GetCursor() -> usize {
+    crate::handle(wnd::cursor())
 }
 
 /// ShowCursor: the display count (PM's pointer stays).
@@ -2706,12 +2712,12 @@ pub extern "stdcall" fn ShowCursor(show: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ClipCursor(_r: u32) -> i32 {
+pub extern "stdcall" fn ClipCursor(_r: usize) -> i32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipCursor(r: u32) -> i32 {
+pub extern "stdcall" fn GetClipCursor(r: usize) -> i32 {
     let (cx, cy) = wnd::screen_size();
     write_rect(r, [0, 0, cx, cy]);
     1
@@ -2736,45 +2742,45 @@ pub extern "stdcall" fn SwapMouseButton(_s: i32) -> i32 {
 /// time): WM_MOUSELEAVE when the pointer leaves the window's client area,
 /// WM_MOUSEHOVER when it rests there.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TrackMouseEvent(p: u32) -> i32 {
+pub extern "stdcall" fn TrackMouseEvent(p: usize) -> i32 {
     const TME_QUERY: u32 = 0x4000_0000;
-    if p == 0 || crate::rd32(p, 0) < 16 {
+    if p == 0 || crate::rd32(p, 0) < crate::at(16, 24) as u32 {
         return crate::fail(87, 0);
     }
     let fl = crate::rd32(p, 4);
     if fl & TME_QUERY != 0 {
         let (fl, h, ms) = wnd::mouse_tracking();
-        for (i, v) in [fl, h as u32, ms].into_iter().enumerate() {
-            crate::wr32(p, 4 + 4 * i as u32, v);
-        }
+        crate::wr32(p, 4, fl);
+        crate::wrw(p, 8, h as usize);
+        crate::wr32(p, crate::at(12, 16), ms);
         return 1;
     }
     let h = hw(crate::rd32(p, 8));
     if wnd(h).is_none() {
         return crate::fail(1400, 0);
     }
-    wnd::track_mouse(h, fl, crate::rd32(p, 12));
+    wnd::track_mouse(h, fl, crate::rd32(p, crate::at(12, 16)));
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn _TrackMouseEvent(p: u32) -> i32 {
+pub extern "stdcall" fn _TrackMouseEvent(p: usize) -> i32 {
     TrackMouseEvent(p)
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn DragDetect(_h: u32, _x: i32, _y: i32) -> i32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn keybd_event(_vk: u32, _scan: u32, _f: u32, _x: u32) {}
+pub extern "stdcall" fn keybd_event(_vk: u32, _scan: u32, _f: u32, _x: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mouse_event(_f: u32, _x: u32, _y: u32, _d: u32, _e: u32) {}
+pub extern "stdcall" fn mouse_event(_f: u32, _x: u32, _y: u32, _d: u32, _e: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendInput(_n: u32, _p: u32, _cb: i32) -> u32 {
+pub extern "stdcall" fn SendInput(_n: u32, _p: usize, _cb: i32) -> u32 {
     0
 }
 
@@ -2813,21 +2819,21 @@ pub extern "stdcall" fn GetSysColor(i: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSysColorBrush(i: i32) -> u32 {
+pub extern "stdcall" fn GetSysColorBrush(i: i32) -> usize {
     if (0..=20).contains(&i) {
-        return gdi::sys_brush(i as u16) as u32;
+        return crate::handle(gdi::sys_brush(i as u16) as u32);
     }
     crate::gdi32::CreateSolidBrush(GetSysColor(i))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSysColors(_n: i32, _i: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn SetSysColors(_n: i32, _i: usize, _c: usize) -> i32 {
     1
 }
 
 /// NONCLIENTMETRICS's LOGFONTs: 8-point MS Sans Serif (A: 60 bytes, W:
 /// 92).
-fn put_logfont(p: u32, wide: bool, bold: bool) {
+fn put_logfont(p: usize, wide: bool, bold: bool) {
     unsafe { core::ptr::write_bytes(p as *mut u8, 0, if wide { 92 } else { 60 }) };
     wr32(p, 0, (-11i32) as u32);
     wr32(p, 16, if bold { 700 } else { 400 });
@@ -2839,7 +2845,7 @@ fn put_logfont(p: u32, wide: bool, bold: bool) {
     }
 }
 
-fn spi(act: u32, param: u32, pv: u32, wide: bool) -> i32 {
+fn spi(act: u32, param: u32, pv: usize, wide: bool) -> i32 {
     if crate::tracing() { crate::trace(format_args!("W32 SPI {act:#x} {param:#x} {pv:#x}")); }
     let put = |v: u32| {
         if pv != 0 {
@@ -2955,12 +2961,12 @@ fn spi(act: u32, param: u32, pv: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SystemParametersInfoA(a: u32, p: u32, pv: u32, _ini: u32) -> i32 {
+pub extern "stdcall" fn SystemParametersInfoA(a: u32, p: u32, pv: usize, _ini: u32) -> i32 {
     spi(a, p, pv, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SystemParametersInfoW(a: u32, p: u32, pv: u32, _ini: u32) -> i32 {
+pub extern "stdcall" fn SystemParametersInfoW(a: u32, p: u32, pv: usize, _ini: u32) -> i32 {
     spi(a, p, pv, true)
 }
 
@@ -2974,12 +2980,11 @@ pub extern "stdcall" fn MessageBeep(t: u32) -> i32 {
 /// DLLs (0x00401000 to 0x70000000), for a trace of who called.
 #[inline(never)]
 fn callers() -> alloc::string::String {
-    let esp: u32;
-    unsafe { core::arch::asm!("mov {}, esp", out(reg) esp) };
+    let esp = crate::stack_pointer();
     let mut out = alloc::string::String::new();
     let mut n = 0;
-    for i in 0..4096u32 {
-        let a = esp + i * 4;
+    for i in 0..4096 {
+        let a = esp + i * crate::W;
         // The stack's end: a page that is not there.
         if a & 0xfff == 0 {
             let (mut cb, mut fl) = (0x1000u32, 0u32);
@@ -2988,7 +2993,7 @@ fn callers() -> alloc::string::String {
                 break;
             }
         }
-        let w = unsafe { *(a as *const u32) };
+        let w = unsafe { *(a as *const usize) };
         // (Not the stack's own addresses.)
         if (0x0040_1000..0x7000_0000).contains(&w) && w.abs_diff(esp) > 0x10_0000 {
             out.push_str(&alloc::format!(" {w:08x}"));
@@ -3001,7 +3006,7 @@ fn callers() -> alloc::string::String {
     out
 }
 
-fn message_box(h: u32, text: u32, cap: u32, ty: u32, wide: bool) -> i32 {
+fn message_box(h: u32, text: usize, cap: usize, ty: u32, wide: bool) -> i32 {
     let t = str_arg(text, wide).unwrap_or_default();
     let c = str_arg(cap, wide).unwrap_or_else(|| b"Error".to_vec());
     if crate::tracing() {
@@ -3015,55 +3020,55 @@ fn message_box(h: u32, text: u32, cap: u32, ty: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxA(h: u32, t: u32, c: u32, ty: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxA(h: u32, t: usize, c: usize, ty: u32) -> i32 {
     message_box(h, t, c, ty, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxW(h: u32, t: u32, c: u32, ty: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxW(h: u32, t: usize, c: usize, ty: u32) -> i32 {
     message_box(h, t, c, ty, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxExA(h: u32, t: u32, c: u32, ty: u32, _l: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxExA(h: u32, t: usize, c: usize, ty: u32, _l: u32) -> i32 {
     message_box(h, t, c, ty, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxExW(h: u32, t: u32, c: u32, ty: u32, _l: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxExW(h: u32, t: usize, c: usize, ty: u32, _l: u32) -> i32 {
     message_box(h, t, c, ty, true)
 }
 
 /// MessageBoxIndirect: MSGBOXPARAMS (cbSize, hwndOwner, hInstance,
 /// lpszText, lpszCaption, dwStyle, ...).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxIndirectA(p: u32) -> i32 {
-    message_box(rd32(p, 4), rd32(p, 12), rd32(p, 16), rd32(p, 20), false)
+pub extern "stdcall" fn MessageBoxIndirectA(p: usize) -> i32 {
+    message_box(rd32(p, crate::W), crate::rdw(p, 3 * crate::W), crate::rdw(p, 4 * crate::W), rd32(p, 5 * crate::W), false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxIndirectW(p: u32) -> i32 {
-    message_box(rd32(p, 4), rd32(p, 12), rd32(p, 16), rd32(p, 20), true)
+pub extern "stdcall" fn MessageBoxIndirectW(p: usize) -> i32 {
+    message_box(rd32(p, crate::W), crate::rdw(p, 3 * crate::W), crate::rdw(p, 4 * crate::W), rd32(p, 5 * crate::W), true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxTimeoutA(h: u32, t: u32, c: u32, ty: u32, _l: u32, _ms: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxTimeoutA(h: u32, t: usize, c: usize, ty: u32, _l: u32, _ms: u32) -> i32 {
     message_box(h, t, c, ty, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MessageBoxTimeoutW(h: u32, t: u32, c: u32, ty: u32, _l: u32, _ms: u32) -> i32 {
+pub extern "stdcall" fn MessageBoxTimeoutW(h: u32, t: usize, c: usize, ty: u32, _l: u32, _ms: u32) -> i32 {
     message_box(h, t, c, ty, true)
 }
 
 // ---- Resources: strings, icons, cursors, bitmaps, images ----
 
-fn load_string(hi: u32, id: u32, buf: u32, max: i32, wide: bool) -> i32 {
+fn load_string(hi: usize, id: u32, buf: usize, max: i32, wide: bool) -> i32 {
     let s = crate::res::string(hi, id);
     if wide && max == 0 {
         // A pointer to the string itself (read-only), its length.
         let Some(s) = s else { return 0 };
-        wr32(buf, 0, s.as_ptr() as u32);
+        crate::wrw(buf, 0, s.as_ptr() as usize);
         return s.len() as i32;
     }
     let Some(s) = s else {
@@ -3076,20 +3081,20 @@ fn load_string(hi: u32, id: u32, buf: u32, max: i32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadStringA(hi: u32, id: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn LoadStringA(hi: usize, id: u32, b: usize, m: i32) -> i32 {
     load_string(hi, id, b, m, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadStringW(hi: u32, id: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn LoadStringW(hi: usize, id: u32, b: usize, m: i32) -> i32 {
     load_string(hi, id, b, m, true)
 }
 
 /// LoadIcon / LoadCursor: the program's resources, or the built-in
 /// ones (IDI_*: their IDs are their handles; IDC_*: icon.rs).
-fn load_icon(hi: u32, n: u32, cursor: bool, wide: bool) -> u32 {
+fn load_icon(hi: usize, n: usize, cursor: bool, wide: bool) -> u32 {
     if n >> 16 == 0 && (hi == 0 || (32512..=32651).contains(&n)) {
-        let n = n & 0xffff;
+        let n = n as u32 & 0xffff;
         return if cursor && (32512..=32651).contains(&n) { crate::icon::cursor_handle(n) } else { n };
     }
     let Some(name) = (unsafe { Name::of(n, wide) }) else { return 0 };
@@ -3101,26 +3106,26 @@ fn load_icon(hi: u32, n: u32, cursor: bool, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadIconA(hi: u32, n: u32) -> u32 {
-    load_icon(hi, n, false, false)
+pub extern "stdcall" fn LoadIconA(hi: usize, n: usize) -> usize {
+    crate::handle(load_icon(hi, n, false, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadIconW(hi: u32, n: u32) -> u32 {
-    load_icon(hi, n, false, true)
+pub extern "stdcall" fn LoadIconW(hi: usize, n: usize) -> usize {
+    crate::handle(load_icon(hi, n, false, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadCursorA(hi: u32, n: u32) -> u32 {
-    load_icon(hi, n, true, false)
+pub extern "stdcall" fn LoadCursorA(hi: usize, n: usize) -> usize {
+    crate::handle(load_icon(hi, n, true, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadCursorW(hi: u32, n: u32) -> u32 {
-    load_icon(hi, n, true, true)
+pub extern "stdcall" fn LoadCursorW(hi: usize, n: usize) -> usize {
+    crate::handle(load_icon(hi, n, true, true))
 }
 
-fn load_bitmap(hi: u32, n: u32, wide: bool) -> u32 {
+fn load_bitmap(hi: usize, n: usize, wide: bool) -> u32 {
     let Some(name) = (unsafe { Name::of(n, wide) }) else { return 0 };
     if hi == 0 {
         return match name {
@@ -3132,19 +3137,19 @@ fn load_bitmap(hi: u32, n: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadBitmapA(hi: u32, n: u32) -> u32 {
-    load_bitmap(hi, n, false)
+pub extern "stdcall" fn LoadBitmapA(hi: usize, n: usize) -> usize {
+    crate::handle(load_bitmap(hi, n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadBitmapW(hi: u32, n: u32) -> u32 {
-    load_bitmap(hi, n, true)
+pub extern "stdcall" fn LoadBitmapW(hi: usize, n: usize) -> usize {
+    crate::handle(load_bitmap(hi, n, true))
 }
 
 /// LoadImage(hinst, name, type, cx, cy, flags): IMAGE_BITMAP 0,
 /// IMAGE_ICON 1, IMAGE_CURSOR 2, from the resources (LR_LOADFROMFILE
 /// 0x10: a .bmp file).
-fn load_image(hi: u32, n: u32, ty: u32, size: (i32, i32), fl: u32, wide: bool) -> u32 {
+fn load_image(hi: usize, n: usize, ty: u32, size: (i32, i32), fl: u32, wide: bool) -> u32 {
     if fl & 0x10 != 0 && ty == 0 {
         let Some(path) = str_arg(n, wide) else { return 0 };
         return bmp_file(&path);
@@ -3201,13 +3206,13 @@ fn bmp_file(path: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadImageA(hi: u32, n: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
-    load_image(hi, n, ty, (cx, cy), fl, false)
+pub extern "stdcall" fn LoadImageA(hi: usize, n: usize, ty: u32, cx: i32, cy: i32, fl: u32) -> usize {
+    crate::handle(load_image(hi, n, ty, (cx, cy), fl, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadImageW(hi: u32, n: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
-    load_image(hi, n, ty, (cx, cy), fl, true)
+pub extern "stdcall" fn LoadImageW(hi: usize, n: usize, ty: u32, cx: i32, cy: i32, fl: u32) -> usize {
+    crate::handle(load_image(hi, n, ty, (cx, cy), fl, true))
 }
 
 /// CopyImage: a bitmap is copied at its own size, an icon or cursor at
@@ -3215,20 +3220,20 @@ pub extern "stdcall" fn LoadImageW(hi: u32, n: u32, ty: u32, cx: i32, cy: i32, f
 /// of its group). LR_COPYRETURNORG 4: the original if it has the size;
 /// LR_COPYDELETEORG 8: the original goes.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyImage(h: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
+pub extern "stdcall" fn CopyImage(h: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> usize {
     if ty == 0 {
-        return crate::bitmap::copy_bitmap(h as u16) as u32;
+        return crate::handle(crate::bitmap::copy_bitmap(h as u16) as u32);
     }
     // A built-in one's ID is its handle.
-    let Some(i) = crate::icon::get(h) else { return h };
+    let Some(i) = crate::icon::get(h) else { return crate::handle(h) };
     if fl & 4 != 0 && (cx <= 0 || cx == i.w) && (cy <= 0 || cy == i.h) {
-        return h;
+        return crate::handle(h);
     }
     let n = crate::icon::resized(h, cx, cy, fl & 0x4000 != 0) as u32;
     if n != 0 && fl & 8 != 0 {
         crate::icon::destroy(h);
     }
-    n
+    crate::handle(n)
 }
 
 #[unsafe(no_mangle)]
@@ -3244,23 +3249,23 @@ pub extern "stdcall" fn DestroyCursor(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyIcon(h: u32) -> u32 {
-    if crate::icon::get(h).is_none() { h } else { crate::icon::resized(h, 0, 0, false) as u32 }
+pub extern "stdcall" fn CopyIcon(h: u32) -> usize {
+    if crate::icon::get(h).is_none() { crate::handle(h) } else { crate::handle(crate::icon::resized(h, 0, 0, false) as u32) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIcon(_hi: u32, w: i32, h: i32, planes: u32, bpp: u32, and: *const u8, xor: *const u8) -> u32 {
-    crate::icon::create(w, h, planes as u16, bpp as u16, and, xor) as u32
+pub extern "stdcall" fn CreateIcon(_hi: usize, w: i32, h: i32, planes: u32, bpp: u32, and: *const u8, xor: *const u8) -> usize {
+    crate::handle(crate::icon::create(w, h, planes as u16, bpp as u16, and, xor) as u32)
 }
 
 /// CreateIconIndirect(ICONINFO: fIcon, xHotspot, yHotspot, hbmMask,
 /// hbmColor).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIconIndirect(p: u32) -> u32 {
+pub extern "stdcall" fn CreateIconIndirect(p: usize) -> usize {
     if p == 0 {
         return 0;
     }
-    let (mask, color) = (rd32(p, 12) as u16, rd32(p, 16) as u16);
+    let (mask, color) = (rd32(p, crate::at(12, 16)) as u16, rd32(p, crate::at(16, 24)) as u16);
     let Some((_, w, h, _)) = crate::bitmap::bitmap_of(mask) else { return 0 };
     // A monochrome icon has the mask over the image in one bitmap.
     let (and, xor, hh) = if color == 0 {
@@ -3274,7 +3279,7 @@ pub extern "stdcall" fn CreateIconIndirect(p: u32) -> u32 {
     };
     let cursor = rd32(p, 0) == 0;
     let hot = if cursor { (rd32(p, 4) as i32, rd32(p, 8) as i32) } else { (w / 2, hh / 2) };
-    crate::icon::add(crate::icon::Icon { w, h: hh, hot, and, xor, cursor, pm: 0, res: None, small: 0 }) as u32
+    crate::handle(crate::icon::add(crate::icon::Icon { w, h: hh, hot, and, xor, cursor, pm: 0, res: None, small: 0 }) as u32)
 }
 
 fn copy_part(from: u16, to: u16, y: i32, w: i32, h: i32) {
@@ -3290,7 +3295,7 @@ fn copy_part(from: u16, to: u16, y: i32, w: i32, h: i32) {
 
 /// GetIconInfo: ICONINFO with copies of the mask and image.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetIconInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetIconInfo(h: u32, p: usize) -> i32 {
     let h = if crate::icon::get(h).is_none() { crate::icon::system(h).map_or(h, |s| s as u32) } else { h };
     let Some(i) = crate::icon::get(h) else { return 0 };
     let (w, ih, hot, cursor, and, xor) = (i.w, i.h, i.hot, i.cursor, i.and, i.xor);
@@ -3298,13 +3303,13 @@ pub extern "stdcall" fn GetIconInfo(h: u32, p: u32) -> i32 {
     wr32(p, 0, !cursor as u32);
     wr32(p, 4, hot.0 as u32);
     wr32(p, 8, hot.1 as u32);
-    wr32(p, 12, crate::bitmap::copy_bitmap(and) as u32);
-    wr32(p, 16, crate::bitmap::copy_bitmap(xor) as u32);
+    crate::wrw(p, crate::at(12, 16), crate::bitmap::copy_bitmap(and) as usize);
+    crate::wrw(p, crate::at(16, 24), crate::bitmap::copy_bitmap(xor) as usize);
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LookupIconIdFromDirectoryEx(p: u32, f: i32, _cx: i32, _cy: i32, _fl: u32) -> i32 {
+pub extern "stdcall" fn LookupIconIdFromDirectoryEx(p: usize, f: i32, _cx: i32, _cy: i32, _fl: u32) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -3315,61 +3320,61 @@ pub extern "stdcall" fn LookupIconIdFromDirectoryEx(p: u32, f: i32, _cx: i32, _c
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIconFromResourceEx(p: *const u8, n: u32, icon: i32, _v: u32, _cx: i32, _cy: i32, _fl: u32) -> u32 {
+pub extern "stdcall" fn CreateIconFromResourceEx(p: *const u8, n: u32, icon: i32, _v: u32, _cx: i32, _cy: i32, _fl: u32) -> usize {
     if p.is_null() {
         return 0;
     }
     let d = unsafe { core::slice::from_raw_parts(p, n as usize) };
     if icon != 0 {
-        crate::icon::from_image(d, (0, 0), false) as u32
+        crate::handle(crate::icon::from_image(d, (0, 0), false) as u32)
     } else {
         let hot = (crate::res::w16(d, 0) as i32, crate::res::w16(d, 2) as i32);
-        d.get(4..).map_or(0, |x| crate::icon::from_image(x, hot, true) as u32)
+        d.get(4..).map_or(0, |x| crate::handle(crate::icon::from_image(x, hot, true) as u32))
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIconFromResource(p: *const u8, n: u32, icon: i32, v: u32) -> u32 {
+pub extern "stdcall" fn CreateIconFromResource(p: *const u8, n: u32, icon: i32, v: u32) -> usize {
     CreateIconFromResourceEx(p, n, icon, v, 0, 0, 0)
 }
 
 // ---- Menus ----
 
-fn menu_name(hi: u32, n: u32, wide: bool) -> u32 {
+fn menu_name(hi: usize, n: usize, wide: bool) -> u32 {
     unsafe { Name::of(n, wide) }.map_or(0, |n| crate::menu::load(hi, &n) as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadMenuA(hi: u32, n: u32) -> u32 {
-    menu_name(hi, n, false)
+pub extern "stdcall" fn LoadMenuA(hi: usize, n: usize) -> usize {
+    crate::handle(menu_name(hi, n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadMenuW(hi: u32, n: u32) -> u32 {
-    menu_name(hi, n, true)
+pub extern "stdcall" fn LoadMenuW(hi: usize, n: usize) -> usize {
+    crate::handle(menu_name(hi, n, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadMenuIndirectA(p: *const u8) -> u32 {
+pub extern "stdcall" fn LoadMenuIndirectA(p: *const u8) -> usize {
     if p.is_null() {
         return 0;
     }
-    crate::menu::from_template(unsafe { core::slice::from_raw_parts(p, 0x10000) }) as u32
+    crate::handle(crate::menu::from_template(unsafe { core::slice::from_raw_parts(p, 0x10000) }) as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadMenuIndirectW(p: *const u8) -> u32 {
+pub extern "stdcall" fn LoadMenuIndirectW(p: *const u8) -> usize {
     LoadMenuIndirectA(p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMenu() -> u32 {
-    crate::menu::create(true) as u32
+pub extern "stdcall" fn CreateMenu() -> usize {
+    crate::handle(crate::menu::create(true) as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreatePopupMenu() -> u32 {
-    crate::menu::create(false) as u32
+pub extern "stdcall" fn CreatePopupMenu() -> usize {
+    crate::handle(crate::menu::create(false) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -3384,8 +3389,8 @@ pub extern "stdcall" fn DestroyMenu(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenu(h: u32) -> u32 {
-    wnd(hw(h)).map_or(0, |w| w.menu)
+pub extern "stdcall" fn GetMenu(h: u32) -> usize {
+    wnd(hw(h)).map_or(0, |w| crate::handle(w.menu))
 }
 
 #[unsafe(no_mangle)]
@@ -3394,21 +3399,21 @@ pub extern "stdcall" fn SetMenu(h: u32, m: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSubMenu(h: u32, pos: i32) -> u32 {
+pub extern "stdcall" fn GetSubMenu(h: u32, pos: i32) -> usize {
     let pm = crate::menu::pm_of(h as u16);
     let id = crate::menu::send(pm, crate::menu::MM_ITEMIDFROMPOSITION, pos as u32, 0);
     if pm == 0 || id == crate::menu::MIT_NONE {
         return 0;
     }
-    crate::menu::query(pm, id as u16).map_or(0, |mi| if mi.sub != 0 { crate::menu::handle_of(mi.sub) as u32 } else { 0 })
+    crate::menu::query(pm, id as u16).map_or(0, |mi| if mi.sub != 0 { crate::handle(crate::menu::handle_of(mi.sub) as u32) } else { 0 })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSystemMenu(h: u32, revert: i32) -> u32 {
+pub extern "stdcall" fn GetSystemMenu(h: u32, revert: i32) -> usize {
     if revert != 0 {
         return 0;
     }
-    crate::menu::system_menu(hw(h)) as u32
+    crate::handle(crate::menu::system_menu(hw(h)) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -3418,33 +3423,33 @@ pub extern "stdcall" fn DrawMenuBar(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AppendMenuA(h: u32, fl: u32, id: u32, t: u32) -> i32 {
+pub extern "stdcall" fn AppendMenuA(h: u32, fl: u32, id: usize, t: usize) -> i32 {
     crate::menu::insert(h as u16, -1, fl as u16, id as u16, &crate::menu::item_text(fl, t, false)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AppendMenuW(h: u32, fl: u32, id: u32, t: u32) -> i32 {
+pub extern "stdcall" fn AppendMenuW(h: u32, fl: u32, id: usize, t: usize) -> i32 {
     crate::menu::insert(h as u16, -1, fl as u16, id as u16, &crate::menu::item_text(fl, t, true)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InsertMenuA(h: u32, pos: u32, fl: u32, id: u32, t: u32) -> i32 {
-    crate::menu::insert_menu(h as u16, pos, fl, id, &crate::menu::item_text(fl, t, false)) as i32
+pub extern "stdcall" fn InsertMenuA(h: u32, pos: u32, fl: u32, id: usize, t: usize) -> i32 {
+    crate::menu::insert_menu(h as u16, pos, fl, id as u32, &crate::menu::item_text(fl, t, false)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InsertMenuW(h: u32, pos: u32, fl: u32, id: u32, t: u32) -> i32 {
-    crate::menu::insert_menu(h as u16, pos, fl, id, &crate::menu::item_text(fl, t, true)) as i32
+pub extern "stdcall" fn InsertMenuW(h: u32, pos: u32, fl: u32, id: usize, t: usize) -> i32 {
+    crate::menu::insert_menu(h as u16, pos, fl, id as u32, &crate::menu::item_text(fl, t, true)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ModifyMenuA(h: u32, pos: u32, fl: u32, id: u32, t: u32) -> i32 {
-    crate::menu::modify_menu(h as u16, pos, fl, id, &crate::menu::item_text(fl, t, false)) as i32
+pub extern "stdcall" fn ModifyMenuA(h: u32, pos: u32, fl: u32, id: usize, t: usize) -> i32 {
+    crate::menu::modify_menu(h as u16, pos, fl, id as u32, &crate::menu::item_text(fl, t, false)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ModifyMenuW(h: u32, pos: u32, fl: u32, id: u32, t: u32) -> i32 {
-    crate::menu::modify_menu(h as u16, pos, fl, id, &crate::menu::item_text(fl, t, true)) as i32
+pub extern "stdcall" fn ModifyMenuW(h: u32, pos: u32, fl: u32, id: usize, t: usize) -> i32 {
+    crate::menu::modify_menu(h as u16, pos, fl, id as u32, &crate::menu::item_text(fl, t, true)) as i32
 }
 
 #[unsafe(no_mangle)]
@@ -3498,12 +3503,12 @@ pub extern "stdcall" fn GetMenuState(h: u32, id: u32, fl: u32) -> u32 {
     }
 }
 
-fn menu_string(h: u32, which: u32, buf: u32, max: i32, fl: u32, wide: bool) -> i32 {
+fn menu_string(h: u32, which: u32, buf: usize, max: i32, fl: u32, wide: bool) -> i32 {
     let pm = crate::menu::pm_of(h as u16);
     let Some(id) = crate::menu::item_id(pm, which as u16, fl as u16) else { return 0 };
     let owner = crate::menu::holder(pm, id).unwrap_or(pm);
     let mut b = [0u8; 256];
-    crate::menu::send(owner, crate::menu::MM_QUERYITEMTEXT, crate::menu::mp(id as u32, 255), b.as_mut_ptr() as u32);
+    crate::menu::send(owner, crate::menu::MM_QUERYITEMTEXT, crate::menu::mp(id as u32, 255), (b.as_mut_ptr() as usize) as u32);
     let t = crate::menu::win_text(unsafe { crate::cstr(b.as_ptr()) });
     if buf == 0 {
         return t.len() as i32;
@@ -3512,42 +3517,42 @@ fn menu_string(h: u32, which: u32, buf: u32, max: i32, fl: u32, wide: bool) -> i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuStringA(h: u32, id: u32, b: u32, m: i32, fl: u32) -> i32 {
+pub extern "stdcall" fn GetMenuStringA(h: u32, id: u32, b: usize, m: i32, fl: u32) -> i32 {
     menu_string(h, id, b, m, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuStringW(h: u32, id: u32, b: u32, m: i32, fl: u32) -> i32 {
+pub extern "stdcall" fn GetMenuStringW(h: u32, id: u32, b: usize, m: i32, fl: u32) -> i32 {
     menu_string(h, id, b, m, fl, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuItemInfoA(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetMenuItemInfoA(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::get_item_info(h as u16, i, pos != 0, p, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuItemInfoW(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetMenuItemInfoW(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::get_item_info(h as u16, i, pos != 0, p, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMenuItemInfoA(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn SetMenuItemInfoA(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::set_item_info(h as u16, i, pos != 0, p, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMenuItemInfoW(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn SetMenuItemInfoW(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::set_item_info(h as u16, i, pos != 0, p, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InsertMenuItemA(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn InsertMenuItemA(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::insert_item_info(h as u16, i, pos != 0, p, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InsertMenuItemW(h: u32, i: u32, pos: i32, p: u32) -> i32 {
+pub extern "stdcall" fn InsertMenuItemW(h: u32, i: u32, pos: i32, p: usize) -> i32 {
     crate::menu::insert_item_info(h as u16, i, pos != 0, p, true) as i32
 }
 
@@ -3582,22 +3587,22 @@ pub extern "stdcall" fn SetMenuItemBitmaps(_h: u32, _p: u32, _f: u32, _a: u32, _
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMenuInfo(_h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn SetMenuInfo(_h: u32, _p: usize) -> i32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuInfo(_h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetMenuInfo(_h: u32, _p: usize) -> i32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMenuItemRect(_h: u32, _m: u32, _i: u32, r: u32) -> i32 {
+pub extern "stdcall" fn GetMenuItemRect(_h: u32, _m: u32, _i: u32, r: usize) -> i32 {
     write_rect(r, [0; 4]);
     0
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn MenuItemFromPoint(_h: u32, _m: u32, _x: i32, _y: i32) -> i32 {
     -1
 }
@@ -3611,42 +3616,42 @@ pub extern "stdcall" fn EndMenu() -> i32 {
 /// TrackPopupMenu(hmenu, flags, x, y, reserved, hwnd, rect):
 /// TPM_RETURNCMD gives the command back.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TrackPopupMenu(h: u32, fl: u32, x: i32, y: i32, _r: i32, hwnd: u32, _rc: u32) -> i32 {
+pub extern "stdcall" fn TrackPopupMenu(h: u32, fl: u32, x: i32, y: i32, _r: i32, hwnd: u32, _rc: usize) -> i32 {
     crate::menu::track_popup(h as u16, x, y, hw(hwnd), fl) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TrackPopupMenuEx(h: u32, fl: u32, x: i32, y: i32, hwnd: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn TrackPopupMenuEx(h: u32, fl: u32, x: i32, y: i32, hwnd: u32, _p: usize) -> i32 {
     crate::menu::track_popup(h as u16, x, y, hw(hwnd), fl) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadAcceleratorsA(hi: u32, n: u32) -> u32 {
-    unsafe { Name::a(n as *const u8) }.map_or(0, |n| crate::menu::load_accel(hi, &n))
+pub extern "stdcall" fn LoadAcceleratorsA(hi: usize, n: usize) -> usize {
+    unsafe { Name::a(n as *const u8) }.map_or(0, |n| crate::handle(crate::menu::load_accel(hi, &n)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadAcceleratorsW(hi: u32, n: u32) -> u32 {
-    unsafe { Name::w(n as *const u16) }.map_or(0, |n| crate::menu::load_accel(hi, &n))
+pub extern "stdcall" fn LoadAcceleratorsW(hi: usize, n: usize) -> usize {
+    unsafe { Name::w(n as *const u16) }.map_or(0, |n| crate::handle(crate::menu::load_accel(hi, &n)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateAcceleratorTableA(p: u32, n: i32) -> u32 {
-    crate::menu::create_accel(p, n)
+pub extern "stdcall" fn CreateAcceleratorTableA(p: usize, n: i32) -> usize {
+    crate::handle(crate::menu::create_accel(p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateAcceleratorTableW(p: u32, n: i32) -> u32 {
-    crate::menu::create_accel(p, n)
+pub extern "stdcall" fn CreateAcceleratorTableW(p: usize, n: i32) -> usize {
+    crate::handle(crate::menu::create_accel(p, n))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyAcceleratorTableA(h: u32, p: u32, n: i32) -> i32 {
+pub extern "stdcall" fn CopyAcceleratorTableA(h: u32, p: usize, n: i32) -> i32 {
     crate::menu::copy_accel(h, p, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyAcceleratorTableW(h: u32, p: u32, n: i32) -> i32 {
+pub extern "stdcall" fn CopyAcceleratorTableW(h: u32, p: usize, n: i32) -> i32 {
     crate::menu::copy_accel(h, p, n)
 }
 
@@ -3656,12 +3661,12 @@ pub extern "stdcall" fn DestroyAcceleratorTable(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateAcceleratorA(h: u32, a: u32, p: u32) -> i32 {
+pub extern "stdcall" fn TranslateAcceleratorA(h: u32, a: u32, p: usize) -> i32 {
     Msg::read(p).is_some_and(|m| crate::menu::translate_accel(hw(h), a, &m)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateAcceleratorW(h: u32, a: u32, p: u32) -> i32 {
+pub extern "stdcall" fn TranslateAcceleratorW(h: u32, a: u32, p: usize) -> i32 {
     TranslateAcceleratorA(h, a, p)
 }
 
@@ -3686,7 +3691,7 @@ pub extern "stdcall" fn SetCaretPos(x: i32, y: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCaretPos(p: u32) -> i32 {
+pub extern "stdcall" fn GetCaretPos(p: usize) -> i32 {
     match crate::caret::CARET.get().as_ref() {
         Some(c) => {
             write_point(p, (c.x, c.y));
@@ -3738,7 +3743,7 @@ pub extern "stdcall" fn SetScrollRange(h: u32, bar: i32, lo: i32, hi: i32, _rd: 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetScrollRange(h: u32, bar: i32, lo: u32, hi: u32) -> i32 {
+pub extern "stdcall" fn GetScrollRange(h: u32, bar: i32, lo: usize, hi: usize) -> i32 {
     let (a, b) = crate::scroll::get(hw(h), bar as u16).map_or((0, 0), |b| (b.0, b.1));
     if lo != 0 {
         wr32(lo, 0, a as u32);
@@ -3750,12 +3755,12 @@ pub extern "stdcall" fn GetScrollRange(h: u32, bar: i32, lo: u32, hi: u32) -> i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetScrollInfo(h: u32, bar: i32, si: u32, _rd: i32) -> i32 {
+pub extern "stdcall" fn SetScrollInfo(h: u32, bar: i32, si: usize, _rd: i32) -> i32 {
     crate::scroll::set_info(hw(h), bar as u16, si)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetScrollInfo(h: u32, bar: i32, si: u32) -> i32 {
+pub extern "stdcall" fn GetScrollInfo(h: u32, bar: i32, si: usize) -> i32 {
     crate::scroll::get_info(hw(h), bar as u16, si) as i32
 }
 
@@ -3771,25 +3776,25 @@ pub extern "stdcall" fn EnableScrollBar(h: u32, bar: u32, fl: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetScrollBarInfo(_h: u32, _o: i32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetScrollBarInfo(_h: u32, _o: i32, _p: usize) -> i32 {
     0
 }
 
 // ---- Window stations, desktops and the rest ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetProcessWindowStation() -> u32 {
+pub extern "stdcall" fn GetProcessWindowStation() -> usize {
     0x00ed_0001
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetThreadDesktop(_t: u32) -> u32 {
+pub extern "stdcall" fn GetThreadDesktop(_t: u32) -> usize {
     0x00ed_0002
 }
 
 /// GetUserObjectInformation(h, UOI_FLAGS 1 / UOI_NAME 2): WSF_VISIBLE
 /// for the window station ("WinSta0"), "Default" for the desktop.
-fn user_object(h: u32, i: u32, p: u32, n: u32, need: u32, wide: bool) -> i32 {
+fn user_object(h: u32, i: u32, p: usize, n: u32, need: usize, wide: bool) -> i32 {
     match i {
         1 => {
             if n < 12 {
@@ -3820,27 +3825,27 @@ fn user_object(h: u32, i: u32, p: u32, n: u32, need: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUserObjectInformationA(h: u32, i: u32, p: u32, n: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetUserObjectInformationA(h: u32, i: u32, p: usize, n: u32, need: usize) -> i32 {
     user_object(h, i, p, n, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUserObjectInformationW(h: u32, i: u32, p: u32, n: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetUserObjectInformationW(h: u32, i: u32, p: usize, n: u32, need: usize) -> i32 {
     user_object(h, i, p, n, need, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenDesktopA(_n: u32, _f: u32, _i: i32, _a: u32) -> u32 {
+pub extern "stdcall" fn OpenDesktopA(_n: usize, _f: u32, _i: i32, _a: u32) -> usize {
     0x00ed_0002
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenDesktopW(_n: u32, _f: u32, _i: i32, _a: u32) -> u32 {
+pub extern "stdcall" fn OpenDesktopW(_n: usize, _f: u32, _i: i32, _a: u32) -> usize {
     0x00ed_0002
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenInputDesktop(_f: u32, _i: i32, _a: u32) -> u32 {
+pub extern "stdcall" fn OpenInputDesktop(_f: u32, _i: i32, _a: u32) -> usize {
     0x00ed_0002
 }
 
@@ -3894,13 +3899,13 @@ pub extern "stdcall" fn IsGUIThread(_c: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGUIThreadInfo(_t: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetGUIThreadInfo(_t: u32, p: usize) -> i32 {
     if p == 0 {
         return 0;
     }
-    wr32(p, 8, GetActiveWindow());
-    wr32(p, 12, GetFocus());
-    wr32(p, 16, GetCapture());
+    crate::wrw(p, 8, GetActiveWindow());
+    crate::wrw(p, crate::at(12, 16), GetFocus());
+    crate::wrw(p, crate::at(16, 24), GetCapture());
     1
 }
 
@@ -3916,21 +3921,21 @@ pub extern "stdcall" fn IsProcessDPIAware() -> i32 {
 
 /// GetMonitorInfo(hmonitor, MONITORINFO(EX)): the screen.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MonitorFromWindow(_h: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn MonitorFromWindow(_h: u32, _f: u32) -> usize {
     0x00ee_0010
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn MonitorFromPoint(_x: i32, _y: i32, _f: u32) -> u32 {
     0x00ee_0010
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MonitorFromRect(_r: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn MonitorFromRect(_r: usize, _f: u32) -> usize {
     0x00ee_0010
 }
 
-fn monitor_info(p: u32, wide: bool) -> i32 {
+fn monitor_info(p: usize, wide: bool) -> i32 {
     if p == 0 {
         return 0;
     }
@@ -3945,27 +3950,27 @@ fn monitor_info(p: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMonitorInfoA(_m: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetMonitorInfoA(_m: u32, p: usize) -> i32 {
     monitor_info(p, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMonitorInfoW(_m: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetMonitorInfoW(_m: u32, p: usize) -> i32 {
     monitor_info(p, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplayMonitors(hdc: u32, _r: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplayMonitors(hdc: u32, _r: usize, f: usize, lp: usize) -> i32 {
     let (cx, cy) = wnd::screen_size();
     let r = [0i32, 0, cx, cy];
-    crate::call4(f, 0x00ee_0010, hdc, r.as_ptr() as u32, lp);
+    crate::call4(f, 0x00ee_0010, hdc as usize, r.as_ptr() as usize, lp);
     1
 }
 
 /// EnumDisplaySettings(device, mode, DEVMODE): the screen's mode
 /// (dmBitsPerPel at 104, dmPelsWidth 108, dmPelsHeight 112,
 /// dmDisplayFrequency 120 in DEVMODEA; 32 more for DEVMODEW's names).
-fn display_settings(n: u32, p: u32, wide: bool) -> i32 {
+fn display_settings(n: u32, p: usize, wide: bool) -> i32 {
     if n != 0xffff_ffff && n != 0xffff_fffe && n != 0 || p == 0 {
         return 0;
     }
@@ -3980,38 +3985,38 @@ fn display_settings(n: u32, p: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplaySettingsA(_d: u32, n: u32, p: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplaySettingsA(_d: usize, n: u32, p: usize) -> i32 {
     display_settings(n, p, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplaySettingsW(_d: u32, n: u32, p: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplaySettingsW(_d: usize, n: u32, p: usize) -> i32 {
     display_settings(n, p, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplaySettingsExA(_d: u32, n: u32, p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplaySettingsExA(_d: usize, n: u32, p: usize, _f: u32) -> i32 {
     display_settings(n, p, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplaySettingsExW(_d: u32, n: u32, p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplaySettingsExW(_d: usize, n: u32, p: usize, _f: u32) -> i32 {
     display_settings(n, p, true)
 }
 
 /// ChangeDisplaySettings: DISP_CHANGE_FAILED (-1) for a new mode.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeDisplaySettingsA(p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn ChangeDisplaySettingsA(p: usize, _f: u32) -> i32 {
     if p == 0 { 0 } else { -1 }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChangeDisplaySettingsW(p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn ChangeDisplaySettingsW(p: usize, _f: u32) -> i32 {
     if p == 0 { 0 } else { -1 }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplayDevicesA(_d: u32, n: u32, p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplayDevicesA(_d: usize, n: u32, p: usize, _f: u32) -> i32 {
     if n != 0 || p == 0 {
         return 0;
     }
@@ -4022,7 +4027,7 @@ pub extern "stdcall" fn EnumDisplayDevicesA(_d: u32, n: u32, p: u32, _f: u32) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumDisplayDevicesW(_d: u32, n: u32, p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn EnumDisplayDevicesW(_d: usize, n: u32, p: usize, _f: u32) -> i32 {
     if n != 0 || p == 0 {
         return 0;
     }
@@ -4043,24 +4048,24 @@ pub extern "stdcall" fn SetWindowContextHelpId(_h: u32, _i: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WinHelpA(h: u32, f: u32, c: u32, d: u32) -> i32 {
+pub extern "stdcall" fn WinHelpA(h: u32, f: usize, c: u32, d: usize) -> i32 {
     crate::winhelp::win_help(h, f, c, d, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WinHelpW(h: u32, f: u32, c: u32, d: u32) -> i32 {
+pub extern "stdcall" fn WinHelpW(h: u32, f: usize, c: u32, d: usize) -> i32 {
     crate::winhelp::win_help(h, f, c, d, true)
 }
 
 /// HHCTRL.OCX's HtmlHelpA (the loader maps HHCTRL to W32USER).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn HtmlHelpA(h: u32, f: u32, c: u32, d: u32) -> u32 {
-    crate::winhelp::html_help(h, f, c, d, false)
+    crate::winhelp::html_help(h, f as usize, c, d as usize, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn HtmlHelpW(h: u32, f: u32, c: u32, d: u32) -> u32 {
-    crate::winhelp::html_help(h, f, c, d, true)
+    crate::winhelp::html_help(h, f as usize, c, d as usize, true)
 }
 
 #[unsafe(no_mangle)]
@@ -4080,17 +4085,17 @@ pub extern "stdcall" fn SetLayeredWindowAttributes(h: u32, k: u32, a: u8, f: u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateLayeredWindow(h: u32, d: u32, p: u32, s: u32, sd: u32, sp: u32, k: u32, b: u32, f: u32) -> i32 {
+pub extern "stdcall" fn UpdateLayeredWindow(h: u32, d: u32, p: usize, s: usize, sd: u32, sp: usize, k: u32, b: usize, f: u32) -> i32 {
     crate::user2::update_layered(h, d, p, s, sd, sp, k, b, f)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterDeviceNotificationA(_h: u32, _f: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn RegisterDeviceNotificationA(_h: u32, _f: usize, _fl: u32) -> usize {
     0x00ee_0020
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterDeviceNotificationW(_h: u32, _f: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn RegisterDeviceNotificationW(_h: u32, _f: usize, _fl: u32) -> usize {
     0x00ee_0020
 }
 
@@ -4100,7 +4105,7 @@ pub extern "stdcall" fn UnregisterDeviceNotification(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterRawInputDevices(p: u32, n: u32, s: u32) -> i32 {
+pub extern "stdcall" fn RegisterRawInputDevices(p: usize, n: u32, s: u32) -> i32 {
     crate::user2::register_raw(p, n, s)
 }
 
@@ -4112,22 +4117,22 @@ pub extern "stdcall" fn GetSystemMenuDummy() -> u32 {
 // ---- WINSPOOL (spool.rs) ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintersA(flags: u32, _name: u32, level: u32, buf: u32, cb: u32, needed: u32, returned: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintersA(flags: u32, _name: usize, level: u32, buf: usize, cb: u32, needed: usize, returned: usize) -> i32 {
     crate::spool::enum_printers(flags, level, buf, cb, needed, returned, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintersW(flags: u32, _name: u32, level: u32, buf: u32, cb: u32, needed: u32, returned: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintersW(flags: u32, _name: usize, level: u32, buf: usize, cb: u32, needed: usize, returned: usize) -> i32 {
     crate::spool::enum_printers(flags, level, buf, cb, needed, returned, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenPrinterA(name: u32, out: u32, _defaults: u32) -> i32 {
+pub extern "stdcall" fn OpenPrinterA(name: usize, out: usize, _defaults: usize) -> i32 {
     crate::spool::open_printer(name, out, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenPrinterW(name: u32, out: u32, _defaults: u32) -> i32 {
+pub extern "stdcall" fn OpenPrinterW(name: usize, out: usize, _defaults: usize) -> i32 {
     crate::spool::open_printer(name, out, true)
 }
 
@@ -4137,53 +4142,53 @@ pub extern "stdcall" fn ClosePrinter(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterA(h: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterA(h: u32, level: u32, buf: usize, cb: u32, needed: usize) -> i32 {
     crate::spool::get_printer(h, level, buf, cb, needed, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterW(h: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterW(h: u32, level: u32, buf: usize, cb: u32, needed: usize) -> i32 {
     crate::spool::get_printer(h, level, buf, cb, needed, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverA(h: u32, env: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriverA(h: u32, env: usize, level: u32, buf: usize, cb: u32, needed: usize) -> i32 {
     let _ = env;
     crate::spool::get_printer_driver(h, level, buf, cb, needed, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverW(h: u32, env: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriverW(h: u32, env: usize, level: u32, buf: usize, cb: u32, needed: usize) -> i32 {
     let _ = env;
     crate::spool::get_printer_driver(h, level, buf, cb, needed, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDefaultPrinterA(buf: u32, size: u32) -> i32 {
+pub extern "stdcall" fn GetDefaultPrinterA(buf: usize, size: usize) -> i32 {
     crate::spool::get_default_printer(buf, size, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDefaultPrinterW(buf: u32, size: u32) -> i32 {
+pub extern "stdcall" fn GetDefaultPrinterW(buf: usize, size: usize) -> i32 {
     crate::spool::get_default_printer(buf, size, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DocumentPropertiesA(_hwnd: u32, h: u32, dev: u32, out: u32, inp: u32, mode: u32) -> i32 {
+pub extern "stdcall" fn DocumentPropertiesA(_hwnd: u32, h: u32, dev: usize, out: usize, inp: usize, mode: u32) -> i32 {
     crate::spool::document_properties(h, dev, out, inp, mode, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DocumentPropertiesW(_hwnd: u32, h: u32, dev: u32, out: u32, inp: u32, mode: u32) -> i32 {
+pub extern "stdcall" fn DocumentPropertiesW(_hwnd: u32, h: u32, dev: usize, out: usize, inp: usize, mode: u32) -> i32 {
     crate::spool::document_properties(h, dev, out, inp, mode, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeviceCapabilitiesA(dev: u32, _port: u32, cap: u32, out: u32, _dm: u32) -> i32 {
+pub extern "stdcall" fn DeviceCapabilitiesA(dev: usize, _port: usize, cap: u32, out: usize, _dm: usize) -> i32 {
     crate::spool::device_capabilities(dev, cap as u16, out, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeviceCapabilitiesW(dev: u32, _port: u32, cap: u32, out: u32, _dm: u32) -> i32 {
+pub extern "stdcall" fn DeviceCapabilitiesW(dev: usize, _port: usize, cap: u32, out: usize, _dm: usize) -> i32 {
     crate::spool::device_capabilities(dev, cap as u16, out, true)
 }

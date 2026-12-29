@@ -92,51 +92,51 @@ pub extern "stdcall" fn Ctl3dWinIniChange() {}
 
 /// WM_CTLCOLOR*: no brush of CTL3D's (the window procedure's default).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Ctl3dCtlColor(_dc: u32, _lp: u32) -> u32 {
+pub extern "stdcall" fn Ctl3dCtlColor(_dc: u32, _lp: usize) -> u32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Ctl3dCtlColorEx(_m: u32, _wp: u32, _lp: u32) -> u32 {
+pub extern "stdcall" fn Ctl3dCtlColorEx(_m: u32, _wp: usize, _lp: usize) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Ctl3dDlgFramePaint(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Ctl3dDlgFramePaint(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Ctl3dDlgProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Ctl3dDlgProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefDlgProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DlgWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefDlgProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BtnWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn BtnWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EditWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn EditWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ListWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn ListWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ComboWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn ComboWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn StaticWndProc3d(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn StaticWndProc3d(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     DefWindowProcA(h, m, wp, lp)
 }

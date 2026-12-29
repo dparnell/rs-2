@@ -220,19 +220,19 @@ fn get_bytes(f: u32) -> Option<Vec<u8>> {
 }
 
 fn block_bytes(g: u32) -> Vec<u8> {
-    let n = crate::kern::global_size(g) as usize;
-    let p = crate::kern::global_lock(g);
+    let n = crate::kern::global_size(g as usize) as usize;
+    let p = crate::kern::global_lock(g as usize);
     if p == 0 {
         return Vec::new();
     }
     let v = unsafe { core::slice::from_raw_parts(p as *const u8, n) }.to_vec();
-    crate::kern::global_unlock(g);
+    crate::kern::global_unlock(g as usize);
     v
 }
 
 /// A global block (GMEM_MOVEABLE | GMEM_DDESHARE) with `bytes`.
-fn new_block(bytes: &[u8]) -> u32 {
-    let g = crate::kern::global_alloc(0x2042, bytes.len().max(1) as u32);
+fn new_block(bytes: &[u8]) -> usize {
+    let g = crate::kern::global_alloc(0x2042, bytes.len().max(1) as usize);
     let p = crate::kern::global_lock(g);
     if p == 0 {
         return 0;
@@ -334,11 +334,11 @@ fn get_bitmap() -> u32 {
 /// proportions.
 fn pack_mfp(g: u32) -> Option<Vec<u8>> {
     let m = block_bytes(g);
-    if m.len() < 16 {
+    if m.len() < MFP_HMF + crate::W {
         return None;
     }
     let rd = |o: usize| i32::from_le_bytes(m[o..o + 4].try_into().unwrap());
-    let (mm, mut x, mut y, hmf) = (rd(0), rd(4), rd(8), rd(12) as u32);
+    let (mm, mut x, mut y, hmf) = (rd(0), rd(4), rd(8), rd(MFP_HMF) as u32);
     while x.unsigned_abs() > 0x7fff || y.unsigned_abs() > 0x7fff {
         x /= 2;
         y /= 2;
@@ -352,11 +352,13 @@ fn pack_mfp(g: u32) -> Option<Vec<u8>> {
     Some(v)
 }
 
-fn mfp_block(mm: i32, x: i32, y: i32, hmf: u32) -> u32 {
-    let mut v = Vec::with_capacity(16);
-    for n in [mm, x, y, hmf as i32] {
+fn mfp_block(mm: i32, x: i32, y: i32, hmf: usize) -> usize {
+    let mut v = Vec::with_capacity(24);
+    for n in [mm, x, y] {
         v.extend_from_slice(&n.to_le_bytes());
     }
+    v.resize(MFP_HMF, 0);
+    v.extend_from_slice(&hmf.to_le_bytes());
     new_block(&v)
 }
 
@@ -368,8 +370,10 @@ fn emf_bits(h: u32) -> Vec<u8> {
 }
 
 const MM_ANISOTROPIC: i32 = 8;
+/// METAFILEPICT: mm, xExt, yExt, hMF.
+const MFP_HMF: usize = crate::at(12, 16);
 
-fn get_metafile(f: u32) -> u32 {
+fn get_metafile(f: u32) -> usize {
     let emf = if f == CF_DSPMETAFILEPICT || f == CF_DSPENHMETAFILE { CF_DSPENHMETAFILE } else { CF_ENHMETAFILE };
     let wmf = if emf == CF_ENHMETAFILE { CF_METAFILEPICT } else { CF_DSPMETAFILEPICT };
     if f == emf {
@@ -379,7 +383,7 @@ fn get_metafile(f: u32) -> u32 {
         let Some(b) = get_bytes(pm_format(wmf)).filter(|b| b.len() > 8) else { return 0 };
         let w = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]) as i32;
         let mfp = [w(0), w(2), w(4), 0];
-        return crate::wmf::SetWinMetaFileBits(b.len() as u32 - 8, b[8..].as_ptr(), 0, mfp.as_ptr() as u32);
+        return crate::wmf::SetWinMetaFileBits(b.len() as u32 - 8, b[8..].as_ptr(), 0, mfp.as_ptr() as usize);
     }
     if let Some(b) = get_bytes(pm_format(wmf)).filter(|b| b.len() > 8) {
         let w = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]) as i32;
@@ -394,10 +398,10 @@ fn get_metafile(f: u32) -> u32 {
     if h == 0 {
         return 0;
     }
-    let n = crate::wmf::GetWinMetaFileBits(h, 0, core::ptr::null_mut(), MM_ANISOTROPIC, 0);
+    let n = crate::wmf::GetWinMetaFileBits(h as u32, 0, core::ptr::null_mut(), MM_ANISOTROPIC, 0);
     let mut v = alloc::vec![0u8; n as usize];
-    crate::wmf::GetWinMetaFileBits(h, n, v.as_mut_ptr(), MM_ANISOTROPIC, 0);
-    crate::emf::DeleteEnhMetaFile(h);
+    crate::wmf::GetWinMetaFileBits(h as u32, n, v.as_mut_ptr(), MM_ANISOTROPIC, 0);
+    crate::emf::DeleteEnhMetaFile(h as u32);
     let hmf = crate::wmf::SetMetaFileBitsEx(n, v.as_ptr());
     if hmf == 0 { 0 } else { mfp_block(MM_ANISOTROPIC, x, y, hmf) }
 }
@@ -413,14 +417,14 @@ fn free(f: u32, h: u32) {
         }
         CF_METAFILEPICT | CF_DSPMETAFILEPICT => {
             let m = block_bytes(h);
-            if m.len() >= 16 {
-                crate::wmf::DeleteMetaFile(u32::from_le_bytes(m[12..16].try_into().unwrap()));
+            if m.len() >= MFP_HMF + crate::W {
+                crate::wmf::DeleteMetaFile(u32::from_le_bytes(m[MFP_HMF..MFP_HMF + 4].try_into().unwrap()) as _);
             }
-            crate::kern::global_free(h);
+            crate::kern::global_free(h as usize);
         }
         // CF_PRIVATEFIRST..CF_PRIVATELAST are the program's to free.
         0x200..=0x2ff => {}
-        _ => crate::kern::global_free(h),
+        _ => crate::kern::global_free(h as usize),
     }
 }
 
@@ -463,7 +467,7 @@ fn store(f: u32, h: u32) -> bool {
         CF_PALETTE => {
             let n = crate::gdi32::GetPaletteEntries(h, 0, 0, 0);
             let mut v = alloc::vec![0u32; n as usize + 1];
-            crate::gdi32::GetPaletteEntries(h, 0, n, unsafe { v.as_mut_ptr().add(1) } as u32);
+            crate::gdi32::GetPaletteEntries(h, 0, n, unsafe { v.as_mut_ptr().add(1) } as usize);
             v[0] = 0x300 | n << 16;
             let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
             n != 0 && put_bytes(pf, &b, true)
@@ -484,7 +488,7 @@ fn store(f: u32, h: u32) -> bool {
 }
 
 /// A new handle for what PM's clipboard has (format `f`).
-fn fetch(f: u32) -> u32 {
+fn fetch(f: u32) -> usize {
     match f {
         CF_TEXT | CF_OEMTEXT | CF_DSPTEXT => {
             let p = unsafe { WinQueryClipbrdData(hab(), pm_format(f)) } as *const u8;
@@ -506,7 +510,7 @@ fn fetch(f: u32) -> u32 {
             let b: Vec<u8> = crate::zw(&crate::to_wide(&t)).iter().flat_map(|c| c.to_le_bytes()).collect();
             new_block(&b)
         }
-        CF_BITMAP | CF_DSPBITMAP => get_bitmap(),
+        CF_BITMAP | CF_DSPBITMAP => get_bitmap() as usize,
         CF_DIB => {
             if let Some(b) = get_bytes(pm_format(f)) {
                 return new_block(&b);
@@ -515,7 +519,7 @@ fn fetch(f: u32) -> u32 {
             if hbm == 0 { 0 } else { pm_to_dib(hbm).map_or(0, |d| new_block(&d)) }
         }
         CF_METAFILEPICT | CF_ENHMETAFILE | CF_DSPMETAFILEPICT | CF_DSPENHMETAFILE => get_metafile(f),
-        CF_PALETTE => get_bytes(pm_format(f)).filter(|b| b.len() >= 8).map_or(0, |b| crate::gdi32::CreatePalette(b.as_ptr() as u32)),
+        CF_PALETTE => get_bytes(pm_format(f)).filter(|b| b.len() >= 8).map_or(0, |b| crate::gdi32::CreatePalette(b.as_ptr() as usize)),
         _ => get_bytes(pm_format(f)).map_or(0, |b| new_block(&b)),
     }
 }
@@ -558,7 +562,7 @@ pub fn is_message(m: u32) -> bool {
 }
 
 /// PM's clipboard message (its format in mp1) as Windows' one.
-pub fn translate(m: u32, mp1: u32) -> (u16, u32, u32) {
+pub fn translate(m: u32, mp1: u32) -> (u16, usize, usize) {
     match m {
         PM_RENDERFMT => {
             // The program renders with SetClipboardData (unopened): the
@@ -571,11 +575,11 @@ pub fn translate(m: u32, mp1: u32) -> (u16, u32, u32) {
                 CF_BITMAP => &[CF_BITMAP, CF_DIB],
                 _ => &[],
             };
-            (W_RENDERFORMAT, alike.iter().copied().find(|x| o.contains(x)).unwrap_or(f), 0)
+            (W_RENDERFORMAT, (alike.iter().copied().find(|x| o.contains(x)).unwrap_or(f)) as usize, 0)
         }
         PM_RENDERALLFMTS => (W_RENDERALLFORMATS, 0, 0),
         PM_DESTROYCLIPBOARD => (W_DESTROYCLIPBOARD, 0, 0),
-        _ => (W_DRAWCLIPBOARD, hwnd_for(unsafe { WinQueryClipbrdViewer(hab()) }), 0),
+        _ => (W_DRAWCLIPBOARD, (hwnd_for(unsafe { WinQueryClipbrdViewer(hab()) })) as usize, 0),
     }
 }
 
@@ -657,7 +661,7 @@ pub extern "stdcall" fn EmptyClipboard() -> i32 {
 /// SetClipboardData(format, handle): the clipboard's from now on; no
 /// handle: the owner renders the format when asked.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetClipboardData(f: u32, h: u32) -> u32 {
+pub extern "stdcall" fn SetClipboardData(f: u32, h: u32) -> usize {
     if !c().open && !c().rendering {
         return fail(ERROR_CLIPBOARD_NOT_OPEN, 0);
     }
@@ -698,17 +702,17 @@ pub extern "stdcall" fn SetClipboardData(f: u32, h: u32) -> u32 {
         }
     }
     c().given.push((f, h));
-    h
+    crate::handle(h)
 }
 
 /// GetClipboardData(format): a handle of the clipboard's.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardData(f: u32) -> u32 {
+pub extern "stdcall" fn GetClipboardData(f: u32) -> usize {
     if !c().open {
         return fail(ERROR_CLIPBOARD_NOT_OPEN, 0);
     }
     if let Some(&(_, h)) = c().given.iter().find(|x| x.0 == f) {
-        return h;
+        return crate::handle(h);
     }
     if !available(f) {
         return 0;
@@ -719,13 +723,13 @@ pub extern "stdcall" fn GetClipboardData(f: u32) -> u32 {
     }
     // (Rendering in this process may have given one.)
     if let Some(&(_, g)) = c().given.iter().find(|x| x.0 == f) {
-        if h != 0 && h != g {
-            free(f, h);
+        if h != 0 && h != crate::handle(g) {
+            free(f, h as u32);
         }
-        return g;
+        return crate::handle(g);
     }
     if h != 0 {
-        c().given.push((f, h));
+        c().given.push((f, h as u32));
     }
     h
 }
@@ -750,25 +754,25 @@ pub extern "stdcall" fn EnumClipboardFormats(f: u32) -> u32 {
 /// GetPriorityClipboardFormat(formats, n): the first one there; 0 for an
 /// empty clipboard, -1 if it has none of them.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPriorityClipboardFormat(p: u32, n: i32) -> i32 {
+pub extern "stdcall" fn GetPriorityClipboardFormat(p: usize, n: i32) -> i32 {
     if formats().is_empty() {
         return 0;
     }
-    (0..n.max(0) as u32).map(|i| rd32(p, 4 * i)).find(|&f| available(f)).map_or(-1, |f| f as i32)
+    (0..n.max(0) as u32).map(|i| rd32(p, (4 * i) as usize)).find(|&f| available(f)).map_or(-1, |f| f as i32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClipboardFormatA(n: u32) -> u32 {
+pub extern "stdcall" fn RegisterClipboardFormatA(n: usize) -> u32 {
     crate::user32::register_message(far_str(n).unwrap_or(b""))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterClipboardFormatW(n: u32) -> u32 {
+pub extern "stdcall" fn RegisterClipboardFormatW(n: usize) -> u32 {
     crate::user32::register_message(&wide_str(n).unwrap_or_default())
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardFormatNameA(f: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetClipboardFormatNameA(f: u32, b: usize, m: i32) -> i32 {
     if !(0xc000..=0xffff).contains(&f) {
         return fail(87, 0);
     }
@@ -776,7 +780,7 @@ pub extern "stdcall" fn GetClipboardFormatNameA(f: u32, b: u32, m: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardFormatNameW(f: u32, b: u32, m: i32) -> i32 {
+pub extern "stdcall" fn GetClipboardFormatNameW(f: u32, b: usize, m: i32) -> i32 {
     if !(0xc000..=0xffff).contains(&f) {
         return fail(87, 0);
     }
@@ -784,27 +788,27 @@ pub extern "stdcall" fn GetClipboardFormatNameW(f: u32, b: u32, m: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardOwner() -> u32 {
-    hwnd_for(unsafe { WinQueryClipbrdOwner(hab()) })
+pub extern "stdcall" fn GetClipboardOwner() -> usize {
+    crate::handle(hwnd_for(unsafe { WinQueryClipbrdOwner(hab()) }))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOpenClipboardWindow() -> u32 {
-    if c().open { c().opener } else { 0 }
+pub extern "stdcall" fn GetOpenClipboardWindow() -> usize {
+    if c().open { crate::handle(c().opener) } else { 0 }
 }
 
 /// SetClipboardViewer: PM has one viewer; the program passes the
 /// messages on to the one that was.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetClipboardViewer(h: u32) -> u32 {
+pub extern "stdcall" fn SetClipboardViewer(h: u32) -> usize {
     let old = unsafe { WinQueryClipbrdViewer(hab()) };
     unsafe { WinSetClipbrdViewer(hab(), pm_for(h)) };
-    hwnd_for(old)
+    crate::handle(hwnd_for(old))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardViewer() -> u32 {
-    hwnd_for(unsafe { WinQueryClipbrdViewer(hab()) })
+pub extern "stdcall" fn GetClipboardViewer() -> usize {
+    crate::handle(hwnd_for(unsafe { WinQueryClipbrdViewer(hab()) }))
 }
 
 #[unsafe(no_mangle)]
@@ -833,7 +837,7 @@ pub extern "stdcall" fn GetClipboardSequenceNumber() -> u32 {
 /// GetUpdatedClipboardFormats(formats, n, &count): those on the
 /// clipboard.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUpdatedClipboardFormats(p: u32, n: u32, out: u32) -> i32 {
+pub extern "stdcall" fn GetUpdatedClipboardFormats(p: usize, n: u32, out: usize) -> i32 {
     if out == 0 {
         return fail(87, 0);
     }
@@ -843,7 +847,7 @@ pub extern "stdcall" fn GetUpdatedClipboardFormats(p: u32, n: u32, out: u32) -> 
         return fail(122, 0);
     }
     for (i, f) in v.iter().enumerate() {
-        wr32(p, 4 * i as u32, *f);
+        wr32(p, (4 * i as u32) as usize, *f);
     }
     1
 }

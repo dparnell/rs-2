@@ -66,6 +66,7 @@ mod uniscribe;
 mod hook;
 mod icon;
 mod kern;
+mod layout;
 mod listbox;
 mod mdi;
 mod path;
@@ -80,6 +81,7 @@ mod scroll;
 mod spool;
 mod spool2;
 mod text;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod user2;
 mod user32;
@@ -88,6 +90,14 @@ mod wmf;
 mod wnd;
 
 pub use pm::trace;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+#[cfg(target_arch = "x86_64")]
+#[path = "../../../userland-win64/w64build/src/callback.rs"]
+mod callback;
+#[cfg(target_arch = "x86_64")]
+mod x64;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
@@ -148,10 +158,46 @@ pub fn tid() -> u32 {
         return 1;
     }
     let v: u32;
+    #[cfg(target_arch = "x86")]
     unsafe {
         core::arch::asm!("mov {0}, dword ptr fs:[0x0c]", "mov {0}, dword ptr [{0}]", out(reg) v, options(nostack, readonly));
     }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {0:e}, dword ptr fs:[0x0c]", "mov {0:e}, dword ptr [{0}]", out(reg) v, options(nostack, readonly));
+    }
     v
+}
+
+/// The process's ID, from the TEB.
+pub fn this_pid() -> u32 {
+    let p: u32;
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("mov {0}, dword ptr fs:[0x20]", out(reg) p, options(nostack, readonly))
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {0:e}, dword ptr gs:[0x40]", out(reg) p, options(nostack, readonly))
+    };
+    p
+}
+
+// ---- Programs of both widths (docs/WIN64.md) ----
+
+/// The size of a pointer, handle, WPARAM or LPARAM in the program's
+/// structures.
+pub const W: usize = size_of::<usize>();
+
+/// A handle to return, or for a structure: 64 bits, of which 32 count,
+/// sign-extended.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if W == 8 { o64 } else { o32 }
 }
 
 /// The thread's queue, made if it has none (hmq 0: PM refused, as for a
@@ -210,12 +256,12 @@ pub unsafe fn wstr<'a>(p: *const u16) -> &'a [u16] {
 
 /// A string argument as bytes; a resource ID or atom (below 0x10000) as
 /// None.
-pub fn far_str<'a>(p: u32) -> Option<&'a [u8]> {
+pub fn far_str<'a>(p: usize) -> Option<&'a [u8]> {
     if p >> 16 == 0 { None } else { Some(unsafe { cstr(p as *const u8) }) }
 }
 
 /// A W string argument in the process code page; None for an ID.
-pub fn wide_str(p: u32) -> Option<Vec<u8>> {
+pub fn wide_str(p: usize) -> Option<Vec<u8>> {
     if p >> 16 == 0 { None } else { Some(narrow(unsafe { wstr(p as *const u16) })) }
 }
 
@@ -269,7 +315,7 @@ pub fn copy_out_w(t: &[u16], buf: *mut u16, max: i32) -> usize {
 }
 
 /// The pointer of a flat address (WIN16's 16:16 addresses are flat here).
-pub fn flat(p: u32) -> *mut u8 {
+pub fn flat(p: usize) -> *mut u8 {
     p as *mut u8
 }
 
@@ -278,7 +324,8 @@ pub fn flat(p: u32) -> *mut u8 {
 /// code here (the font metrics) runs under the program's control word:
 /// Delphi unmasks invalid operations, and a NaN converted by `fistp` would
 /// leave one pending that the program's next FWAIT reports (Windows' GDI
-/// runs in the kernel, with its own FPU state).
+/// runs in the kernel, with its own FPU state). A 64-bit program's is SSE's.
+#[cfg(target_arch = "x86")]
 pub fn fpu_quiet<R>(what: &str, f: impl FnOnce() -> R) -> R {
     let mut env = [0u8; 28];
     // FNSTENV stores the environment and masks every exception.
@@ -289,10 +336,23 @@ pub fn fpu_quiet<R>(what: &str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+#[cfg(target_arch = "x86_64")]
+pub fn fpu_quiet<R>(_what: &str, f: impl FnOnce() -> R) -> R {
+    const MASKED: u32 = 0x1f80;
+    let mut was = 0u32;
+    unsafe {
+        core::arch::asm!("stmxcsr [{}]", in(reg) &mut was, options(nostack));
+        core::arch::asm!("ldmxcsr [{}]", in(reg) &MASKED, options(nostack, readonly));
+    }
+    let r = f();
+    unsafe { core::arch::asm!("ldmxcsr [{}]", in(reg) &was, options(nostack, readonly)) };
+    r
+}
+
 // ---- RECT and POINT ----
 
 /// A RECT (left, top, right, bottom: 32-bit).
-pub fn read_rect(p: u32) -> Option<[i32; 4]> {
+pub fn read_rect(p: usize) -> Option<[i32; 4]> {
     if p == 0 {
         return None;
     }
@@ -300,7 +360,7 @@ pub fn read_rect(p: u32) -> Option<[i32; 4]> {
     Some(unsafe { [q.read_unaligned(), q.add(1).read_unaligned(), q.add(2).read_unaligned(), q.add(3).read_unaligned()] })
 }
 
-pub fn write_rect(p: u32, r: [i32; 4]) {
+pub fn write_rect(p: usize, r: [i32; 4]) {
     if p == 0 {
         return;
     }
@@ -310,7 +370,7 @@ pub fn write_rect(p: u32, r: [i32; 4]) {
     }
 }
 
-pub fn read_point(p: u32) -> Option<(i32, i32)> {
+pub fn read_point(p: usize) -> Option<(i32, i32)> {
     if p == 0 {
         return None;
     }
@@ -318,7 +378,7 @@ pub fn read_point(p: u32) -> Option<(i32, i32)> {
     Some(unsafe { (q.read_unaligned(), q.add(1).read_unaligned()) })
 }
 
-pub fn write_point(p: u32, v: (i32, i32)) {
+pub fn write_point(p: usize, v: (i32, i32)) {
     if p == 0 {
         return;
     }
@@ -329,16 +389,25 @@ pub fn write_point(p: u32, v: (i32, i32)) {
     }
 }
 
-pub fn rd32(p: u32, o: u32) -> u32 {
+pub fn rd32(p: usize, o: usize) -> u32 {
     unsafe { ((p + o) as *const u32).read_unaligned() }
 }
 
-pub fn wr32(p: u32, o: u32, v: u32) {
+pub fn wr32(p: usize, o: usize, v: u32) {
     unsafe { ((p + o) as *mut u32).write_unaligned(v) }
 }
 
-pub fn rd16(p: u32, o: u32) -> u16 {
+pub fn rd16(p: usize, o: usize) -> u16 {
     unsafe { ((p + o) as *const u16).read_unaligned() }
+}
+
+/// A pointer-sized field.
+pub fn rdw(p: usize, o: usize) -> usize {
+    unsafe { ((p + o) as *const usize).read_unaligned() }
+}
+
+pub fn wrw(p: usize, o: usize, v: usize) {
+    unsafe { ((p + o) as *mut usize).write_unaligned(v) }
 }
 
 /// `SET W32TRACE=1`: trace windows and messages to the kernel log.
@@ -382,48 +451,62 @@ unsafe extern "C" {
     #[link_name = "DOSCALLS.320"]
     fn DosQueryModuleName(h: u32, n: u32, name: *mut u8) -> u32;
     #[link_name = "DOSCALLS.306"]
-    fn DosQueryMem(p: u32, size: *mut u32, flags: *mut u32) -> u32;
+    fn DosQueryMem(p: usize, size: *mut u32, flags: *mut u32) -> u32;
+}
+
+/// Where the stack is now.
+#[inline(always)]
+pub fn stack_pointer() -> usize {
+    let sp: usize;
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("mov {}, esp", out(reg) sp)
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {}, rsp", out(reg) sp)
+    };
+    sp
 }
 
 /// Write the stack's PE code addresses to the log (see stack_class).
 pub fn trace_stack(what: &str) {
-    let readable = |p: u32, n: u32| {
+    let readable = |p: usize, n: u32| {
         let (mut size, mut flags) = (n, 0u32);
         p > 0x10000 && unsafe { DosQueryMem(p, &mut size, &mut flags) } == 0 && flags & 0x11 == 0x11 && size >= n
     };
     // The modules: (base, end, name).
     let mut m = [0u32; 1024];
     let n = (unsafe { Rs2W32Modules(m.as_mut_ptr(), 512) } as usize).min(512);
-    let mut mods: alloc::vec::Vec<(u32, u32, alloc::string::String)> = alloc::vec::Vec::new();
+    let mut mods: alloc::vec::Vec<(usize, usize, alloc::string::String)> = alloc::vec::Vec::new();
     for i in 0..n {
-        let (base, hmte) = (m[i * 2], m[i * 2 + 1]);
+        let (base, hmte) = (m[i * 2] as usize, m[i * 2 + 1]);
         if !readable(base, 0x40) {
             continue;
         }
-        let pe = base + unsafe { ((base + 0x3c) as *const u32).read() };
+        let pe = base + unsafe { ((base + 0x3c) as *const u32).read() } as usize;
         if !readable(pe, 0x54) {
             continue;
         }
-        let size = unsafe { ((pe + 0x50) as *const u32).read() };
+        let size = unsafe { ((pe + 0x50) as *const u32).read() } as usize;
         let mut nm = [0u8; 260];
         unsafe { DosQueryModuleName(hmte, 260, nm.as_mut_ptr()) };
         let len = nm.iter().position(|&c| c == 0).unwrap_or(0);
         let file = nm[..len].rsplit(|&c| c == b'\\').next().unwrap_or(&[]);
         mods.push((base, base + size, file.iter().map(|&c| c as char).collect()));
     }
-    let esp: u32;
-    unsafe { core::arch::asm!("mov {}, esp", out(reg) esp) };
+    let esp = stack_pointer();
     let mut out = alloc::format!("{what}:");
-    let mut p = (esp & !3).saturating_sub(0x4000);
+    let mut p = (esp & !(W - 1)).saturating_sub(0x4000);
     let mut k = 0;
     while p < esp.saturating_add(0x4000) && k < 400 {
-        if p & 0xfff == 0 || p == (esp & !3).saturating_sub(0x4000) {
+        if p & 0xfff == 0 || p == (esp & !(W - 1)).saturating_sub(0x4000) {
             if !readable(p, 4) {
                 p = (p | 0xfff) + 1;
                 continue;
             }
         }
-        let v = unsafe { (p as *const u32).read() };
+        let v = unsafe { (p as *const usize).read() };
         // A return address: after a call instruction (E8 rel32, FF /2).
         if let Some(md) = mods.iter().find(|md| md.0 <= v && v < md.1) {
             let call = readable(v - 6, 6) && unsafe {
@@ -431,24 +514,33 @@ pub fn trace_stack(what: &str) {
                 b.add(1).read() == 0xe8 || b.read() == 0xff || b.add(1).read() == 0xff || b.add(2).read() == 0xff || b.add(3).read() == 0xff || b.add(4).read() == 0xff
             };
             if call {
-                if p == (esp & !3) || (p > esp && !out.contains('|')) {
+                if p == (esp & !(W - 1)) || (p > esp && !out.contains('|')) {
                     out.push_str(" |");
                 }
                 out.push_str(&alloc::format!(" {}+{:X}", md.2, v - md.0));
                 k += 1;
             }
         }
-        p += 4;
+        p += W;
     }
     trace(format_args!("{out}"));
 }
 
 /// Call Windows code: a window procedure or callback with four
-/// arguments (stdcall; esp is restored whatever it pops).
-pub fn call4(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
-    unsafe { rs2_w32u_call4(f, a, b, c, d) }
+/// arguments.
+pub fn call4(f: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        rs2_w32u_call4(f, a, b, c, d)
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::mem::transmute::<usize, extern "C" fn(usize, usize, usize, usize) -> usize>(f)(a, b, c, d)
+    }
 }
 
+// (stdcall; esp is restored whatever the procedure pops)
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2_w32u_call4",
     "rs2_w32u_call4:",
@@ -470,25 +562,36 @@ core::arch::global_asm!(
     "ret",
 );
 
-/// Callbacks with two, three and five arguments (stdcall).
-pub fn call4_2(f: u32, a: u32, b: u32) -> u32 {
-    unsafe { rs2_w32u_calln(f, 2, [a, b, 0, 0, 0].as_ptr()) }
+/// Callbacks with two, three and five arguments.
+pub fn call4_2(f: usize, a: usize, b: usize) -> usize {
+    call_n(f, &[a, b])
 }
 
-pub fn call4_3(f: u32, a: u32, b: u32, c: u32) -> u32 {
-    unsafe { rs2_w32u_calln(f, 3, [a, b, c, 0, 0].as_ptr()) }
+pub fn call4_3(f: usize, a: usize, b: usize, c: usize) -> usize {
+    call_n(f, &[a, b, c])
 }
 
-/// A stdcall callback with any number of arguments.
-pub fn call_n(f: u32, args: &[u32]) -> u32 {
-    unsafe { rs2_w32u_calln(f, args.len() as u32, args.as_ptr()) }
+pub fn call4_5(f: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
+    call_n(f, &[a, b, c, d, e])
 }
 
-pub fn call4_5(f: u32, a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
-    unsafe { rs2_w32u_calln(f, 5, [a, b, c, d, e].as_ptr()) }
+/// A callback with any number of arguments.
+#[cfg(target_arch = "x86")]
+pub fn call_n(f: usize, args: &[usize]) -> usize {
+    unsafe { rs2_w32u_calln(f, args.len(), args.as_ptr()) }
+}
+
+/// (up to eight here: a callee leaves alone what it does not take)
+#[cfg(target_arch = "x86_64")]
+pub fn call_n(f: usize, args: &[usize]) -> usize {
+    let mut a = [0; 8];
+    a[..args.len()].copy_from_slice(args);
+    type F = extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize;
+    unsafe { core::mem::transmute::<usize, F>(f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]) }
 }
 
 // rs2_w32u_calln(f, n, args): push args[n-1]..args[0], call f.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2_w32u_calln",
     "rs2_w32u_calln:",
@@ -515,9 +618,10 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
-    fn rs2_w32u_calln(f: u32, n: u32, args: *const u32) -> u32;
-    fn rs2_w32u_call4(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32;
+    fn rs2_w32u_calln(f: usize, n: usize, args: *const usize) -> usize;
+    fn rs2_w32u_call4(f: usize, a: usize, b: usize, c: usize, d: usize) -> usize;
 }
 
 /// Set the thread's last error, giving a value back.

@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 
 use crate::{gdi, Global};
 
-fn flat(p: u32) -> *mut u8 {
+fn flat(p: usize) -> *mut u8 {
     p as *mut u8
 }
 
@@ -86,6 +86,10 @@ pub fn spl_entry(ord: u32) -> usize {
 }
 
 fn spl(ord: u32) -> usize {
+    // PMSPL is a 32-bit DLL: a 64-bit program has no printers yet.
+    if cfg!(target_arch = "x86_64") {
+        return 0;
+    }
     static MODULE: Global<u32> = Global::new(0);
     let m = MODULE.get();
     if *m == 0 {
@@ -183,13 +187,13 @@ pub fn props(p: &Printer) -> (u32, bool) {
 }
 
 /// A printer's job properties with a DEVMODE's changes applied.
-fn drivdata_with(p: &Printer, dm: Option<u32>) -> Vec<u8> {
+fn drivdata_with(p: &Printer, dm: Option<usize>) -> Vec<u8> {
     let mut d = p.drivdata.clone();
     let Some(dm) = dm.filter(|&dm| dm != 0) else { return d };
     if d.len() < 56 || &d[40..44] != b"RSPS" {
         return d;
     }
-    let rd16 = |o: usize| unsafe { (flat(dm).add(o) as *const u16).read_unaligned() };
+    let rd16 = |o: usize| unsafe { (flat(dm as usize).add(o) as *const u16).read_unaligned() };
     let fields = rd16(40) as u32 | (rd16(42) as u32) << 16;
     let mut put = |o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_le_bytes());
     // DM_PAPERSIZE: DMPAPER_LETTER 1, LEGAL 5, EXECUTIVE 7, A3 8, A4 9,
@@ -224,7 +228,7 @@ pub fn job_properties(p: &Printer, orient: u16, paper: u16) -> Option<(u16, u16)
     dm[40] = 0x03;
     dm[44..46].copy_from_slice(&orient.to_le_bytes());
     dm[46..48].copy_from_slice(&paper.to_le_bytes());
-    let mut dd = drivdata_with(p, Some(dm.as_ptr() as u32));
+    let mut dd = drivdata_with(p, Some(((dm.as_ptr() as usize) as u32) as usize));
     if dd.len() < 56 {
         return None;
     }
@@ -246,7 +250,7 @@ struct Pdc {
     pm: u32,
     hps: u32,
     info: bool,
-    abort: u32,
+    abort: usize,
     in_doc: bool,
     band: bool,
     page: (i32, i32),
@@ -259,18 +263,18 @@ fn pdc(hdc: u16) -> Option<&'static mut Pdc> {
 }
 
 /// A DC on a printer (CreateDC, or CreateIC when not `output`).
-pub fn create_dc(p: &Printer, dm: Option<u32>, output: bool) -> u16 {
+pub fn create_dc(p: &Printer, dm: Option<usize>, output: bool) -> u16 {
     let mut q = p.queue.clone();
     q.push(0);
     let mut drv = if p.driver.is_empty() { b"PSCRIPT".to_vec() } else { p.driver.clone() };
     drv.push(0);
     let dd = drivdata_with(p, dm);
     let dop: [u32; 9] = [
-        q.as_ptr() as u32,
-        drv.as_ptr() as u32,
-        if dd.is_empty() { 0 } else { dd.as_ptr() as u32 },
-        b"PM_Q_RAW\0".as_ptr() as u32,
-        b"Windows program\0".as_ptr() as u32,
+        (q.as_ptr() as usize) as u32,
+        (drv.as_ptr() as usize) as u32,
+        if dd.is_empty() { 0 } else { (dd.as_ptr() as usize) as u32 },
+        (b"PM_Q_RAW\0".as_ptr() as usize) as u32,
+        (b"Windows program\0".as_ptr() as usize) as u32,
         0,
         0,
         0,
@@ -325,10 +329,10 @@ fn escape(p: &Pdc, code: i32, data: &[u8]) -> bool {
 /// The program's abort procedure (hdc, error): go on printing?
 pub fn keep_going(hdc: u16) -> bool {
     let Some(proc_) = pdc(hdc).map(|p| p.abort).filter(|&a| a != 0) else { return true };
-    if let Some(f) = crate::wnd::far16(proc_) {
-        return crate::kern::host().is_none_or(|h| unsafe { (h.call16)(2, f, hdc as u32, 0, 0, 0) } as u16 != 0);
+    if let Some(f) = crate::wnd::far16(proc_ as usize) {
+        return crate::kern::host().is_none_or(|h| unsafe { (h.call16)(2, f, hdc as usize, 0, 0, 0) } as u16 != 0);
     }
-    crate::call4_2(proc_, hdc as u32, 0) != 0
+    crate::call4_2(proc_ as usize, hdc as usize, 0) != 0
 }
 
 pub fn start_doc(hdc: u16, name: &[u8]) -> u32 {
@@ -384,14 +388,14 @@ pub fn abort_doc(hdc: u16) -> u32 {
 
 /// CreateDC / CreateIC (`output` false) of a printer: by device name or
 /// port, or the default printer for neither; None for the display.
-pub fn create(drv: &[u8], dev: &[u8], out: &[u8], dm: u32, output: bool) -> Option<u16> {
+pub fn create(drv: &[u8], dev: &[u8], out: &[u8], dm: usize, output: bool) -> Option<u16> {
     if drv.eq_ignore_ascii_case(b"DISPLAY") || drv.eq_ignore_ascii_case(b"DISPLAY.DRV") || (drv.is_empty() && dev.is_empty()) {
         return None;
     }
     let list = printers();
     let i = find(&list, dev, out).or_else(|| find(&list, drv, b"")).or_else(|| (dev.is_empty() && out.is_empty()).then(|| list.iter().position(|p| p.default)).flatten());
     let Some(i) = i else { return Some(0) };
-    Some(create_dc(&list[i], Some(dm), output))
+    Some(create_dc(&list[i], Some((dm as u32) as usize), output))
 }
 
 pub fn is_printer(hdc: u16) -> bool {
@@ -403,7 +407,7 @@ pub fn in_doc(hdc: u16) -> bool {
 }
 
 /// SetAbortProc(hdc, proc)
-pub fn set_abort(hdc: u16, p: u32) -> bool {
+pub fn set_abort(hdc: u16, p: usize) -> bool {
     match pdc(hdc) {
         Some(d) => {
             d.abort = p;
@@ -413,7 +417,7 @@ pub fn set_abort(hdc: u16, p: u32) -> bool {
     }
 }
 
-pub fn esc_call(hdc: u16, esc: i32, n: i32, pin: u32, pout: u32) -> u32 {
+pub fn esc_call(hdc: u16, esc: i32, n: i32, pin: usize, pout: usize) -> u32 {
     let in_word = || if pin == 0 { 0 } else { unsafe { (flat(pin) as *const u16).read_unaligned() } };
     let out_point = |x: i32, y: i32| {
         if pout != 0 {

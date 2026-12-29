@@ -5,7 +5,7 @@
 // programs too, as 32-bit code expects.
 
 /// Call `name` or its number (its module's name comes first) with the 32-bit halves of
-/// the arguments; `cache` is its address when known. Twelve are copied
+/// the arguments; `cache` is its address when known. Sixteen are copied
 /// whatever it takes: the most any has (what is above them on the stack
 /// does no harm). A function that is not there gives ERROR_CALL_NOT_
 /// IMPLEMENTED.
@@ -39,7 +39,7 @@ unsafe extern "C" fn rs2_w64_compat(name: *const u8, cache: &core::sync::atomic:
         f = at as u32;
         cache.store(f, Ordering::Relaxed);
     }
-    let mut a = [0u32; 12];
+    let mut a = [0u32; 16];
     for (i, v) in a.iter_mut().enumerate() {
         *v = unsafe { *args.add(i) } as u32;
     }
@@ -52,7 +52,9 @@ unsafe extern "C" {
 
 // rs2_w64_call32(f, args): the arguments go to a 16-byte aligned A, the
 // return address (the 32-bit stub `4`) below it, and RETFQ enters `f` with
-// CS 0x5B. The function returns to the stub, which jumps far through [EBX]
+// CS 0x5B. The TEB's UserReserved (GS:[0x150]) has this frame meanwhile:
+// where the unwinder goes on from a procedure that the 32-bit code calls
+// back (callback.rs). The function returns to the stub, which jumps far through [EBX]
 // back to long mode at `3`, where EBP gives this frame again. What 32-bit
 // code leaves in the registers' upper halves is not to be trusted.
 core::arch::global_asm!(
@@ -89,13 +91,16 @@ core::arch::global_asm!(
     "mov [rbp], eax",
     "mov word ptr [rbp + 4], 0x6b",
     "mov rbx, rbp",
+    "mov rax, gs:[0x150]",
+    "mov [rbp + 8], rax",
+    "mov gs:[0x150], rbp",
     "sub rsp, 64",
     "xor eax, eax",
     "1:",
     "mov r8d, [rdx + rax * 4]",
     "mov [rsp + rax * 4], r8d",
     "inc eax",
-    "cmp eax, 12",
+    "cmp eax, 16",
     "jb 1b",
     "lea rax, [rip + 4f]",
     "mov [rsp - 4], eax",
@@ -108,8 +113,12 @@ core::arch::global_asm!(
     // 32-bit code: jmp far dword ptr [ebx]
     "4:",
     ".byte 0xff, 0x2b",
+    ".globl rs2_w64_from32",
+    "rs2_w64_from32:",
     "3:",
     "mov ebp, ebp",
+    "mov rcx, [rbp + 8]",
+    "mov gs:[0x150], rcx",
     "mov rsp, rbp",
     "mov eax, eax",
     "movaps xmm6, [rsp + 16]",

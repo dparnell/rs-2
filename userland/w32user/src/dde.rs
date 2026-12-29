@@ -149,24 +149,24 @@ pub fn range(lo: u32) -> (u32, u32) {
 struct Pending {
     /// Sent DATA, POKE or ADVISE: (to, item, our block, free it on a
     /// positive ACK).
-    out: Vec<(u32, u16, u32, bool)>,
+    out: Vec<(u32, u16, usize, bool)>,
     /// Sent EXECUTE: (to, the selector given, our commands).
-    out_exec: Vec<(u32, u16, u32)>,
+    out_exec: Vec<(u32, u16, usize)>,
     /// Received DATA, POKE or ADVISE: (from, item, our copy), freed on a
     /// negative ACK.
-    in_copy: Vec<(u32, u16, u32)>,
+    in_copy: Vec<(u32, u16, usize)>,
     /// Received EXECUTE: (from, our copy, the selector given).
-    in_exec: Vec<(u32, u32, u16)>,
+    in_exec: Vec<(u32, usize, u16)>,
     /// Messages to PM servers waiting for their ACK: (to, the block to
     /// free on a positive one, an execute's commands to give back).
-    pm: Vec<(u32, u32, u32)>,
+    pm: Vec<(u32, usize, usize)>,
     /// What a PM client gave a Win32 server: (from, the item's atom (0
     /// for an execute), our block), freed when the server refuses it (an
     /// execute's when it answers).
-    pm_in: Vec<(u32, u16, u32)>,
+    pm_in: Vec<(u32, u16, usize)>,
     /// Posted messages translated: (msg, mp1, mp2, time) and the result
     /// (PeekMessage looks at a message before GetMessage takes it).
-    seen: Vec<((u32, u32, u32, u32), (u16, u32, u32))>,
+    seen: Vec<((u32, u32, u32, u32), (u16, usize, usize))>,
 }
 
 static PENDING: Global<Option<Pending>> = Global::new(None);
@@ -220,24 +220,24 @@ fn sel_flat(sel: u16) -> *mut u8 {
 
 /// A copy of block `g` in giveable shared memory given to process `pid`:
 /// its selector (0 if that failed).
-fn give_copy(g: u32, pid: u32) -> u16 {
+fn give_copy(g: usize, pid: u32) -> u16 {
     let n = crate::kern::global_size(g);
     let p = crate::kern::global_lock(g);
     if p == 0 {
         return 0;
     }
-    let room = (n + SHARE_TAIL).next_multiple_of(0x10000);
+    let room = (n + SHARE_TAIL as usize).next_multiple_of(0x10000);
     let mut s: *mut u8 = core::ptr::null_mut();
     let fl = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT | os2::OBJ_GIVEABLE | os2::OBJ_TILE;
-    if unsafe { os2::DosAllocSharedMem(&mut s, core::ptr::null(), room, fl) } != 0 {
+    if unsafe { os2::DosAllocSharedMem(&mut s, core::ptr::null(), room as u32, fl) } != 0 {
         crate::kern::global_unlock(g);
         return 0;
     }
     unsafe {
         core::ptr::copy_nonoverlapping(p as *const u8, s, n as usize);
-        let t = s.add((room - SHARE_TAIL) as usize) as *mut u32;
+        let t = s.add((room - SHARE_TAIL as usize) as usize) as *mut u32;
         t.write_unaligned(SHARE_MAGIC);
-        t.add(1).write_unaligned(n);
+        t.add(1).write_unaligned(n as u32);
     }
     crate::kern::global_unlock(g);
     let given = unsafe { DosGiveSharedMem(s, pid, os2::PAG_READ | os2::PAG_WRITE) } == 0;
@@ -251,7 +251,7 @@ fn give_copy(g: u32, pid: u32) -> u16 {
 
 /// A block another process gave us (`sel`): a GlobalAlloc block of ours
 /// with its bytes; the shared memory goes.
-fn take_given(sel: u16) -> u32 {
+fn take_given(sel: u16) -> usize {
     let p = sel_flat(sel);
     let (mut cb, mut fl) = (0x10000u32, 0u32);
     if unsafe { os2::DosQueryMem(p, &mut cb, &mut fl) } != 0 {
@@ -265,7 +265,7 @@ fn take_given(sel: u16) -> u32 {
             n = size;
         }
     }
-    let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE, n.max(1));
+    let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE, n.max(1) as usize);
     let q = crate::kern::global_lock(g);
     if q != 0 {
         unsafe { core::ptr::copy_nonoverlapping(p, q as *mut u8, n as usize) };
@@ -276,7 +276,7 @@ fn take_given(sel: u16) -> u32 {
 }
 
 /// A block's first word (DDEDATA's, DDEPOKE's or DDEADVISE's flags).
-pub fn block_flags(g: u32) -> u16 {
+pub fn block_flags(g: usize) -> u16 {
     let p = crate::kern::global_lock(g);
     if p == 0 || crate::kern::global_size(g) < 2 {
         return 0;
@@ -286,7 +286,7 @@ pub fn block_flags(g: u32) -> u16 {
     f
 }
 
-fn set_block_flags(g: u32, f: u16) {
+fn set_block_flags(g: usize, f: u16) {
     let p = crate::kern::global_lock(g);
     if p != 0 && crate::kern::global_size(g) >= 2 {
         unsafe { (p as *mut u16).write_unaligned(f) };
@@ -296,7 +296,7 @@ fn set_block_flags(g: u32, f: u16) {
 
 /// SendMessage of a DDE message to another process's window `to` (PM's
 /// client window): WM_DDE_INITIATE, the ACK that answers it.
-pub fn send(to: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub fn send(to: u32, m: u32, wp: usize, lp: usize) -> usize {
     if !is_peer(to) {
         if m & 0xffff == WM_DDE_ACK {
             // A server's answer to a PM client's WM_DDE_INITIATE.
@@ -304,15 +304,15 @@ pub fn send(to: u32, m: u32, wp: u32, lp: u32) -> u32 {
             let (app, topic) = (crate::z(&atom_name(a)), crate::z(&atom_name(t)));
             delete_atom(a);
             delete_atom(t);
-            return unsafe { WinDdeRespond(to, pm_of(wp), app.as_ptr(), topic.as_ptr(), core::ptr::null()) };
+            return unsafe { (WinDdeRespond(to, pm_of(wp as u32), app.as_ptr(), topic.as_ptr(), core::ptr::null())) as usize };
         }
-        return to_pm(to, m, wp, lp) as u32;
+        return to_pm(to, m, wp, lp) as usize;
     }
-    unsafe { WinSendMsg(to, W16X | FLAG_HWND | (m & 0xffff), pm_of(wp), lp) }
+    unsafe { (WinSendMsg(to, W16X | FLAG_HWND | (m & 0xffff), pm_of(wp as u32), lp as u32)) as usize }
 }
 
 /// PostMessage of a DDE message to another process's window `to`.
-pub fn post(to: u32, m: u32, wp: u32, lp: u32) -> bool {
+pub fn post(to: u32, m: u32, wp: usize, lp: usize) -> bool {
     let m = m & 0xffff;
     if !is_peer(to) {
         return to_pm(to, m, wp, lp);
@@ -343,7 +343,7 @@ pub fn post(to: u32, m: u32, wp: u32, lp: u32) -> bool {
                     _ => out = Some((to, item as u16, g, true)),
                 }
             }
-            s as u32 | (item & 0xffff) << 16
+            s as u32 | ((item & 0xffff) << 16) as u32
         }
         WM_DDE_EXECUTE => {
             let s = give_copy(lp, pid);
@@ -358,28 +358,28 @@ pub fn post(to: u32, m: u32, wp: u32, lp: u32) -> bool {
             let (st, hi) = crate::user2::unpack_dde(m, lp);
             // The commands of an execute it acknowledges: the sender's
             // selector back, our copy freed.
-            let hi16 = match p.in_exec.iter().position(|e| e.0 == to && e.1 == hi && hi != 0) {
+            let hi16 = match p.in_exec.iter().position(|e| e.0 == to && e.1 == (hi as u32) as usize && hi != 0) {
                 Some(i) => {
                     let (_, copy, sel) = p.in_exec.remove(i);
-                    crate::kern::global_free(copy);
+                    crate::kern::global_free(copy as usize);
                     sel
                 }
                 None => {
                     // A refused block: ours to free.
                     if let Some(i) = p.in_copy.iter().position(|e| e.0 == to && e.1 == hi as u16) {
                         let (_, _, copy) = p.in_copy.remove(i);
-                        if st & DDE_FACK == 0 {
-                            crate::kern::global_free(copy);
+                        if st & DDE_FACK as usize == 0 {
+                            crate::kern::global_free(copy as usize);
                         }
                     }
                     hi as u16
                 }
             };
-            (st & 0xffff) | (hi16 as u32) << 16
+            ((st & 0xffff) | ((hi16 as u32) << 16) as usize) as u32
         }
-        _ => lp,
+        _ => lp as u32,
     };
-    let ok = unsafe { WinPostMsg(to, msg, pm_of(wp), mp2) } != 0;
+    let ok = unsafe { WinPostMsg(to, msg, pm_of(wp as u32), mp2) } != 0;
     if ok {
         if let Some(o) = out {
             p.out.push(o);
@@ -399,10 +399,10 @@ pub fn post(to: u32, m: u32, wp: u32, lp: u32) -> bool {
 
 /// A W16X message as the Windows message (message, wParam, lParam):
 /// `posted` with the PM queue message's time, or sent (None).
-pub fn incoming(msg: u32, mp1: u32, mp2: u32, posted: Option<u32>) -> (u16, u32, u32) {
+pub fn incoming(msg: u32, mp1: u32, mp2: u32, posted: Option<u32>) -> (u16, usize, usize) {
     let m = msg & 0xffff;
-    let wp = if msg & FLAG_HWND != 0 { hwnd_for(mp1) } else { mp1 };
-    let Some(time) = posted else { return (m as u16, wp, mp2) };
+    let wp = if msg & FLAG_HWND != 0 { crate::handle(hwnd_for(mp1)) } else { mp1 as usize };
+    let Some(time) = posted else { return (m as u16, wp, mp2 as usize) };
     let key = (msg, mp1, mp2, time);
     let p = pending();
     if let Some(r) = p.seen.iter().find(|s| s.0 == key) {
@@ -418,13 +418,13 @@ pub fn incoming(msg: u32, mp1: u32, mp2: u32, posted: Option<u32>) -> (u16, u32,
                     if let Some(i) = p.out.iter().position(|e| e.0 == mp1 && e.1 == hi) {
                         let (_, _, g, release) = p.out.remove(i);
                         if lo as u32 & DDE_FACK != 0 && release {
-                            crate::kern::global_free(g);
+                            crate::kern::global_free(g as usize);
                         }
                     }
-                    hi as u32
+                    (hi as u32) as usize
                 }
             };
-            crate::user2::PackDDElParam(m, lo as u32, h)
+            crate::user2::PackDDElParam(m, lo as usize, h as usize)
         }
         WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE => {
             let g = if msg & FLAG_GAVE_LO != 0 && lo != 0 { take_given(lo) } else { 0 };
@@ -434,19 +434,19 @@ pub fn incoming(msg: u32, mp1: u32, mp2: u32, posted: Option<u32>) -> (u16, u32,
                     set_block_flags(g, fl | F_RELEASE);
                 }
                 if m != WM_DDE_DATA || fl & F_ACKREQ != 0 {
-                    p.in_copy.push((mp1, hi, g));
+                    p.in_copy.push((mp1, hi, (g as u32) as usize));
                 }
             }
-            crate::user2::PackDDElParam(m, g, hi as u32)
+            crate::user2::PackDDElParam(m, g, hi as usize)
         }
         WM_DDE_EXECUTE => {
             let g = if msg & FLAG_GAVE_HI != 0 && hi != 0 { take_given(hi) } else { 0 };
             if g != 0 {
-                p.in_exec.push((mp1, g, hi));
+                p.in_exec.push((mp1, (g as u32) as usize, hi));
             }
             g
         }
-        _ => mp2,
+        _ => mp2 as usize,
     };
     let r = (m as u16, wp, lp);
     if p.seen.len() >= 16 {
@@ -458,9 +458,9 @@ pub fn incoming(msg: u32, mp1: u32, mp2: u32, posted: Option<u32>) -> (u16, u32,
 
 /// SendMessage(HWND_BROADCAST, WM_DDE_INITIATE...) to the other
 /// processes' top-level windows (Win32 programs' and Windows tasks').
-pub fn broadcast(m: u32, wp: u32, lp: u32) {
+pub fn broadcast(m: u32, wp: usize, lp: usize) {
     let me = this_pid();
-    let from = pm_of(wp);
+    let from = pm_of(wp as u32);
     let mut to = Vec::new();
     let e = unsafe { WinBeginEnumWindows(HWND_DESKTOP) };
     loop {
@@ -475,7 +475,7 @@ pub fn broadcast(m: u32, wp: u32, lp: u32) {
     }
     unsafe { WinEndEnumWindows(e) };
     for c in to {
-        unsafe { WinSendMsg(c, W16X | FLAG_HWND | (m & 0xffff), from, lp) };
+        unsafe { WinSendMsg(c, W16X | FLAG_HWND | (m & 0xffff), from, lp as u32) };
     }
     // PM programs' servers.
     if from != 0 {
@@ -509,7 +509,7 @@ fn delete_atom(a: u16) {
     }
 }
 
-fn block_bytes(g: u32) -> Vec<u8> {
+fn block_bytes(g: usize) -> Vec<u8> {
     let p = crate::kern::global_lock(g);
     if p == 0 {
         return Vec::new();
@@ -555,8 +555,8 @@ fn dde_parts(p: *const u8) -> (u16, u16, Vec<u8>, Vec<u8>) {
 
 /// A Win32 client's message to a PM program's DDE window `to`: its
 /// DDESTRUCT (the atoms and blocks it named let go as the server would).
-fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
-    let from = pm_of(wp);
+fn to_pm(to: u32, m: u32, wp: usize, lp: usize) -> bool {
+    let from = pm_of(wp as u32);
     let post = |wm: u32, d: *mut u8| unsafe { WinDdePostMsg(to, from, wm, d, 0) } != 0;
     match m {
         WM_DDE_REQUEST | WM_DDE_UNADVISE => {
@@ -581,7 +581,7 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
             };
             // Freed when the server takes it (a poke's only with fRelease).
             let free = m == WM_DDE_ADVISE || fl & F_RELEASE != 0;
-            pending().pm.push((to, if free { g } else { 0 }, 0));
+            pending().pm.push((to, if free { (g as u32) as usize } else { 0 }, 0));
             let ok = post(wm, ddestruct(st, fmt, &atom_name(a as u16), data));
             if ok {
                 delete_atom(a as u16);
@@ -594,7 +594,7 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
         WM_DDE_EXECUTE => {
             let b = block_bytes(lp);
             let n = b.iter().position(|&c| c == 0).map_or(b.len(), |i| i + 1);
-            pending().pm.push((to, 0, lp));
+            pending().pm.push((to, 0, (lp as u32) as usize));
             let ok = post(PM_DDE_EXECUTE, ddestruct(0, 1, b"", &b[..n]));
             if !ok {
                 pending().pm.pop();
@@ -608,16 +608,16 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
             let st = if lo & 0x8000 != 0 { PM_FACK } else { 0 } | if lo & 0x4000 != 0 { PM_FBUSY } else { 0 } | (lo & 0xff) << 8;
             let pin = &mut pending().pm_in;
             // An execute's commands (ours): let go. A refused block: ours.
-            let (item, atom) = match pin.iter().position(|e| e.0 == to && e.1 == 0 && e.2 == a) {
+            let (item, atom) = match pin.iter().position(|e| e.0 == to && e.1 == 0 && e.2 == (a as u32) as usize) {
                 Some(i) => {
-                    crate::kern::global_free(pin.remove(i).2);
+                    crate::kern::global_free(pin.remove(i).2 as usize);
                     (Vec::new(), 0)
                 }
                 None => {
                     if let Some(i) = pin.iter().position(|e| e.0 == to && e.1 == a as u16 && a != 0) {
                         let (_, _, g) = pin.remove(i);
                         if lo & 0x8000 == 0 {
-                            crate::kern::global_free(g);
+                            crate::kern::global_free(g as usize);
                         }
                     }
                     (atom_name(a as u16), a as u16)
@@ -642,7 +642,7 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
             // asked for, once it takes it).
             let wait = g != 0 && fl & F_RELEASE != 0 && fl & F_ACKREQ != 0;
             if wait {
-                pending().pm.push((to, g, 0));
+                pending().pm.push((to, (g as u32) as usize, 0));
             }
             let ok = post(PM_DDE_DATA, ddestruct(st, fmt, &atom_name(a as u16), data));
             if ok {
@@ -701,7 +701,7 @@ fn deliver_initiate(h: u16, pmh: u32, mp1: u32, mp2: u32) -> u32 {
             return 0;
         }
         let (app, topic) = unsafe { (crate::cstr(p.add(1).read_unaligned() as *const u8).to_vec(), crate::cstr(p.add(2).read_unaligned() as *const u8).to_vec()) };
-        (WM_DDE_INITIATE as u16, crate::foreign::TAG | mp1, add_atom(&app) as u32 | (add_atom(&topic) as u32) << 16)
+        (WM_DDE_INITIATE as u16, crate::handle(crate::foreign::TAG | mp1), (add_atom(&app) as u32 | (add_atom(&topic) as u32) << 16) as usize)
     };
     crate::wnd::deliver(h, m, wp, lp, false);
     delete_atom(lp as u16);
@@ -710,8 +710,8 @@ fn deliver_initiate(h: u16, pmh: u32, mp1: u32, mp2: u32) -> u32 {
 }
 
 /// A PM client's DDESTRUCT block for a server: flags, format, data.
-fn server_block(flags: u16, fmt: u16, data: &[u8], nul: bool) -> u32 {
-    let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE | 0x40, data.len() as u32 + 5);
+fn server_block(flags: u16, fmt: u16, data: &[u8], nul: bool) -> usize {
+    let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE | 0x40, (data.len() as u32 + 5) as usize);
     let q = crate::kern::global_lock(g);
     if q != 0 {
         unsafe {
@@ -732,13 +732,13 @@ fn server_block(flags: u16, fmt: u16, data: &[u8], nul: bool) -> u32 {
 /// translated once (PeekMessage may look at it before GetMessage takes
 /// it: its time tells it from another with the same parameters); its
 /// DDEINIT or DDESTRUCT is let go.
-pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
+pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, usize, usize) {
     let key = (m, mp1, mp2, time);
     let cache = mp2 != 0 && time != 0;
     if cache && let Some(r) = pending().seen.iter().find(|s| s.0 == key) {
         return r.1;
     }
-    let server = hwnd_for(mp1);
+    let server = crate::handle(hwnd_for(mp1));
     let p = mp2 as *mut u8;
     let r = match m {
         PM_DDE_INITIATEACK => {
@@ -749,7 +749,7 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
             } else {
                 unsafe { (crate::cstr((p as *const u32).add(1).read_unaligned() as *const u8).to_vec(), crate::cstr((p as *const u32).add(2).read_unaligned() as *const u8).to_vec()) }
             };
-            (WM_DDE_ACK as u16, server, (add_atom(&topic) as u32) << 16 | add_atom(&app) as u32)
+            (WM_DDE_ACK as u16, server, ((add_atom(&topic) as u32) << 16 | add_atom(&app) as u32) as usize)
         }
         PM_DDE_DATA => {
             let (st, fmt, item, data) = dde_parts(p);
@@ -758,7 +758,7 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
             let fl = F_RELEASE | if st & PM_FRESPONSE != 0 { F_RESPONSE } else { 0 } | if st & PM_FACKREQ != 0 { F_ACKREQ } else { 0 };
             // Zeroed, a byte over: PM servers' text need not end in a NUL
             // (CF_TEXT's does).
-            let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE | 0x40, data.len() as u32 + 5);
+            let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE | 0x40, (data.len() as u32 + 5) as usize);
             let q = crate::kern::global_lock(g);
             if q != 0 {
                 unsafe {
@@ -768,7 +768,7 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
                 }
                 crate::kern::global_unlock(g);
             }
-            (WM_DDE_DATA as u16, server, crate::user2::PackDDElParam(WM_DDE_DATA, g, add_atom(&item) as u32))
+            (WM_DDE_DATA as u16, server, crate::user2::PackDDElParam(WM_DDE_DATA, g, add_atom(&item) as usize))
         }
         PM_DDE_ACK => {
             let (st, _, item, _) = dde_parts(p);
@@ -780,19 +780,19 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
             if let Some(i) = pend.iter().position(|x| x.0 == mp1) {
                 let (_, free, exec) = pend.remove(i);
                 if free != 0 && st & PM_FACK != 0 {
-                    crate::kern::global_free(free);
+                    crate::kern::global_free(free as usize);
                 }
                 hi = exec;
             }
             if hi == 0 {
-                hi = add_atom(&item) as u32;
+                hi = (add_atom(&item) as u32) as usize;
             }
-            (WM_DDE_ACK as u16, server, crate::user2::PackDDElParam(WM_DDE_ACK, w, hi))
+            (WM_DDE_ACK as u16, server, crate::user2::PackDDElParam(WM_DDE_ACK, w as usize, hi as usize))
         }
         PM_DDE_REQUEST | PM_DDE_UNADVISE => {
             let (_, fmt, item, _) = dde_parts(p);
             let m = if m == PM_DDE_REQUEST { WM_DDE_REQUEST } else { WM_DDE_UNADVISE };
-            (m as u16, server, fmt as u32 | (add_atom(&item) as u32) << 16)
+            (m as u16, server, (fmt as u32 | (add_atom(&item) as u32) << 16) as usize)
         }
         PM_DDE_POKE | PM_DDE_ADVISE => {
             let (st, fmt, item, data) = dde_parts(p);
@@ -804,13 +804,13 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
                 let fl = if st & PM_FNODATA != 0 { F_DEFERUPD } else { 0 } | if st & PM_FACKREQ != 0 { F_ACKREQ } else { 0 };
                 (WM_DDE_ADVISE, server_block(fl, fmt, &[], false))
             };
-            pending().pm_in.push((mp1, a, g));
-            (wm as u16, server, crate::user2::PackDDElParam(wm, g, a as u32))
+            pending().pm_in.push((mp1, a, (g as u32) as usize));
+            (wm as u16, server, crate::user2::PackDDElParam(wm, g, a as usize))
         }
         PM_DDE_EXECUTE => {
             let (_, _, _, data) = dde_parts(p);
             let g = server_block(0, 0, &data, true);
-            pending().pm_in.push((mp1, 0, g));
+            pending().pm_in.push((mp1, 0, (g as u32) as usize));
             (WM_DDE_EXECUTE as u16, server, g)
         }
         _ => (WM_DDE_TERMINATE as u16, server, 0),

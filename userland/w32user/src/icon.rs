@@ -31,7 +31,7 @@ pub struct Icon {
     /// The PM pointer made for SetCursor (0: not yet).
     pub pm: u32,
     /// The module and icon group it was loaded from, for its other sizes.
-    pub res: Option<(u32, &'static [u8])>,
+    pub res: Option<(usize, &'static [u8])>,
     /// Its 16 x 16 form (`small`; 0: not yet).
     pub small: u16,
 }
@@ -186,7 +186,7 @@ pub fn pm_pointer(h: u32) -> u32 {
 
 /// LoadIcon / LoadCursor from a module's resources: the image nearest
 /// `size` pels wide.
-pub fn load(hinst: u32, name: &Name, cursor: bool, size: i32) -> u16 {
+pub fn load(hinst: usize, name: &Name, cursor: bool, size: i32) -> u16 {
     let Some(dir) = res::find(hinst, if cursor { RT_GROUP_CURSOR } else { RT_GROUP_ICON }, name) else { return 0 };
     let h = load_from(hinst, dir, cursor, size);
     if let Some(i) = get_mut(h) {
@@ -208,7 +208,7 @@ pub fn resized(h: u32, w: i32, ih: i32, reload: bool) -> u16 {
     if reload
         && let Some((hinst, dir)) = group
     {
-        let n = load_from(hinst, dir, i.cursor, w);
+        let n = load_from(hinst as usize, dir, i.cursor, w);
         if let Some(x) = get_mut(n) {
             x.res = group;
             if (x.w, x.h) == (w, ih) {
@@ -262,7 +262,7 @@ pub fn small(h: u32) -> u32 {
     s as u32
 }
 
-fn load_from(hinst: u32, dir: &[u8], cursor: bool, size: i32) -> u16 {
+fn load_from(hinst: usize, dir: &[u8], cursor: bool, size: i32) -> u16 {
     let Some(id) = pick(dir, cursor, size) else { return 0 };
     let Some(img) = res::find(hinst, if cursor { RT_CURSOR } else { RT_ICON }, &Name::Id(id)) else { return 0 };
     if cursor {

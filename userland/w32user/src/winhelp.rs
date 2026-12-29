@@ -185,7 +185,7 @@ fn help_file(name: &[u8]) -> Vec<u8> {
 }
 
 /// A string argument, A or W.
-fn arg_str(p: u32, wide: bool) -> Vec<u8> {
+fn arg_str(p: usize, wide: bool) -> Vec<u8> {
     if p == 0 {
         return Vec::new();
     }
@@ -193,7 +193,7 @@ fn arg_str(p: u32, wide: bool) -> Vec<u8> {
 }
 
 /// WinHelp: TRUE when the request was given to WINHELP.EXE.
-pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
+pub fn win_help(h: u32, file: usize, cmd: u32, data: usize, wide: bool) -> i32 {
     let file = arg_str(file, wide);
     // On the serial log always: what a program asked of Windows Help.
     {
@@ -238,7 +238,7 @@ pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
                 if cid == 0 {
                     break;
                 }
-                if cid == id {
+                if cid == id as u32 {
                     ctx = c;
                     break;
                 }
@@ -249,8 +249,8 @@ pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
             }
             (HELP_CONTEXTPOPUP, ctx, Vec::new())
         }
-        HELP_CONTEXT | HELP_CONTEXTPOPUP | HELP_SETCONTENTS => (cmd, data, Vec::new()),
-        _ => (cmd, data, Vec::new()),
+        HELP_CONTEXT | HELP_CONTEXTPOPUP | HELP_SETCONTENTS => (cmd, data as u32, Vec::new()),
+        _ => (cmd, data as u32, Vec::new()),
     };
     let owner = wnd(top_level(hw(h))).map_or(0, |w| w.frame);
     send(srv, cmd, num, &path, &text, owner)
@@ -335,7 +335,7 @@ fn hh_window(srv: u32) -> u32 {
     crate::foreign::hwnd_of_pm(srv)
 }
 
-pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
+pub fn html_help(h: u32, file: usize, cmd: u32, data: usize, wide: bool) -> u32 {
     let file = arg_str(file, wide);
     let text_arg = || if data >> 16 != 0 { arg_str(data, wide) } else { Vec::new() };
     crate::pm::trace(format_args!("W32 HtmlHelp {h:#x} {} cmd {cmd:#x} data {data:#x}", alloc::string::String::from_utf8_lossy(&file)));
@@ -350,7 +350,7 @@ pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
         HH_PRETRANSLATEMESSAGE => return 0,
         HH_GET_WIN_TYPE => {
             if data != 0 {
-                unsafe { *(data as *mut u32) = 0 };
+                unsafe { *(data as *mut usize) = 0 };
             }
             return u32::MAX;
         }
@@ -359,7 +359,7 @@ pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
             if data != 0 {
                 unsafe {
                     *((data + 4) as *mut u32) = 0;
-                    *((data + 8) as *mut u32) = 0;
+                    *((data + 8) as *mut usize) = 0;
                 }
             }
             return 0;
@@ -392,11 +392,11 @@ pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
         },
         HH_DISPLAY_TOC | HH_DISPLAY_SEARCH => (HELP_CONTENTS, 0, Vec::new()),
         HH_DISPLAY_INDEX => (HELP_PARTIALKEY, 0, text_arg()),
-        HH_HELP_CONTEXT => (HELP_CONTEXT, data, Vec::new()),
+        HH_HELP_CONTEXT => (HELP_CONTEXT, data as u32, Vec::new()),
         // HH_AKLINK: cbStruct, fReserved, pszKeywords (";" between
         // them), ...; the first keyword's topic.
         HH_KEYWORD_LOOKUP | HH_ALINK_LOOKUP if data != 0 => {
-            let k = arg_str(crate::rd32(data, 8), wide);
+            let k = arg_str(crate::rdw(data, 8), wide);
             let first = k.split(|&c| c == b';').next().unwrap_or(&[]).to_vec();
             (if cmd == HH_ALINK_LOOKUP { RS2_HELP_AKEY } else { HELP_KEY }, 0, first)
         }
@@ -410,7 +410,7 @@ pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
                 if cid == 0 {
                     break;
                 }
-                if cid == id {
+                if cid == id as u32 {
                     ctx = c;
                     break;
                 }
