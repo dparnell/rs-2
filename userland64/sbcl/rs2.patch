@@ -1,3 +1,29 @@
+diff --git a/contrib/sb-bsd-sockets/constants.lisp b/contrib/sb-bsd-sockets/constants.lisp
+index d8d65bc..e4f18fa 100644
+--- a/contrib/sb-bsd-sockets/constants.lisp
++++ b/contrib/sb-bsd-sockets/constants.lisp
+@@ -4,7 +4,7 @@
+ ;;; name it thus to avoid having to mess with the clc lpn translations
+ 
+ ;;; first, the headers necessary to find definitions of everything
+-#-win32 ("sys/types.h" "sys/socket.h" "sys/stat.h" "unistd.h" "sys/un.h"
++#-win32 ("sys/types.h" "sys/socket.h" "sys/stat.h" "unistd.h" #-rs2 "sys/un.h"
+  "netinet/in.h" "netinet/in_systm.h" "netinet/ip.h" "net/if.h"
+  "arpa/inet.h" ; inet_{ntop,pton}
+  "netdb.h" "errno.h" "netinet/tcp.h" "fcntl.h")
+diff --git a/contrib/sb-posix/constants.lisp b/contrib/sb-posix/constants.lisp
+index f8375fa..e8596d8 100644
+--- a/contrib/sb-posix/constants.lisp
++++ b/contrib/sb-posix/constants.lisp
+@@ -9,7 +9,7 @@
+  #+haiku "sys/time.h"
+  #-win32 "utime.h"
+  #-win32 "sys/socket.h"
+- #-win32 "sys/un.h"
++ #-(or win32 rs2) "sys/un.h"
+  #-win32 "netinet/in.h"
+  #-win32 "netinet/in_systm.h"
+  #-win32 "netinet/ip.h"
 diff --git a/make-config.sh b/make-config.sh
 index 3780e37..e4d66f5 100755
 --- a/make-config.sh
@@ -44,10 +70,10 @@ index 3780e37..e4d66f5 100755
      # Use a little C program to try to guess the endianness.  Ware
 diff --git a/src/code/rs2-os.lisp b/src/code/rs2-os.lisp
 new file mode 100644
-index 0000000..4db755d
+index 0000000..99d78c1
 --- /dev/null
 +++ b/src/code/rs2-os.lisp
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,28 @@
 +;;;; OS interface functions for SBCL under rs2 (64-bit OS/2)
 +
 +(in-package "SB-SYS")
@@ -69,6 +95,39 @@ index 0000000..4db755d
 +;;; support for CL:MACHINE-VERSION defined OAOO elsewhere
 +(defun get-machine-version ()
 +  nil)
++
++(defun software-version ()
++  "Return a string describing version of the supporting software, or NIL
++  if not available."
++  (or *software-version*
++      (setf *software-version*
++            (alien-funcall (extern-alien "rs2_version" (function c-string))))))
+diff --git a/src/code/run-program.lisp b/src/code/run-program.lisp
+index 4afebe1..60ac865 100644
+--- a/src/code/run-program.lisp
++++ b/src/code/run-program.lisp
+@@ -417,7 +417,11 @@ should not be used."
+ ;;; Find an unused pty. Return three values: the file descriptor for
+ ;;; the master side of the pty, the file descriptor for the slave side
+ ;;; of the pty, and the name of the tty device for the slave side.
+-#-(or win32 openbsd freebsd dragonfly)
++#+rs2
++(defun find-a-pty ()
++  (error "there are no pseudo-terminals on OS/2"))
++
++#-(or win32 openbsd freebsd dragonfly rs2)
+ (progn
+   (define-alien-routine ptsname c-string (fd int))
+   (define-alien-routine grantpt boolean (fd int))
+@@ -1218,7 +1222,7 @@ Windows specific options:
+                  (sb-unix:unix-close fd)
+                  (fail "failed to unlink ~A" name/errno))
+                fd)))
+-    (let ((dev-null #-win32 "/dev/null" #+win32 "nul"))
++    (let ((dev-null #-(or win32 rs2) "/dev/null" #+(or win32 rs2) "nul"))
+       (cond ((eq object t)
+              ;; No new descriptor is needed.
+              (values -1 nil))
 diff --git a/src/code/target-signal.lisp b/src/code/target-signal.lisp
 index e6eb1d7..5698d00 100644
 --- a/src/code/target-signal.lisp
@@ -290,7 +349,7 @@ index a5165a6..3aa0c82 100644
  	$(CC) ${LINKFLAGS} -o $@ $(USE_LIBSBCL) $(LIBS)
  	$(SBCL_PAXCTL) $@
 diff --git a/src/runtime/interrupt.c b/src/runtime/interrupt.c
-index 54debd8..2136e6a 100644
+index 54debd8..492f734 100644
 --- a/src/runtime/interrupt.c
 +++ b/src/runtime/interrupt.c
 @@ -343,7 +343,7 @@ static void sigaddset_deferrable(sigset_t *s) {
@@ -311,6 +370,19 @@ index 54debd8..2136e6a 100644
          || (signal == SIGEMT)
  #endif
          )
+@@ -1822,6 +1822,12 @@ static bool ll_signal_is_for_lisp(int signal, os_context_t *context)
+     if (signal == SIGTRAP) --pc; // INT3 points _after_ the trapping instruction
+     if (gc_managed_heap_space_p(pc)
+         || pc == (uword_t)do_pending_interrupt) return 1;
++#ifdef LISP_FEATURE_SB_SAFEPOINT
++    /* The traps that handle_safepoint_violation() sends a thread to */
++    extern void handle_global_safepoint_violation(), handle_csp_safepoint_violation();
++    if (pc - (uword_t)handle_global_safepoint_violation <= 2
++        || pc - (uword_t)handle_csp_safepoint_violation <= 2) return 1;
++#endif
+     return 0;
+ }
+ #elif defined LISP_FEATURE_ARM64 && !defined LISP_FEATURE_DARWIN
 diff --git a/src/runtime/os-common.c b/src/runtime/os-common.c
 index a9fae20..acfc386 100644
 --- a/src/runtime/os-common.c
@@ -1005,10 +1077,10 @@ index 0000000..e6004f5
 +#endif
 diff --git a/src/runtime/rs2-util.c b/src/runtime/rs2-util.c
 new file mode 100644
-index 0000000..3f7d0cc
+index 0000000..712b1d0
 --- /dev/null
 +++ b/src/runtime/rs2-util.c
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,101 @@
 +/* What needs os2.h, whose types clash with SBCL's. */
 +#include <os2.h>
 +#include <string.h>
@@ -1096,6 +1168,19 @@ index 0000000..3f7d0cc
 +    }
 +    errno = e;
 +    return pid;
++}
++
++/* "4.52" (the system says 20.45 and has a revision). */
++char *rs2_version(void) {
++    static char b[32];
++    ULONG v[3] = {0, 0, 0};
++    DosQuerySysInfo(QSV_VERSION_MAJOR, QSV_VERSION_REVISION, v, sizeof v);
++    extern int snprintf(char *, size_t, const char *, ...);
++    if (v[0] == 20 && v[1] >= 30)
++        snprintf(b, sizeof b, "%u.%u", v[1] / 10, v[1] % 10 * 10 + v[2] % 10);
++    else
++        snprintf(b, sizeof b, "%u.%u", v[0], v[1]);
++    return b;
 +}
 diff --git a/src/runtime/run-program.c b/src/runtime/run-program.c
 index f8fe290..40317ce 100644
