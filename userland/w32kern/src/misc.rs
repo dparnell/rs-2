@@ -394,9 +394,15 @@ pub extern "stdcall" fn DebugBreak() {
 
 static ERROR_MODE: AtomicU32 = AtomicU32::new(0);
 
+/// SEM_FAILCRITICALERRORS (1): no "drive not ready" pop-ups (Java's VM and
+/// most others: they look at every drive).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetErrorMode(m: u32) -> u32 {
-    ERROR_MODE.swap(m, Ordering::Relaxed)
+    let was = ERROR_MODE.swap(m, Ordering::Relaxed);
+    if (was ^ m) & 1 != 0 {
+        unsafe { os2::DosError(!m & 1) };
+    }
+    was
 }
 
 #[unsafe(no_mangle)]

@@ -91,6 +91,9 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
     }
     let mut img = super::zeroed(m.image_size_below(h.image_size))?;
     m.fill_image(&mut img);
+    // A program's sections of more than 4 MB, which the file system left in
+    // the file (fs::compact_pe).
+    peload::fill_streamed(path, &peload::streamed_sections(path, &m), &mut img)?;
     let size = h.image_size.checked_next_multiple_of(0x1000).ok_or(err::BAD_EXE_FORMAT)?;
     let relocs = m.relocations().map_err(|e| bad("relocations", e))?;
 

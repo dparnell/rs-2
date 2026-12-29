@@ -650,6 +650,25 @@ static DWORD WINAPI tls_thread(void *p)
     }
     return 0;
 }
+/* SEM_FAILCRITICALERRORS: an empty CD drive gives an error, no pop-up (which
+   would wait for a key). */
+static void error_mode(void)
+{
+    char d[] = "A:\\";
+    UINT was = SetErrorMode(SEM_FAILCRITICALERRORS);
+    int n = 0, asked = 0;
+    check(GetErrorMode() == SEM_FAILCRITICALERRORS, "SetErrorMode");
+    for (n = 0; n < 26; n++) {
+        d[0] = 'A' + n;
+        if (GetDriveTypeA(d) == DRIVE_CDROM) {
+            GetFileAttributesA(d);
+            asked++;
+        }
+    }
+    printf("error_mode: %d CD drives asked\n", asked);
+    check(SetErrorMode(was) == SEM_FAILCRITICALERRORS, "... and back");
+}
+
 static void late_tls(void)
 {
     int seen = 0;
@@ -694,6 +713,7 @@ int main(int argc, char **argv)
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
     dialog();
     late_tls();
+    error_mode();
     append();
     crowded();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);

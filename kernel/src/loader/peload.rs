@@ -131,7 +131,7 @@ pub fn load(
     }
     // Sections the file system left in the file (see fs::load_module_file):
     // the image is built below the first, they are read in when placed.
-    let streamed = if dll { Vec::new() } else { streamed_sections(path, &m) };
+    let mut streamed = if dll { Vec::new() } else { streamed_sections(path, &m) };
     let cut = streamed.iter().map(|s| s.0).min().unwrap_or(h.image_size);
     let mut img = super::zeroed(m.image_size_below(cut))?;
     m.fill_image(&mut img);
@@ -199,6 +199,15 @@ pub fn load(
             return Err(err::NOT_ENOUGH_MEMORY);
         }
     };
+    // Relocations, or an import table behind such a section: the image is
+    // needed whole after all.
+    if !streamed.is_empty() && (base != preferred || m.imports().is_ok_and(|i| i.iter().any(|i| i.entries.iter().any(|e| e.0 >= cut)))) {
+        drop(img);
+        img = super::zeroed(m.image_size_below(h.image_size))?;
+        m.fill_image(&mut img);
+        fill_streamed(path, &streamed, &mut img)?;
+        streamed.clear();
+    }
     if base != preferred {
         pe::relocate(&mut img, &relocs, base.wrapping_sub(preferred) as u64);
         // The image's own header says where it is (GetModuleHandle(NULL)
@@ -395,7 +404,7 @@ pub fn load(
 
 /// The sections of a large PE file whose data the file system left in the
 /// file: (RVA, file offset, raw size), from the file's own section table.
-fn streamed_sections(path: &str, m: &pe::Module) -> Vec<(u32, u32, u32)> {
+pub(super) fn streamed_sections(path: &str, m: &pe::Module) -> Vec<(u32, u32, u32)> {
     if !m.sections.iter().any(|s| s.raw_size == 0 && s.virtual_size > crate::fs::HUGE_SECTION) {
         return Vec::new();
     }
@@ -415,6 +424,27 @@ fn streamed_sections(path: &str, m: &pe::Module) -> Vec<(u32, u32, u32)> {
         }
     }
     out
+}
+
+/// Those sections into the whole image.
+pub(super) fn fill_streamed(path: &str, streamed: &[(u32, u32, u32)], img: &mut [u8]) -> Result<(), u32> {
+    for &(rva, at, raw) in streamed {
+        let end = (rva as usize + raw as usize).min(img.len());
+        let mut b = img.get_mut(rva as usize..end).unwrap_or(&mut []);
+        let mut at = at as u64;
+        while !b.is_empty() {
+            let n = b.len().min(1 << 20);
+            match crate::fs::read_at(path, at, &mut b[..n]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    b = &mut b[n..];
+                    at += n as u64;
+                }
+                Err(_) => return Err(err::BAD_EXE_FORMAT),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A program's sections at or above RVA `cut`: those whose data the
