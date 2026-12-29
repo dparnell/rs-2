@@ -170,6 +170,16 @@ pub fn connecting(s: u32) {
     }
 }
 
+/// Connected without waiting: what watches the socket gets its
+/// FD_CONNECT from the next look.
+pub fn connected(s: u32) {
+    let mut g = WATCHES.lock();
+    if let Some(w) = g.iter_mut().find(|w| w.s == s) {
+        w.connecting = true;
+        w.armed |= FD_CONNECT | FD_WRITE;
+    }
+}
+
 pub fn listening(s: u32) {
     set_state(s, Some(true), None);
     let mut g = WATCHES.lock();

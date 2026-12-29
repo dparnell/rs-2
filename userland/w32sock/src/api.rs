@@ -42,6 +42,9 @@ pub unsafe extern "stdcall" fn connect(s: u32, addr: *const u8, len: i32) -> i32
     if r < 0 && WSAGetLastError() == WSAEWOULDBLOCK {
         // A non-blocking connect: FD_CONNECT when it is done.
         crate::events::connecting(s);
+    } else if r == 0 {
+        // Done at once (this machine): a watcher is told all the same.
+        crate::events::connected(s);
     }
     r
 }

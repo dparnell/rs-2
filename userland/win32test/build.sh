@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -88,6 +88,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/CAPS32.EXE" "$dir/caps32.c" -lgdi32
     # SHLW32: SHLWAPI's path and string calls (W32SHLW).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
+    # LIB32: Winsock, SHELL32, SHLWAPI and COMCTL32 where Win64 differs.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/POOL32.EXE" "$dir/pool32.c"
     # SIG32: CRYPT32 and WINTRUST; with files, their signatures.
@@ -119,8 +121,8 @@ else
     echo "win32test: x86_64-w64-mingw32-g++ or clang not found: no HELLO64W"
 fi
 
-# The x64 builds of W32TEST, MTEST, MTESTM, MCPP and GUI32: W32TST64,
-# MTEST64, MTESTM64, MCPP64, GUI64.
+# The x64 builds of W32TEST, MTEST, MTESTM, MCPP, SHLW32, LIB32 and
+# GUI32: W32TST64, MTEST64, MTESTM64, MCPP64, SHLW64, LIB64, GUI64.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
     # (W32TEST has __try, which GCC does not know.)
@@ -134,6 +136,8 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
         -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt-os -lkernel32 -luser32 -ladvapi32 \
         -lmingw32 -lgcc -lmingwex -lmsvcrt-os -lkernel32
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
     # GUI64: GUI32 for x64.
     (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32

@@ -108,6 +108,50 @@ pub unsafe extern "stdcall" fn CreateStatusWindowA(style: u32, text: *const u8, 
     unsafe { CreateStatusWindowW(style, w.as_ptr(), parent, id) }
 }
 
+/// CreateToolbarEx: a tool bar on `parent` with its bitmaps (a module's
+/// resource, a standard set, or without a module a bitmap's handle) and
+/// buttons. Sizes of 0 or less are the usual ones.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateToolbarEx(
+    parent: u32,
+    style: u32,
+    id: u32,
+    bitmaps: i32,
+    hinst: usize,
+    bitmap: usize,
+    buttons: usize,
+    n: i32,
+    cx: i32,
+    cy: i32,
+    cx_bitmap: i32,
+    cy_bitmap: i32,
+    size: u32,
+) -> usize {
+    use crate::toolbar::{TB_ADDBITMAP, TB_ADDBUTTONSW, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE, TB_SETBUTTONSIZE};
+    const WS_CHILD: u32 = 0x4000_0000;
+    let class = wz("ToolbarWindow32");
+    let h = unsafe { CreateWindowExW(0, class.as_ptr(), core::ptr::null(), style | WS_CHILD, 0, 0, 100, 30, parent, id, 0, 0) };
+    if h == 0 {
+        return 0;
+    }
+    let or = |v: i32, usual: i32| if v > 0 { v } else { usual };
+    let pair = |x: i32, y: i32| crate::handle((x as u32 & 0xffff) | (y as u32) << 16);
+    let (bx, by) = (or(cx_bitmap, 16), or(cy_bitmap, 16));
+    unsafe {
+        SendMessageW(h, TB_BUTTONSTRUCTSIZE, size as usize, 0);
+        SendMessageW(h, TB_SETBITMAPSIZE, 0, pair(bx, by));
+        SendMessageW(h, TB_SETBUTTONSIZE, 0, pair(or(cx, if cx < 0 { bx } else { 24 }), or(cy, if cy < 0 { by } else { 22 })));
+        if bitmaps > 0 || hinst == crate::toolbar::HINST_COMMCTRL {
+            let b = [hinst, bitmap];
+            SendMessageW(h, TB_ADDBITMAP, bitmaps.max(0) as usize, b.as_ptr() as usize);
+        }
+        if n > 0 && buttons != 0 {
+            SendMessageW(h, TB_ADDBUTTONSW, n as usize, buttons);
+        }
+    }
+    crate::handle(h)
+}
+
 /// CreateUpDownControl: an up-down control with its buddy, range and
 /// position.
 #[unsafe(no_mangle)]

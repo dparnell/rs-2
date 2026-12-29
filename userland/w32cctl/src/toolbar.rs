@@ -29,7 +29,7 @@ const TB_ISBUTTONINDETERMINATE: u32 = 0x40d;
 const TB_ISBUTTONHIGHLIGHTED: u32 = 0x40e;
 const TB_SETSTATE: u32 = 0x411;
 const TB_GETSTATE: u32 = 0x412;
-const TB_ADDBITMAP: u32 = 0x413;
+pub const TB_ADDBITMAP: u32 = 0x413;
 const TB_ADDBUTTONSA: u32 = 0x414;
 const TB_INSERTBUTTONA: u32 = 0x415;
 const TB_DELETEBUTTON: u32 = 0x416;
@@ -40,9 +40,9 @@ const TB_SAVERESTOREA: u32 = 0x41a;
 const TB_CUSTOMIZE: u32 = 0x41b;
 const TB_ADDSTRINGA: u32 = 0x41c;
 const TB_GETITEMRECT: u32 = 0x41d;
-const TB_BUTTONSTRUCTSIZE: u32 = 0x41e;
-const TB_SETBUTTONSIZE: u32 = 0x41f;
-const TB_SETBITMAPSIZE: u32 = 0x420;
+pub const TB_BUTTONSTRUCTSIZE: u32 = 0x41e;
+pub const TB_SETBUTTONSIZE: u32 = 0x41f;
+pub const TB_SETBITMAPSIZE: u32 = 0x420;
 const TB_AUTOSIZE: u32 = 0x421;
 const TB_GETTOOLTIPS: u32 = 0x423;
 const TB_SETTOOLTIPS: u32 = 0x424;
@@ -75,7 +75,7 @@ const TB_SETBUTTONINFOW: u32 = 0x440;
 const TB_GETBUTTONINFOA: u32 = 0x441;
 const TB_SETBUTTONINFOA: u32 = 0x442;
 const TB_INSERTBUTTONW: u32 = 0x443;
-const TB_ADDBUTTONSW: u32 = 0x444;
+pub const TB_ADDBUTTONSW: u32 = 0x444;
 const TB_HITTEST: u32 = 0x445;
 const TB_SETDRAWTEXTFLAGS: u32 = 0x446;
 const TB_GETHOTITEM: u32 = 0x447;
@@ -378,7 +378,7 @@ fn nm_toolbar(h: u32, code: i32, i: usize) -> u32 {
 
 // ---- COMCTL32's standard images (HINST_COMMCTRL) ----
 
-const HINST_COMMCTRL: usize = usize::MAX;
+pub const HINST_COMMCTRL: usize = usize::MAX;
 
 /// Add a standard set (IDB_STD_*, IDB_VIEW_*, IDB_HIST_*) to the
 /// toolbar's image list (the program's, else its own), its bitmaps
@@ -799,7 +799,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: usize, l: usize) -
             set_state(h, Bar {
                 buttons: Vec::new(),
                 strings: Vec::new(),
-                struct_size: 20,
+                struct_size: at(20, 32) as u32,
                 bmp: (16, 15),
                 btn: (23, 22),
                 btn_set: false,

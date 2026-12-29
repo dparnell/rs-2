@@ -556,7 +556,7 @@ fn insert(h: u32, p: usize, wide: bool) -> u32 {
         return 0;
     }
     let mut it = Item { text: Some(Vec::new()), image: 0, sel_image: 0, state: 0, children: 0, param: 0, parent, kids: Vec::new(), width: -1 };
-    read_item(p + 8, wide, &mut it);
+    read_item(p + 2 * W, wide, &mut it);
     it.state &= !(TVIS_SELECTED);
     let slot = match t.items.iter().position(|x| x.is_none()) {
         Some(s) => {
