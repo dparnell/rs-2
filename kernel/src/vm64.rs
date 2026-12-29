@@ -158,10 +158,10 @@ impl AddressSpace {
         Ok(base)
     }
 
-    /// An object of any size at `at` (64 KB aligned, all of it free), or
-    /// where there is room if that is 0: Windows' VirtualAlloc.
+    /// VirtualAlloc of a Windows program: an object of any size, reserved
+    /// or committed as `flags` say, at `at` exactly (0: where there is room).
     pub fn reserve64(&mut self, at: u64, size: u64, flags: u32) -> Result<u64, VmError> {
-        if size == 0 || size > ARENA64_TOP - ARENA64_BASE {
+        if size == 0 || size > ARENA64_TOP - ARENA64_BASE || at % TILE64 != 0 {
             return Err(VmError::InvalidParameter);
         }
         let size = size.next_multiple_of(PAGE64);
@@ -169,8 +169,7 @@ impl AddressSpace {
             self.find64(size.next_multiple_of(TILE64)).ok_or(VmError::NoMemory)?
         } else {
             let (at, end) = Self::range64(at, size)?;
-            let below = self.high64.range(..end).next_back();
-            if at % TILE64 != 0 || below.is_some_and(|(_, r)| r.reserved_end() > at) {
+            if self.high64.range(..end).next_back().is_some_and(|(_, r)| r.reserved_end() > at) {
                 return Err(VmError::InvalidAddress);
             }
             at
@@ -184,11 +183,9 @@ impl AddressSpace {
         Ok(base)
     }
 
-    /// The object `addr` is in: its base and its first page's attributes
-    /// (`query64`'s).
-    pub fn object64(&self, addr: u64) -> Option<(u64, u32)> {
-        let base = self.region64(addr)?.base;
-        Some((base, self.query64(base, PAGE64)?.1))
+    /// The base of the object `addr` is in.
+    pub fn base64(&self, addr: u64) -> Option<u64> {
+        self.region64(addr).map(|r| r.base)
     }
 
     /// First fit from 4 GB up for `span` bytes (whole tiles).

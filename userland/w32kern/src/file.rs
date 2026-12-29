@@ -275,10 +275,10 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     }
     // With an OVERLAPPED the end of a file is an error, not 0 bytes.
     if ov != 0 && rc == 0 && got == 0 && n != 0 && GetFileType(h) == 1 {
-        unsafe { overlapped_done(hf, ov, err::HANDLE_EOF, 0) };
+        unsafe { overlapped_at_once(hf, ov, err::HANDLE_EOF, 0) };
         return fail(err::HANDLE_EOF, FALSE);
     }
-    unsafe { overlapped_done(hf, ov, rc, got) };
+    unsafe { overlapped_at_once(hf, ov, rc, got) };
     // A broken pipe is the end of the data (ERROR_BROKEN_PIPE 109).
     if rc == 109 {
         return fail(109, FALSE);
@@ -299,7 +299,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if !written.is_null() {
         unsafe { *written = done };
     }
-    unsafe { overlapped_done(hf, ov, rc, done) };
+    unsafe { overlapped_at_once(hf, ov, rc, done) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
@@ -424,6 +424,25 @@ pub unsafe fn overlapped_done(hf: u32, ov: usize, rc: u32, n: u32) {
         if rc == 0 || pending {
             crate::pool::transferred(hf, ov, ev as usize, n, win_error(rc));
         }
+    }
+}
+
+/// A transfer that ended in its own call. One that failed there tells
+/// nobody but its caller: Windows leaves the event reset (SBCL waits for
+/// it and the child's end, and would take the end of the pipe for more
+/// data for ever). ERROR_MORE_DATA is no failure.
+pub unsafe fn overlapped_at_once(hf: u32, ov: usize, rc: u32, n: u32) {
+    if ov == 0 || rc == 0 || rc == err::MORE_DATA {
+        return unsafe { overlapped_done(hf, ov, rc, n) };
+    }
+    let p = ov as *mut usize;
+    unsafe {
+        let ev = p.add(OV_EVENT).read() as u32 & !1;
+        if ev != 0 {
+            crate::sync::ResetEvent(ev);
+        }
+        p.add(1).write(n as usize);
+        p.write_volatile(crate::overlapped::status_of(rc));
     }
 }
 

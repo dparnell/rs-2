@@ -1,6 +1,5 @@
 //! What KERNEL32 has had since Windows 7 and 8, as Visual C++'s current
-//! runtime, Java 25 and Rust programs use it: waiting on an address, the
-//! thread pool of Vista (`TP_WORK`, timers, waits), the `Ex` calls that
+//! runtime, Java 25 and Rust programs use it: the thread pool of Vista (`TP_WORK`, timers, waits), the `Ex` calls that
 //! make objects, several completion packets at once, jobs' and processes'
 //! information.
 
@@ -11,6 +10,7 @@ use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::handles;
 use crate::sync::*;
+use crate::waitaddr::{WaitOnAddress, WakeByAddressAll};
 use crate::text::to_wide;
 use crate::{err, fail, set_error, Global, FALSE, TRUE};
 
@@ -26,75 +26,6 @@ fn signal(e: &Waitable) {
             *signaled = true;
         }
     });
-}
-
-// ---- WaitOnAddress ----
-//
-// Who waits is in a list, by address, each thread with an event of its
-// own. A thread is in the list before it compares, and who wakes has
-// changed the value before it looks at the list: no wakeup is lost.
-
-static SLEEPERS: Global<VecDeque<(usize, Arc<Waitable>)>> = Global::new(VecDeque::new());
-
-unsafe fn same(a: usize, b: usize, size: usize) -> bool {
-    unsafe {
-        match size {
-            1 => (a as *const u8).read_volatile() == *(b as *const u8),
-            2 => (a as *const u16).read_volatile() == *(b as *const u16),
-            4 => (a as *const u32).read_volatile() == *(b as *const u32),
-            _ => (a as *const u64).read_volatile() == *(b as *const u64),
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WaitOnAddress(at: usize, compare: usize, size: usize, ms: u32) -> i32 {
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        return fail(err::INVALID_PARAMETER, FALSE);
-    }
-    if unsafe { !same(at, compare, size) } {
-        return TRUE;
-    }
-    let ev = event();
-    SLEEPERS.with(|s| s.push_back((at, ev.clone())));
-    core::sync::atomic::fence(Ordering::SeqCst);
-    let changed = unsafe { !same(at, compare, size) };
-    let woken = !changed && wait(core::slice::from_ref(&ev), false, ms) == WAIT_OBJECT_0;
-    if woken {
-        return TRUE;
-    }
-    let listed = SLEEPERS.with(|s| match s.iter().position(|(_, e)| Arc::ptr_eq(e, &ev)) {
-        Some(i) => s.remove(i).is_some(),
-        None => false,
-    });
-    // (Not listed: woken since.)
-    if changed || !listed { TRUE } else { fail(ERROR_TIMEOUT, FALSE) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn WakeByAddressSingle(at: usize) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    let e = SLEEPERS.with(|s| s.iter().position(|(a, _)| *a == at).and_then(|i| s.remove(i)));
-    if let Some((_, e)) = e {
-        signal(&e);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn WakeByAddressAll(at: usize) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    let mut woken = VecDeque::new();
-    SLEEPERS.with(|s| {
-        s.retain(|x| {
-            if x.0 == at {
-                woken.push_back(x.1.clone());
-            }
-            x.0 != at
-        })
-    });
-    for e in woken {
-        signal(&e);
-    }
 }
 
 // ---- Objects made by the Ex calls ----
@@ -174,7 +105,7 @@ fn run(p: usize) {
         };
     }
     if t.busy.fetch_sub(1, Ordering::AcqRel) == 1 {
-        WakeByAddressAll(&t.busy as *const _ as usize);
+        WakeByAddressAll(&t.busy as *const _ as *const u8);
     }
     drop_ref(p);
 }
@@ -206,7 +137,7 @@ fn wait_done(p: usize, cancel: i32) {
         if n == 0 {
             break;
         }
-        unsafe { WaitOnAddress(&t.busy as *const _ as usize, &n as *const _ as usize, 4, INFINITE) };
+        unsafe { WaitOnAddress(&t.busy as *const _ as *const u8, &n as *const _ as *const u8, 4, INFINITE) };
     }
     t.cancelled.store(0, Ordering::Release);
 }

@@ -126,6 +126,9 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
     (452, 0b10),       // Rs2W32FilePath(hf, pBuf, cb)
     (453, 0b100),      // Rs2W32PipePid(hf, fServer, pPid)
+    (460, 0),          // Rs2W64Reserve(ppv, addr, cb, fl): any address
+    (461, 0),          // Rs2W64QueryMem(addr, pInfo): any address
+    (462, 0),          // Rs2W32NoAccess(addr, cb): any address
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
     (300, 0),          // Rs2AudioQuery(pulDevices) (api/audio.rs: any address)
     (301, 0),          // Rs2AudioOpen(rate, channels, bits, phStream)
@@ -152,13 +155,10 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (725, 0),          // Rs2VmDiscard(pv, cb)
     (726, 0),          // Rs2InterruptThread(tid)
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
-    (727, 0),          // Rs2VmReserve(ppv, at, cb, fl)
-    (728, 0),          // Rs2VmQuery(pv, pinfo)
     (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
     (730, 0),          // Rs2SyncFile(pv, cb)
     (731, 0),          // Rs2UnmapFile(pv, cb)
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
-    (454, 0),          // Rs2W32NoAccess(addr, cb, fOn)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -773,46 +773,6 @@ pub fn vm_discard(c: &mut Ctx) -> u32 {
     let (at, cb) = (c.arg64(0), c.arg64(1));
     let r = c.space().discard64(at, cb);
     r.map_or_else(|e| e.code(), |()| 0)
-}
-
-/// Rs2VmReserve(ppv, at, cb, fl), RS2API 727: an object of any size in the
-/// 64-bit arena, reserved or (PAG_COMMIT) committed, at `at` or, if that is
-/// 0, anywhere. No access bit in `fl`: no access.
-pub fn vm_reserve(c: &mut Ctx) -> u32 {
-    if !c.process.is64() || c.arg(3) & !0x1f != 0 {
-        return err::INVALID_PARAMETER;
-    }
-    let (at, cb, fl) = (c.arg64(1), c.arg64(2), c.arg(3));
-    let r = c.space().reserve64(at, cb, fl);
-    match r {
-        Ok(at) => {
-            if !c.uwrite(c.uptr(0), &at.to_le_bytes()) {
-                let _ = c.space().free64(at);
-                return err::INVALID_ADDRESS;
-            }
-            0
-        }
-        Err(e) => e.code(),
-    }
-}
-
-/// Rs2VmQuery(pv, pinfo), RS2API 728: the run of pages at `pv` in the
-/// 64-bit arena with the same attributes, of any length, and the object
-/// they are of: ULONG64 run, ULONG64 the object's base (0: free), ULONG
-/// attributes, ULONG those of the object's first page.
-pub fn vm_query(c: &mut Ctx) -> u32 {
-    let at = c.arg64(0);
-    let r = {
-        let mut s = c.space();
-        s.query64(at, u64::MAX).map(|(n, f)| (n, f, s.object64(at).unwrap_or((0, f))))
-    };
-    let Some((n, f, (base, first))) = r else { return err::INVALID_ADDRESS };
-    let mut b = [0u8; 24];
-    b[..8].copy_from_slice(&n.to_le_bytes());
-    b[8..16].copy_from_slice(&base.to_le_bytes());
-    b[16..20].copy_from_slice(&f.to_le_bytes());
-    b[20..].copy_from_slice(&first.to_le_bytes());
-    if c.uwrite(c.uptr(1), &b) { 0 } else { err::INVALID_PARAMETER }
 }
 
 /// Rs2MapFile(ppv, hf, off, cb, fl), RS2API 729: a view of a file above

@@ -444,7 +444,7 @@ pub fn handler_returned(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) {
         if d.code == xcpt::GUARD_PAGE_VIOLATION {
             let (addr, write) = (rd(&mut sp, d.report as u32 + 24).unwrap_or(0), rd(&mut sp, d.report as u32 + 20).unwrap_or(0) == 2);
             drop(sp);
-            if crate::task::guard_default(p, addr, write) {
+            if crate::task::guard_default(p, addr, f.rsp as u32, write) {
                 return;
             }
             default_action(f, p, t, xcpt::ACCESS_VIOLATION);

@@ -147,6 +147,7 @@ pub extern "stdcall" fn RtlNtStatusToDosError(s: u32) -> u32 {
         0xC000_0008 => 6,      // INVALID_HANDLE
         0xC000_000D => 87,     // INVALID_PARAMETER
         0xC000_000F => 2,      // NO_SUCH_FILE
+        0xC000_0011 => 38,     // END_OF_FILE: ERROR_HANDLE_EOF
         0xC000_0017 => 8,      // NO_MEMORY: ERROR_NOT_ENOUGH_MEMORY
         0xC000_0022 => 5,      // ACCESS_DENIED
         0xC000_0023 => 122,    // BUFFER_TOO_SMALL: ERROR_INSUFFICIENT_BUFFER
@@ -160,6 +161,7 @@ pub extern "stdcall" fn RtlNtStatusToDosError(s: u32) -> u32 {
         0xC000_007C => 1008,   // NO_TOKEN
         0xC000_009A => 1450,   // INSUFFICIENT_RESOURCES: ERROR_NO_SYSTEM_RESOURCES
         0xC000_00BB => 50,     // NOT_SUPPORTED
+        0xC000_014B => 109,    // PIPE_BROKEN: ERROR_BROKEN_PIPE
         0xC000_0135 => 126,    // DLL_NOT_FOUND: ERROR_MOD_NOT_FOUND
         // HRESULT_FROM_WIN32 and FACILITY_NTWIN32 carry the error.
         s if s & 0xFFFF_0000 == 0x8007_0000 || s & 0xFFFF_0000 == 0xC007_0000 => s & 0xFFFF,

@@ -52,6 +52,7 @@ pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
         ("SET PATH", "\\lua\\bin"),
         ("SET PATH", "\\zig"),
         ("SET PATH", "\\fpc\\bin\\os2"),
+        ("SET PATH", "\\sbcl"),
         ("SET PATH", "\\emacs\\bin"),
     ] {
         let bin = &format!("{dir}{sub}");

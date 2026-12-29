@@ -71,7 +71,6 @@ if [ ! -f src/Makefile ]; then
     PKG_CONFIG=false quiet "$dir/configure.log" "$src/configure" --host=x86_64-unknown-rs2 --build="$("$src/build-aux/config.guess")" \
         --prefix=/emacs CC="$here/cc.sh" AR="$bin/llvm-ar" RANLIB=true CFLAGS="-O2 -w" \
         --without-all --without-x --disable-build-details --with-threads --with-be-app --with-toolkit-scroll-bars
-    sh "$src/build-aux/rs2-epaths" "$b"
 fi
 libsrc=$host/lib-src
 quiet "$dir/lib.log" make -C lib -j"$jobs"

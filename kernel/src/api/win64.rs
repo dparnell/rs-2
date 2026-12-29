@@ -12,6 +12,8 @@
 //! | 448 | `Rs2W64Init(pfnDispatcher)`: the dispatcher, called as Windows' x64 code with RCX = PEXCEPTION_RECORD, RDX = PCONTEXT |
 //! | 449 | `Rs2W64Continue(PCONTEXT)`: resume the thread in that context (NtContinue) |
 //! | 450 | `Rs2W64Unhandled(PEXCEPTION_RECORD, PCONTEXT)`: nobody handled it: the default action |
+//! | 460 | `Rs2W64Reserve(void **ppv, void *addr, SIZE_T cb, ULONG fl)`: memory above 4 GB, of any size, reserved or committed (PAG_ flags), at `addr` (64 KB aligned; ERROR_INVALID_ADDRESS if that is not free) or where there is room (0), for VirtualAlloc |
+//! | 461 | `Rs2W64QueryMem(void *addr, ULONG64 *pInfo)`: above 4 GB: the bytes from `addr` on with the same attributes, these (PAG_ flags), the base of the object they are in, and the attributes there, for VirtualQuery |
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -68,6 +70,41 @@ fn regs(f: &mut TrapFrame) -> [&mut u64; 16] {
         &mut f.rax, &mut f.rcx, &mut f.rdx, &mut f.rbx, &mut f.rsp, &mut f.rbp, &mut f.rsi, &mut f.rdi,
         &mut f.r8, &mut f.r9, &mut f.r10, &mut f.r11, &mut f.r12, &mut f.r13, &mut f.r14, &mut f.r15,
     ]
+}
+
+/// Rs2W64Reserve(ppv, addr, cb, fl)
+pub fn reserve(c: &mut Ctx) -> u32 {
+    if c.process.w64.load(Ordering::Relaxed) == 0 {
+        return super::err::NOT_SUPPORTED;
+    }
+    let (ppv, addr, cb, flags) = (c.uptr(0), c.arg64(1), c.arg64(2), c.arg(3));
+    let r = c.space().reserve64(addr, cb, flags);
+    match r {
+        Ok(at) if c.uwrite(ppv, &at.to_le_bytes()) => 0,
+        Ok(at) => {
+            let _ = c.space().free64(at);
+            super::err::INVALID_ADDRESS
+        }
+        Err(e) => e.code(),
+    }
+}
+
+/// Rs2W64QueryMem(addr, pInfo)
+pub fn query_mem(c: &mut Ctx) -> u32 {
+    let (addr, p) = (c.arg64(0), c.uptr(1));
+    let r = {
+        let sp = c.space();
+        sp.query64(addr, u64::MAX).map(|(n, f)| {
+            let base = sp.base64(addr).unwrap_or(0);
+            [n, f as u64, base, sp.query64(base, 0).map_or(0, |(_, f)| f as u64)]
+        })
+    };
+    let Some(v) = r else { return super::err::INVALID_ADDRESS };
+    let mut b = [0u8; 32];
+    for (d, v) in b.chunks_exact_mut(8).zip(v) {
+        d.copy_from_slice(&v.to_le_bytes());
+    }
+    if c.uwrite(p, &b) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
 /// Rs2W64Init(pfnDispatcher)

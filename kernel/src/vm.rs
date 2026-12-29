@@ -1087,6 +1087,19 @@ impl AddressSpace {
             } else if flags & pag::COMMIT != 0 {
                 let st = if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed };
                 r.set_page_state(i as usize, st);
+                // A page already there keeps its frame, but its next touch
+                // must fault (a stack that grows down again over pages it
+                // has used, after a program has set its guard page anew).
+                if st == PageState::Guard {
+                    if let Some(old) = paging::entry(root, va) {
+                        if old & PRESENT != 0 && old & USER != 0 {
+                            paging::set_entry(root, va, old & !USER);
+                            changed = true;
+                        }
+                    }
+                }
+            } else if flags & pag::GUARD == 0 && flags & 7 != 0 && r.page_state(i as usize) == PageState::NoAccess {
+                r.set_page_state(i as usize, PageState::Committed);
             } else if flags & pag::GUARD != 0 && matches!(r.page_state(i as usize), PageState::Committed) {
                 // PAG_GUARD on a committed page (no PAG_COMMIT): it stays
                 // committed, its first touch raises the guard page
@@ -1114,6 +1127,10 @@ impl AddressSpace {
                         let mut e = old & !WRITABLE;
                         if flags & pag::WRITE != 0 {
                             e |= WRITABLE;
+                        }
+                        // (From no access at all: set_no_access.)
+                        if old & PRESENT != 0 && r.page_state(i as usize) == PageState::Committed {
+                            e |= USER;
                         }
                         paging::set_entry(root, va, e);
                         // Only taking access away needs other CPUs' TLBs
@@ -1409,6 +1426,11 @@ impl AddressSpace {
         if matches!(r.page_state(i), PageState::Reserved) {
             r.set_page_state(i, PageState::Guard);
         }
+    }
+
+    /// Whether a page is committed (a guard page is).
+    pub fn committed(&self, page: u32) -> bool {
+        self.region(page).is_some_and(|r| r.page_state(((page - r.base) / PAGE) as usize) != PageState::Reserved)
     }
 
     /// Check that `[addr, addr+len)` is accessible and fault it in, so the

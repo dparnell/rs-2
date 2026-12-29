@@ -848,8 +848,122 @@ static void t_rtti(void)
 }
 
 
+/* Memory without access, and (64-bit) more than 4 GB of it; WaitOnAddress;
+   the end of a named pipe. Newer functions by GetProcAddress: Open Watcom's
+   import libraries are older. */
+static char *volatile fault_page;
+static volatile int faults;
+static volatile LONG wait_word;
+static BOOL (WINAPI *wait_on)(volatile void *, void *, SIZE_T, DWORD);
+static void (WINAPI *wake_all)(void *);
+
+static LONG WINAPI on_fault(EXCEPTION_POINTERS *e)
+{
+    DWORD old = 0;
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+        || (char *)e->ExceptionRecord->ExceptionInformation[1] != fault_page + 8)
+        return EXCEPTION_CONTINUE_SEARCH;
+    faults++;
+    VirtualProtect(fault_page, 0x1000, PAGE_READWRITE, &old);
+    return old == PAGE_NOACCESS ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
+static DWORD WINAPI waiter(LPVOID arg)
+{
+    LONG seen = 0;
+    (void)arg;
+    while (wait_word == 0)
+        if (!wait_on(&wait_word, &seen, sizeof seen, 10000))
+            return 1;
+    return 7;
+}
+
+static void t_newer(void)
+{
+    typedef PVOID (WINAPI *ADDVEH)(ULONG, LONG (WINAPI *)(EXCEPTION_POINTERS *));
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    ADDVEH veh = (ADDVEH)GetProcAddress(k, "AddVectoredExceptionHandler");
+    MEMORY_BASIC_INFORMATION mbi;
+    HANDLE t[3], server, client;
+    DWORD old, tid, code = 0, i, n;
+    LONG zero = 0;
+    char buf[8];
+    OVERLAPPED ov;
+    char *p = VirtualAlloc(NULL, 0x3000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+    veh(1, on_fault);
+    p[0x1008] = 42;
+    p[0x2000] = 9;
+    fault_page = p + 0x1000;
+    check(VirtualProtect(p + 0x1000, 0x1000, PAGE_NOACCESS, &old) && old == PAGE_READWRITE, "VirtualProtect PAGE_NOACCESS");
+    check(VirtualQuery(p + 0x1000, &mbi, sizeof mbi) && mbi.Protect == PAGE_NOACCESS && mbi.State == MEM_COMMIT && mbi.RegionSize == 0x1000,
+          "VirtualQuery: no access");
+    check(((volatile char *)p)[0x1008] == 42 && faults == 1, "reading it faults, and goes on once it has access again");
+    check(((volatile char *)p)[0x1008] == 42 && p[0x2000] == 9 && faults == 1, "no more faults, the next page has none");
+    VirtualFree(p, 0, MEM_RELEASE);
+    p = VirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    fault_page = p;
+    check(p && ((volatile char *)p)[8] == 0 && faults == 2, "VirtualAlloc PAGE_NOACCESS");
+    VirtualFree(p, 0, MEM_RELEASE);
+#ifdef _WIN64
+    p = VirtualAlloc(NULL, (SIZE_T)8 << 30, MEM_RESERVE, PAGE_READWRITE);
+    check(p != NULL, "8 GB reserved");
+    if (p) {
+        char *q = p + ((SIZE_T)5 << 30);
+        check(VirtualQuery(p, &mbi, sizeof mbi) && mbi.State == MEM_RESERVE && mbi.RegionSize == (SIZE_T)8 << 30, "VirtualQuery: all of the 8 GB");
+        check(VirtualAlloc(q, 0x2000, MEM_COMMIT, PAGE_READWRITE) == q, "two pages in the middle committed");
+        q[0x1fff] = 5;
+        check(VirtualQuery(q, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && mbi.RegionSize == 0x2000 && mbi.AllocationBase == p, "VirtualQuery: these");
+        fault_page = q;
+        check(VirtualProtect(q, 0x1000, PAGE_NOACCESS, &old) && ((volatile char *)q)[8] == 0 && faults == 3, "PAGE_NOACCESS above 4 GB");
+        check(VirtualFree(q, 0x2000, MEM_DECOMMIT) && VirtualQuery(q, &mbi, sizeof mbi) && mbi.State == MEM_RESERVE, "decommitted");
+        check(!VirtualAlloc(q, 0x10000, MEM_RESERVE, PAGE_READWRITE), "no other reservation there");
+        check(VirtualFree(p, 0, MEM_RELEASE) && VirtualQuery(q, &mbi, sizeof mbi) && mbi.State == MEM_FREE, "released");
+        check(VirtualAlloc(q, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == q && (q[0] = 1) == 1, "reserved at an address above 4 GB");
+        VirtualFree(q, 0, MEM_RELEASE);
+    }
+#endif
+    server = CreateNamedPipeA("\\\\.\\pipe\\w32test", PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE, 1, 512, 512, 0, NULL);
+    client = CreateFileA("\\\\.\\pipe\\w32test", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check(server != INVALID_HANDLE_VALUE && client != INVALID_HANDLE_VALUE, "a named pipe, opened from both ends");
+    check(WriteFile(client, "abc", 3, &n, NULL) && CloseHandle(client), "written to and closed");
+    check(ReadFile(server, buf, sizeof buf, &n, NULL) && n == 3, "what is left is read");
+    check(!ReadFile(server, buf, sizeof buf, &n, NULL) && GetLastError() == ERROR_BROKEN_PIPE, "then ERROR_BROKEN_PIPE");
+    CloseHandle(server);
+    /* The same with overlapped I/O: a read waits, ends with its event; one
+       that fails at once leaves the event reset. */
+    memset(&ov, 0, sizeof ov);
+    ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    server = CreateNamedPipeA("\\\\.\\pipe\\w32test", PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 512, 512, 0, NULL);
+    client = CreateFileA("\\\\.\\pipe\\w32test", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check(!ReadFile(server, buf, sizeof buf, NULL, &ov) && GetLastError() == ERROR_IO_PENDING, "overlapped read: pending");
+    check(WriteFile(client, "abc", 3, &n, NULL) && WaitForSingleObject(ov.hEvent, 5000) == WAIT_OBJECT_0
+          && GetOverlappedResult(server, &ov, &n, FALSE) && n == 3, "... ends when something is written");
+    CloseHandle(client);
+    check(!ReadFile(server, buf, sizeof buf, NULL, &ov) && GetLastError() == ERROR_BROKEN_PIPE, "... fails at the end of the pipe");
+    check(WaitForSingleObject(ov.hEvent, 0) == WAIT_TIMEOUT, "... with its event not signalled");
+    check(!GetOverlappedResult(server, &ov, &n, FALSE) && GetLastError() == ERROR_BROKEN_PIPE, "GetOverlappedResult: ERROR_BROKEN_PIPE");
+    CloseHandle(server);
+    CloseHandle(ov.hEvent);
+    wait_on = (void *)GetProcAddress(k, "WaitOnAddress");
+    wake_all = (void *)GetProcAddress(k, "WakeByAddressAll");
+    check(wait_on && wake_all, "WaitOnAddress is there");
+    if (!wait_on || !wake_all)
+        return;
+    wait_word = 1;
+    check(wait_on(&wait_word, &zero, 4, INFINITE), "WaitOnAddress: another value, at once");
+    wait_word = 0;
+    check(!wait_on(&wait_word, &zero, 4, 50) && GetLastError() == ERROR_TIMEOUT, "WaitOnAddress: time out");
+    for (i = 0; i < 3; i++)
+        t[i] = CreateThread(NULL, 0, waiter, NULL, 0, &tid);
+    Sleep(100);
+    wait_word = 1;
+    wake_all((void *)&wait_word);
+    check(WaitForMultipleObjects(3, t, TRUE, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(t[2], &code) && code == 7, "WakeByAddressAll wakes three");
+}
+
 static struct group groups[] = {
-    { "BASIC", t_basic }, { "FILE", t_file }, { "MEM", t_mem }, { "THREAD", t_thread },
+    { "BASIC", t_basic }, { "FILE", t_file }, { "MEM", t_mem }, { "NEWER", t_newer }, { "THREAD", t_thread },
     { "SEH", t_seh }, { "PROC", t_proc }, { "STR", t_str }, { "TIME", t_time },
     { "CON", t_con }, { "DLL", t_dll }, { "RTTI", t_rtti }, { NULL, NULL }
 };
