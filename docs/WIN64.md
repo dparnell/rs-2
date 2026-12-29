@@ -600,7 +600,14 @@ Open:
 ## IntelliJ IDEA
 
 IntelliJ IDEA 2026.3.2 (`idea-2026.3.2.win.zip`, unpacked, no installer)
-with the Java 25 it comes with. It needs 6 GB of memory. INTELLIJ_RESULT
+with the Java 25 it comes with. It needs 6 GB of memory.
+
+Checked in QEMU: the start, opening a folder, the editor with syntax
+colours and code analysis, saving, a JDK added from disk, building a Java
+project and running it with its output in the Run window, debugging it (a
+breakpoint, the stack and variables, a step, resuming), leaving the IDE
+with Alt+F4.
+
 What it needed of rs2, for other programs of this size:
 
 - memory: the sections "Memory above 4 GB", "Mapped files" and "Programs
@@ -608,7 +615,8 @@ What it needed of rs2, for other programs of this size:
   that Java's threads are stopped at;
 - `__CxxFrameHandler4`, and the UCRT's layout of `stdout`;
 - WaitOnAddress, thread pool work, job objects, ReadDirectoryChangesW,
-  AF_UNIX sockets, the AFD driver's polls (Java's selectors, wepoll);
+  AF_UNIX sockets, the AFD driver's polls (Java's selectors, wepoll),
+  overlapped sockets with AcceptEx ("Winsock" in [WIN32.md](WIN32.md));
 - Vista's file dialogs (IFileOpenDialog), QISearch;
 - a DLL's thread-local data in threads that were there before it.
 
@@ -625,10 +633,15 @@ Known gaps:
 - The web browser inside the IDE (JCEF, Chromium) does not start; the IDE
   reports "IDE error occurred" once and goes on. Previews of Markdown and
   HTML need it.
+- The terminal's tab opens and stays empty: its helper (winpty) reads the
+  screen of a hidden console window, which needs CreateConsoleScreenBuffer
+  and its kin.
+- The background program for JetBrains accounts (jetbrainsd) starts but
+  does not answer the IDE, which gives up after ten tries.
 - `air-ide` (JetBrains' AI features) wants SHCORE.DLL, which rs2 does not
   have.
 - Nothing that needs a JetBrains account or a subscription was tried, and
-  no debugger, Git, Maven or Gradle.
+  no Git, Maven or Gradle.
 
 ## Risks
 
