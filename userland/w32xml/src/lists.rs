@@ -28,14 +28,14 @@ impl ListObj {
     }
 }
 
-pub fn new_live(d: *mut Doc, n: usize) -> u32 {
+pub fn new_live(d: *mut Doc, n: usize) -> usize {
     doc_hold(d);
-    Box::into_raw(Box::new(ListObj { h: Hdr { vtbl: LIST_VTBL.0.as_ptr(), refs: 1, tag: T_LIST }, doc: d, live: n, nodes: Vec::new(), at: 0 })) as u32
+    Box::into_raw(Box::new(ListObj { h: Hdr { vtbl: LIST_VTBL.0.as_ptr(), refs: 1, tag: T_LIST }, doc: d, live: n, nodes: Vec::new(), at: 0 })) as usize
 }
 
-pub fn new_static(d: *mut Doc, nodes: Vec<usize>) -> u32 {
+pub fn new_static(d: *mut Doc, nodes: Vec<usize>) -> usize {
     doc_hold(d);
-    Box::into_raw(Box::new(ListObj { h: Hdr { vtbl: LIST_VTBL.0.as_ptr(), refs: 1, tag: T_LIST }, doc: d, live: NONE, nodes, at: 0 })) as u32
+    Box::into_raw(Box::new(ListObj { h: Hdr { vtbl: LIST_VTBL.0.as_ptr(), refs: 1, tag: T_LIST }, doc: d, live: NONE, nodes, at: 0 })) as usize
 }
 
 pub unsafe fn free_list(p: *mut ListObj) {
@@ -49,7 +49,7 @@ fn list<'a>(this: *mut ListObj) -> (&'a mut ListObj, &'a mut Doc) {
     (o, d)
 }
 
-unsafe extern "C" fn list_item(this: *mut ListObj, i: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn list_item(this: *mut ListObj, i: i32, out: *mut usize) -> u32 {
     let (o, d) = list(this);
     let n = if i < 0 { NONE } else { o.items(d).get(i as usize).copied().unwrap_or(NONE) };
     ret_node(out, o.doc, n)
@@ -60,7 +60,7 @@ unsafe extern "C" fn list_length(this: *mut ListObj, out: *mut i32) -> u32 {
     put_i32(out, o.items(d).len() as i32)
 }
 
-unsafe extern "C" fn list_next(this: *mut ListObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn list_next(this: *mut ListObj, out: *mut usize) -> u32 {
     let (o, d) = list(this);
     let n = o.items(d).get(o.at).copied().unwrap_or(NONE);
     if n != NONE {
@@ -69,7 +69,7 @@ unsafe extern "C" fn list_next(this: *mut ListObj, out: *mut u32) -> u32 {
     ret_node(out, o.doc, n)
 }
 
-unsafe extern "C" fn list_peek(this: *mut ListObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn list_peek(this: *mut ListObj, out: *mut usize) -> u32 {
     let (o, d) = list(this);
     let n = o.items(d).get(o.at).copied().unwrap_or(NONE);
     ret_node(out, o.doc, n)
@@ -80,7 +80,7 @@ unsafe extern "C" fn list_reset(this: *mut ListObj) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn list_enum(this: *mut ListObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn list_enum(this: *mut ListObj, out: *mut usize) -> u32 {
     let (o, d) = list(this);
     let v = o.items(d).to_vec();
     put_obj(out, new_enum(o.doc, v))
@@ -94,7 +94,7 @@ unsafe extern "C" fn list_remove_all(this: *mut ListObj) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn list_clone(this: *mut ListObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn list_clone(this: *mut ListObj, out: *mut usize) -> u32 {
     let (o, d) = list(this);
     let v = o.items(d).to_vec();
     put_obj(out, new_static(o.doc, v))
@@ -110,9 +110,9 @@ pub struct MapObj {
     at: usize,
 }
 
-pub fn new_map(d: *mut Doc, e: usize) -> u32 {
+pub fn new_map(d: *mut Doc, e: usize) -> usize {
     doc_hold(d);
-    Box::into_raw(Box::new(MapObj { h: Hdr { vtbl: MAP_VTBL.0.as_ptr(), refs: 1, tag: T_MAP }, doc: d, elem: e, at: 0 })) as u32
+    Box::into_raw(Box::new(MapObj { h: Hdr { vtbl: MAP_VTBL.0.as_ptr(), refs: 1, tag: T_MAP }, doc: d, elem: e, at: 0 })) as usize
 }
 
 pub unsafe fn free_map(p: *mut MapObj) {
@@ -126,12 +126,12 @@ fn map<'a>(this: *mut MapObj) -> (&'a mut MapObj, &'a mut Doc) {
     (o, d)
 }
 
-unsafe extern "C" fn map_get(this: *mut MapObj, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_get(this: *mut MapObj, name: usize, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     ret_node(out, o.doc, d.attr(o.elem, &from_bstr(name)))
 }
 
-unsafe extern "C" fn map_set(this: *mut MapObj, attr: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_set(this: *mut MapObj, attr: usize, out: *mut usize) -> u32 {
     let (o, _) = map(this);
     match set_attr_node(o.doc, o.elem, attr) {
         Ok(old) => ret_node(out, o.doc, old),
@@ -139,7 +139,7 @@ unsafe extern "C" fn map_set(this: *mut MapObj, attr: u32, out: *mut u32) -> u32
     }
 }
 
-unsafe extern "C" fn map_remove(this: *mut MapObj, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_remove(this: *mut MapObj, name: usize, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     let a = d.attr(o.elem, &from_bstr(name));
     if a != NONE {
@@ -148,7 +148,7 @@ unsafe extern "C" fn map_remove(this: *mut MapObj, name: u32, out: *mut u32) -> 
     ret_node(out, o.doc, a)
 }
 
-unsafe extern "C" fn map_item(this: *mut MapObj, i: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_item(this: *mut MapObj, i: i32, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     let n = if i < 0 { NONE } else { d.nodes[o.elem].attrs.get(i as usize).copied().unwrap_or(NONE) };
     ret_node(out, o.doc, n)
@@ -159,12 +159,12 @@ unsafe extern "C" fn map_length(this: *mut MapObj, out: *mut i32) -> u32 {
     put_i32(out, d.nodes[o.elem].attrs.len() as i32)
 }
 
-unsafe extern "C" fn map_get_q(this: *mut MapObj, base: u32, ns: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_get_q(this: *mut MapObj, base: usize, ns: usize, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     ret_node(out, o.doc, d.attr_ns(o.elem, &from_bstr(base), &from_bstr(ns)))
 }
 
-unsafe extern "C" fn map_remove_q(this: *mut MapObj, base: u32, ns: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_remove_q(this: *mut MapObj, base: usize, ns: usize, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     let a = d.attr_ns(o.elem, &from_bstr(base), &from_bstr(ns));
     if a != NONE {
@@ -173,7 +173,7 @@ unsafe extern "C" fn map_remove_q(this: *mut MapObj, base: u32, ns: u32, out: *m
     ret_node(out, o.doc, a)
 }
 
-unsafe extern "C" fn map_next(this: *mut MapObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_next(this: *mut MapObj, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     let n = d.nodes[o.elem].attrs.get(o.at).copied().unwrap_or(NONE);
     if n != NONE {
@@ -187,7 +187,7 @@ unsafe extern "C" fn map_reset(this: *mut MapObj) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn map_enum(this: *mut MapObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn map_enum(this: *mut MapObj, out: *mut usize) -> u32 {
     let (o, d) = map(this);
     let v = d.nodes[o.elem].attrs.clone();
     put_obj(out, new_enum(o.doc, v))
@@ -201,8 +201,8 @@ pub struct ErrObj {
     e: ParseErr,
 }
 
-pub fn new_err(e: &ParseErr) -> u32 {
-    Box::into_raw(Box::new(ErrObj { h: Hdr { vtbl: ERR_VTBL.0.as_ptr(), refs: 1, tag: T_ERR }, e: e.clone() })) as u32
+pub fn new_err(e: &ParseErr) -> usize {
+    Box::into_raw(Box::new(ErrObj { h: Hdr { vtbl: ERR_VTBL.0.as_ptr(), refs: 1, tag: T_ERR }, e: e.clone() })) as usize
 }
 
 fn err<'a>(this: *mut ErrObj) -> &'a ParseErr {
@@ -212,13 +212,13 @@ fn err<'a>(this: *mut ErrObj) -> &'a ParseErr {
 unsafe extern "C" fn err_code(this: *mut ErrObj, out: *mut i32) -> u32 {
     put_i32(out, err(this).code as i32)
 }
-unsafe extern "C" fn err_url(this: *mut ErrObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn err_url(this: *mut ErrObj, out: *mut usize) -> u32 {
     put_bstr(out, &err(this).url)
 }
-unsafe extern "C" fn err_reason(this: *mut ErrObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn err_reason(this: *mut ErrObj, out: *mut usize) -> u32 {
     put_bstr(out, &err(this).reason)
 }
-unsafe extern "C" fn err_src(this: *mut ErrObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn err_src(this: *mut ErrObj, out: *mut usize) -> u32 {
     put_bstr(out, &err(this).src)
 }
 unsafe extern "C" fn err_line(this: *mut ErrObj, out: *mut i32) -> u32 {
@@ -233,11 +233,11 @@ unsafe extern "C" fn err_filepos(this: *mut ErrObj, out: *mut i32) -> u32 {
 
 // ---- IXMLDOMImplementation ----
 
-pub fn new_impl() -> u32 {
-    Box::into_raw(Box::new(Hdr { vtbl: IMPL_VTBL.0.as_ptr(), refs: 1, tag: T_IMPL })) as u32
+pub fn new_impl() -> usize {
+    Box::into_raw(Box::new(Hdr { vtbl: IMPL_VTBL.0.as_ptr(), refs: 1, tag: T_IMPL })) as usize
 }
 
-unsafe extern "C" fn has_feature(_this: u32, feature: u32, version: u32, out: *mut i16) -> u32 {
+unsafe extern "C" fn has_feature(_this: usize, feature: usize, version: usize, out: *mut i16) -> u32 {
     let f = from_bstr(feature).to_ascii_uppercase();
     let v = from_bstr(version);
     put_bool(out, (f == "XML" || f == "DOM" || f == "MS-DOM") && (v.is_empty() || v == "1.0"))
@@ -255,14 +255,14 @@ pub struct EnumObj {
     strs: Vec<String>,
 }
 
-fn new_enum(d: *mut Doc, nodes: Vec<usize>) -> u32 {
+fn new_enum(d: *mut Doc, nodes: Vec<usize>) -> usize {
     doc_hold(d);
-    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: d, nodes, at: 0, strs: Vec::new() })) as u32
+    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: d, nodes, at: 0, strs: Vec::new() })) as usize
 }
 
 /// An IEnumVARIANT of BSTRs.
-pub fn new_str_enum(strs: Vec<String>) -> u32 {
-    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: core::ptr::null_mut(), nodes: Vec::new(), at: 0, strs })) as u32
+pub fn new_str_enum(strs: Vec<String>) -> usize {
+    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: core::ptr::null_mut(), nodes: Vec::new(), at: 0, strs })) as usize
 }
 
 pub unsafe fn free_enum(p: *mut Hdr) {
@@ -300,7 +300,7 @@ unsafe extern "C" fn enum_reset(this: *mut EnumObj) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn enum_clone(this: *mut EnumObj, out: *mut u32) -> u32 {
+unsafe extern "C" fn enum_clone(this: *mut EnumObj, out: *mut usize) -> u32 {
     let o = unsafe { &*this };
     let c = if o.doc.is_null() { new_str_enum(o.strs.clone()) } else { new_enum(o.doc, o.nodes.clone()) };
     unsafe { (*(c as *mut EnumObj)).at = o.at };

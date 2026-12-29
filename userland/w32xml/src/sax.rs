@@ -48,7 +48,7 @@ const DECLS: usize = 5;
 #[repr(C)]
 pub struct Reader {
     h: Hdr,
-    handlers: [u32; 6],
+    handlers: [usize; 6],
     features: Vec<bool>,
     /// Other properties set, by name.
     props: Vec<(String, Variant)>,
@@ -82,18 +82,18 @@ fn wz(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
-fn len(w: &[u16]) -> u32 {
-    w.len() as u32 - 1
+fn len(w: &[u16]) -> usize {
+    w.len() - 1
 }
 
-fn ptr(w: &[u16]) -> u32 {
-    w.as_ptr() as u32
+fn ptr(w: &[u16]) -> usize {
+    w.as_ptr() as usize
 }
 
-pub fn new() -> u32 {
+pub fn new() -> usize {
     let h = Hdr { vtbl: READER_VTBL.0.as_ptr(), refs: 1, tag: T_SAX };
     let features = FEATURES.iter().map(|f| f.1).collect();
-    Box::into_raw(Box::new(Reader { h, handlers: [0; 6], features, props: Vec::new(), base: wz(""), secure_base: wz("") })) as u32
+    Box::into_raw(Box::new(Reader { h, handlers: [0; 6], features, props: Vec::new(), base: wz(""), secure_base: wz("") })) as usize
 }
 
 pub unsafe fn free(p: *mut Hdr) {
@@ -116,7 +116,7 @@ pub unsafe fn free(p: *mut Hdr) {
 
 type Me<'a> = &'a mut Reader;
 
-unsafe extern "C" fn get_feature(me: Me, name: u32, out: *mut i16) -> u32 {
+unsafe extern "C" fn get_feature(me: Me, name: usize, out: *mut i16) -> u32 {
     let n = from_bstr(name);
     match FEATURES.iter().position(|f| f.0 == n) {
         Some(i) => put_bool(out, me.features[i]),
@@ -124,7 +124,7 @@ unsafe extern "C" fn get_feature(me: Me, name: u32, out: *mut i16) -> u32 {
     }
 }
 
-unsafe extern "C" fn put_feature(me: Me, name: u32, v: u32) -> u32 {
+unsafe extern "C" fn put_feature(me: Me, name: usize, v: u32) -> u32 {
     let n = from_bstr(name);
     match FEATURES.iter().position(|f| f.0 == n) {
         Some(i) => {
@@ -143,7 +143,7 @@ fn handler_property(n: &str) -> Option<usize> {
     }
 }
 
-unsafe extern "C" fn get_property(me: Me, name: u32, out: *mut Variant) -> u32 {
+unsafe extern "C" fn get_property(me: Me, name: usize, out: *mut Variant) -> u32 {
     let n = from_bstr(name);
     if out.is_null() {
         return E_POINTER;
@@ -162,7 +162,7 @@ unsafe extern "C" fn get_property(me: Me, name: u32, out: *mut Variant) -> u32 {
     }
 }
 
-unsafe extern "C" fn put_property(me: Me, name: u32, v: Variant) -> u32 {
+unsafe extern "C" fn put_property(me: Me, name: usize, v: Variant) -> u32 {
     let n = from_bstr(name);
     if let Some(i) = handler_property(&n) {
         let h = if i == LEX { query(v.unk(), &IID_LEXICAL) } else { 0 };
@@ -182,7 +182,7 @@ unsafe extern "C" fn put_property(me: Me, name: u32, v: Variant) -> u32 {
     S_OK
 }
 
-fn get_handler(me: Me, i: usize, out: *mut u32) -> u32 {
+fn get_handler(me: Me, i: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -191,56 +191,56 @@ fn get_handler(me: Me, i: usize, out: *mut u32) -> u32 {
     S_OK
 }
 
-fn put_handler(me: Me, i: usize, h: u32) -> u32 {
+fn put_handler(me: Me, i: usize, h: usize) -> u32 {
     add_ref(h);
     release(core::mem::replace(&mut me.handlers[i], h));
     S_OK
 }
 
-unsafe extern "C" fn get_resolver(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_resolver(me: Me, out: *mut usize) -> u32 {
     get_handler(me, 0, out)
 }
-unsafe extern "C" fn put_resolver(me: Me, h: u32) -> u32 {
+unsafe extern "C" fn put_resolver(me: Me, h: usize) -> u32 {
     put_handler(me, 0, h)
 }
-unsafe extern "C" fn get_content(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_content(me: Me, out: *mut usize) -> u32 {
     get_handler(me, CONTENT, out)
 }
-unsafe extern "C" fn put_content(me: Me, h: u32) -> u32 {
+unsafe extern "C" fn put_content(me: Me, h: usize) -> u32 {
     put_handler(me, CONTENT, h)
 }
-unsafe extern "C" fn get_dtd(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_dtd(me: Me, out: *mut usize) -> u32 {
     get_handler(me, 2, out)
 }
-unsafe extern "C" fn put_dtd(me: Me, h: u32) -> u32 {
+unsafe extern "C" fn put_dtd(me: Me, h: usize) -> u32 {
     put_handler(me, 2, h)
 }
-unsafe extern "C" fn get_error(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_error(me: Me, out: *mut usize) -> u32 {
     get_handler(me, ERROR, out)
 }
-unsafe extern "C" fn put_error(me: Me, h: u32) -> u32 {
+unsafe extern "C" fn put_error(me: Me, h: usize) -> u32 {
     put_handler(me, ERROR, h)
 }
 
-unsafe extern "C" fn get_base(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_base(me: Me, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = ptr(&me.base) };
     S_OK
 }
-unsafe extern "C" fn put_base(me: Me, s: u32) -> u32 {
+unsafe extern "C" fn put_base(me: Me, s: usize) -> u32 {
     me.base = wz(&from_bstr(s));
     S_OK
 }
-unsafe extern "C" fn get_secure_base(me: Me, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_secure_base(me: Me, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = ptr(&me.secure_base) };
     S_OK
 }
-unsafe extern "C" fn put_secure_base(me: Me, s: u32) -> u32 {
+unsafe extern "C" fn put_secure_base(me: Me, s: usize) -> u32 {
     me.secure_base = wz(&from_bstr(s));
     S_OK
 }
@@ -254,7 +254,7 @@ unsafe extern "C" fn parse(me: Me, v: Variant) -> u32 {
     }
 }
 
-unsafe extern "C" fn parse_url(me: Me, url: u32) -> u32 {
+unsafe extern "C" fn parse_url(me: Me, url: usize) -> u32 {
     let url = from_bstr(url);
     match crate::docm::source(&Variant { vt: VT_BSTR, lo: ptr(&wz(&url)), ..Default::default() }) {
         Ok((text, url)) => run(me, &text, &url),
@@ -262,8 +262,8 @@ unsafe extern "C" fn parse_url(me: Me, url: u32) -> u32 {
     }
 }
 
-fn new_locator(url: &str) -> u32 {
-    Box::into_raw(Box::new(Locator { h: Hdr { vtbl: LOC_VTBL.0.as_ptr(), refs: 1, tag: T_SAX_LOC }, line: 1, col: 1, system: wz(url) })) as u32
+fn new_locator(url: &str) -> usize {
+    Box::into_raw(Box::new(Locator { h: Hdr { vtbl: LOC_VTBL.0.as_ptr(), refs: 1, tag: T_SAX_LOC }, line: 1, col: 1, system: wz(url) })) as usize
 }
 
 /// Tells the error handler, and is what parse returns.
@@ -274,7 +274,7 @@ fn fatal(me: &Reader, code: u32, why: &str, line: i32, col: i32, url: &str) -> u
         let l = unsafe { &mut *(loc as *mut Locator) };
         (l.line, l.col) = (line, col);
         // fatalError(pLocator, pwchErrorMessage, hrErrorCode)
-        call(h, 4, &[loc, ptr(&wz(why.trim_end())), code]);
+        call(h, 4, &[loc, ptr(&wz(why.trim_end())), code as usize]);
         release(loc);
         return code;
     }
@@ -282,7 +282,8 @@ fn fatal(me: &Reader, code: u32, why: &str, line: i32, col: i32, url: &str) -> u
 }
 
 /// Calls a handler's method.
-fn call(obj: u32, slot: usize, args: &[u32]) -> u32 {
+#[cfg(target_arch = "x86")]
+fn call(obj: usize, slot: usize, args: &[usize]) -> u32 {
     let f = unsafe { vfn(obj, slot) } as u32;
     let r: u32;
     // stdcall with the arguments pushed last to first, then the object.
@@ -311,13 +312,20 @@ fn call(obj: u32, slot: usize, args: &[u32]) -> u32 {
     r
 }
 
+#[cfg(target_arch = "x86_64")]
+fn call(obj: usize, slot: usize, args: &[usize]) -> u32 {
+    let mut all = alloc::vec![obj];
+    all.extend_from_slice(args);
+    unsafe { call_words(vfn(obj, slot), &all) }
+}
+
 struct Walk<'a> {
     d: &'a Doc,
     src: &'a Src,
-    content: u32,
-    lex: u32,
+    content: usize,
+    lex: usize,
     /// The locator, and where in the text it is.
-    loc: u32,
+    loc: usize,
     at: usize,
     prefixes: bool,
 }
@@ -352,14 +360,14 @@ fn run(me: &Reader, text: &str, url: &str) -> u32 {
 type W = Result<(), u32>;
 
 impl Walk<'_> {
-    fn tell(&self, slot: usize, args: &[u32]) -> W {
+    fn tell(&self, slot: usize, args: &[usize]) -> W {
         if self.content == 0 {
             return Ok(());
         }
         ok(call(self.content, slot, args))
     }
 
-    fn tell_lex(&self, slot: usize, args: &[u32]) -> W {
+    fn tell_lex(&self, slot: usize, args: &[usize]) -> W {
         if self.lex == 0 {
             return Ok(());
         }
@@ -455,7 +463,7 @@ impl Walk<'_> {
         }
         let (uri, local, q) = (wz(&nd.ns), wz(&self.d.base_name(n)), wz(&nd.name));
         let name = [ptr(&uri), len(&uri), ptr(&local), len(&local), ptr(&q), len(&q)];
-        let attrs = Box::into_raw(Box::new(Attrs { h: Hdr { vtbl: ATTRS_VTBL.0.as_ptr(), refs: 1, tag: T_SAX_ATTRS }, items })) as u32;
+        let attrs = Box::into_raw(Box::new(Attrs { h: Hdr { vtbl: ATTRS_VTBL.0.as_ptr(), refs: 1, tag: T_SAX_ATTRS }, items })) as usize;
         let mut args = name.to_vec();
         args.push(attrs);
         let r = self.tell(8, &args);
@@ -485,14 +493,14 @@ unsafe extern "C" fn loc_column(me: &Locator, out: *mut i32) -> u32 {
 unsafe extern "C" fn loc_line(me: &Locator, out: *mut i32) -> u32 {
     put_i32(out, me.line)
 }
-unsafe extern "C" fn loc_public(_me: &Locator, out: *mut u32) -> u32 {
+unsafe extern "C" fn loc_public(_me: &Locator, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = 0 };
     S_OK
 }
-unsafe extern "C" fn loc_system(me: &Locator, out: *mut u32) -> u32 {
+unsafe extern "C" fn loc_system(me: &Locator, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -511,7 +519,7 @@ const VALUE: usize = 4;
 static CDATA_TYPE: [u16; 6] = [b'C' as u16, b'D' as u16, b'A' as u16, b'T' as u16, b'A' as u16, 0];
 
 /// A string of attribute `i` and its length.
-fn give(me: &Attrs, i: Option<usize>, what: usize, p: *mut u32, n: *mut u32) -> u32 {
+fn give(me: &Attrs, i: Option<usize>, what: usize, p: *mut usize, n: *mut u32) -> u32 {
     let Some(a) = i.and_then(|i| me.items.get(i)) else { return E_INVALIDARG };
     let w: &[u16] = match what {
         URI => &a.uri,
@@ -525,38 +533,38 @@ fn give(me: &Attrs, i: Option<usize>, what: usize, p: *mut u32, n: *mut u32) -> 
     }
     unsafe {
         *p = ptr(w);
-        *n = len(w);
+        *n = len(w) as u32;
     }
     S_OK
 }
 
 /// Is the string at `p` (`n` characters) `w`?
-fn same(w: &[u16], p: u32, n: u32) -> bool {
-    n == len(w) && (n == 0 || p != 0 && unsafe { core::slice::from_raw_parts(p as *const u16, n as usize) } == &w[..n as usize])
+fn same(w: &[u16], p: usize, n: u32) -> bool {
+    n as usize == len(w) && (n == 0 || p != 0 && unsafe { core::slice::from_raw_parts(p as *const u16, n as usize) } == &w[..n as usize])
 }
 
-fn by_name(me: &Attrs, uri: u32, nu: u32, local: u32, nl: u32) -> Option<usize> {
+fn by_name(me: &Attrs, uri: usize, nu: u32, local: usize, nl: u32) -> Option<usize> {
     me.items.iter().position(|a| same(&a.uri, uri, nu) && same(&a.local, local, nl))
 }
 
-fn by_qname(me: &Attrs, q: u32, n: u32) -> Option<usize> {
+fn by_qname(me: &Attrs, q: usize, n: u32) -> Option<usize> {
     me.items.iter().position(|a| same(&a.qname, q, n))
 }
 
 unsafe extern "C" fn at_length(me: &Attrs, out: *mut i32) -> u32 {
     put_i32(out, me.items.len() as i32)
 }
-unsafe extern "C" fn at_uri(me: &Attrs, i: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_uri(me: &Attrs, i: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, Some(i as usize), URI, p, n)
 }
-unsafe extern "C" fn at_local(me: &Attrs, i: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_local(me: &Attrs, i: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, Some(i as usize), LOCAL, p, n)
 }
-unsafe extern "C" fn at_qname(me: &Attrs, i: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_qname(me: &Attrs, i: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, Some(i as usize), QNAME, p, n)
 }
 #[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn at_name(me: &Attrs, i: u32, u: *mut u32, nu: *mut u32, l: *mut u32, nl: *mut u32, q: *mut u32, nq: *mut u32) -> u32 {
+unsafe extern "C" fn at_name(me: &Attrs, i: u32, u: *mut usize, nu: *mut u32, l: *mut usize, nl: *mut u32, q: *mut usize, nq: *mut u32) -> u32 {
     for (what, p, n) in [(URI, u, nu), (LOCAL, l, nl), (QNAME, q, nq)] {
         let r = give(me, Some(i as usize), what, p, n);
         if r != S_OK {
@@ -571,28 +579,28 @@ fn put_index(i: Option<usize>, out: *mut i32) -> u32 {
         None => E_INVALIDARG,
     }
 }
-unsafe extern "C" fn at_index_name(me: &Attrs, u: u32, nu: u32, l: u32, nl: u32, out: *mut i32) -> u32 {
+unsafe extern "C" fn at_index_name(me: &Attrs, u: usize, nu: u32, l: usize, nl: u32, out: *mut i32) -> u32 {
     put_index(by_name(me, u, nu, l, nl), out)
 }
-unsafe extern "C" fn at_index_qname(me: &Attrs, q: u32, n: u32, out: *mut i32) -> u32 {
+unsafe extern "C" fn at_index_qname(me: &Attrs, q: usize, n: u32, out: *mut i32) -> u32 {
     put_index(by_qname(me, q, n), out)
 }
-unsafe extern "C" fn at_type(me: &Attrs, i: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_type(me: &Attrs, i: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, Some(i as usize), TYPE, p, n)
 }
-unsafe extern "C" fn at_type_name(me: &Attrs, u: u32, nu: u32, l: u32, nl: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_type_name(me: &Attrs, u: usize, nu: u32, l: usize, nl: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, by_name(me, u, nu, l, nl), TYPE, p, n)
 }
-unsafe extern "C" fn at_type_qname(me: &Attrs, q: u32, nq: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_type_qname(me: &Attrs, q: usize, nq: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, by_qname(me, q, nq), TYPE, p, n)
 }
-unsafe extern "C" fn at_value(me: &Attrs, i: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_value(me: &Attrs, i: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, Some(i as usize), VALUE, p, n)
 }
-unsafe extern "C" fn at_value_name(me: &Attrs, u: u32, nu: u32, l: u32, nl: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_value_name(me: &Attrs, u: usize, nu: u32, l: usize, nl: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, by_name(me, u, nu, l, nl), VALUE, p, n)
 }
-unsafe extern "C" fn at_value_qname(me: &Attrs, q: u32, nq: u32, p: *mut u32, n: *mut u32) -> u32 {
+unsafe extern "C" fn at_value_qname(me: &Attrs, q: usize, nq: u32, p: *mut usize, n: *mut u32) -> u32 {
     give(me, by_qname(me, q, nq), VALUE, p, n)
 }
 
