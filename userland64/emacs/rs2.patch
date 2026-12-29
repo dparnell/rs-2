@@ -330,6 +330,19 @@ index 37eb3c4..1ff0a73 100644
  #  include <io.h> /* declares setmode() */
  #  define __gl_setmode setmode
  # else
+diff --git a/lib/filename.h b/lib/filename.h
+index e37a373..6dc2f03 100644
+--- a/lib/filename.h
++++ b/lib/filename.h
+@@ -59,7 +59,7 @@ extern "C" {
+                                     or directory specification.
+  */
+ #if defined _WIN32 || defined __CYGWIN__ \
+-    || defined __EMX__ || defined __MSDOS__ || defined __DJGPP__
++    || defined __EMX__ || defined __MSDOS__ || defined __DJGPP__ || defined __RS2__
+   /* Native Windows, Cygwin, OS/2, DOS */
+ # define ISSLASH(C) ((C) == '/' || (C) == '\\')
+   /* Internal macro: Tests whether a character is a drive letter.  */
 diff --git a/lisp/bindings.el b/lisp/bindings.el
 index 1dcf824..e62e2be 100644
 --- a/lisp/bindings.el
@@ -1479,10 +1492,10 @@ index ae88786..b69446d 100644
    "Specify a function to print the region on a PostScript printer.
 diff --git a/lisp/rs2-fns.el b/lisp/rs2-fns.el
 new file mode 100644
-index 0000000..430c78f
+index 0000000..22c7e4d
 --- /dev/null
 +++ b/lisp/rs2-fns.el
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,62 @@
 +;;; rs2-fns.el --- Lisp for Emacs on rs2  -*- lexical-binding: t; -*-
 +
 +;; Copyright (C) 2026 Free Software Foundation, Inc.
@@ -1516,6 +1529,31 @@ index 0000000..430c78f
 +(defun default-printer-name ()
 +  "Return the device that takes what is printed."
 +  "PRN")
++
++;; OS/2's own programs want lines to end as DOS's do; ported ones and the
++;; network get them as they are.
++(dolist (program '("[cC][mM][dD]\\(\\.[eE][xX][eE]\\)?\\'"
++                   "\\`\\(.*[/\\]\\)?\\(sort\\|find\\|more\\)\\(\\.[eE][xX][eE]\\|\\.[cC][oO][mM]\\)?\\'"))
++  (add-to-list 'process-coding-system-alist
++               (cons program '(undecided-dos . undecided-dos))))
++
++;; M-x shell: CMD.EXE has no -i, and it shows what it reads from a pipe.
++(defvar explicit-cmd.exe-args nil
++  "Arguments of CMD.EXE as an inferior shell.")
++(defvar explicit-cmd-args nil
++  "Arguments of CMD as an inferior shell.")
++(defvar comint-process-echoes)
++
++(defun rs2-shell-setup ()
++  "Set up a Shell mode buffer for CMD.EXE."
++  (let ((process (get-buffer-process (current-buffer))))
++    (when (and process
++               (string-match-p "\\`cmd\\(\\.exe\\)?\\'"
++                               (downcase (file-name-nondirectory
++                                          (or (car (process-command process))
++                                              "")))))
++      (setq-local comint-process-echoes t))))
++(add-hook 'shell-mode-hook #'rs2-shell-setup)
 +
 +(provide 'rs2-fns)
 +
@@ -1643,10 +1681,10 @@ index 7969717..4a368a5 100644
    (if (serial-port-is-file-p)
 diff --git a/lisp/term/rs2.el b/lisp/term/rs2.el
 new file mode 100644
-index 0000000..3e81231
+index 0000000..5c982b6
 --- /dev/null
 +++ b/lisp/term/rs2.el
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,58 @@
 +;;; rs2.el --- the console of rs2  -*- lexical-binding: t; -*-
 +
 +;; Copyright (C) 2026 Free Software Foundation, Inc.
@@ -1670,13 +1708,36 @@ index 0000000..3e81231
 +
 +(require 'term/xterm)
 +
++(defconst rs2-console-colors
++  '(("black"          0 (  0   0   0))
++    ("red"            1 (170   0   0))
++    ("green"          2 (  0 170   0))
++    ("yellow"         3 (170  85   0))
++    ("blue"           4 (  0   0 170))
++    ("magenta"        5 (170   0 170))
++    ("cyan"           6 (  0 170 170))
++    ("white"          7 (170 170 170))
++    ("brightblack"    8 ( 85  85  85))
++    ("brightred"      9 (255  85  85))
++    ("brightgreen"   10 ( 85 255  85))
++    ("brightyellow"  11 (255 255  85))
++    ("brightblue"    12 ( 85  85 255))
++    ("brightmagenta" 13 (255  85 255))
++    ("brightcyan"    14 ( 85 255 255))
++    ("brightwhite"   15 (255 255 255)))
++  "Names, numbers and RGB values of the console's colors.")
++
 +(defun terminal-init-rs2 ()
 +  "Terminal initialization function for the console of rs2."
 +  ;; Keys come as xterm sends them.
 +  (let ((map (copy-keymap xterm-function-map)))
 +    (set-keymap-parent map (keymap-parent input-decode-map))
 +    (set-keymap-parent input-decode-map map))
-+  (tty-register-default-colors)
++  (tty-color-clear)
++  (dolist (color rs2-console-colors)
++    (tty-color-define (car color) (cadr color)
++                      (mapcar #'xterm-rgb-convert-to-16bit (nth 2 color))))
++  (clear-face-cache)
 +  (tty-set-up-initial-frame-faces))
 +
 +(provide 'term/rs2)
@@ -1823,11 +1884,14 @@ index dc100c6..245e9e8 100644
        (setq dir (concat (file-name-directory dir)
  			(file-name-nondirectory dir))))
 diff --git a/src/callproc.c b/src/callproc.c
-index 7eb245f..d5f828f 100644
+index 7eb245f..864caa4 100644
 --- a/src/callproc.c
 +++ b/src/callproc.c
-@@ -51,6 +51,10 @@ extern char **environ;
+@@ -49,8 +49,13 @@ extern char **environ;
+ # define USABLE_POSIX_SPAWN 0
+ #endif
  
++#include <c-ctype.h>
  #include "lisp.h"
  
 +#ifdef RS2
@@ -1837,7 +1901,7 @@ index 7eb245f..d5f828f 100644
  #ifdef SETUP_SLAVE_PTY
  # include <sys/stream.h>
  # include <sys/stropts.h>
-@@ -972,7 +976,7 @@ create_temp_file (ptrdiff_t nargs, Lisp_Object *args,
+@@ -972,7 +977,7 @@ create_temp_file (ptrdiff_t nargs, Lisp_Object *args,
    else
      {
        char *outf;
@@ -1846,7 +1910,7 @@ index 7eb245f..d5f828f 100644
        outf = getenv ("TMPDIR");
        tmpdir = build_string (outf ? outf : "/tmp/");
  #else /* DOS_NT */
-@@ -1194,7 +1198,7 @@ add_env (char **env, char **new_env, char *string)
+@@ -1194,7 +1199,7 @@ add_env (char **env, char **new_env, char *string)
    return new_env;
  }
  
@@ -1855,7 +1919,7 @@ index 7eb245f..d5f828f 100644
  
  /* 'exec' failed inside a child running NAME, with error number ERR.
     Possibly a vforked child needed to allocate a large vector on the
-@@ -1217,6 +1221,8 @@ exec_failed (char const *name, int err)
+@@ -1217,6 +1222,8 @@ exec_failed (char const *name, int err)
  
  #endif
  
@@ -1864,7 +1928,7 @@ index 7eb245f..d5f828f 100644
  /* This is the last thing run in a newly forked inferior
     either synchronous or asynchronous.
     Copy descriptors IN, OUT and ERR as descriptors 0, 1 and 2.
-@@ -1319,6 +1325,8 @@ child_setup (int in, int out, int err, char **new_argv, char **env,
+@@ -1319,6 +1326,8 @@ child_setup (int in, int out, int err, char **new_argv, char **env,
  #endif  /* not WINDOWSNT */
  }
  
@@ -1873,7 +1937,7 @@ index 7eb245f..d5f828f 100644
  #if USABLE_POSIX_SPAWN
  
  /* Set up ACTIONS and ATTRIBUTES for `posix_spawn'.  Return an error
-@@ -1443,6 +1451,9 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
+@@ -1443,6 +1452,9 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
               const char *pty_name, bool pty_in, bool pty_out,
               const sigset_t *oldset)
  {
@@ -1883,7 +1947,7 @@ index 7eb245f..d5f828f 100644
  #if defined HAVE_ANDROID && !defined ANDROID_STUBIFY
    /* Android 10 and later don't allow directly executing programs
       installed in the application data directory.  Emacs provides a
-@@ -1675,6 +1686,7 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
+@@ -1675,6 +1687,7 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
    eassert (0 < pid);
    *newpid = pid;
    return 0;
@@ -1891,7 +1955,7 @@ index 7eb245f..d5f828f 100644
  }
  
  static bool
-@@ -1829,7 +1841,7 @@ make_environment_block (Lisp_Object current_dir)
+@@ -1829,7 +1842,7 @@ make_environment_block (Lisp_Object current_dir)
      memcpy (pwd_var, "PWD=", 4);
      lispstpcpy (temp, current_dir);
  
@@ -1900,7 +1964,7 @@ index 7eb245f..d5f828f 100644
      /* Get past the drive letter, so that d:/ is left alone.  */
      if (i > 2 && IS_DEVICE_SEP (temp[1]) && IS_DIRECTORY_SEP (temp[2]))
        {
-@@ -2040,6 +2052,14 @@ init_callproc (void)
+@@ -2040,6 +2053,17 @@ init_callproc (void)
    /* The Android shell is found under /system/bin, not /bin.  */
    Vshell_file_name = build_string (sh ? sh : "/system/bin/sh");
  #else
@@ -1911,11 +1975,14 @@ index 7eb245f..d5f828f 100644
 +    sh = (char *) "CMD.EXE";
 +  sh = xstrdup (sh);
 +  dostounix_filename (sh);
++  /* (Lisp looks for the name in lower case.)  */
++  for (char *p = sh; *p; p++)
++    *p = c_tolower (*p);
 +#endif
    Vshell_file_name = build_string (sh ? sh : "/bin/sh");
  #endif
  
-@@ -2051,12 +2071,14 @@ init_callproc (void)
+@@ -2051,12 +2075,14 @@ init_callproc (void)
        /* On MS-Windows, PATH_GAME normally starts with a literal
  	 "%emacs_dir%", so it will never work without some tweaking.  */
        cpath_game = w32_relocate (cpath_game);
@@ -2654,10 +2721,10 @@ index 383e56d..03b3d19 100644
  {
 diff --git a/src/rs2.c b/src/rs2.c
 new file mode 100644
-index 0000000..14a4dba
+index 0000000..21aa7d1
 --- /dev/null
 +++ b/src/rs2.c
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,468 @@
 +/* System-dependent parts of Emacs for rs2, an OS/2 for x86-64.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -2888,6 +2955,32 @@ index 0000000..14a4dba
 +	  || c_strcasecmp (base, "4os2.exe") == 0);
 +}
 +
++/* NAME, or NAME with the suffix that makes it a program's name, in memory
++   that malloc made.  */
++
++static char *
++program_name (char const *name)
++{
++  static char const suffixes[][5] = { ".exe", ".com", ".cmd", ".bat" };
++  struct stat st;
++  ptrdiff_t n = strlen (name);
++  char *full = malloc (n + sizeof suffixes[0]);
++
++  if (!full)
++    return NULL;
++  strcpy (full, name);
++  if (stat (full, &st) == 0 && S_ISREG (st.st_mode))
++    return full;
++  for (int i = 0; i < ARRAYELTS (suffixes); i++)
++    {
++      strcpy (full + n, suffixes[i]);
++      if (stat (full, &st) == 0 && S_ISREG (st.st_mode))
++	return full;
++    }
++  full[n] = 0;
++  return full;
++}
++
 +/* Start ARGV[0], a full name, as emacs_spawn does.  */
 +
 +int
@@ -2899,7 +2992,10 @@ index 0000000..14a4dba
 +  char *command = NULL, *args[4], *prog;
 +  bool shell = command_interpreter_p (argv[0]);
 +
-+  if (batch_file_p (argv[0]))
++  prog = program_name (argv[0]);
++  if (!prog)
++    return ENOMEM;
++  if (batch_file_p (prog))
 +    {
 +      /* CMD.EXE runs it: /C and the whole line.  */
 +      ptrdiff_t n = 1;
@@ -2907,7 +3003,10 @@ index 0000000..14a4dba
 +	n += strlen (*a) + 3;
 +      command = malloc (n);
 +      if (!command)
-+	return ENOMEM;
++	{
++	  free (prog);
++	  return ENOMEM;
++	}
 +      char *p = command;
 +      for (char **a = argv; *a; a++)
 +	{
@@ -2929,6 +3028,8 @@ index 0000000..14a4dba
 +      args[2] = command;
 +      args[3] = NULL;
 +      argv = args;
++      free (prog);
++      prog = strdup (argv[0]);
 +    }
 +  else if (shell && argv[1] && argv[2] && !argv[3]
 +	   && (c_strcasecmp (argv[1], "/c") == 0
@@ -2941,7 +3042,6 @@ index 0000000..14a4dba
 +      argv = args;
 +    }
 +
-+  prog = strdup (argv[0]);
 +  struct child *c = calloc (1, sizeof *c);
 +  int error = prog && c ? 0 : ENOMEM;
 +  if (!error)
@@ -3033,6 +3133,18 @@ index 0000000..14a4dba
 +  return getpid ();
 +}
 +
++/* The sequence for colour COLOR (0 to 15), in memory that xmalloc made.
++   (A termcap entry cannot say that the bright ones have others.)  */
++
++char *
++rs2_color_sequence (int color, bool background)
++{
++  char *p = xmalloc (12);
++  sprintf (p, "\033[%dm",
++	   (color & 7) + (color < 8 ? 30 : 90) + (background ? 10 : 0));
++  return p;
++}
++
 +void
 +init_rs2 (void)
 +{
@@ -3048,6 +3160,25 @@ index 0000000..14a4dba
 +      mkdir (home, 0777);
 +      setenv ("HOME", home, 1);
 +    }
++  /* $I in %PROMPT% has CMD.EXE paint a line at the top of the screen, also
++     when Emacs has the screen and CMD.EXE a pipe.  */
++  char *prompt = getenv ("PROMPT");
++  if (prompt)
++    {
++      char *in = prompt = xstrdup (prompt), *out = prompt;
++      while (*in)
++	if (in[0] == '$' && c_tolower (in[1]) == 'i')
++	  in += 2;
++	else
++	  {
++	    if (in[0] == '$' && in[1])
++	      *out++ = *in++;
++	    *out++ = *in++;
++	  }
++      *out = 0;
++      setenv ("PROMPT", *prompt ? prompt : "[$p]", 1);
++      xfree (prompt);
++    }
 +  rs2_tty_hook (tty_key);
 +}
 +
@@ -3055,19 +3186,19 @@ index 0000000..14a4dba
 +   Its lines are those of the session's text mode.  */
 +
 +char const rs2_termcap[]
-+  = ("rs2|ansi|rs2 console:am:co#80:li#25:Co#8:pa#64:NC#3:"
++  = ("rs2|ansi|rs2 console:am:xn:co#80:li#25:Co#16:pa#256:NC#3:"
 +     "cl=\\E[H\\E[2J:cm=\\E[%i%d;%dH:ce=\\E[K:cd=\\E[0J:"
 +     "up=\\E[A:do=\\E[B:nd=\\E[C:le=^H:ho=\\E[H:cr=^M:bl=^G:"
-+     "md=\\E[1m:mr=\\E[7m:me=\\E[0m:so=\\E[7m:se=\\E[27m:"
-+     "AF=\\E[3%dm:AB=\\E[4%dm:op=\\E[39;49m:"
++     "md=\\E[1m:mr=\\E[7m:me=\\E[0m:so=\\E[7m:se=\\E[0m:"
++     "AF=\\E[3%dm:AB=\\E[4%dm:op=\\E[0m:"
 +     "ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:"
 +     "kI=\\E[2~:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:");
 diff --git a/src/rs2.h b/src/rs2.h
 new file mode 100644
-index 0000000..85fe75f
+index 0000000..9316e92
 --- /dev/null
 +++ b/src/rs2.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +/* System-dependent parts of Emacs for rs2: declarations.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -3105,6 +3236,7 @@ index 0000000..85fe75f
 +extern void init_rs2 (void);
 +extern void syms_of_rs2 (void);
 +extern char const rs2_termcap[];
++extern char *rs2_color_sequence (int, bool);
 +
 +/* In process.c: a child has ended.  Any thread may call it.  */
 +extern void rs2_child_ended (void);
@@ -3222,10 +3354,48 @@ index 4a90ece..765a093 100644
  
  /* On Cygwin as of 2015-06-22 SIGEV_SIGNAL is defined as an enum
 diff --git a/src/term.c b/src/term.c
-index 52ae4f6..b3a2dd3 100644
+index 52ae4f6..a471d25 100644
 --- a/src/term.c
 +++ b/src/term.c
-@@ -2545,7 +2545,7 @@ frame's terminal). */)
+@@ -42,6 +42,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include "dispextern.h"
+ #include "window.h"
+ #include "keymap.h"
++#ifdef RS2
++# include "rs2.h"
++#endif
+ #include "blockinput.h"
+ #include "syssignal.h"
+ #include "sysstdio.h"
+@@ -2101,7 +2104,13 @@ turn_on_face (struct frame *f, struct face *face)
+ 	  if (tty->TF_rgb_separate)
+ 	    p = tparam (ts, NULL, 0, fg >> 16, (fg >> 8) & 0xFF, fg & 0xFF, 0);
+ 	  else
++#ifdef RS2
++	    p = (tty->TN_max_colors == 16
++		 ? rs2_color_sequence (fg, tty->standout_mode)
++		 : tparam (ts, NULL, 0, fg, 0, 0, 0));
++#else
+ 	    p = tparam (ts, NULL, 0, fg, 0, 0, 0);
++#endif
+ 	  OUTPUT (tty, p);
+ 	  xfree (p);
+ 	}
+@@ -2112,7 +2121,13 @@ turn_on_face (struct frame *f, struct face *face)
+ 	  if (tty->TF_rgb_separate)
+ 	    p = tparam (ts, NULL, 0, bg >> 16, (bg >> 8) & 0xFF, bg & 0xFF, 0);
+ 	  else
++#ifdef RS2
++	    p = (tty->TN_max_colors == 16
++		 ? rs2_color_sequence (bg, !tty->standout_mode)
++		 : tparam (ts, NULL, 0, bg, 0, 0, 0));
++#else
+ 	    p = tparam (ts, NULL, 0, bg, 0, 0, 0);
++#endif
+ 	  OUTPUT (tty, p);
+ 	  xfree (p);
+ 	}
+@@ -2545,7 +2560,7 @@ frame's terminal). */)
  #else  /* !MSDOS */
        fd = emacs_open (t->display_info.tty->name, O_RDWR | O_NOCTTY, 0);
        t->display_info.tty->input = t->display_info.tty->output
@@ -3234,7 +3404,7 @@ index 52ae4f6..b3a2dd3 100644
  
        if (! t->display_info.tty->input)
  	{
-@@ -4459,7 +4459,7 @@ init_tty (const char *name, const char *terminal_type, bool must_succeed)
+@@ -4459,7 +4474,7 @@ init_tty (const char *name, const char *terminal_type, bool must_succeed)
      tty->input = tty->output
        = ((fd < 0 || ! isatty (fd))
  	 ? NULL

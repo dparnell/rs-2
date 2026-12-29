@@ -353,6 +353,7 @@ static int usage(struct rusage *r, size_t size) {
 int getrusage(int who, struct rusage *r) { (void)who; return usage(r, sizeof *r); }
 int getrusage_short(int who, struct rusage *r) __asm__("getrusage");
 int getrusage_short(int who, struct rusage *r) { (void)who; return usage(r, offsetof(struct rusage, ru_ixrss)); }
+extern APIRET Rs2PeekPipe(ULONG hf, PVOID, ULONG cb, PULONG got, PULONG avail) __asm__("RS2API.439");
 int ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
@@ -364,6 +365,15 @@ int ioctl(int fd, unsigned long req, ...) {
         return fcntl(fd, F_SETFL, *(int *)arg ? O_NONBLOCK : 0);
     if (req == TIOCGWINSZ && isatty(fd)) {
         _rs2_tty_size(arg);
+        return 0;
+    }
+    if (req == FIONREAD) {
+        /* The console's keys (while it is raw) and pipes. */
+        ULONG got = 0, avail = 0;
+        APIRET rc = Rs2PeekPipe((ULONG)_rs2_tty_fd(fd), 0, 0, &got, &avail);
+        if (rc && rc != ERROR_BROKEN_PIPE)
+            return none(ENOTTY);
+        *(int *)arg = (int)avail;
         return 0;
     }
     return none(ENOTTY);
