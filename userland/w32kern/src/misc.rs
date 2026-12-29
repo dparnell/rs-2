@@ -205,6 +205,17 @@ pub unsafe extern "stdcall" fn GetNativeSystemInfo(si: *mut u32) {
 /// an HPFS or JFS drive there.
 pub fn windows_dir() -> Vec<u8> {
     let named = crate::process::env_get(b"WINDIR").or_else(|| crate::process::env_get(b"SystemRoot"));
+    let v = windows_path(named);
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    if MADE.swap(1, Ordering::Relaxed) == 0 {
+        let p = crate::z(&v);
+        unsafe { os2::DosCreateDir(p.as_ptr(), core::ptr::null_mut()) };
+    }
+    v
+}
+
+/// Its path, for the value of WINDIR or SystemRoot; nothing is made.
+pub fn windows_path(named: Option<Vec<u8>>) -> Vec<u8> {
     let mut v = match named.filter(|n| n.len() > 2 && n[1] == b':') {
         Some(mut n) => {
             while n.len() > 3 && (n.ends_with(b"\\") || n.ends_with(b"/")) {
@@ -224,11 +235,6 @@ pub fn windows_dir() -> Vec<u8> {
             *c = b'\\'
         }
     });
-    static MADE: AtomicU32 = AtomicU32::new(0);
-    if MADE.swap(1, Ordering::Relaxed) == 0 {
-        let p = crate::z(&v);
-        unsafe { os2::DosCreateDir(p.as_ptr(), core::ptr::null_mut()) };
-    }
     v
 }
 

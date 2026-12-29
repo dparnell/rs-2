@@ -170,7 +170,7 @@ pub fn user_exception(f: &mut TrapFrame) {
                     if crate::api::win64::stack_overflow(f, &p, &t, addr as u32, write) {
                         return;
                     }
-                    if guard_default(&p, addr as u32, write) {
+                    if guard_default(&p, addr as u32, f.rsp as u32, write) {
                         crate::api::win64::stack_grew(&p, &t, addr as u32);
                         return;
                     }
@@ -192,7 +192,7 @@ pub fn user_exception(f: &mut TrapFrame) {
                     if crate::api::win32::stack_overflow(f, &p, &t, addr as u32, write) {
                         return;
                     }
-                    let ok = guard_default(&p, addr as u32, write);
+                    let ok = guard_default(&p, addr as u32, f.rsp as u32, write);
                     if ok {
                         crate::api::win32::stack_grew(&p, &t, addr as u32);
                         // (PM, called from a Win64 program.)
@@ -234,11 +234,27 @@ pub fn user_exception(f: &mut TrapFrame) {
 /// The default action for a guard page fault at `addr` (already
 /// committed): the page below becomes the guard page (a stack growing
 /// down). True if the access can be retried.
-pub fn guard_default(p: &Arc<crate::task::process::Process>, addr: u32, write: bool) -> bool {
+pub fn guard_default(p: &Arc<crate::task::process::Process>, addr: u32, rsp: u32, write: bool) -> bool {
     let mut sp = p.space.lock();
     let page = addr & !(vm::PAGE - 1);
     if page >= vm::PAGE {
-        let _ = sp.set_mem(page - vm::PAGE, vm::PAGE, vm::pag::COMMIT | vm::pag::GUARD);
+        let mut at = page - vm::PAGE;
+        // Over pages the stack has had already (after an overflow, whose
+        // guard page the program set again) the guard follows the stack
+        // pointer. What only passes by far below it (SBCL's garbage
+        // collector looks for the end of the dirty stack, then clears it)
+        // must not push the guard to the stack's end, which would be
+        // STACK_OVERFLOW: the guard stays behind it.
+        let own = sp.region(page).map(|r| r.base) == sp.region(rsp).map(|r| r.base);
+        if own && sp.committed(at) {
+            let top = rsp & !(vm::PAGE - 1);
+            if page + vm::PAGE < top && sp.committed(page + vm::PAGE) {
+                at = page + vm::PAGE;
+            } else if top > vm::PAGE && top < page && sp.committed(top - vm::PAGE) {
+                at = top - vm::PAGE;
+            }
+        }
+        let _ = sp.set_mem(at, vm::PAGE, vm::pag::COMMIT | vm::pag::GUARD);
     }
     sp.fault_in(addr, write) == Fault::Resolved
 }

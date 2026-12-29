@@ -493,11 +493,18 @@ and `with-timeout`, stack overflow and null pointers as Lisp errors,
 `run-program` with its output, the REPL and its debugger, `require` of
 ASDF, sb-posix, sb-bsd-sockets, sb-cltl2, sb-introspect and sb-md5.
 
+- After a stack overflow SBCL sets its guard page again, over pages the
+  stack has used. The guard then moves down only with the stack pointer:
+  its garbage collector reads and clears the unused stack far below, which
+  must not look like another overflow (`guard_default`, task/mod.rs).
 - `(/ 1d0 0d0)` gives infinity in place of DIVISION-BY-ZERO: SBCL has the
   exception unmasked and MXCSR shows its flag, but none is raised. That
   looks like QEMU's emulation (TCG); not checked on a real processor.
 - `--script` ends the program at a null pointer: SBCL's own choice.
-- ASDF wants LOCALAPPDATA, APPDATA and ALLUSERSPROFILE set.
+- ASDF reads LOCALAPPDATA, APPDATA and ALLUSERSPROFILE. W32KERN gives
+  every program them now, when nothing else has set them: SHGetFolderPath's
+  folders.
+- It is on the developer disk ([LISP.md](LISP.md)).
 - Not tried: its MSI with rs2's MSIEXEC, a socket connection, GUI
   programs, Quicklisp.
 - A Win64 program cannot call PM or other OS/2 DLLs.

@@ -1346,6 +1346,11 @@ impl AddressSpace {
         }
     }
 
+    /// Whether a page is committed (a guard page is).
+    pub fn committed(&self, page: u32) -> bool {
+        self.region(page).is_some_and(|r| r.page_state(((page - r.base) / PAGE) as usize) != PageState::Reserved)
+    }
+
     /// Check that `[addr, addr+len)` is accessible and fault it in, so the
     /// kernel can then touch it directly.
     pub fn check(&mut self, addr: u32, len: u32, write: bool) -> bool {

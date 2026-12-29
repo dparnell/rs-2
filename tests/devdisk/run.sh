@@ -68,6 +68,10 @@ say 'cd ..\rexx'
 say 'call hello.cmd one two'
 say 'call pmhello.cmd /T'
 say 'call shortcut.cmd'
+say 'cd ..\lisp'
+say 'sbcl --script hello.lisp one'
+say 'HELLO'
+say 'sbcl --script winhello.lisp /T'
 say 'cd D:\RS2DEV'
 say 'md zigfresh'
 say 'cd zigfresh'
@@ -127,7 +131,7 @@ has 'Hello C++ on rs2'
 has 'exceptions work'
 has 'Hello from Rust, 64-bit: 5050'
 has 'PMHELLO.EXE\|pmhello.exe'
-[ "$(grep -ac '^SET PATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.go.bin;D:.RS2DEV.python.bin;D:.RS2DEV.lua.bin;D:.RS2DEV.zig;D:.RS2DEV.fpc.bin.os2' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET PATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.go.bin;D:.RS2DEV.python.bin;D:.RS2DEV.lua.bin;D:.RS2DEV.zig;D:.RS2DEV.fpc.bin.os2;D:.RS2DEV.sbcl' "$t/log")" = 1 ]
 [ "$(grep -ac 'Hello from Go, rs2/amd64: 5050' "$t/log")" = 2 ]
 has 'pmhello in Go done'
 for l in fortran pascal zig python; do has "pmhello in $l done"; done
@@ -140,6 +144,8 @@ has 'Hello from REXXSAA on OS/2 2.45: 5050'
 has '^O: 4 times'
 has 'Hello from REXX!'
 has '^shortcut PROGRAM'
+[ "$(grep -ac 'Hello from SBCL 2.6.11: 5050' "$t/log")" = 2 ]
+has 'winhello: a window with a title of 15 characters'
 has 'All your codebase are belong to us'
 has 'Hello, world!'
 has '^end'
