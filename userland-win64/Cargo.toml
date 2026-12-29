@@ -3,7 +3,7 @@
 # and the unwind tables are used. The sources are userland's.
 [workspace]
 resolver = "3"
-members = ["w64build", "w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32cctl", "w32shell", "w32shlw", "w32sock", "w32ole", "w32xml", "w32hlink", "w32wic", "w32gdip"]
+members = ["w64build", "w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32cctl", "w32shell", "w32shlw", "w32sock", "w32ole", "w32xml", "w32hlink", "w32wic", "w32gdip", "w32cab", "w32msi"]
 
 [workspace.package]
 edition = "2024"

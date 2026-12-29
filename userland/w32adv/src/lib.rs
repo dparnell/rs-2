@@ -33,7 +33,6 @@ extern crate os2;
 #[cfg(target_arch = "x86_64")]
 include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
-#[cfg(target_arch = "x86")]
 mod crypt32;
 mod crypto;
 mod etw;
@@ -42,9 +41,6 @@ mod logon;
 mod reg;
 mod sd;
 mod security;
-// (Structures of the 32-bit layout: the 64-bit build leaves these two to
-// the polite stubs.)
-#[cfg(target_arch = "x86")]
 mod svc;
 #[cfg(target_arch = "x86")]
 mod thunks;
@@ -53,6 +49,14 @@ mod thunks;
 #[unsafe(link_section = ".text.start")]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
+}
+
+/// The size of a pointer or a handle (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
 }
 
 pub const TRUE: i32 = 1;

@@ -33,6 +33,16 @@ pub enum Prop {
     FileTime(u64),
 }
 
+/// What processor a package is for (the Template's part before the ';').
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// "Intel", nothing, or the old "Alpha": any machine takes it.
+    Intel,
+    X64,
+    /// Itanium, ARM: none of rs2's.
+    Other,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub props: BTreeMap<u32, Prop>,
@@ -83,6 +93,20 @@ impl Summary {
             Some(Prop::I2(i)) => Some(*i as i32),
             Some(Prop::I4(i)) => Some(*i),
             _ => None,
+        }
+    }
+
+    /// The package's platform ("x64;1033" is for x64).
+    pub fn platform(&self) -> Platform {
+        let t = self.str(PID_TEMPLATE);
+        let p = t.split(';').next().unwrap_or("");
+        let is = |n: &str| p.split(',').any(|x| x.trim().eq_ignore_ascii_case(n));
+        if is("x64") || is("AMD64") {
+            Platform::X64
+        } else if is("Intel64") || is("Arm") || is("Arm64") {
+            Platform::Other
+        } else {
+            Platform::Intel
         }
     }
 

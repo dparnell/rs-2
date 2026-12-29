@@ -109,15 +109,15 @@ fn container_key(machine: bool, name: &[u8]) -> (u32, Vec<u16>) {
 
 fn open_container(machine: bool, name: &[u8], create: bool) -> Option<u32> {
     let (root, path) = container_key(machine, name);
-    let (mut k, mut disp) = (0u32, 0u32);
+    let (mut k, mut disp) = (0usize, 0u32);
     let rc = unsafe {
         if create {
-            crate::reg::RegCreateKeyExW(root, path.as_ptr() as usize, 0, 0, 0, 0xf_003f, 0, &mut k as *mut u32 as usize, &mut disp as *mut u32 as usize)
+            crate::reg::RegCreateKeyExW(root, path.as_ptr() as usize, 0, 0, 0, 0xf_003f, 0, &mut k as *mut usize as usize, &mut disp as *mut u32 as usize)
         } else {
-            crate::reg::RegOpenKeyExW(root, path.as_ptr() as usize, 0, 0xf_003f, &mut k as *mut u32 as usize)
+            crate::reg::RegOpenKeyExW(root, path.as_ptr() as usize, 0, 0xf_003f, &mut k as *mut usize as usize)
         }
     };
-    (rc == 0).then_some(k)
+    (rc == 0).then_some(k as u32)
 }
 
 fn load_pair(k: u32, value: &[u8]) -> Option<Rsa> {

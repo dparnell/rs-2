@@ -3,7 +3,7 @@
 use crate::{cstr, err, wstr};
 use registry::*;
 
-mod registry;
+pub mod registry;
 
 const HKEY_CURRENT_USER: u32 = 0x8000_0001;
 

@@ -13,6 +13,7 @@ use msi::actions::{PRODUCTS, QUALIFIED, UPGRADE_CODES};
 use msi::db::Value;
 use msi::host::*;
 use msi::session::{Custom, ERROR_INSTALL_ALREADY_RUNNING};
+use msi::summary::Platform;
 use msi::{Database, Record, Session, Step};
 
 use crate::api::read_file;
@@ -24,7 +25,7 @@ static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
 static TEMP_SEQ: AtomicU32 = AtomicU32::new(1);
 
 /// Custom action DLLs from Binary tables, loaded once: name -> module.
-static DLLS: Global<BTreeMap<String, u32>> = Global::new(BTreeMap::new());
+static DLLS: Global<BTreeMap<String, usize>> = Global::new(BTreeMap::new());
 
 // ---- Helpers ----
 
@@ -246,9 +247,10 @@ fn custom_exe(c: &Custom, host: &mut Win32Host) -> u32 {
     };
     host.log(&format!("running {}", cmd));
     let mut w = wz(&cmd);
-    let mut si = [0u32; 17];
-    si[0] = 68;
-    let mut pi = [0u32; 4];
+    // STARTUPINFO, its size first; PROCESS_INFORMATION: two handles first.
+    let mut si = [0usize; at(68, 104) / PTR];
+    si[0] = at(68, 104);
+    let mut pi = [0usize; 4];
     let d = wz(dir.trim_end_matches('\\'));
     let dp = if dir.is_empty() || !host_exists(&dir) { core::ptr::null() } else { d.as_ptr() };
     if unsafe { CreateProcessW(core::ptr::null(), w.as_mut_ptr(), 0, 0, 0, 0, 0, dp, si.as_ptr(), &mut pi) } == 0 {
@@ -258,12 +260,12 @@ fn custom_exe(c: &Custom, host: &mut Win32Host) -> u32 {
     let mut code = 0u32;
     // Asynchronous with no wait (0xC0 with the async bit): leave it.
     if c.ty & 0xC0 != 0xC0 {
-        crate::dialog::wait_pumping(pi[0]);
-        unsafe { GetExitCodeProcess(pi[0], &mut code) };
+        crate::dialog::wait_pumping(pi[0] as u32);
+        unsafe { GetExitCodeProcess(pi[0] as u32, &mut code) };
     }
     unsafe {
-        CloseHandle(pi[0]);
-        CloseHandle(pi[1]);
+        CloseHandle(pi[0] as u32);
+        CloseHandle(pi[1] as u32);
     }
     if code != 0 {
         host.log(&format!("{} exited with {}", cmd, code));
@@ -286,11 +288,21 @@ fn product_value(pc: &str, name: &str) -> Option<String> {
     reg_get(HKLM, &format!("{}\\{}", PRODUCTS, pc), name).map(|v| v.text())
 }
 
+/// Whether this build installs a package: x64 ones only the 64-bit one.
+fn check_platform(db: &Database) -> Result<(), u32> {
+    match db.summary.platform() {
+        Platform::Intel => Ok(()),
+        Platform::X64 if cfg!(target_arch = "x86_64") => Ok(()),
+        _ => Err(ERROR_INSTALL_PLATFORM_UNSUPPORTED),
+    }
+}
+
 /// Open a package into a new session (not running anything).
 fn open_package(path: &str, cmd: &[(String, String)]) -> Result<u32, u32> {
     let path = full_path(path);
     let bytes = read_file(&path).ok_or(ERROR_INSTALL_PACKAGE_OPEN_FAILED)?;
     let db = Database::open(&bytes).ok_or(ERROR_INSTALL_PACKAGE_INVALID)?;
+    check_platform(&db)?;
     Ok(session_for(db, &path, cmd))
 }
 
@@ -304,7 +316,8 @@ fn session_for(db: Database, path: &str, cmd: &[(String, String)]) -> u32 {
         props.push(("ProductState".into(), "-1".into()));
     }
     props.extend(cmd.iter().cloned());
-    let mut se = Session::new(db, path, &system_props(), &props);
+    let sys = system_props(db.summary.platform() == Platform::X64);
+    let mut se = Session::new(db, path, &sys, &props);
     se.ui_level = STATE.with(|st| st.ui_level) & 0x0f;
     new_session(se)
 }
@@ -341,6 +354,9 @@ pub fn install_package(path: &str, cmdline: &str) -> u32 {
     };
     let Some(db) = Database::open(&bytes) else { return ERROR_INSTALL_PACKAGE_INVALID };
     drop(bytes);
+    if let Err(e) = check_platform(&db) {
+        return e;
+    }
     let pc = db.rows("Property").find(|r| r.s("Property") == "ProductCode").map(|r| r.s("Value").to_string()).unwrap_or_default();
     let removing = cmd.iter().any(|(k, v)| k == "REMOVE" && v.eq_ignore_ascii_case("ALL"));
     let local = if removing { path.clone() } else { cache_package(&path, &pc) };
@@ -453,6 +469,9 @@ fn open_package_handle(p: Option<String>, out: *mut u32) -> u32 {
             }
         });
         let Some((db, path)) = db else { return ERROR_INVALID_HANDLE };
+        if let Err(e) = check_platform(&db) {
+            return e;
+        }
         unsafe { *out = session_for(db, &path, &[]) };
         return ERROR_SUCCESS;
     }
@@ -957,26 +976,26 @@ pub unsafe extern "stdcall" fn MsiEnumClientsA(id: *const u8, i: u32, buf: *mut 
 // rollback leaves the packages that had succeeded.
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MsiBeginTransactionW(_name: *const u16, _attributes: u32, trans: *mut u32, event: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn MsiBeginTransactionW(_name: *const u16, _attributes: u32, trans: *mut u32, event: *mut usize) -> u32 {
     unsafe extern "stdcall" {
         #[link_name = "W32KERN.CreateEventW"]
-        fn CreateEventW(sa: u32, manual: i32, set: i32, name: *const u16) -> u32;
+        fn CreateEventW(sa: usize, manual: i32, set: i32, name: *const u16) -> u32;
     }
     if trans.is_null() || event.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
     unsafe {
         *trans = crate::api::MsiCreateRecord(0);
-        *event = CreateEventW(0, 1, 0, core::ptr::null());
+        *event = handle(CreateEventW(0, 1, 0, core::ptr::null()));
     }
     ERROR_SUCCESS
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MsiBeginTransactionA(_name: *const u8, attributes: u32, trans: *mut u32, event: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn MsiBeginTransactionA(_name: *const u8, attributes: u32, trans: *mut u32, event: *mut usize) -> u32 {
     unsafe { MsiBeginTransactionW(core::ptr::null(), attributes, trans, event) }
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiJoinTransaction(_trans: u32, _attributes: u32, _event: *mut u32) -> u32 {
+pub extern "stdcall" fn MsiJoinTransaction(_trans: u32, _attributes: u32, _event: *mut usize) -> u32 {
     ERROR_SUCCESS
 }
 #[unsafe(no_mangle)]
@@ -987,7 +1006,7 @@ pub extern "stdcall" fn MsiEndTransaction(_state: u32) -> u32 {
 // ---- The UI ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MsiSetInternalUI(level: u32, _hwnd: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn MsiSetInternalUI(level: u32, _hwnd: *mut usize) -> u32 {
     crate::api("MsiSetInternalUI", format_args!("{:x} {:x}", level as usize, _hwnd as usize));
     STATE.with(|st| {
         let old = st.ui_level;
@@ -1339,6 +1358,7 @@ pub unsafe extern "stdcall" fn MsiGetFileVersionA(p: *const u8, vb: *mut u8, vn:
 // Windows, which runs them in another process, copes with them. `out` gets esp, the esp expected, ebx, esi,
 // edi and ebp. The saved stack pointers are kept by depth: an action can
 // start another (MsiDoAction).
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".bss",
     ".balign 4",
@@ -1376,11 +1396,13 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_call_action(f: usize, h: u32, out: *mut [u32; 6]) -> u32;
 }
 
 /// Calls a DLL custom action, `f(hInstall)`, and logs what it disturbed.
+#[cfg(target_arch = "x86")]
 fn call_action(f: usize, h: u32, host: &mut Win32Host, name: &str) -> u32 {
     let mut out = [0u32; 6];
     let r = unsafe { rs2_call_action(f, h, &mut out) };
@@ -1398,6 +1420,13 @@ fn call_action(f: usize, h: u32, host: &mut Win32Host, name: &str) -> u32 {
         host.log(&format!("custom action {}: ebx esi edi ebp came back {:08x?}, not {:08x?}", name, got, want));
     }
     r
+}
+
+/// x64 has one calling convention: nothing to put right.
+#[cfg(target_arch = "x86_64")]
+fn call_action(f: usize, h: u32, _host: &mut Win32Host, _name: &str) -> u32 {
+    let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    unsafe { f(h) }
 }
 
 // ---- Qualified components (PublishComponents) ----

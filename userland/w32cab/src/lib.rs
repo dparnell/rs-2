@@ -21,11 +21,21 @@ extern crate os2;
 mod extract;
 mod setupapi;
 mod setupinf;
+#[cfg(target_arch = "x86")]
 mod thunks;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use cab::{Cabinet, Error, Source};
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one
+/// (docs/WIN64.md).
+const fn at(o32: usize, o64: usize) -> usize {
+    if size_of::<usize>() == 8 { o64 } else { o32 }
+}
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]

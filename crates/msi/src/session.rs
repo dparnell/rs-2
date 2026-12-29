@@ -149,6 +149,11 @@ pub struct Session {
     pub scheduled: bool,
     pub costed: bool,
     pub package_path: String,
+    /// The installer is a 64-bit one (its host gives VersionNT64): the
+    /// registry has a 64-bit and a 32-bit view.
+    pub views: bool,
+    /// The package is for x64 (its Template).
+    pub x64: bool,
     /// What each component's files take on disk, in 512-byte units (made
     /// when first asked for), and each feature's components.
     costs: Option<(BTreeMap<String, i32>, BTreeMap<String, Vec<String>>)>,
@@ -304,8 +309,11 @@ impl Session {
             scheduled: false,
             costed: false,
             package_path: package_path.to_string(),
+            views: system.iter().any(|p| p.0 == "VersionNT64"),
+            x64: false,
             costs: None,
         };
+        s.x64 = s.db.summary.platform() == crate::summary::Platform::X64;
         for (k, v) in system {
             s.props.insert(k.clone(), v.clone());
         }

@@ -21,6 +21,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cab"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "cfb"
 version = "0.1.0"
 
@@ -64,6 +71,14 @@ name = "mmimage"
 version = "0.1.0"
 
 [[package]]
+name = "msi"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "cfb",
+]
+
+[[package]]
 name = "object"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -92,6 +107,10 @@ dependencies = [
 
 [[package]]
 name = "rs2crypto"
+version = "0.1.0"
+
+[[package]]
+name = "setupinf"
 version = "0.1.0"
 
 [[package]]
@@ -125,6 +144,16 @@ dependencies = [
  "cryptoapi",
  "os2",
  "rs2crypto",
+ "w64build",
+]
+
+[[package]]
+name = "w32cab"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "os2",
+ "setupinf",
  "w64build",
 ]
 
@@ -173,6 +202,17 @@ dependencies = [
  "sfntname",
  "szdd",
  "timezone",
+ "w64build",
+]
+
+[[package]]
+name = "w32msi"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "msi",
+ "os2",
+ "shlink",
  "w64build",
 ]
 

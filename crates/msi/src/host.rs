@@ -12,6 +12,12 @@ pub const HKCU: u32 = 0x8000_0001;
 pub const HKLM: u32 = 0x8000_0002;
 pub const HKU: u32 = 0x8000_0003;
 
+/// Added to a root key by a 64-bit installer: which of the registry's two
+/// views is meant (KEY_WOW64_64KEY, KEY_WOW64_32KEY). Neither: the
+/// installer's own.
+pub const VIEW64: u32 = 0x100;
+pub const VIEW32: u32 = 0x200;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegVal {
     Sz(String),

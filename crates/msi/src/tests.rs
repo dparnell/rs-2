@@ -464,3 +464,200 @@ fn font_full_names() {
     }
     assert_eq!(crate::actions::font_full_name(b"not a font"), None);
 }
+
+/// A cabinet of one folder, not compressed.
+fn stored_cab(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let data: Vec<u8> = files.iter().flat_map(|f| f.1.iter().copied()).collect();
+    let blocks: Vec<&[u8]> = data.chunks(0x8000).collect();
+    let first_file = 36 + 8;
+    let first_data = first_file + files.iter().map(|f| 16 + f.0.len() + 1).sum::<usize>();
+    let size = first_data + blocks.iter().map(|b| 8 + b.len()).sum::<usize>();
+    let mut c = b"MSCF".to_vec();
+    for v in [0, size as u32, 0, first_file as u32, 0] {
+        c.extend_from_slice(&v.to_le_bytes());
+    }
+    c.extend_from_slice(&[3, 1]); // version 1.3
+    for v in [1, files.len() as u16, 0, 0, 0] {
+        c.extend_from_slice(&v.to_le_bytes());
+    }
+    c.extend_from_slice(&(first_data as u32).to_le_bytes());
+    c.extend_from_slice(&(blocks.len() as u16).to_le_bytes());
+    c.extend_from_slice(&0u16.to_le_bytes()); // no compression
+    let mut at = 0u32;
+    for (n, d) in files {
+        c.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        c.extend_from_slice(&at.to_le_bytes());
+        at += d.len() as u32;
+        // The folder, the date (2026-12-29), the time, the attributes.
+        for v in [0u16, 46 << 9 | 12 << 5 | 29, 12 << 11, 0x20] {
+            c.extend_from_slice(&v.to_le_bytes());
+        }
+        c.extend_from_slice(n.as_bytes());
+        c.push(0);
+    }
+    for b in blocks {
+        c.extend_from_slice(&0u32.to_le_bytes()); // no checksum
+        c.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        c.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        c.extend_from_slice(b);
+    }
+    c
+}
+
+/// A package for x64 made here: one feature with a 64-bit component (a
+/// file from a cabinet in the package, a registry value, a Start menu
+/// shortcut) and a 32-bit one (a file, the same registry value).
+///
+/// MSI_X64_OUT=T64.MSI saves the package; MSI_X64_FILE=X.EXE is the
+/// program it installs as "C:\Program Files\T64\T64.EXE" (else a text).
+#[test]
+fn x64_package() {
+    let prog = std::env::var("MSI_X64_FILE").map(|p| std::fs::read(p).unwrap()).unwrap_or_else(|_| b"not a program\r\n".repeat(5000));
+    let note = b"The 32-bit component's file.\r\n";
+    let mut db = Database::default();
+    let sql = |db: &mut Database, s: &str| {
+        let mut v = View::open(db, s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        v.execute(db, &[]).unwrap_or_else(|e| panic!("{s}: {e}"));
+    };
+    let table = |db: &mut Database, name: &str, cols: &str, key: &str, rows: &[&str]| {
+        sql(db, &format!("CREATE TABLE `{name}` ({cols} PRIMARY KEY {key})"));
+        let names: Vec<&str> = cols.split(", ").map(|c| c.split(' ').next().unwrap()).collect();
+        for r in rows {
+            sql(db, &format!("INSERT INTO `{name}` ({}) VALUES ({r})", names.join(", ")));
+        }
+    };
+    table(&mut db, "Property", "`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL", "`Property`", &[
+        "'ProductCode', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F64}'",
+        "'ProductName', 'rs2 x64 Test'",
+        "'ProductVersion', '1.0.0'",
+        "'Manufacturer', 'rs2'",
+        "'ProductLanguage', '1033'",
+        "'ALLUSERS', '1'",
+    ]);
+    table(&mut db, "Directory", "`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL", "`Directory`", &[
+        "'TARGETDIR', '', 'SourceDir'",
+        "'ProgramFiles64Folder', 'TARGETDIR', '.'",
+        "'INSTALLDIR', 'ProgramFiles64Folder', 'T64'",
+        "'ProgramFilesFolder', 'TARGETDIR', '.'",
+        "'DIR32', 'ProgramFilesFolder', 'T64'",
+        "'ProgramMenuFolder', 'TARGETDIR', '.'",
+        "'MenuDir', 'ProgramMenuFolder', 'T64MENU|x64 Test'",
+    ]);
+    table(&mut db, "Component", "`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72)", "`Component`", &[
+        "'Main64', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F65}', 'INSTALLDIR', 256, 'VersionNT64', 'T64.EXE'",
+        "'Main32', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F66}', 'DIR32', 0, '', 'NOTE.TXT'",
+    ]);
+    table(&mut db, "Feature", "`Feature` CHAR(38) NOT NULL, `Feature_Parent` CHAR(38), `Title` CHAR(64), `Description` CHAR(255), `Display` SHORT, `Level` SHORT NOT NULL, `Directory_` CHAR(72), `Attributes` SHORT NOT NULL", "`Feature`", &["'Main', '', 'Main', '', 1, 1, 'INSTALLDIR', 0"]);
+    table(&mut db, "FeatureComponents", "`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL", "`Feature_`, `Component_`", &["'Main', 'Main64'", "'Main', 'Main32'"]);
+    table(&mut db, "File", "`File` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL, `FileName` CHAR(255) NOT NULL, `FileSize` LONG NOT NULL, `Version` CHAR(72), `Language` CHAR(20), `Attributes` SHORT, `Sequence` SHORT NOT NULL", "`File`", &[
+        &format!("'T64.EXE', 'Main64', 'T64.EXE', {}, '', '', 512, 1", prog.len()),
+        &format!("'NOTE.TXT', 'Main32', 'NOTE.TXT', {}, '', '', 512, 2", note.len()),
+    ]);
+    table(&mut db, "Media", "`DiskId` SHORT NOT NULL, `LastSequence` SHORT NOT NULL, `DiskPrompt` CHAR(64), `Cabinet` CHAR(255), `VolumeLabel` CHAR(32), `Source` CHAR(72)", "`DiskId`", &["1, 2, '', '#t64.cab', '', ''"]);
+    table(&mut db, "Registry", "`Registry` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL, `Name` CHAR(255), `Value` CHAR(0), `Component_` CHAR(72) NOT NULL", "`Registry`", &[
+        "'R64', 2, 'SOFTWARE\\rs2\\T64', 'View', '64', 'Main64'",
+        "'P64', 2, 'SOFTWARE\\rs2\\T64', 'Program', '[#T64.EXE]', 'Main64'",
+        "'R32', 2, 'SOFTWARE\\rs2\\T64', 'View', '32', 'Main32'",
+        "'P32', 2, 'SOFTWARE\\rs2\\T64', 'Folders', '[ProgramFilesFolder];[SystemFolder];[System64Folder]', 'Main32'",
+    ]);
+    table(
+        &mut db,
+        "Shortcut",
+        "`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL, `Component_` CHAR(72) NOT NULL, `Target` CHAR(72) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255), `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72)",
+        "`Shortcut`",
+        &["'Menu', 'MenuDir', 'T64', 'Main64', '[#T64.EXE]', '', 'An x64 program', 0, '', 0, 1, 'INSTALLDIR'"],
+    );
+    let seq: Vec<String> = [
+        ("CostInitialize", 800),
+        ("FileCost", 900),
+        ("CostFinalize", 1000),
+        ("InstallValidate", 1400),
+        ("InstallInitialize", 1500),
+        ("ProcessComponents", 1600),
+        ("RemoveRegistryValues", 2600),
+        ("RemoveShortcuts", 3200),
+        ("RemoveFiles", 3500),
+        ("RemoveFolders", 3600),
+        ("CreateFolders", 3700),
+        ("InstallFiles", 4000),
+        ("CreateShortcuts", 4500),
+        ("WriteRegistryValues", 5000),
+        ("RegisterProduct", 6100),
+        ("PublishFeatures", 6300),
+        ("PublishProduct", 6400),
+        ("InstallFinalize", 6600),
+    ]
+    .iter()
+    .map(|(a, n)| format!("'{a}', '', {n}"))
+    .collect();
+    table(&mut db, "InstallExecuteSequence", "`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT", "`Action`", &seq.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    db.streams.insert("t64.cab".into(), stored_cab(&[("T64.EXE", &prog), ("NOTE.TXT", note)]));
+    db.summary.props.insert(summary::PID_TITLE, summary::Prop::Str("Installation Database".into()));
+    db.summary.props.insert(summary::PID_TEMPLATE, summary::Prop::Str("x64;1033".into()));
+    db.summary.props.insert(summary::PID_REVNUMBER, summary::Prop::Str("{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F67}".into()));
+    db.summary.props.insert(summary::PID_PAGECOUNT, summary::Prop::I4(200));
+    db.summary.props.insert(summary::PID_WORDCOUNT, summary::Prop::I4(2));
+    let bytes = db.save();
+    if let Ok(p) = std::env::var("MSI_X64_OUT") {
+        std::fs::write(p, &bytes).unwrap();
+    }
+    assert_eq!(Database::open(&bytes).unwrap().summary.platform(), summary::Platform::X64);
+
+    let out = std::env::temp_dir().join(format!("msi64-{}", std::process::id()));
+    let mut h = TestHost { out: out.clone(), src: out.join("S"), files: Vec::new(), reg: Default::default(), log: Vec::new(), messages: 0 };
+    let sys: Vec<(String, String)> = [
+        ("VersionNT", "601"),
+        ("VersionNT64", "601"),
+        ("ProgramFiles64Folder", "C:\\Program Files\\"),
+        ("ProgramFilesFolder", "C:\\Program Files (x86)\\"),
+        ("SystemFolder", "C:\\WIN32\\SYSTEM32\\"),
+        ("System64Folder", "C:\\WIN32\\SYSTEM32\\"),
+        ("ProgramMenuFolder", "C:\\DESKTOP\\Start Menu\\Programs\\"),
+        ("WindowsFolder", "C:\\WIN32\\"),
+        ("ROOTDRIVE", "C:\\"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let run = |h: &mut TestHost, props: &[(String, String)]| {
+        let mut se = Session::new(Database::open(&bytes).unwrap(), "S:\\T64.MSI", &sys, props);
+        se.ui_level = 2;
+        se.start_action("INSTALL");
+        loop {
+            match se.run(h, 0) {
+                Step::Done(r) => break r,
+                _ => se.resume(h, 0),
+            };
+        }
+    };
+    assert_eq!(run(&mut h, &[]), 0, "log {:?}", h.log);
+    let exe = out.join("C/Program Files/T64/T64.EXE");
+    let txt = out.join("C/Program Files (x86)/T64/NOTE.TXT");
+    let lnk = out.join("C/DESKTOP/Start Menu/Programs/x64 Test/T64.lnk");
+    assert!(std::fs::read(&exe).unwrap() == prog);
+    assert_eq!(std::fs::read(&txt).unwrap(), note);
+    assert_eq!(shlink_parse(&std::fs::read(&lnk).unwrap()).0, "C:\\Program Files\\T64\\T64.EXE");
+    let val = |h: &TestHost, root: u32, n: &str| h.reg.get(&(root, "software\\rs2\\t64".into(), n.into())).map(|v| v.text());
+    let (r64, r32) = (host::HKLM | host::VIEW64, host::HKLM | host::VIEW32);
+    assert_eq!(val(&h, r64, "view").as_deref(), Some("64"));
+    assert_eq!(val(&h, r64, "program").as_deref(), Some("C:\\Program Files\\T64\\T64.EXE"));
+    assert_eq!(val(&h, r32, "view").as_deref(), Some("32"));
+    // Add/Remove Programs: an x64 package's entry is in the installer's own view.
+    let un = |h: &TestHost| h.reg.keys().filter(|k| k.1.contains("\\uninstall\\")).map(|k| k.0).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(un(&h).into_iter().collect::<Vec<_>>(), [host::HKLM]);
+    assert_eq!(run(&mut h, &[("REMOVE".into(), "ALL".into())]), 0);
+    assert!(!exe.exists() && !txt.exists() && !lnk.exists(), "log {:?}", h.log);
+    assert_eq!((val(&h, r64, "view"), val(&h, r32, "view")), (None, None));
+    assert!(un(&h).is_empty());
+    std::fs::remove_dir_all(&out).ok();
+}
+
+#[test]
+fn platforms() {
+    use summary::{Platform::*, Prop, Summary};
+    for (t, want) in [("Intel;1033", Intel), (";1033", Intel), ("", Intel), ("Intel,Alpha;1033", Intel), ("x64;1033", X64), ("AMD64;0", X64), ("Intel64;1033", Other), ("Arm64;1033", Other)] {
+        let mut s = Summary::default();
+        s.props.insert(summary::PID_TEMPLATE, Prop::Str(t.into()));
+        assert_eq!(s.platform(), want, "{t}");
+    }
+}
