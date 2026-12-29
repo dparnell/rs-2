@@ -15,7 +15,7 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use crate::com::{class_value, parse_guid, CoTaskMemAlloc, Guid, IID_IUNKNOWN};
 use crate::ole2::{IID_ISEQUENTIALSTREAM, IID_ISTREAM};
 use crate::typeinfo::Vtbl;
-use crate::{call_method, thunk, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use crate::{at, call_method, thunk, PTR, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
 
 pub const IID_ISTORAGE: Guid = Guid::ole(0x0000_000b);
 const IID_IENUMSTATSTG: Guid = Guid::ole(0x0000_000d);
@@ -58,11 +58,11 @@ const INVALID_HANDLE: u32 = u32::MAX;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, tmpl: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, done: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, done: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    fn WriteFile(h: u32, buf: *const u8, n: u32, done: *mut u32, ov: u32) -> i32;
+    fn WriteFile(h: u32, buf: *const u8, n: u32, done: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.GetFileSize"]
     fn GetFileSize(h: u32, hi: *mut u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
@@ -192,7 +192,7 @@ enum Backing {
     /// name is a temporary file's, written only if committed.
     File(Vec<u16>),
     /// An ILockBytes (held).
-    Bytes(u32),
+    Bytes(usize),
 }
 
 struct Doc {
@@ -239,8 +239,8 @@ fn flush(d: &mut Doc) -> u32 {
         Backing::File(path) => write_file(path, &bytes),
         Backing::Bytes(lb) => unsafe {
             let mut done = 0u32;
-            call_method(*lb, 6, &[bytes.len() as u32, 0]);
-            let r = call_method(*lb, 4, &[0, 0, bytes.as_ptr() as u32, bytes.len() as u32, &mut done as *mut u32 as u32]);
+            crate::invoke::u64_call(*lb, 6, bytes.len() as u64, &[]);
+            let r = crate::invoke::u64_call(*lb, 4, 0, &[bytes.as_ptr() as usize, bytes.len(), &mut done as *mut u32 as usize]);
             call_method(*lb, 5, &[]);
             r
         },
@@ -338,16 +338,16 @@ fn parse(d: &[u8]) -> Result<Box<Node>, u32> {
     Ok(from_cfb(&"Root Entry".encode_utf16().collect::<Vec<_>>(), &st))
 }
 
-fn lockbytes_bytes(lb: u32) -> Result<Vec<u8>, u32> {
-    let mut stat = [0u8; 72];
-    let r = unsafe { call_method(lb, 9, &[stat.as_mut_ptr() as u32, STATFLAG_NONAME]) };
+fn lockbytes_bytes(lb: usize) -> Result<Vec<u8>, u32> {
+    let mut stat = [0u64; STAT / 8];
+    let r = unsafe { call_method(lb, 9, &[stat.as_mut_ptr() as usize, STATFLAG_NONAME as usize]) };
     if r != S_OK {
         return Err(r);
     }
-    let size = u32::from_le_bytes([stat[8], stat[9], stat[10], stat[11]]);
+    let size = stat[at(8, 16) / 8] as u32;
     let mut v = vec![0u8; size as usize];
     let mut got = 0u32;
-    let r = unsafe { call_method(lb, 3, &[0, 0, v.as_mut_ptr() as u32, size, &mut got as *mut u32 as u32]) };
+    let r = unsafe { crate::invoke::u64_call(lb, 3, 0, &[v.as_mut_ptr() as usize, size as usize, &mut got as *mut u32 as usize]) };
     if r != S_OK {
         return Err(r);
     }
@@ -357,15 +357,18 @@ fn lockbytes_bytes(lb: u32) -> Result<Vec<u8>, u32> {
 
 // ---- STATSTG ----
 
-/// STATSTG (72 bytes): the name (CoTaskMemAlloc'd unless NONAME), type,
+/// STATSTG's size: the name's and the type's fields are a pointer long.
+const STAT: usize = at(72, 80);
+
+/// STATSTG: the name (CoTaskMemAlloc'd unless NONAME), type,
 /// size, times, mode, class and state bits.
 unsafe fn put_stat(p: *mut u8, name: Option<&[u16]>, ty: u32, size: u64, times: [u64; 3], mode: u32, clsid: [u8; 16], bits: u32) -> u32 {
     if p.is_null() {
         return STG_E_INVALIDPOINTER;
     }
-    let mut name_ptr = 0u32;
+    let mut name_ptr = 0usize;
     if let Some(n) = name {
-        let q = CoTaskMemAlloc((n.len() as u32 + 1) * 2) as *mut u16;
+        let q = CoTaskMemAlloc((n.len() + 1) * 2) as *mut u16;
         if q.is_null() {
             return E_OUTOFMEMORY;
         }
@@ -373,12 +376,13 @@ unsafe fn put_stat(p: *mut u8, name: Option<&[u16]>, ty: u32, size: u64, times: 
             core::ptr::copy_nonoverlapping(n.as_ptr(), q, n.len());
             *q.add(n.len()) = 0;
         }
-        name_ptr = q as u32;
+        name_ptr = q as usize;
     }
     unsafe {
-        core::ptr::write_bytes(p, 0, 72);
-        (p as *mut u32).write_unaligned(name_ptr);
-        (p.add(4) as *mut u32).write_unaligned(ty);
+        core::ptr::write_bytes(p, 0, STAT);
+        (p as *mut usize).write_unaligned(name_ptr);
+        (p.add(PTR) as *mut u32).write_unaligned(ty);
+        let p = p.add(2 * PTR - 8);
         (p.add(8) as *mut u64).write_unaligned(size);
         (p.add(16) as *mut u64).write_unaligned(times[2]);
         (p.add(24) as *mut u64).write_unaligned(times[0]);
@@ -390,7 +394,7 @@ unsafe fn put_stat(p: *mut u8, name: Option<&[u16]>, ty: u32, size: u64, times: 
     S_OK
 }
 
-unsafe fn out(p: *mut u32, v: u32) -> u32 {
+unsafe fn out(p: *mut usize, v: usize) -> u32 {
     if p.is_null() {
         return E_POINTER;
     }
@@ -400,8 +404,9 @@ unsafe fn out(p: *mut u32, v: u32) -> u32 {
 
 extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
     unsafe {
-        *this.add(1) += 1;
-        *this.add(1)
+        let refs = this.add(PTR / 4);
+        *refs += 1;
+        *refs
     }
 }
 
@@ -409,10 +414,10 @@ extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
 
 #[repr(C)]
 struct Stg {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     /// IRootStorage (the root storage's).
-    root_vtbl: *const u32,
+    root_vtbl: *const usize,
     doc: *mut Doc,
     node: *mut Node,
     writable: bool,
@@ -428,20 +433,20 @@ impl Stg {
     }
 }
 
-fn new_stg(doc: *mut Doc, node: *mut Node, writable: bool, is_root: bool) -> u32 {
+fn new_stg(doc: *mut Doc, node: *mut Node, writable: bool, is_root: bool) -> usize {
     doc_add(doc);
-    Box::into_raw(Box::new(Stg { vtbl: STG_VTBL.ptr(), refs: 1, root_vtbl: ROOT_VTBL.ptr(), doc, node, writable, is_root })) as u32
+    Box::into_raw(Box::new(Stg { vtbl: STG_VTBL.ptr(), refs: 1, root_vtbl: ROOT_VTBL.ptr(), doc, node, writable, is_root })) as usize
 }
 
-unsafe extern "stdcall" fn stg_query(this: *mut Stg, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_query(this: *mut Stg, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     let p = if *g == IID_IUNKNOWN || *g == IID_ISTORAGE {
-        this as u32
+        this as usize
     } else if *g == IID_IROOTSTORAGE && unsafe { (*this).is_root } {
-        unsafe { &(*this).root_vtbl as *const *const u32 as u32 }
+        unsafe { &(*this).root_vtbl as *const *const usize as usize }
     } else {
         unsafe { *o = 0 };
         return E_NOINTERFACE;
@@ -505,7 +510,7 @@ fn create_child(s: &Stg, name: *const u16, mode: u32, storage: bool) -> Result<*
     Ok(&mut **node.kids.last_mut().unwrap() as *mut Node)
 }
 
-unsafe extern "stdcall" fn stg_create_stream(this: &mut Stg, name: *const u16, mode: u32, _r1: u32, _r2: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_create_stream(this: &mut Stg, name: *const u16, mode: u32, _r1: u32, _r2: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -520,7 +525,7 @@ unsafe extern "stdcall" fn stg_create_stream(this: &mut Stg, name: *const u16, m
     }
 }
 
-unsafe extern "stdcall" fn stg_open_stream(this: &mut Stg, name: *const u16, _r1: u32, mode: u32, _r2: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_open_stream(this: &mut Stg, name: *const u16, _r1: usize, mode: u32, _r2: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -539,7 +544,7 @@ unsafe extern "stdcall" fn stg_open_stream(this: &mut Stg, name: *const u16, _r1
     unsafe { out(o, new_stm(this.doc, node, w)) }
 }
 
-unsafe extern "stdcall" fn stg_create_storage(this: &mut Stg, name: *const u16, mode: u32, _r1: u32, _r2: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_create_storage(this: &mut Stg, name: *const u16, mode: u32, _r1: u32, _r2: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -554,7 +559,7 @@ unsafe extern "stdcall" fn stg_create_storage(this: &mut Stg, name: *const u16, 
     }
 }
 
-unsafe extern "stdcall" fn stg_open_storage(this: &mut Stg, name: *const u16, _prio: u32, mode: u32, _snb: u32, _r: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_open_storage(this: &mut Stg, name: *const u16, _prio: usize, mode: u32, _snb: usize, _r: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -576,19 +581,19 @@ unsafe extern "stdcall" fn stg_open_storage(this: &mut Stg, name: *const u16, _p
 /// Copy `n`'s elements into the storage `dest` (any IStorage) through its
 /// methods, but those named in `skip` and, by `no_streams` and
 /// `no_storages`, those kinds.
-unsafe fn copy_into(n: &Node, dest: u32, skip: &[Vec<u16>], no_streams: bool, no_storages: bool) -> u32 {
+unsafe fn copy_into(n: &Node, dest: usize, skip: &[Vec<u16>], no_streams: bool, no_storages: bool) -> u32 {
     let mode = STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
     for k in &n.kids {
         if skip.iter().any(|s| same_name(s, &k.name)) {
             continue;
         }
         let name = zero(&k.name);
-        let mut o = 0u32;
+        let mut o = 0usize;
         if k.storage {
             if no_storages {
                 continue;
             }
-            let r = unsafe { call_method(dest, 5, &[name.as_ptr() as u32, mode, 0, 0, &mut o as *mut u32 as u32]) };
+            let r = unsafe { call_method(dest, 5, &[name.as_ptr() as usize, mode as usize, 0, 0, &mut o as *mut usize as usize]) };
             if r != S_OK {
                 return r;
             }
@@ -601,12 +606,12 @@ unsafe fn copy_into(n: &Node, dest: u32, skip: &[Vec<u16>], no_streams: bool, no
             if no_streams {
                 continue;
             }
-            let r = unsafe { call_method(dest, 3, &[name.as_ptr() as u32, mode, 0, 0, &mut o as *mut u32 as u32]) };
+            let r = unsafe { call_method(dest, 3, &[name.as_ptr() as usize, mode as usize, 0, 0, &mut o as *mut usize as usize]) };
             if r != S_OK {
                 return r;
             }
             let mut done = 0u32;
-            let r = unsafe { call_method(o, 4, &[k.data.as_ptr() as u32, k.data.len() as u32, &mut done as *mut u32 as u32]) };
+            let r = unsafe { call_method(o, 4, &[k.data.as_ptr() as usize, k.data.len() as usize, &mut done as *mut u32 as usize]) };
             unsafe { call_method(o, 2, &[]) };
             if r != S_OK {
                 return r;
@@ -617,19 +622,19 @@ unsafe fn copy_into(n: &Node, dest: u32, skip: &[Vec<u16>], no_streams: bool, no
 }
 
 /// A storage `dest` made like `n`: its class, state bits and elements.
-unsafe fn set_up_storage(n: &Node, dest: u32) -> u32 {
+unsafe fn set_up_storage(n: &Node, dest: usize) -> u32 {
     unsafe {
-        call_method(dest, 15, &[n.clsid.as_ptr() as u32]);
-        call_method(dest, 16, &[n.bits, u32::MAX]);
+        call_method(dest, 15, &[n.clsid.as_ptr() as usize]);
+        call_method(dest, 16, &[n.bits as usize, u32::MAX as usize]);
         copy_into(n, dest, &[], false, false)
     }
 }
 
 /// An SNB's names (a NULL-terminated array of strings).
-unsafe fn snb_names(snb: u32) -> Vec<Vec<u16>> {
+unsafe fn snb_names(snb: usize) -> Vec<Vec<u16>> {
     let mut v = Vec::new();
     if snb != 0 {
-        let mut p = snb as *const u32;
+        let mut p = snb as *const usize;
         while unsafe { *p } != 0 {
             v.push(unsafe { wstr(*p as *const u16) });
             p = unsafe { p.add(1) };
@@ -638,7 +643,7 @@ unsafe fn snb_names(snb: u32) -> Vec<Vec<u16>> {
     v
 }
 
-unsafe extern "stdcall" fn stg_copy_to(this: &mut Stg, n_iid: u32, iids: *const Guid, snb: u32, dest: u32) -> u32 {
+unsafe extern "stdcall" fn stg_copy_to(this: &mut Stg, n_iid: u32, iids: *const Guid, snb: usize, dest: usize) -> u32 {
     if dest == 0 {
         return STG_E_INVALIDPOINTER;
     }
@@ -655,12 +660,12 @@ unsafe extern "stdcall" fn stg_copy_to(this: &mut Stg, n_iid: u32, iids: *const 
         crate::trace(format_args!("IStorage::CopyTo {} elements", src.kids.len()));
     }
     unsafe {
-        call_method(dest, 15, &[src.clsid.as_ptr() as u32]);
+        call_method(dest, 15, &[src.clsid.as_ptr() as usize]);
         copy_into(&src, dest, &skip, no_streams, no_storages)
     }
 }
 
-unsafe extern "stdcall" fn stg_move_element_to(this: &mut Stg, name: *const u16, dest: u32, new_name: *const u16, flags: u32) -> u32 {
+unsafe extern "stdcall" fn stg_move_element_to(this: &mut Stg, name: *const u16, dest: usize, new_name: *const u16, flags: u32) -> u32 {
     if dest == 0 {
         return STG_E_INVALIDPOINTER;
     }
@@ -715,7 +720,7 @@ unsafe extern "stdcall" fn stg_revert(this: &mut Stg) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn stg_enum_elements(this: &mut Stg, _r1: u32, _r2: u32, _r3: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stg_enum_elements(this: &mut Stg, _r1: u32, _r2: usize, _r3: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -864,10 +869,10 @@ static STG_VTBL: Vtbl<18> = Vtbl([
 
 /// The storage an IRootStorage pointer belongs to.
 fn root_owner(this: *mut u32) -> *mut Stg {
-    unsafe { (this as *mut u8).sub(8) as *mut Stg }
+    unsafe { (this as *mut u8).sub(core::mem::offset_of!(Stg, root_vtbl)) as *mut Stg }
 }
 
-unsafe extern "stdcall" fn rs_query(this: *mut u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn rs_query(this: *mut u32, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { stg_query(root_owner(this), iid, o) }
 }
 
@@ -916,7 +921,7 @@ static ROOT_VTBL: Vtbl<4> = Vtbl([__sto_rs_query, __sto_rs_addref, __sto_rs_rele
 
 #[repr(C)]
 struct Stm {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     doc: *mut Doc,
     node: *mut Node,
@@ -930,19 +935,19 @@ impl Stm {
     }
 }
 
-fn new_stm(doc: *mut Doc, node: *mut Node, writable: bool) -> u32 {
+fn new_stm(doc: *mut Doc, node: *mut Node, writable: bool) -> usize {
     doc_add(doc);
-    Box::into_raw(Box::new(Stm { vtbl: STM_VTBL.ptr(), refs: 1, doc, node, pos: 0, writable })) as u32
+    Box::into_raw(Box::new(Stm { vtbl: STM_VTBL.ptr(), refs: 1, doc, node, pos: 0, writable })) as usize
 }
 
-unsafe extern "stdcall" fn stm_query(this: *mut Stm, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stm_query(this: *mut Stm, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_ISTREAM || *g == IID_ISEQUENTIALSTREAM {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -1000,15 +1005,14 @@ unsafe extern "stdcall" fn stm_write(this: &mut Stm, buf: *const u8, n: u32, don
     S_OK
 }
 
-unsafe extern "stdcall" fn stm_seek(this: &mut Stm, lo: u32, hi: u32, origin: u32, newpos: *mut u64) -> u32 {
-    let d = (lo as u64 | (hi as u64) << 32) as i64;
+unsafe extern "stdcall" fn stm_seek(this: &mut Stm, by: u64, origin: u32, newpos: *mut u64) -> u32 {
     let base = match origin {
         0 => 0i64,
         1 => this.pos as i64,
         2 => this.node().data.len() as i64,
         _ => return STG_E_INVALIDFUNCTION,
     };
-    let p = base + d;
+    let p = base + by as i64;
     if !(0..=u32::MAX as i64).contains(&p) {
         return STG_E_INVALIDFUNCTION;
     }
@@ -1019,27 +1023,27 @@ unsafe extern "stdcall" fn stm_seek(this: &mut Stm, lo: u32, hi: u32, origin: u3
     S_OK
 }
 
-unsafe extern "stdcall" fn stm_set_size(this: &mut Stm, lo: u32, hi: u32) -> u32 {
+unsafe extern "stdcall" fn stm_set_size(this: &mut Stm, size: u64) -> u32 {
     if !this.writable {
         return STG_E_ACCESSDENIED;
     }
-    if hi != 0 {
+    if size > u32::MAX as u64 {
         return 0x8003_0070; // STG_E_MEDIUMFULL
     }
-    this.node().data.resize(lo as usize, 0);
+    this.node().data.resize(size as usize, 0);
     unsafe { (*this.doc).dirty = true };
     S_OK
 }
 
-unsafe extern "stdcall" fn stm_copy_to(this: &mut Stm, dst: u32, lo: u32, hi: u32, rd: *mut u64, wr: *mut u64) -> u32 {
-    let want = if hi != 0 { u32::MAX as usize } else { lo as usize };
+unsafe extern "stdcall" fn stm_copy_to(this: &mut Stm, dst: usize, n: u64, rd: *mut u64, wr: *mut u64) -> u32 {
+    let want = n.min(u32::MAX as u64) as usize;
     let data = &this.node().data;
     let at = (this.pos as usize).min(data.len());
     let k = want.min(data.len() - at);
     let chunk = data[at..at + k].to_vec();
     this.pos += k as u64;
     let mut done = 0u32;
-    let r = unsafe { call_method(dst, 4, &[chunk.as_ptr() as u32, k as u32, &mut done as *mut u32 as u32]) };
+    let r = unsafe { call_method(dst, 4, &[chunk.as_ptr() as usize, k, &mut done as *mut u32 as usize]) };
     unsafe {
         if !rd.is_null() {
             rd.write_unaligned(k as u64);
@@ -1051,15 +1055,15 @@ unsafe extern "stdcall" fn stm_copy_to(this: &mut Stm, dst: u32, lo: u32, hi: u3
     r
 }
 
-extern "stdcall" fn stm_commit(_this: u32, _f: u32) -> u32 {
+extern "stdcall" fn stm_commit(_this: usize, _f: u32) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn stm_revert(_this: u32) -> u32 {
+extern "stdcall" fn stm_revert(_this: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn stm_lock(_this: u32, _a: u32, _b: u32, _c: u32, _d: u32, _t: u32) -> u32 {
+extern "stdcall" fn stm_lock(_this: usize, _at: u64, _n: u64, _t: u32) -> u32 {
     STG_E_INVALIDFUNCTION
 }
 
@@ -1070,7 +1074,7 @@ unsafe extern "stdcall" fn stm_stat(this: &mut Stm, p: *mut u8, flag: u32) -> u3
     unsafe { put_stat(p, name.as_deref(), STGTY_STREAM, n.data.len() as u64, n.times, mode, [0; 16], 0) }
 }
 
-unsafe extern "stdcall" fn stm_clone(this: &mut Stm, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn stm_clone(this: &mut Stm, o: *mut usize) -> u32 {
     let c = new_stm(this.doc, this.node, this.writable);
     unsafe { (*(c as *mut Stm)).pos = this.pos };
     unsafe { out(o, c) }
@@ -1121,24 +1125,24 @@ struct Item {
 
 #[repr(C)]
 struct Enum {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     items: Vec<Item>,
     at: usize,
 }
 
-fn new_enum(items: Vec<Item>, at: usize) -> u32 {
-    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.ptr(), refs: 1, items, at })) as u32
+fn new_enum(items: Vec<Item>, at: usize) -> usize {
+    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.ptr(), refs: 1, items, at })) as usize
 }
 
-unsafe extern "stdcall" fn en_query(this: *mut Enum, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn en_query(this: *mut Enum, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_IENUMSTATSTG {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -1163,7 +1167,7 @@ unsafe extern "stdcall" fn en_next(this: &mut Enum, n: u32, out_p: *mut u8, fetc
     let mut k = 0u32;
     while k < n && this.at < this.items.len() {
         let it = this.items[this.at].clone();
-        let r = unsafe { put_stat(out_p.add(k as usize * 72), Some(&it.name), it.ty, it.size, it.times, 0, it.clsid, it.bits) };
+        let r = unsafe { put_stat(out_p.add(k as usize * STAT), Some(&it.name), it.ty, it.size, it.times, 0, it.clsid, it.bits) };
         if r != S_OK {
             return r;
         }
@@ -1187,7 +1191,7 @@ unsafe extern "stdcall" fn en_reset(this: &mut Enum) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn en_clone(this: &mut Enum, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn en_clone(this: &mut Enum, o: *mut usize) -> u32 {
     unsafe { out(o, new_enum(this.items.clone(), this.at)) }
 }
 
@@ -1217,7 +1221,7 @@ fn temp_name() -> Vec<u16> {
     out[..len].to_vec()
 }
 
-fn root_object(doc: *mut Doc) -> u32 {
+fn root_object(doc: *mut Doc) -> usize {
     let node = unsafe { &mut *(*doc).root as *mut Node };
     let w = unsafe { (*doc).writable };
     new_stg(doc, node, w, true)
@@ -1226,7 +1230,7 @@ fn root_object(doc: *mut Doc) -> u32 {
 /// StgCreateDocfile(name, mode, reserved, ppstg): a new compound file
 /// (a temporary one, deleted on release, for a NULL name).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgCreateDocfile(name: *const u16, mode: u32, _r: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgCreateDocfile(name: *const u16, mode: u32, _r: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -1268,7 +1272,7 @@ pub unsafe extern "stdcall" fn StgCreateDocfile(name: *const u16, mode: u32, _r:
 
 /// StgOpenStorage(name, priority, mode, snbExclude, reserved, ppstg).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgOpenStorage(name: *const u16, _prio: u32, mode: u32, _snb: u32, _r: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgOpenStorage(name: *const u16, _prio: usize, mode: u32, _snb: usize, _r: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -1292,7 +1296,7 @@ pub unsafe extern "stdcall" fn StgOpenStorage(name: *const u16, _prio: u32, mode
 
 /// StgCreateDocfileOnILockBytes(plkbyt, mode, reserved, ppstg).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgCreateDocfileOnILockBytes(lb: u32, mode: u32, _r: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgCreateDocfileOnILockBytes(lb: usize, mode: u32, _r: u32, o: *mut usize) -> u32 {
     if o.is_null() || lb == 0 {
         return STG_E_INVALIDPOINTER;
     }
@@ -1312,7 +1316,7 @@ pub unsafe extern "stdcall" fn StgCreateDocfileOnILockBytes(lb: u32, mode: u32, 
 /// StgOpenStorageOnILockBytes(plkbyt, priority, mode, snbExclude,
 /// reserved, ppstg).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgOpenStorageOnILockBytes(lb: u32, _prio: u32, mode: u32, _snb: u32, _r: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgOpenStorageOnILockBytes(lb: usize, _prio: usize, mode: u32, _snb: usize, _r: u32, o: *mut usize) -> u32 {
     if o.is_null() || lb == 0 {
         return STG_E_INVALIDPOINTER;
     }
@@ -1349,13 +1353,13 @@ pub unsafe extern "stdcall" fn StgIsStorageFile(name: *const u16) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgIsStorageILockBytes(lb: u32) -> u32 {
+pub unsafe extern "stdcall" fn StgIsStorageILockBytes(lb: usize) -> u32 {
     if lb == 0 {
         return STG_E_INVALIDPOINTER;
     }
     let mut head = [0u8; 512];
     let mut got = 0u32;
-    let r = unsafe { call_method(lb, 3, &[0, 0, head.as_mut_ptr() as u32, 512, &mut got as *mut u32 as u32]) };
+    let r = unsafe { crate::invoke::u64_call(lb, 3, 0, &[head.as_mut_ptr() as usize, 512, &mut got as *mut u32 as usize]) };
     if r != S_OK {
         return r;
     }
@@ -1363,8 +1367,8 @@ pub unsafe extern "stdcall" fn StgIsStorageILockBytes(lb: u32) -> u32 {
 }
 
 /// The interface `iid` of a new root storage `stg` (released).
-unsafe fn query_root(stg: u32, iid: *const Guid, o: *mut u32) -> u32 {
-    let r = unsafe { call_method(stg, 0, &[iid as u32, o as u32]) };
+unsafe fn query_root(stg: usize, iid: *const Guid, o: *mut usize) -> u32 {
+    let r = unsafe { call_method(stg, 0, &[iid as usize, o as usize]) };
     unsafe { call_method(stg, 2, &[]) };
     r
 }
@@ -1372,7 +1376,7 @@ unsafe fn query_root(stg: u32, iid: *const Guid, o: *mut u32) -> u32 {
 /// StgCreateStorageEx(name, mode, format, attrs, options, reserved,
 /// riid, ppv): compound files only (STGFMT_STORAGE, DOCFILE, ANY).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgCreateStorageEx(name: *const u16, mode: u32, fmt: u32, _attrs: u32, _opts: u32, _r: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgCreateStorageEx(name: *const u16, mode: u32, fmt: u32, _attrs: u32, _opts: usize, _r: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -1390,7 +1394,7 @@ pub unsafe extern "stdcall" fn StgCreateStorageEx(name: *const u16, mode: u32, f
 /// StgOpenStorageEx(name, mode, format, attrs, options, reserved, riid,
 /// ppv).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn StgOpenStorageEx(name: *const u16, mode: u32, fmt: u32, _attrs: u32, _opts: u32, _r: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn StgOpenStorageEx(name: *const u16, mode: u32, fmt: u32, _attrs: u32, _opts: usize, _r: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() {
         return STG_E_INVALIDPOINTER;
     }
@@ -1411,19 +1415,19 @@ pub extern "stdcall" fn StgSetTimes(_name: *const u16, _c: *const u64, _a: *cons
 }
 
 /// The class a storage's Stat reports.
-unsafe fn storage_class(stg: u32) -> Result<[u8; 16], u32> {
-    let mut st = [0u8; 72];
-    let r = unsafe { call_method(stg, 17, &[st.as_mut_ptr() as u32, STATFLAG_NONAME]) };
+unsafe fn storage_class(stg: usize) -> Result<[u8; 16], u32> {
+    let mut st = [0u8; STAT];
+    let r = unsafe { call_method(stg, 17, &[st.as_mut_ptr() as usize, STATFLAG_NONAME as usize]) };
     if r != S_OK {
         return Err(r);
     }
     let mut g = [0u8; 16];
-    g.copy_from_slice(&st[48..64]);
+    g.copy_from_slice(&st[at(48, 56)..at(64, 72)]);
     Ok(g)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadClassStg(stg: u32, o: *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn ReadClassStg(stg: usize, o: *mut u8) -> u32 {
     if stg == 0 || o.is_null() {
         return E_INVALIDARG;
     }
@@ -1437,20 +1441,20 @@ pub unsafe extern "stdcall" fn ReadClassStg(stg: u32, o: *mut u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteClassStg(stg: u32, clsid: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn WriteClassStg(stg: usize, clsid: *const u8) -> u32 {
     if stg == 0 || clsid.is_null() {
         return E_INVALIDARG;
     }
-    unsafe { call_method(stg, 15, &[clsid as u32]) }
+    unsafe { call_method(stg, 15, &[clsid as usize]) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadClassStm(stm: u32, o: *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn ReadClassStm(stm: usize, o: *mut u8) -> u32 {
     if stm == 0 || o.is_null() {
         return E_INVALIDARG;
     }
     let mut got = 0u32;
-    let r = unsafe { call_method(stm, 3, &[o as u32, 16, &mut got as *mut u32 as u32]) };
+    let r = unsafe { call_method(stm, 3, &[o as usize, 16, &mut got as *mut u32 as usize]) };
     if r != S_OK {
         return r;
     }
@@ -1458,12 +1462,12 @@ pub unsafe extern "stdcall" fn ReadClassStm(stm: u32, o: *mut u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteClassStm(stm: u32, clsid: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn WriteClassStm(stm: usize, clsid: *const u8) -> u32 {
     if stm == 0 || clsid.is_null() {
         return E_INVALIDARG;
     }
     let mut done = 0u32;
-    unsafe { call_method(stm, 4, &[clsid as u32, 16, &mut done as *mut u32 as u32]) }
+    unsafe { call_method(stm, 4, &[clsid as usize, 16, &mut done as *mut u32 as usize]) }
 }
 
 /// Is `name` (with its NUL) a file?
@@ -1532,7 +1536,7 @@ fn put_ansi(v: &mut Vec<u8>, s: &[u8]) {
 
 /// WriteFmtUserTypeStg(pstg, cf, lpszUserType): the CompObj stream.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteFmtUserTypeStg(stg: u32, cf: u32, user: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn WriteFmtUserTypeStg(stg: usize, cf: u32, user: *const u16) -> u32 {
     if stg == 0 {
         return E_INVALIDARG;
     }
@@ -1561,32 +1565,32 @@ pub unsafe extern "stdcall" fn WriteFmtUserTypeStg(stg: u32, cf: u32, user: *con
     // stop where the stream does).
     v.extend_from_slice(&0u32.to_le_bytes());
     let name = comp_obj_name();
-    let mut s = 0u32;
-    let r = unsafe { call_method(stg, 3, &[name.as_ptr() as u32, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &mut s as *mut u32 as u32]) };
+    let mut s = 0usize;
+    let r = unsafe { call_method(stg, 3, &[name.as_ptr() as usize, (STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE) as usize, 0, 0, &mut s as *mut usize as usize]) };
     if r != S_OK {
         return r;
     }
     let mut done = 0u32;
-    let r = unsafe { call_method(s, 4, &[v.as_ptr() as u32, v.len() as u32, &mut done as *mut u32 as u32]) };
+    let r = unsafe { call_method(s, 4, &[v.as_ptr() as usize, v.len(), &mut done as *mut u32 as usize]) };
     unsafe { call_method(s, 2, &[]) };
     r
 }
 
 /// ReadFmtUserTypeStg(pstg, pcf, lplpszUserType).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadFmtUserTypeStg(stg: u32, pcf: *mut u32, user: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn ReadFmtUserTypeStg(stg: usize, pcf: *mut u32, user: *mut usize) -> u32 {
     if stg == 0 {
         return E_INVALIDARG;
     }
     let name = comp_obj_name();
-    let mut s = 0u32;
-    let r = unsafe { call_method(stg, 4, &[name.as_ptr() as u32, 0, STGM_SHARE_EXCLUSIVE, 0, &mut s as *mut u32 as u32]) };
+    let mut s = 0usize;
+    let r = unsafe { call_method(stg, 4, &[name.as_ptr() as usize, 0, STGM_SHARE_EXCLUSIVE as usize, 0, &mut s as *mut usize as usize]) };
     if r != S_OK {
         return r;
     }
     let mut data = vec![0u8; 4096];
     let mut got = 0u32;
-    unsafe { call_method(s, 3, &[data.as_mut_ptr() as u32, 4096, &mut got as *mut u32 as u32]) };
+    unsafe { call_method(s, 3, &[data.as_mut_ptr() as usize, 4096, &mut got as *mut u32 as usize]) };
     unsafe { call_method(s, 2, &[]) };
     data.truncate(got as usize);
     let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -1613,41 +1617,41 @@ pub unsafe extern "stdcall" fn ReadFmtUserTypeStg(stg: u32, pcf: *mut u32, user:
     }
     if !user.is_null() {
         let text: Vec<u16> = user_type.iter().take_while(|&&c| c != 0).map(|&c| c as u16).collect();
-        let p = CoTaskMemAlloc((text.len() as u32 + 1) * 2) as *mut u16;
+        let p = CoTaskMemAlloc((text.len() + 1) * 2) as *mut u16;
         if p.is_null() {
             return E_OUTOFMEMORY;
         }
         unsafe {
             core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
             *p.add(text.len()) = 0;
-            *user = p as u32;
+            *user = p as usize;
         }
     }
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetConvertStg(_stg: u32) -> u32 {
+pub extern "stdcall" fn GetConvertStg(_stg: usize) -> u32 {
     S_FALSE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetConvertStg(_stg: u32, _convert: i32) -> u32 {
+pub extern "stdcall" fn SetConvertStg(_stg: usize, _convert: i32) -> u32 {
     S_OK
 }
 
 // ---- Saving and loading objects ----
 
 /// The object's class (IPersist::GetClassID, slot 3 of any IPersist*).
-unsafe fn class_of(persist: u32) -> Result<[u8; 16], u32> {
+unsafe fn class_of(persist: usize) -> Result<[u8; 16], u32> {
     let mut g = [0u8; 16];
-    let r = unsafe { call_method(persist, 3, &[g.as_mut_ptr() as u32]) };
+    let r = unsafe { call_method(persist, 3, &[g.as_mut_ptr() as usize]) };
     if r != S_OK { Err(r) } else { Ok(g) }
 }
 
 /// OleSave(pPS, pStg, fSameAsLoad): the class, then IPersistStorage::Save.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleSave(ps: u32, stg: u32, same: i32) -> u32 {
+pub unsafe extern "stdcall" fn OleSave(ps: usize, stg: usize, same: i32) -> u32 {
     if ps == 0 || stg == 0 {
         return E_INVALIDARG;
     }
@@ -1659,7 +1663,7 @@ pub unsafe extern "stdcall" fn OleSave(ps: u32, stg: u32, same: i32) -> u32 {
     if r != S_OK {
         return r;
     }
-    let r = unsafe { call_method(ps, 7, &[stg, same as u32]) };
+    let r = unsafe { call_method(ps, 7, &[stg, same as usize]) };
     if r == S_OK {
         unsafe { call_method(stg, 9, &[0]) };
     }
@@ -1668,7 +1672,7 @@ pub unsafe extern "stdcall" fn OleSave(ps: u32, stg: u32, same: i32) -> u32 {
 
 /// OleSaveToStream(pPStm, pStm): the class, then IPersistStream::Save.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleSaveToStream(ps: u32, stm: u32) -> u32 {
+pub unsafe extern "stdcall" fn OleSaveToStream(ps: usize, stm: usize) -> u32 {
     if stm == 0 {
         return E_INVALIDARG;
     }
@@ -1690,7 +1694,7 @@ pub unsafe extern "stdcall" fn OleSaveToStream(ps: u32, stm: u32) -> u32 {
 /// OleLoadFromStream(pStm, iid, ppv): an object of the stream's class,
 /// loaded with IPersistStream::Load.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleLoadFromStream(stm: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleLoadFromStream(stm: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -1701,10 +1705,10 @@ pub unsafe extern "stdcall" fn OleLoadFromStream(stm: u32, iid: *const Guid, o: 
         return r;
     }
     let clsid = Guid::from_bytes(&g);
-    let mut obj = 0u32;
+    let mut obj = 0usize;
     if crate::moniker::is_ours(&clsid) {
         let Some(mk) = crate::moniker::read_body(&clsid, &mut crate::moniker::stream_reader(stm)) else { return 0x8000_4005 };
-        let r = unsafe { call_method(mk, 0, &[iid as u32, o as u32]) };
+        let r = unsafe { call_method(mk, 0, &[iid as usize, o as usize]) };
         unsafe { call_method(mk, 2, &[]) };
         return r;
     }
@@ -1712,8 +1716,8 @@ pub unsafe extern "stdcall" fn OleLoadFromStream(stm: u32, iid: *const Guid, o: 
     if r != S_OK {
         return r;
     }
-    let mut ps = 0u32;
-    let r = unsafe { call_method(obj, 0, &[&IID_IPERSISTSTREAM as *const Guid as u32, &mut ps as *mut u32 as u32]) };
+    let mut ps = 0usize;
+    let r = unsafe { call_method(obj, 0, &[&IID_IPERSISTSTREAM as *const Guid as usize, &mut ps as *mut usize as usize]) };
     if r != S_OK {
         unsafe { call_method(obj, 2, &[]) };
         return r;

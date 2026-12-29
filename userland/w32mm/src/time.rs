@@ -16,8 +16,8 @@ struct Timer {
     /// Posted to end the timer.
     end: Event,
     delay: u32,
-    callback: u32,
-    user: u32,
+    callback: usize,
+    user: usize,
     flags: u32,
 }
 
@@ -30,7 +30,7 @@ pub extern "stdcall" fn timeGetTime() -> u32 {
 
 /// MMTIME: wType TIME_MS (1), the milliseconds.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn timeGetSystemTime(t: u32, cb: u32) -> u32 {
+pub unsafe extern "stdcall" fn timeGetSystemTime(t: usize, cb: u32) -> u32 {
     if t == 0 || cb < 8 {
         return TIMERR_NOCANDO;
     }
@@ -41,7 +41,7 @@ pub unsafe extern "stdcall" fn timeGetSystemTime(t: u32, cb: u32) -> u32 {
 
 /// TIMECAPS: periods of 1 ms to 1000 s.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn timeGetDevCaps(caps: u32, cb: u32) -> u32 {
+pub unsafe extern "stdcall" fn timeGetDevCaps(caps: usize, cb: u32) -> u32 {
     if caps == 0 || cb < 8 {
         return TIMERR_NOCANDO;
     }
@@ -62,7 +62,8 @@ pub extern "stdcall" fn timeEndPeriod(ms: u32) -> u32 {
 
 /// A timer's thread. Each tick is a delay after the last was due, not
 /// after its callback returned.
-extern "stdcall" fn run(id: u32) -> u32 {
+extern "stdcall" fn run(id: usize) -> u32 {
+    let id = id as u32;
     urgent();
     let find = || TIMERS.with(|(_, v)| v.iter().find(|t| t.id == id).map(|t| (t.end, t.delay, t.callback, t.user, t.flags)));
     let Some((end, delay, callback, user, flags)) = find() else { return 0 };
@@ -73,13 +74,13 @@ extern "stdcall" fn run(id: u32) -> u32 {
             break;
         }
         if flags & CALL16 != 0 {
-            host16(HOST_CALL, callback, id, 0, user, 0, 0);
+            host16(HOST_CALL, callback as u32, id, 0, user as u32, 0, 0);
         } else if flags & TIME_CALLBACK_EVENT_SET != 0 {
-            unsafe { SetEvent(callback) };
+            unsafe { SetEvent(callback as u32) };
         } else if flags & TIME_CALLBACK_EVENT_PULSE != 0 {
-            unsafe { PulseEvent(callback) };
+            unsafe { PulseEvent(callback as u32) };
         } else {
-            let f: extern "stdcall" fn(u32, u32, u32, u32, u32) = unsafe { core::mem::transmute(callback as usize) };
+            let f: extern "stdcall" fn(u32, u32, usize, usize, usize) = unsafe { core::mem::transmute(callback) };
             f(id, 0, user, 0, 0);
         }
         if flags & TIME_PERIODIC == 0 {
@@ -99,7 +100,7 @@ extern "stdcall" fn run(id: u32) -> u32 {
 /// timeSetEvent(delay, resolution, callback, user, flags): the timer's
 /// ID, 0 if there is none.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn timeSetEvent(delay: u32, _res: u32, callback: u32, user: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn timeSetEvent(delay: u32, _res: u32, callback: usize, user: usize, flags: u32) -> u32 {
     if delay == 0 || delay > 1_000_000 || callback == 0 {
         return 0;
     }
@@ -115,7 +116,7 @@ pub extern "stdcall" fn timeSetEvent(delay: u32, _res: u32, callback: u32, user:
         v.push(Timer { id: *last, end, delay, callback, user, flags });
         *last
     });
-    if !spawn(run, id) {
+    if !spawn(run, id as usize) {
         TIMERS.with(|(_, v)| v.retain(|t| t.id != id));
         end.close();
         return 0;

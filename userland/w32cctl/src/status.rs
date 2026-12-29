@@ -48,7 +48,7 @@ struct Part {
     right: i32,
     text: Vec<u16>,
     flags: u32,
-    data: u32,
+    data: usize,
     icon: u32,
 }
 
@@ -116,8 +116,8 @@ fn draw_part(hdc: u32, h: u32, p: &Part, r: &Rect, k: usize) {
     if p.flags & SBT_OWNERDRAW != 0 {
         let parent = unsafe { GetParent(h) };
         let id = unsafe { GetWindowLongW(h, GWL_ID) };
-        let dis = [0u32, id, k as u32, 1, 0, h, hdc, br.l as u32, br.t as u32, br.r as u32, br.b as u32, p.data];
-        unsafe { SendMessageW(parent, WM_DRAWITEM, id, dis.as_ptr() as u32) };
+        let dis = draw_item(0, id, k as u32, 0, h, hdc, &br, p.data);
+        unsafe { SendMessageW(parent, WM_DRAWITEM, id as usize, dis.ptr()) };
         return;
     }
     let mut x = br.l + 2;
@@ -160,7 +160,7 @@ fn on_paint(h: u32) {
     });
 }
 
-fn get_text(t: &Status, k: u32, buf: u32, wide: bool, copy: bool) -> u32 {
+fn get_text(t: &Status, k: usize, buf: usize, wide: bool, copy: bool) -> usize {
     let p = if k & 0xff == 255 || t.simple && k == 0 { Some(&t.simple_part) } else { t.parts.get(k as usize & 0xff) };
     let Some(p) = p else { return 0 };
     if p.flags & SBT_OWNERDRAW != 0 {
@@ -169,11 +169,11 @@ fn get_text(t: &Status, k: u32, buf: u32, wide: bool, copy: bool) -> u32 {
     if copy && buf != 0 {
         put_text(&p.text, buf, i32::MAX, wide);
     }
-    (p.text.len() as u32 & 0xffff) | (p.flags & 0xffff) << 16
+    crate::handle((p.text.len() as u32 & 0xffff) | (p.flags & 0xffff) << 16)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Status {
@@ -212,13 +212,13 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETTEXT => {
             if let Some(p) = t.parts.first_mut() {
                 p.text = text_arg(l, true).unwrap_or_default();
@@ -226,16 +226,13 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
             invalidate(h);
             1
         }
-        WM_GETTEXTLENGTH => t.parts.first().map_or(0, |p| p.text.len() as u32),
-        WM_GETTEXT => t.parts.first().map_or(0, |p| put_text(&p.text, l, w as i32, true)),
+        WM_GETTEXTLENGTH => t.parts.first().map_or(0, |p| crate::handle(p.text.len() as u32)),
+        WM_GETTEXT => t.parts.first().map_or(0, |p| crate::handle(put_text(&p.text, l, w as i32, true))),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let (x, y) = (lo(l), hi(l));
             let k = part_rects(h, t).iter().position(|r| x >= r.l && x < r.r + 2).map_or(u32::MAX, |k| k as u32);
             // NMMOUSE: dwItemSpec, dwItemData, pt, dwHitInfo.
-            let mut b = Vec::new();
-            for v in [k, 0, x as u32, y as u32, 0] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
+            let b = Fields::new().w(crate::handle(k)).w(0).d(x as u32).d(y as u32).w(0);
             let code = match m {
                 WM_LBUTTONDOWN => NM_CLICK,
                 WM_RBUTTONDOWN => NM_RCLICK,
@@ -249,8 +246,8 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
             let flags = w & 0xff00;
             let part = if k == 255 { Some(&mut t.simple_part) } else { t.parts.get_mut(k as usize) };
             let Some(p) = part else { return 0 };
-            p.flags = flags;
-            if flags & SBT_OWNERDRAW != 0 {
+            p.flags = flags as u32;
+            if flags & crate::handle(SBT_OWNERDRAW) != 0 {
                 p.data = l;
             } else {
                 p.text = text_arg(l, m == SB_SETTEXTW).unwrap_or_default();
@@ -267,7 +264,7 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
             }
             let mut parts = Vec::with_capacity(n);
             for k in 0..n {
-                let right = rd32(l, 4 * k as u32) as i32;
+                let right = rd32(l, crate::handle(4 * k as u32)) as i32;
                 let mut p = t.parts.get(k).cloned().unwrap_or_default();
                 p.right = right;
                 parts.push(p);
@@ -279,10 +276,10 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
         SB_GETPARTS => {
             if l != 0 {
                 for (k, p) in t.parts.iter().take(w as usize).enumerate() {
-                    wr32(l, 4 * k as u32, p.right as u32);
+                    wr32(l, crate::handle(4 * k as u32), p.right as u32);
                 }
             }
-            t.parts.len() as u32
+            crate::handle(t.parts.len() as u32)
         }
         SB_GETBORDERS => {
             if l != 0 {
@@ -302,7 +299,7 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
             invalidate(h);
             0
         }
-        SB_ISSIMPLE => t.simple as u32,
+        SB_ISSIMPLE => crate::handle(t.simple as u32),
         SB_GETRECT => {
             let rects = part_rects(h, t);
             let k = if t.simple { 0 } else { w as usize };
@@ -317,21 +314,21 @@ pub extern "stdcall" fn Rs2CctlStatusProc(h: u32, m: u32, w: u32, l: u32) -> u32
         SB_SETICON => {
             let part = if w as i32 == -1 { Some(&mut t.simple_part) } else { t.parts.get_mut(w as usize) };
             let Some(p) = part else { return 0 };
-            p.icon = l;
+            p.icon = l as u32;
             invalidate(h);
             1
         }
         SB_GETICON => {
             let part = if w as i32 == -1 { Some(&t.simple_part) } else { t.parts.get(w as usize) };
-            part.map_or(0, |p| p.icon)
+            part.map_or(0, |p| crate::handle(p.icon))
         }
         SB_SETTIPTEXTA | SB_SETTIPTEXTW | SB_GETTIPTEXTA | SB_GETTIPTEXTW => 0,
         SB_SETBKCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bk, if l == 0xff00_0000 { u32::MAX } else { l })
+            crate::handle(core::mem::replace(&mut t.bk, if l as u32 == 0xff00_0000 { u32::MAX } else { l as u32 }))
         }
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

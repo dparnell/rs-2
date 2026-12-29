@@ -119,7 +119,7 @@ fn on_paint(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Progress { min: 0, max: 100, pos: 0, step: 10, bar: CLR_DEFAULT, bk: CLR_DEFAULT, state: 1, marquee: None });
@@ -143,7 +143,7 @@ pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: u32, l: u32) -> u
             invalidate(h);
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             if let Some(mq) = t.marquee.as_mut() {
                 let c = client(h);
                 let vert = style(h) & PBS_VERTICAL != 0;
@@ -170,22 +170,22 @@ pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: u32, l: u32) -> u
             let p = t.pos;
             set_pos(h, t, p);
             invalidate(h);
-            old
+            crate::handle(old)
         }
         PBM_GETRANGE => {
             if l != 0 {
                 wr32(l, 0, t.min as u32);
                 wr32(l, 4, t.max as u32);
             }
-            if w != 0 { t.min as u32 } else { t.max as u32 }
+            if w != 0 { crate::handle(t.min as u32) } else { crate::handle(t.max as u32) }
         }
-        PBM_SETPOS => set_pos(h, t, w as i32),
+        PBM_SETPOS => crate::handle(set_pos(h, t, w as i32)),
         PBM_DELTAPOS => {
             let v = t.pos.saturating_add(w as i32);
-            set_pos(h, t, v)
+            crate::handle(set_pos(h, t, v))
         }
-        PBM_SETSTEP => core::mem::replace(&mut t.step, w as i32) as u32,
-        PBM_GETSTEP => t.step as u32,
+        PBM_SETSTEP => crate::handle(core::mem::replace(&mut t.step, w as i32) as u32),
+        PBM_GETSTEP => crate::handle(t.step as u32),
         PBM_STEPIT => {
             // Past the end it starts again from the beginning.
             let mut v = t.pos.saturating_add(t.step);
@@ -194,35 +194,35 @@ pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: u32, l: u32) -> u
             } else if v < t.min {
                 v = t.max - (t.min - v);
             }
-            set_pos(h, t, v)
+            crate::handle(set_pos(h, t, v))
         }
-        PBM_GETPOS => t.pos as u32,
+        PBM_GETPOS => crate::handle(t.pos as u32),
         PBM_SETBARCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bar, l)
+            core::mem::replace(&mut t.bar, l as u32) as usize
         }
-        PBM_GETBARCOLOR => t.bar,
+        PBM_GETBARCOLOR => t.bar as usize,
         CCM_SETBKCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bk, l)
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
-        PBM_GETBKCOLOR => t.bk,
+        PBM_GETBKCOLOR => t.bk as usize,
         PBM_SETMARQUEE => {
             if w != 0 {
                 t.marquee.get_or_insert(0);
-                unsafe { SetTimer(h, TIMER_ID, if l == 0 { 30 } else { l }, 0) };
+                unsafe { SetTimer(h, crate::handle(TIMER_ID), if l == 0 { 30 } else { l as u32 }, 0) };
             } else {
                 t.marquee = None;
-                unsafe { KillTimer(h, TIMER_ID) };
+                unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
             }
             invalidate(h);
             1
         }
         PBM_SETSTATE => {
             invalidate(h);
-            core::mem::replace(&mut t.state, w)
+            crate::handle(core::mem::replace(&mut t.state, w as u32))
         }
-        PBM_GETSTATE => t.state,
+        PBM_GETSTATE => crate::handle(t.state),
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }

@@ -9,6 +9,9 @@
  * serves, its IDispatch DispInvoke over the type info.
  */
 
+/* A vtable's size or a method's offset, in slots. */
+#define VT(n) ((n) * (int)sizeof(void *))
+
 static const GUID LIBID_Adv32Com = {0x6b1f4d10, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
 static const GUID IID_ICalc = {0x6b1f4d11, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
 static const GUID CLSID_Calc = {0x6b1f4d12, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
@@ -305,6 +308,156 @@ static HRESULT load_own_typelib(const WCHAR *suffix, ITypeLib **tl)
     return LoadTypeLib(path, tl);
 }
 
+static int wstr_is(BSTR b, const WCHAR *s);
+
+/* Objects whose interfaces OLE32's own proxies serve, for com_own_proxies:
+   a stream, a storage and a data object (the data cache). */
+static const GUID CLSID_Own[3] = {
+    {0x6b1f4d31, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}},
+    {0x6b1f4d32, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}},
+    {0x6b1f4d33, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}},
+};
+static IUnknown *own_obj[3];
+static DWORD own_rot[3];
+
+static void own_register(void)
+{
+    static const WCHAR *names[] = {L"First", L"The second stream"};
+    ILockBytes *lb = NULL;
+    IStream *s;
+    IDataObject *d = NULL;
+    FORMATETC f = {CF_TEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    int i;
+
+    CreateStreamOnHGlobal(NULL, TRUE, (IStream **)&own_obj[0]);
+    CreateILockBytesOnHGlobal(NULL, TRUE, &lb);
+    StgCreateDocfileOnILockBytes(lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, (IStorage **)&own_obj[1]);
+    for (i = 0; own_obj[1] && i < 2; i++) {
+        if (IStorage_CreateStream((IStorage *)own_obj[1], names[i], STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == S_OK) {
+            IStream_Write(s, "0123456789", 5 + 5 * i, NULL);
+            IStream_Release(s);
+        }
+    }
+    if (CreateDataCache(NULL, &CLSID_NULL, &IID_IDataObject, (void **)&d) == S_OK) {
+        IOleCache *c;
+        STGMEDIUM m = {TYMED_HGLOBAL};
+        if (IDataObject_QueryInterface(d, &IID_IOleCache, (void **)&c) == S_OK) {
+            DWORD conn;
+            BITMAPINFOHEADER *h;
+            m.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof *h + 4);
+            h = GlobalLock(m.hGlobal);
+            h->biSize = sizeof *h;
+            h->biWidth = h->biHeight = h->biPlanes = 1;
+            h->biBitCount = 24;
+            strcpy((char *)(h + 1), "rgb");
+            GlobalUnlock(m.hGlobal);
+            f.cfFormat = CF_DIB;
+            IOleCache_Cache(c, &f, ADVF_PRIMEFIRST, &conn);
+            IOleCache_SetData(c, &f, &m, TRUE);
+            IOleCache_Release(c);
+        }
+        own_obj[2] = (IUnknown *)d;
+    }
+    for (i = 0; i < 3; i++)
+        if (own_obj[i])
+            RegisterActiveObject(own_obj[i], &CLSID_Own[i], ACTIVEOBJECT_STRONG, &own_rot[i]);
+}
+
+static void own_revoke(void)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        if (own_obj[i]) {
+            RevokeActiveObject(own_rot[i], NULL);
+            IUnknown_Release(own_obj[i]);
+        }
+}
+
+/* The other side, while the server runs. */
+static void com_own_proxies(void)
+{
+    IUnknown *u = NULL;
+    IStream *s = NULL;
+    IStorage *g = NULL;
+    IDataObject *d = NULL;
+    STATSTG st, two[4];
+    ULARGE_INTEGER at, size;
+    LARGE_INTEGER to;
+    char b[32] = {0};
+    ULONG n = 0;
+    HRESULT hr;
+
+    check("a stream of the server's", GetActiveObject(&CLSID_Own[0], NULL, &u) == S_OK && u
+        && IUnknown_QueryInterface(u, &IID_IStream, (void **)&s) == S_OK && s);
+    if (s) {
+        check("IStream::Write", IStream_Write(s, "between the two", 15, &n) == S_OK && n == 15);
+        to.QuadPart = -7;
+        check("IStream::Seek from the end", IStream_Seek(s, to, STREAM_SEEK_CUR, &at) == S_OK && at.QuadPart == 8);
+        check("IStream::Read", IStream_Read(s, b, 20, &n) >= S_OK && n == 7 && !strcmp(b, "the two"));
+        size.QuadPart = 4;
+        memset(&st, 0xcc, sizeof st);
+        check("IStream::SetSize, Stat", IStream_SetSize(s, size) == S_OK && IStream_Stat(s, &st, STATFLAG_NONAME) == S_OK
+            && st.type == STGTY_STREAM && st.cbSize.QuadPart == 4 && st.pwcsName == NULL);
+        IStream_Release(s);
+    }
+    if (u)
+        IUnknown_Release(u);
+    u = NULL;
+    check("a storage of the server's", GetActiveObject(&CLSID_Own[1], NULL, &u) == S_OK && u
+        && IUnknown_QueryInterface(u, &IID_IStorage, (void **)&g) == S_OK && g);
+    if (g) {
+        IEnumSTATSTG *e = NULL;
+        check("IStorage::EnumElements, Next(4)", IStorage_EnumElements(g, 0, NULL, 0, &e) == S_OK && e
+            && IEnumSTATSTG_Next(e, 4, two, &n) == S_FALSE && n == 2);
+        if (n == 2) {
+            int k = two[0].cbSize.QuadPart == 5 ? 0 : 1;
+            check("...its two streams", wstr_is(two[k].pwcsName, L"First") && two[k].type == STGTY_STREAM && two[k].cbSize.QuadPart == 5
+                && wstr_is(two[1 - k].pwcsName, L"The second stream") && two[1 - k].cbSize.QuadPart == 10);
+            CoTaskMemFree(two[0].pwcsName);
+            CoTaskMemFree(two[1].pwcsName);
+        }
+        if (e)
+            IEnumSTATSTG_Release(e);
+        s = NULL;
+        memset(b, 0, sizeof b);
+        check("IStorage::OpenStream", IStorage_OpenStream(g, L"First", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK && s
+            && IStream_Read(s, b, 9, &n) >= S_OK && n == 5 && !strcmp(b, "01234"));
+        if (s)
+            IStream_Release(s);
+        check("IStorage::Stat", IStorage_SetClass(g, &CLSID_Own[1]) == S_OK && IStorage_Stat(g, &st, STATFLAG_NONAME) == S_OK
+            && st.type == STGTY_STORAGE && IsEqualGUID(&st.clsid, &CLSID_Own[1]));
+        IStorage_Release(g);
+    }
+    if (u)
+        IUnknown_Release(u);
+    u = NULL;
+    check("a data object of the server's", GetActiveObject(&CLSID_Own[2], NULL, &u) == S_OK && u
+        && IUnknown_QueryInterface(u, &IID_IDataObject, (void **)&d) == S_OK && d);
+    if (d) {
+        FORMATETC f = {0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}, got[3];
+        STGMEDIUM m;
+        IEnumFORMATETC *e = NULL;
+        f.cfFormat = CF_DIB;
+        memset(&m, 0xcc, sizeof m);
+        hr = IDataObject_GetData(d, &f, &m);
+        checkv("IDataObject::GetData", hr == S_OK && m.tymed == TYMED_HGLOBAL && m.pUnkForRelease == NULL && !strcmp((char *)GlobalLock(m.hGlobal) + sizeof(BITMAPINFOHEADER), "rgb"), hr);
+        if (hr == S_OK) {
+            GlobalUnlock(m.hGlobal);
+            ReleaseStgMedium(&m);
+        }
+        f.cfFormat = CF_TEXT;
+        check("IDataObject::QueryGetData: another format", IDataObject_QueryGetData(d, &f) != S_OK);
+        if (IDataObject_EnumFormatEtc(d, DATADIR_GET, &e) == S_OK && e) {
+            check("IEnumFORMATETC::Next(3)", IEnumFORMATETC_Next(e, 3, got, &n) == S_FALSE && n == 1 && got[0].ptd == NULL
+                && got[0].cfFormat == CF_DIB && got[0].lindex == -1 && got[0].tymed == TYMED_HGLOBAL);
+            IEnumFORMATETC_Release(e);
+        }
+        IDataObject_Release(d);
+    }
+    if (u)
+        IUnknown_Release(u);
+}
+
 /* "ADV32 comserver" (started by COM with -Embedding after it). */
 static int comserver(void)
 {
@@ -328,10 +481,12 @@ static int comserver(void)
     }
     /* The class object is the running object of the class too. */
     RegisterActiveObject((IUnknown *)&calc_factory, &CLSID_Calc, ACTIVEOBJECT_WEAK, &rot);
+    own_register();
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    own_revoke();
     RevokeActiveObject(rot, NULL);
     CoRevokeClassObject(cookie);
     snprintf(b, sizeof b, "comserver %lu: done", (unsigned long)GetCurrentProcessId());
@@ -375,7 +530,7 @@ static void com_types(void)
     if (hr != S_OK)
         return;
     check("ITypeLib::GetLibAttr", ITypeLib_GetLibAttr(tl, &la) == S_OK && IsEqualGUID(&la->guid, &LIBID_Adv32Com)
-        && la->wMajorVerNum == 1 && la->wMinorVerNum == 2 && la->syskind == SYS_WIN32);
+        && la->wMajorVerNum == 1 && la->wMinorVerNum == 2 && la->syskind == (sizeof(void *) == 8 ? SYS_WIN64 : SYS_WIN32));
     ITypeLib_ReleaseTLibAttr(tl, la);
     check("ITypeLib::GetTypeInfoCount", ITypeLib_GetTypeInfoCount(tl) == 2);
     check("ITypeLib::GetDocumentation(-1)", ITypeLib_GetDocumentation(tl, -1, &name, &doc, NULL, NULL) == S_OK
@@ -398,7 +553,7 @@ static void com_types(void)
     }
     check("GetRefTypeOfImplType(-1): its TKIND_INTERFACE view", ITypeInfo_GetRefTypeOfImplType(ti, -1, &h) == S_OK
         && ITypeInfo_GetRefTypeInfo(ti, h, &twin) == S_OK && ITypeInfo_GetTypeAttr(twin, &ta) == S_OK
-        && ta->typekind == TKIND_INTERFACE && ta->cbSizeVft == 76);
+        && ta->typekind == TKIND_INTERFACE && ta->cbSizeVft == VT(19));
     if (!twin)
         return;
     ITypeInfo_ReleaseTypeAttr(twin, ta);
@@ -411,7 +566,7 @@ static void com_types(void)
         ITypeInfo_Release(base);
     }
     check("the interface view's FUNCDESC: [retval] a parameter", ITypeInfo_GetFuncDesc(twin, 0, &fd) == S_OK
-        && fd->memid == 1 && fd->oVft == 28 && fd->cParams == 3 && fd->elemdescFunc.tdesc.vt == VT_HRESULT
+        && fd->memid == 1 && fd->oVft == VT(7) && fd->cParams == 3 && fd->elemdescFunc.tdesc.vt == VT_HRESULT
         && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR && fd->lprgelemdescParam[2].tdesc.lptdesc->vt == VT_I4
         && (fd->lprgelemdescParam[2].paramdesc.wParamFlags & PARAMFLAG_FRETVAL));
     ITypeInfo_ReleaseFuncDesc(twin, fd);
@@ -562,7 +717,7 @@ static void com_types(void)
         if (oti) {
             check("SLTG: the interface", ITypeInfo_GetTypeAttr(oti, &ta) == S_OK && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 11);
             ITypeInfo_ReleaseTypeAttr(oti, ta);
-            found = ITypeInfo_GetFuncDesc(oti, 10, &fd) == S_OK && fd->memid == 11 && fd->oVft == 68 && fd->cParams == 3
+            found = ITypeInfo_GetFuncDesc(oti, 10, &fd) == S_OK && fd->memid == 11 && fd->oVft == VT(17) && fd->cParams == 3
                 && fd->lprgelemdescParam[0].tdesc.vt == VT_R8 && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR
                 && (fd->lprgelemdescParam[2].paramdesc.wParamFlags & (PARAMFLAG_FOUT | PARAMFLAG_FRETVAL)) == (PARAMFLAG_FOUT | PARAMFLAG_FRETVAL)
                 && fd->cParamsOpt == 1;
@@ -586,6 +741,9 @@ static void com_types(void)
     ITypeInfo_Release(twin);
     ITypeLib_Release(tl);
 }
+
+/* The program com_remote's server is, if not this one. */
+static WCHAR com_server[MAX_PATH];
 
 /* A Calc in another process (ADV32 comserver). */
 static void com_remote(void)
@@ -612,6 +770,8 @@ static void com_remote(void)
     static const GUID nobody = {0x6b1f4d1f, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
 
     GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (com_server[0])
+        lstrcpyW(self, com_server);
     wsprintfW(cmd, L"\"%s\" comserver", self);
     RegCreateKeyW(HKEY_CLASSES_ROOT, L"CLSID\\{6B1F4D12-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\LocalServer32", &k);
     RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)cmd, (lstrlenW(cmd) + 1) * 2);
@@ -744,7 +904,36 @@ static void com_remote(void)
     if (cf)
         IClassFactory_Release(cf);
     SysFreeString(b);
+    com_own_proxies();
     check("the last Release", c->lpVtbl->Release(c) == 0);
+}
+
+/* The same with ADV32's server for ADV64 and the other way round. */
+static void com_other_width(void)
+{
+    ITypeLib *tl;
+    WCHAR self[MAX_PATH], *slash;
+    DWORD type = 0;
+
+    GetModuleFileNameW(NULL, com_server, MAX_PATH);
+    slash = wcsrchr(com_server, L'\\');
+    lstrcpyW(slash ? slash + 1 : com_server, sizeof(void *) == 8 ? L"ADV32.EXE" : L"ADV64.EXE");
+    if (!GetBinaryTypeW(com_server, &type)) {
+        say("com_other_width: the other ADV is not there");
+        com_server[0] = 0;
+        return;
+    }
+    check("the other program has the other width", type == (sizeof(void *) == 8 ? SCS_32BIT_BINARY : SCS_64BIT_BINARY));
+    CoInitialize(NULL);
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (load_own_typelib(L"", &tl) == S_OK) {
+        RegisterTypeLib(tl, self, NULL);
+        if (!calc_ti)
+            ITypeLib_GetTypeInfoOfGuid(tl, &IID_ICalc, &calc_ti);
+    }
+    com_remote();
+    com_server[0] = 0;
+    CoUninitialize();
 }
 
 /* ICreateTypeLib2: a library made the way Delphi's IDE makes its
@@ -876,7 +1065,7 @@ static void com_create(void)
     hr = ICreateTypeInfo_QueryInterface(iface, &IID_ITypeInfo, (void **)&iface_ti);
     check("ICreateTypeInfo is an ITypeInfo (a dual's interface view)", hr == S_OK && iface_ti
         && ITypeInfo_GetTypeAttr(iface_ti, &ta) == S_OK && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4
-        && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(iface_ti, ta), 1));
+        && ta->cbSizeVft == VT(11) && (ITypeInfo_ReleaseTypeAttr(iface_ti, ta), 1));
 
     /* A dispinterface, a coclass, an enum, a structure, an alias. */
     hr = ICreateTypeLib2_CreateTypeInfo(cl, L"IThingEvents", TKIND_DISPATCH, &disp);
@@ -957,8 +1146,8 @@ static void com_create(void)
     if (hr == S_OK)
         hr = ITypeInfo_GetRefTypeInfo(ti, h_iface, &twin);
     check("its interface view: four methods after IDispatch's", hr == S_OK && ITypeInfo_GetTypeAttr(twin, &ta) == S_OK
-        && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4 && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(twin, ta), 1));
-    check("vtable offsets", twin && ITypeInfo_GetFuncDesc(twin, 1, &fd) == S_OK && fd->oVft == 32 && fd->cParams == 3
+        && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4 && ta->cbSizeVft == VT(11) && (ITypeInfo_ReleaseTypeAttr(twin, ta), 1));
+    check("vtable offsets", twin && ITypeInfo_GetFuncDesc(twin, 1, &fd) == S_OK && fd->oVft == VT(8) && fd->cParams == 3
         && (ITypeInfo_ReleaseFuncDesc(twin, fd), 1));
     check("the base: IDispatch", twin && ITypeInfo_GetRefTypeOfImplType(twin, 0, &h_disp) == S_OK
         && ITypeInfo_GetRefTypeInfo(twin, h_disp, &t) == S_OK && ITypeInfo_GetDocumentation(t, MEMBERID_NIL, &name, NULL, NULL, NULL) == S_OK

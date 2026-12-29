@@ -1,0 +1,19 @@
+[package]
+name = "w32gdip"
+description = "The 64-bit W32GDIP.DLL: userland/w32gdip for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32gdip/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+wic = { path = "../../crates/wic" }
+gdip = { path = "../../crates/gdip" }
+libm = "0.2"
+
+[build-dependencies]
+w64build = { path = "../w64build" }

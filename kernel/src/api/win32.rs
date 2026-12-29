@@ -107,6 +107,11 @@ fn is_w32(p: &Process) -> bool {
     p.w32.load(Ordering::Relaxed) != 0
 }
 
+/// A 32- or 64-bit Windows program.
+fn is_windows(p: &Process) -> bool {
+    is_w32(p) || p.w64.load(Ordering::Relaxed) != 0
+}
+
 /// Rs2W32Init(pfnDispatcher)
 pub fn init(c: &mut Ctx) -> u32 {
     if !is_w32(&c.process) {
@@ -117,7 +122,7 @@ pub fn init(c: &mut Ctx) -> u32 {
 }
 
 /// The NT code and parameters of a CPU exception.
-fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
+pub(super) fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
     use status::*;
     match f.vector {
         0 => (INTEGER_DIVIDE_BY_ZERO, Vec::new()),
@@ -142,7 +147,7 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
 }
 
 /// The OS/2 code for an NT code (the default action's report).
-fn os2_code(code: u32) -> u32 {
+pub(super) fn os2_code(code: u32) -> u32 {
     use status::*;
     match code {
         INTEGER_DIVIDE_BY_ZERO => xcpt::INTEGER_DIVIDE_BY_ZERO,
@@ -243,7 +248,7 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
         crate::trace!("    win32 exception {code:x} {info:x?} at {address:x} esp {:x}", f.rsp);
     }
     let esp = (f.rsp as u32).wrapping_sub(512) & !15;
-    let context = esp.wrapping_sub(CONTEXT_SIZE) & !15;
+    let context = esp.wrapping_sub(CONTEXT_SIZE + super::xstate::room() as u32) & !15;
     let record = context.wrapping_sub(RECORD_SIZE) & !15;
     let mut r = alloc::vec![0u8; RECORD_SIZE as usize];
     put(&mut r, 0, code);
@@ -256,6 +261,12 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
     }
     let mut cx = save_context(&cf);
     save_float(&mut cx, &live_fpu());
+    let ext = super::xstate::save(context as u64, CONTEXT_SIZE as usize);
+    if !ext.is_empty() {
+        let flags = get(&cx, ctx::FLAGS);
+        put(&mut cx, ctx::FLAGS, flags | super::xstate::FLAG);
+        cx.extend_from_slice(&ext);
+    }
     let sp = record.wrapping_sub(12);
     let mut args = alloc::vec![0u8; 12];
     put(&mut args, 4, record);
@@ -302,7 +313,7 @@ fn save_context(f: &TrapFrame) -> Vec<u8> {
 }
 
 /// The current thread's FPU and SSE registers (the kernel uses neither).
-fn live_fpu() -> Box<FpuState> {
+pub(super) fn live_fpu() -> Box<FpuState> {
     let mut fx = Box::new(FpuState([0; 512]));
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack)) };
     fx
@@ -338,7 +349,7 @@ fn load_float(b: &[u8], fx: &mut FpuState) -> bool {
 
 /// A user-mode selector, or `dflt` for one that is not (a context must
 /// not make the kernel's IRET fault).
-fn user_sel(v: u32, dflt: u16) -> u64 {
+pub(super) fn user_sel(v: u32, dflt: u16) -> u64 {
     if v & 3 == 3 && v <= 0xffff { v as u64 } else { dflt as u64 }
 }
 
@@ -375,7 +386,8 @@ fn load_context(b: &[u8], f: &mut TrapFrame) {
 /// Rs2W32Continue(pContext)
 pub fn cont(c: &mut Ctx) -> u32 {
     let mut b = alloc::vec![0u8; CONTEXT_SIZE as usize];
-    if !c.read(c.arg(0), &mut b) {
+    let at = c.arg(0);
+    if !c.read(at, &mut b) {
         return super::err::INVALID_ADDRESS;
     }
     load_context(&b, c.f);
@@ -383,17 +395,20 @@ pub fn cont(c: &mut Ctx) -> u32 {
     if load_float(&b, &mut fx) {
         unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
     }
+    if get(&b, ctx::FLAGS) & super::xstate::FLAG != 0 {
+        super::xstate::load(at as u64, CONTEXT_SIZE as usize, &mut |a, b| c.read(a as u32, b));
+    }
     c.no_return = true;
     0
 }
 
-fn other_thread(c: &Ctx, tid: u32) -> Option<Arc<Thread>> {
+pub(super) fn other_thread(c: &Ctx, tid: u32) -> Option<Arc<Thread>> {
     c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead).cloned()
 }
 
 /// Wait until `t`, which has been suspended, is off its CPU: it enters the
 /// kernel (made to, if it runs user code) and is held there.
-fn settle(t: &Thread) -> bool {
+pub(super) fn settle(t: &Thread) -> bool {
     let running = || t.state() == State::Running && t.on_cpu.load(Ordering::Acquire);
     for i in 0..1000 {
         if !running() {
@@ -420,6 +435,9 @@ fn settle(t: &Thread) -> bool {
 /// Rs2W32ThreadContext(tid, pctx, fSet)
 pub fn thread_context(c: &mut Ctx) -> u32 {
     let (tid, pctx, set) = (c.arg(0), c.arg(1), c.arg(2) != 0);
+    if c.process.w64.load(Ordering::Relaxed) != 0 {
+        return super::win64::thread_context(c, tid, pctx as u64, set);
+    }
     let Some(t) = other_thread(c, tid).filter(|t| !Arc::ptr_eq(t, &c.thread)) else {
         return super::err::INVALID_THREADID;
     };
@@ -436,13 +454,24 @@ pub fn thread_context(c: &mut Ctx) -> u32 {
     }
     if set {
         load_context(&b, t.user_frame());
-        load_float(&b, unsafe { &mut *t.fpu.get() });
+        let fpu = unsafe { &mut *t.fpu.get() };
+        load_float(&b, &mut fpu.fx);
+        fpu.set_used(3);
+        if want & super::xstate::FLAG != 0 {
+            super::xstate::set(pctx as u64, CONTEXT_SIZE as usize, fpu, &mut |a, b| c.read(a as u32, b));
+        }
         t.fpu_cpu.store(0, core::sync::atomic::Ordering::Relaxed);
         return 0;
     }
     let f = *t.user_frame();
     let mut full = save_context(&f);
-    save_float(&mut full, unsafe { &*t.fpu.get() });
+    let fpu = unsafe { &*t.fpu.get() };
+    save_float(&mut full, &fpu.fx);
+    if want & super::xstate::FLAG != 0 {
+        if let Some((at, a)) = super::xstate::get(pctx as u64, CONTEXT_SIZE as usize, fpu, &mut |a, b| c.read(a as u32, b)) {
+            c.write(at as u32, &a);
+        }
+    }
     let mut part = |flag: u32, from: usize, to: usize| {
         if want & flag != 0 {
             b[from..to].copy_from_slice(&full[from..to]);
@@ -523,7 +552,7 @@ pub fn modules(p: &Process) -> Vec<Arc<Module>> {
         for d in m.deps() {
             walk(&d, out, seen);
         }
-        if m.format == Format::Pe {
+        if matches!(m.format, Format::Pe | Format::Pe64) {
             out.push(m.clone());
         }
     }
@@ -608,7 +637,7 @@ pub fn stack_grew(p: &Process, t: &Thread, page: u32) {
 /// process's memory, a page at a time through a kernel buffer (its space
 /// and the caller's are never locked together).
 pub fn process_memory(c: &mut Ctx) -> u32 {
-    let (pid, addr, buf, cb, write, pdone) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4) != 0, c.arg(5));
+    let (pid, addr, buf, cb, write, pdone) = (c.arg(0), c.arg64(1), c.uptr(2), c.arg(3), c.arg(4) != 0, c.arg(5));
     let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
         return super::err::INVALID_PROCID;
     };
@@ -616,23 +645,27 @@ pub fn process_memory(c: &mut Ctx) -> u32 {
     let mut page = [0u8; vm::PAGE as usize];
     let mut ok = true;
     while done < cb {
-        let at = addr.wrapping_add(done);
-        let n = (vm::PAGE - (at & (vm::PAGE - 1))).min(cb - done) as usize;
+        let at = addr.wrapping_add(done as u64);
+        let n = (vm::PAGE - (at as u32 & (vm::PAGE - 1))).min(cb - done) as usize;
         let chunk = &mut page[..n];
         if write {
-            if !c.read(buf.wrapping_add(done), chunk) {
+            if !c.uread(buf.wrapping_add(done as u64), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
-            if !p.space.lock().debug_write(at, chunk) {
+            // (A page above 4 GB: as its protection allows.)
+            let mut sp = p.space.lock();
+            let put = if at > u32::MAX as u64 { sp.write_bytes64(at, chunk) } else { sp.debug_write(at as u32, chunk) };
+            drop(sp);
+            if !put {
                 ok = false;
                 break;
             }
         } else {
-            if !p.space.lock().read_bytes(at, chunk) {
+            if !p.space.lock().read_bytes64(at, chunk) {
                 ok = false;
                 break;
             }
-            if !c.write(buf.wrapping_add(done), chunk) {
+            if !c.uwrite(buf.wrapping_add(done as u64), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
         }
@@ -657,7 +690,7 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
     let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
         return super::err::INVALID_PROCID;
     };
-    if !is_w32(&p) {
+    if !is_windows(&p) {
         return super::err::NOT_DESCENDANT;
     }
     p.exit(0, code); // TC_EXIT
@@ -668,7 +701,7 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
 pub fn post_sem(c: &mut Ctx) -> u32 {
     let (pid, hev) = (c.arg(0), c.arg(1));
     match crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) {
-        Some(p) if is_w32(&p) => {
+        Some(p) if is_windows(&p) => {
             super::sem::post_event_handle(pid, hev);
             0
         }

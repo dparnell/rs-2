@@ -9,7 +9,7 @@ use alloc::{boxed::Box, vec::Vec};
 use crate::com::{Guid, IID_IDISPATCH, IID_IUNKNOWN};
 use crate::typeinfo::Vtbl;
 use crate::variant::{Variant, VariantChangeType, VariantClear, VariantInit};
-use crate::{bstr, call_method, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
+use crate::{bstr, handle, PTR, call_method, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
 
 pub const IID_IFONT: Guid = Guid { d1: 0xbef6_e002, d2: 0xa874, d3: 0x101a, d4: [0x8b, 0xba, 0x00, 0xaa, 0x00, 0x30, 0x0c, 0xab] };
 pub const IID_IFONTDISP: Guid = Guid { d1: 0xbef6_e003, d2: 0xa874, d3: 0x101a, d4: [0x8b, 0xba, 0x00, 0xaa, 0x00, 0x30, 0x0c, 0xab] };
@@ -41,10 +41,10 @@ const VT_BOOL: u16 = 11;
 
 #[repr(C)]
 struct Font {
-    vtbl: *const u32,
-    disp_vtbl: *const u32,
-    cpc_vtbl: *const u32,
-    cp_vtbl: *const u32,
+    vtbl: *const usize,
+    disp_vtbl: *const usize,
+    cpc_vtbl: *const usize,
+    cp_vtbl: *const usize,
     refs: u32,
     name: Vec<u16>,
     /// The size in points, 1/10000ths (a CY).
@@ -57,19 +57,19 @@ struct Font {
     /// SetRatio's (logical units, HIMETRIC): an HFONT's height.
     ratio: (i32, i32),
     hfont: u32,
-    sinks: Vec<(u32, u32)>,
+    sinks: Vec<(u32, usize)>,
     next: u32,
 }
 
 /// The object of any of its four interface pointers.
-unsafe fn obj(p: u32) -> *mut Font {
-    let v = unsafe { *(p as *const *const u32) };
+unsafe fn obj(p: usize) -> *mut Font {
+    let v = unsafe { *(p as *const *const usize) };
     let k = if v == DISP_VTBL.ptr() {
-        4
+        PTR
     } else if v == CPC_VTBL.ptr() {
-        8
+        2 * PTR
     } else if v == CP_VTBL.ptr() {
-        12
+        3 * PTR
     } else {
         0
     };
@@ -81,8 +81,8 @@ fn new_font(f: Font) -> *mut Font {
 }
 
 impl Font {
-    fn ptr(&mut self, k: u32) -> u32 {
-        self as *mut Font as u32 + k
+    fn ptr(&mut self, k: usize) -> usize {
+        self as *mut Font as usize + k
     }
 
     fn bold(&self) -> bool {
@@ -92,9 +92,9 @@ impl Font {
     /// A property changed: the HFONT goes, the sinks hear.
     fn changed(&mut self, dispid: i32) {
         self.drop_hfont();
-        let sinks: Vec<u32> = self.sinks.iter().map(|s| s.1).collect();
+        let sinks: Vec<usize> = self.sinks.iter().map(|s| s.1).collect();
         for s in sinks {
-            unsafe { call_method(s, 3, &[dispid as u32]) };
+            unsafe { call_method(s, 3, &[dispid as usize]) };
         }
     }
 
@@ -102,7 +102,7 @@ impl Font {
         if self.hfont != 0 {
             let f = gdi(c"DeleteObject");
             if f != 0 {
-                unsafe { crate::invoke::call_stdcall(f, &[self.hfont]) };
+                unsafe { crate::invoke::call_stdcall(f, &[handle(self.hfont)]) };
             }
             self.hfont = 0;
         }
@@ -132,23 +132,23 @@ impl Font {
         for (i, &c) in self.name.iter().take(31).enumerate() {
             lf[28 + 2 * i..30 + 2 * i].copy_from_slice(&c.to_le_bytes());
         }
-        self.hfont = unsafe { crate::invoke::call_stdcall(f, &[lf.as_ptr() as u32]).0 };
+        self.hfont = unsafe { crate::invoke::call_stdcall(f, &[lf.as_ptr() as usize]).0 as u32 };
         self.hfont
     }
 }
 
-fn gdi(name: &core::ffi::CStr) -> u32 {
+fn gdi(name: &core::ffi::CStr) -> usize {
     unsafe extern "stdcall" {
         #[link_name = "W32KERN.LoadLibraryA"]
-        fn LoadLibraryA(name: *const u8) -> u32;
+        fn LoadLibraryA(name: *const u8) -> usize;
         #[link_name = "W32KERN.GetProcAddress"]
-        fn GetProcAddress(h: u32, name: *const u8) -> u32;
+        fn GetProcAddress(h: usize, name: *const u8) -> usize;
     }
     let h = unsafe { LoadLibraryA(c"GDI32.DLL".as_ptr() as *const u8) };
     if h == 0 { 0 } else { unsafe { GetProcAddress(h, name.as_ptr() as *const u8) } }
 }
 
-unsafe fn out(p: *mut u32, v: u32) -> u32 {
+unsafe fn out(p: *mut usize, v: usize) -> u32 {
     if p.is_null() {
         return E_POINTER;
     }
@@ -158,7 +158,7 @@ unsafe fn out(p: *mut u32, v: u32) -> u32 {
 
 // ---- IUnknown, shared ----
 
-unsafe extern "stdcall" fn f_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn f_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -167,9 +167,9 @@ unsafe extern "stdcall" fn f_query(this: u32, iid: *const Guid, o: *mut u32) -> 
     let p = if *g == IID_IUNKNOWN || *g == IID_IFONT {
         f.ptr(0)
     } else if *g == IID_IFONTDISP || *g == IID_IDISPATCH {
-        f.ptr(4)
+        f.ptr(PTR)
     } else if *g == IID_ICONNECTIONPOINTCONTAINER {
-        f.ptr(8)
+        f.ptr(2 * PTR)
     } else {
         unsafe { *o = 0 };
         return E_NOINTERFACE;
@@ -178,13 +178,13 @@ unsafe extern "stdcall" fn f_query(this: u32, iid: *const Guid, o: *mut u32) -> 
     unsafe { out(o, p) }
 }
 
-unsafe extern "stdcall" fn f_add_ref(this: u32) -> u32 {
+unsafe extern "stdcall" fn f_add_ref(this: usize) -> u32 {
     let f = unsafe { &mut *obj(this) };
     f.refs += 1;
     f.refs
 }
 
-unsafe extern "stdcall" fn f_release(this: u32) -> u32 {
+unsafe extern "stdcall" fn f_release(this: usize) -> u32 {
     let p = unsafe { obj(this) };
     let f = unsafe { &mut *p };
     f.refs -= 1;
@@ -201,15 +201,15 @@ unsafe extern "stdcall" fn f_release(this: u32) -> u32 {
 
 // ---- IFont ----
 
-unsafe fn me<'a>(this: u32) -> &'a mut Font {
+unsafe fn me<'a>(this: usize) -> &'a mut Font {
     unsafe { &mut *obj(this) }
 }
 
-unsafe extern "stdcall" fn get_name(this: u32, o: *mut u32) -> u32 {
-    unsafe { out(o, bstr::from_slice(&me(this).name) as u32) }
+unsafe extern "stdcall" fn get_name(this: usize, o: *mut usize) -> u32 {
+    unsafe { out(o, bstr::from_slice(&me(this).name) as usize) }
 }
 
-unsafe extern "stdcall" fn put_name(this: u32, s: *const u16) -> u32 {
+unsafe extern "stdcall" fn put_name(this: usize, s: *const u16) -> u32 {
     if s.is_null() {
         return E_INVALIDARG;
     }
@@ -219,7 +219,7 @@ unsafe extern "stdcall" fn put_name(this: u32, s: *const u16) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn get_size(this: u32, o: *mut i64) -> u32 {
+unsafe extern "stdcall" fn get_size(this: usize, o: *mut i64) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -227,9 +227,9 @@ unsafe extern "stdcall" fn get_size(this: u32, o: *mut i64) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn put_size(this: u32, lo: u32, hi: u32) -> u32 {
+unsafe extern "stdcall" fn put_size(this: usize, size: u64) -> u32 {
     let f = unsafe { me(this) };
-    f.size = (lo as u64 | (hi as u64) << 32) as i64;
+    f.size = size as i64;
     f.changed(DISPID_FONT_SIZE);
     S_OK
 }
@@ -242,51 +242,51 @@ unsafe fn put_bool(p: *mut i32, v: bool) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn get_bold(this: u32, o: *mut i32) -> u32 {
+unsafe extern "stdcall" fn get_bold(this: usize, o: *mut i32) -> u32 {
     unsafe { put_bool(o, me(this).bold()) }
 }
 
-unsafe extern "stdcall" fn put_bold(this: u32, v: i32) -> u32 {
+unsafe extern "stdcall" fn put_bold(this: usize, v: i32) -> u32 {
     let f = unsafe { me(this) };
     f.weight = if v != 0 { 700 } else { 400 };
     f.changed(DISPID_FONT_BOLD);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_italic(this: u32, o: *mut i32) -> u32 {
+unsafe extern "stdcall" fn get_italic(this: usize, o: *mut i32) -> u32 {
     unsafe { put_bool(o, me(this).italic) }
 }
 
-unsafe extern "stdcall" fn put_italic(this: u32, v: i32) -> u32 {
+unsafe extern "stdcall" fn put_italic(this: usize, v: i32) -> u32 {
     let f = unsafe { me(this) };
     f.italic = v != 0;
     f.changed(DISPID_FONT_ITALIC);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_underline(this: u32, o: *mut i32) -> u32 {
+unsafe extern "stdcall" fn get_underline(this: usize, o: *mut i32) -> u32 {
     unsafe { put_bool(o, me(this).underline) }
 }
 
-unsafe extern "stdcall" fn put_underline(this: u32, v: i32) -> u32 {
+unsafe extern "stdcall" fn put_underline(this: usize, v: i32) -> u32 {
     let f = unsafe { me(this) };
     f.underline = v != 0;
     f.changed(DISPID_FONT_UNDER);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_strike(this: u32, o: *mut i32) -> u32 {
+unsafe extern "stdcall" fn get_strike(this: usize, o: *mut i32) -> u32 {
     unsafe { put_bool(o, me(this).strike) }
 }
 
-unsafe extern "stdcall" fn put_strike(this: u32, v: i32) -> u32 {
+unsafe extern "stdcall" fn put_strike(this: usize, v: i32) -> u32 {
     let f = unsafe { me(this) };
     f.strike = v != 0;
     f.changed(DISPID_FONT_STRIKE);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_weight(this: u32, o: *mut i16) -> u32 {
+unsafe extern "stdcall" fn get_weight(this: usize, o: *mut i16) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -294,14 +294,14 @@ unsafe extern "stdcall" fn get_weight(this: u32, o: *mut i16) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn put_weight(this: u32, v: u32) -> u32 {
+unsafe extern "stdcall" fn put_weight(this: usize, v: u32) -> u32 {
     let f = unsafe { me(this) };
     f.weight = v as i16;
     f.changed(DISPID_FONT_WEIGHT);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_charset(this: u32, o: *mut i16) -> u32 {
+unsafe extern "stdcall" fn get_charset(this: usize, o: *mut i16) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -309,22 +309,22 @@ unsafe extern "stdcall" fn get_charset(this: u32, o: *mut i16) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn put_charset(this: u32, v: u32) -> u32 {
+unsafe extern "stdcall" fn put_charset(this: usize, v: u32) -> u32 {
     let f = unsafe { me(this) };
     f.charset = v as i16;
     f.changed(DISPID_FONT_CHARSET);
     S_OK
 }
 
-unsafe extern "stdcall" fn get_hfont(this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn get_hfont(this: usize, o: *mut usize) -> u32 {
     let h = unsafe { me(this) }.hfont();
     if h == 0 {
         return crate::E_FAIL;
     }
-    unsafe { out(o, h) }
+    unsafe { out(o, handle(h)) }
 }
 
-fn copy(f: &Font) -> u32 {
+fn copy(f: &Font) -> usize {
     let c = Font {
         vtbl: FONT_VTBL.ptr(),
         disp_vtbl: DISP_VTBL.ptr(),
@@ -343,18 +343,18 @@ fn copy(f: &Font) -> u32 {
         sinks: Vec::new(),
         next: 1,
     };
-    new_font(c) as u32
+    new_font(c) as usize
 }
 
-unsafe extern "stdcall" fn clone(this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn clone(this: usize, o: *mut usize) -> u32 {
     unsafe { out(o, copy(me(this))) }
 }
 
-unsafe extern "stdcall" fn is_equal(this: u32, other: u32) -> u32 {
+unsafe extern "stdcall" fn is_equal(this: usize, other: usize) -> u32 {
     if other == 0 {
         return E_POINTER;
     }
-    let v = unsafe { *(other as *const *const u32) };
+    let v = unsafe { *(other as *const *const usize) };
     if v != FONT_VTBL.ptr() {
         return S_FALSE;
     }
@@ -369,7 +369,7 @@ unsafe extern "stdcall" fn is_equal(this: u32, other: u32) -> u32 {
     if same { S_OK } else { S_FALSE }
 }
 
-unsafe extern "stdcall" fn set_ratio(this: u32, log: i32, him: i32) -> u32 {
+unsafe extern "stdcall" fn set_ratio(this: usize, log: i32, him: i32) -> u32 {
     if log == 0 || him == 0 {
         return E_INVALIDARG;
     }
@@ -379,11 +379,11 @@ unsafe extern "stdcall" fn set_ratio(this: u32, log: i32, him: i32) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn query_tm(_this: u32, _tm: u32) -> u32 {
+unsafe extern "stdcall" fn query_tm(_this: usize, _tm: usize) -> u32 {
     E_NOTIMPL
 }
 
-extern "stdcall" fn hfont_ref(_this: u32, _h: u32) -> u32 {
+extern "stdcall" fn hfont_ref(_this: usize, _h: u32) -> u32 {
     S_OK
 }
 
@@ -445,11 +445,15 @@ static FONT_VTBL: Vtbl<27> = Vtbl([
 
 // ---- IFontDisp ----
 
-unsafe extern "stdcall" fn d_count(_this: u32, n: *mut u32) -> u32 {
-    unsafe { out(n, 0) }
+unsafe extern "stdcall" fn d_count(_this: usize, n: *mut u32) -> u32 {
+    if n.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *n = 0 };
+    S_OK
 }
 
-unsafe extern "stdcall" fn d_typeinfo(_this: u32, _i: u32, _lcid: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn d_typeinfo(_this: usize, _i: u32, _lcid: u32, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
@@ -467,7 +471,7 @@ const NAMES: [(&str, i32); 8] = [
     ("Charset", DISPID_FONT_CHARSET),
 ];
 
-unsafe extern "stdcall" fn d_ids(_this: u32, _iid: u32, names: *const *const u16, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
+unsafe extern "stdcall" fn d_ids(_this: usize, _iid: usize, names: *const *const u16, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
     if names.is_null() || ids.is_null() {
         return E_INVALIDARG;
     }
@@ -489,7 +493,7 @@ unsafe extern "stdcall" fn d_ids(_this: u32, _iid: u32, names: *const *const u16
 /// A property's value as a VARIANT.
 fn get_prop(f: &mut Font, id: i32, v: &mut Variant) -> u32 {
     let (vt, val): (u16, u64) = match id {
-        DISPID_FONT_NAME => (VT_BSTR, bstr::from_slice(&f.name) as u32 as u64),
+        DISPID_FONT_NAME => (VT_BSTR, bstr::from_slice(&f.name) as usize as u64),
         DISPID_FONT_SIZE => (VT_CY, f.size as u64),
         DISPID_FONT_BOLD => (VT_BOOL, if f.bold() { 0xffff } else { 0 }),
         DISPID_FONT_ITALIC => (VT_BOOL, if f.italic { 0xffff } else { 0 }),
@@ -513,7 +517,7 @@ fn put_prop(f: &mut Font, id: i32, src: &Variant) -> u32 {
         DISPID_FONT_BOLD | DISPID_FONT_ITALIC | DISPID_FONT_UNDER | DISPID_FONT_STRIKE => VT_BOOL,
         _ => return DISP_E_MEMBERNOTFOUND,
     };
-    let mut v = Variant { vt: 0, r: [0; 3], val: 0 };
+    let mut v = Variant { vt: 0, r: [0; 3], x: [0; crate::variant::X], val: 0 };
     unsafe { VariantInit(&mut v) };
     let r = unsafe { VariantChangeType(&mut v, src, 0, vt as u32) };
     if r != S_OK {
@@ -522,7 +526,7 @@ fn put_prop(f: &mut Font, id: i32, src: &Variant) -> u32 {
     let b = v.val as u16 != 0;
     match id {
         DISPID_FONT_NAME => {
-            let p = v.val as u32 as *const u16;
+            let p = v.val as usize as *const u16;
             f.name = if p.is_null() { Vec::new() } else { unsafe { bstr::chars(p) }.to_vec() };
         }
         DISPID_FONT_SIZE => f.size = v.val as i64,
@@ -539,26 +543,26 @@ fn put_prop(f: &mut Font, id: i32, src: &Variant) -> u32 {
 }
 
 unsafe extern "stdcall" fn d_invoke(
-    this: u32,
+    this: usize,
     id: i32,
-    _iid: u32,
+    _iid: usize,
     _lcid: u32,
     flags: u32,
-    dp: *const u32,
+    dp: *const crate::invoke::DispParams,
     res: *mut Variant,
-    _ei: u32,
-    _argerr: u32,
+    _ei: usize,
+    _argerr: usize,
 ) -> u32 {
     let f = unsafe { me(this) };
     if flags & 0xc != 0 {
         // DISPATCH_PROPERTYPUT(REF): the last argument (rgvarg[0]).
-        if dp.is_null() || unsafe { *dp.add(2) } < 1 {
+        if dp.is_null() || unsafe { (*dp).count } < 1 {
             return DISP_E_BADPARAMCOUNT;
         }
-        let args = unsafe { *dp } as *const Variant;
+        let args = unsafe { (*dp).args } as *const Variant;
         return put_prop(f, id, unsafe { &*args });
     }
-    let mut v = Variant { vt: 0, r: [0; 3], val: 0 };
+    let mut v = Variant { vt: 0, r: [0; 3], x: [0; crate::variant::X], val: 0 };
     let r = get_prop(f, id, &mut v);
     if r == S_OK && !res.is_null() {
         unsafe { *res = v };
@@ -577,14 +581,14 @@ static DISP_VTBL: Vtbl<7> = Vtbl([__f_query, __f_addref, __f_release, __d_count,
 
 // ---- IConnectionPointContainer, IConnectionPoint ----
 
-unsafe extern "stdcall" fn cpc_enum(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cpc_enum(_this: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn cpc_find(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cpc_find(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if iid.is_null() || o.is_null() {
         return E_POINTER;
     }
@@ -594,10 +598,10 @@ unsafe extern "stdcall" fn cpc_find(this: u32, iid: *const Guid, o: *mut u32) ->
     }
     let f = unsafe { me(this) };
     f.refs += 1;
-    unsafe { out(o, f.ptr(12)) }
+    unsafe { out(o, f.ptr(3 * PTR)) }
 }
 
-unsafe extern "stdcall" fn cp_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cp_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -611,7 +615,7 @@ unsafe extern "stdcall" fn cp_query(this: u32, iid: *const Guid, o: *mut u32) ->
     unsafe { out(o, this) }
 }
 
-unsafe extern "stdcall" fn cp_iid(_this: u32, o: *mut Guid) -> u32 {
+unsafe extern "stdcall" fn cp_iid(_this: usize, o: *mut Guid) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -619,13 +623,13 @@ unsafe extern "stdcall" fn cp_iid(_this: u32, o: *mut Guid) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn cp_container(this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cp_container(this: usize, o: *mut usize) -> u32 {
     let f = unsafe { me(this) };
     f.refs += 1;
-    unsafe { out(o, f.ptr(8)) }
+    unsafe { out(o, f.ptr(2 * PTR)) }
 }
 
-unsafe extern "stdcall" fn cp_advise(this: u32, unk: u32, cookie: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cp_advise(this: usize, unk: usize, cookie: *mut u32) -> u32 {
     if unk == 0 || cookie.is_null() {
         return E_POINTER;
     }
@@ -641,7 +645,7 @@ unsafe extern "stdcall" fn cp_advise(this: u32, unk: u32, cookie: *mut u32) -> u
     S_OK
 }
 
-unsafe extern "stdcall" fn cp_unadvise(this: u32, cookie: u32) -> u32 {
+unsafe extern "stdcall" fn cp_unadvise(this: usize, cookie: u32) -> u32 {
     let f = unsafe { me(this) };
     match f.sinks.iter().position(|s| s.0 == cookie) {
         Some(i) => {
@@ -667,7 +671,7 @@ static CP_VTBL: Vtbl<8> = Vtbl([__cp_query, __f_addref, __f_release, __cp_iid, _
 
 /// OleCreateFontIndirect: a font object from a FONTDESC.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateFontIndirect(fd: *const u8, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreateFontIndirect(fd: *const u8, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -693,10 +697,13 @@ pub unsafe extern "stdcall" fn OleCreateFontIndirect(fd: *const u8, iid: *const 
     if !fd.is_null() {
         unsafe {
             let r32 = |k: usize| (fd.add(k) as *const u32).read_unaligned();
-            let name = r32(4) as *const u16;
+            let name = *(fd.add(PTR) as *const *const u16);
             if !name.is_null() {
                 f.name = wstr(name).to_vec();
             }
+            // (cbSizeofstruct and lpstrName take a pointer's size each.)
+            let r32 = |k: usize| r32(k + 2 * PTR - 8);
+            let fd = fd.add(2 * PTR - 8);
             f.size = (fd.add(8) as *const i64).read_unaligned();
             f.weight = (fd.add(16) as *const i16).read_unaligned();
             f.charset = (fd.add(18) as *const i16).read_unaligned();
@@ -705,7 +712,7 @@ pub unsafe extern "stdcall" fn OleCreateFontIndirect(fd: *const u8, iid: *const 
             f.strike = r32(28) != 0;
         }
     }
-    let p = new_font(f) as u32;
+    let p = new_font(f) as usize;
     let r = unsafe { f_query(p, if iid.is_null() { &IID_IFONT } else { iid }, o) };
     unsafe { f_release(p) };
     r

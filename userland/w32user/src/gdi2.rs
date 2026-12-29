@@ -136,7 +136,7 @@ const DCB_DISABLE: u32 = 8;
 /// SetBoundsRect(hdc, rect, flags): the bounds rectangle as the program
 /// keeps it (drawing does not add to it). Returns the state before.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetBoundsRect(h: u32, r: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn SetBoundsRect(h: u32, r: usize, fl: u32) -> u32 {
     if dc(h16(h)).is_none() {
         return 0;
     }
@@ -163,7 +163,7 @@ pub extern "stdcall" fn SetBoundsRect(h: u32, r: u32, fl: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetBoundsRect(h: u32, r: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn GetBoundsRect(h: u32, r: usize, fl: u32) -> u32 {
     if dc(h16(h)).is_none() || r == 0 {
         return 0;
     }
@@ -273,7 +273,7 @@ pub extern "stdcall" fn AngleArc(h: u32, x: i32, y: i32, r: u32, start: f32, swe
 /// PolyBezierTo(hdc, points, n): Béziers (three points each) from the
 /// current position.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PolyBezierTo(h: u32, p: u32, n: u32) -> i32 {
+pub extern "stdcall" fn PolyBezierTo(h: u32, p: usize, n: u32) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() || n % 3 != 0 {
         return 0;
@@ -295,7 +295,7 @@ pub extern "stdcall" fn PolyBezierTo(h: u32, p: u32, n: u32) -> i32 {
 /// PolyDraw(hdc, points, types, n): moves, lines and Béziers (PT_*), a
 /// figure closed by PT_CLOSEFIGURE.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PolyDraw(h: u32, p: u32, t: *const u8, n: i32) -> i32 {
+pub extern "stdcall" fn PolyDraw(h: u32, p: usize, t: *const u8, n: i32) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() || t.is_null() || n < 0 {
         return 0;
@@ -344,7 +344,7 @@ pub extern "stdcall" fn PolyDraw(h: u32, p: u32, t: *const u8, n: i32) -> i32 {
 
 /// GetPath(hdc, points, types, n): the closed path; with n 0 the count.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPath(h: u32, p: u32, t: *mut u8, n: i32) -> i32 {
+pub extern "stdcall" fn GetPath(h: u32, p: usize, t: *mut u8, n: i32) -> i32 {
     let Some(path) = path::closed(h16(h)) else { return crate::fail(1003, -1) };
     let k = path.pts.len() as i32;
     if n == 0 {
@@ -354,8 +354,8 @@ pub extern "stdcall" fn GetPath(h: u32, p: u32, t: *mut u8, n: i32) -> i32 {
         return crate::fail(87, -1);
     }
     for (i, (&(x, y), &ty)) in path.pts.iter().zip(&path.types).enumerate() {
-        crate::wr32(p, 8 * i as u32, x as u32);
-        crate::wr32(p, 8 * i as u32 + 4, y as u32);
+        crate::wr32(p, (8 * i as u32) as usize, x as u32);
+        crate::wr32(p, (8 * i as u32 + 4) as usize, y as u32);
         unsafe { *t.add(i) = ty };
     }
     k
@@ -364,7 +364,7 @@ pub extern "stdcall" fn GetPath(h: u32, p: u32, t: *mut u8, n: i32) -> i32 {
 /// LineDDA(x1, y1, x2, y2, proc, data): proc(x, y, data) for each point
 /// of the line but its last.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LineDDA(x1: i32, y1: i32, x2: i32, y2: i32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn LineDDA(x1: i32, y1: i32, x2: i32, y2: i32, f: usize, lp: usize) -> i32 {
     if f == 0 {
         return 0;
     }
@@ -372,7 +372,7 @@ pub extern "stdcall" fn LineDDA(x1: i32, y1: i32, x2: i32, y2: i32, f: u32, lp: 
     let (sx, sy) = (if x1 < x2 { 1 } else { -1 }, if y1 < y2 { 1 } else { -1 });
     let (mut x, mut y, mut err) = (x1, y1, dx + dy);
     while (x, y) != (x2, y2) {
-        crate::call4_3(f, x as u32, y as u32, lp);
+        crate::call4_3(f, x as usize, y as usize, lp);
         let e2 = 2 * err;
         if e2 >= dy {
             err += dy;
@@ -414,7 +414,7 @@ pub extern "stdcall" fn CombineTransform(out: *mut f32, a: *const f32, b: *const
 /// left). An upright one is StretchBlt; any other is drawn pel by pel
 /// (the mask, where given, picks the pels).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlgBlt(h: u32, p: u32, src: u32, sx: i32, sy: i32, w: i32, hh: i32, mask: u32, mx: i32, my: i32) -> i32 {
+pub extern "stdcall" fn PlgBlt(h: u32, p: usize, src: u32, sx: i32, sy: i32, w: i32, hh: i32, mask: u32, mx: i32, my: i32) -> i32 {
     if p == 0 || w == 0 || hh == 0 {
         return 0;
     }
@@ -451,14 +451,15 @@ pub extern "stdcall" fn PlgBlt(h: u32, p: u32, src: u32, sx: i32, sy: i32, w: i3
 
 /// PolyTextOut(A/W)(hdc, POLYTEXT[], n): ExtTextOut for each (x, y, n,
 /// string, flags, rectangle, dx).
-fn poly_text_out(h: u32, p: u32, n: i32, wide: bool) -> i32 {
+fn poly_text_out(h: u32, p: usize, n: i32, wide: bool) -> i32 {
     if p == 0 || n < 0 {
         return 0;
     }
     for i in 0..n as u32 {
-        let o = p + 40 * i;
-        let (x, y, len, s, fl, dx) = (crate::rd32(o, 0) as i32, crate::rd32(o, 4) as i32, crate::rd32(o, 8), crate::rd32(o, 12), crate::rd32(o, 16), crate::rd32(o, 36));
-        let ok = if wide { crate::gdi32::ExtTextOutW(h, x, y, fl, o + 20, s, len, dx) } else { crate::gdi32::ExtTextOutA(h, x, y, fl, o + 20, s, len, dx) };
+        let o = p + crate::at(40, 56) * i as usize;
+        let (x, y, len, s, fl, dx) = (crate::rd32(o, 0) as i32, crate::rd32(o, 4) as i32, crate::rd32(o, 8), crate::rdw(o, crate::at(12, 16)), crate::rd32(o, crate::at(16, 24)), crate::rdw(o, crate::at(36, 48)));
+        let rc = o + crate::at(20, 28);
+        let ok = if wide { crate::gdi32::ExtTextOutW(h, x, y, fl, rc, s, len, dx) } else { crate::gdi32::ExtTextOutA(h, x, y, fl, rc, s, len, dx) };
         if ok == 0 {
             return 0;
         }
@@ -467,12 +468,12 @@ fn poly_text_out(h: u32, p: u32, n: i32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PolyTextOutA(h: u32, p: u32, n: i32) -> i32 {
+pub extern "stdcall" fn PolyTextOutA(h: u32, p: usize, n: i32) -> i32 {
     poly_text_out(h, p, n, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PolyTextOutW(h: u32, p: u32, n: i32) -> i32 {
+pub extern "stdcall" fn PolyTextOutW(h: u32, p: usize, n: i32) -> i32 {
     poly_text_out(h, p, n, true)
 }
 
@@ -501,25 +502,25 @@ const CHARSETS: &[(u32, u32, u32)] = &[
 /// font signature (TCI_SRCFONTSIG 3: `src` points at fsCsb) to the
 /// others.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TranslateCharsetInfo(src: u32, cs: u32, fl: u32) -> i32 {
+pub extern "stdcall" fn TranslateCharsetInfo(src: usize, cs: usize, fl: u32) -> i32 {
     if cs == 0 {
         return 0;
     }
     let found = match fl {
-        1 => CHARSETS.iter().find(|c| c.0 == src),
+        1 => CHARSETS.iter().find(|c| c.0 == src as u32),
         // The process's ANSI code page is the OS/2 one (850 or 437:
         // GetACP, LOCALE_IDEFAULTANSICODEPAGE): ANSI_CHARSET, as 1252
         // (Microsoft Agent checks its language's code page so).
         2 if src == 850 || src == 437 => {
             crate::wr32(cs, 0, 0);
-            crate::wr32(cs, 4, src);
+            crate::wr32(cs, 4, src as u32);
             for k in 0..6 {
                 crate::wr32(cs, 8 + 4 * k, 0);
             }
             crate::wr32(cs, 24, 1);
             return 1;
         }
-        2 => CHARSETS.iter().find(|c| c.1 == src),
+        2 => CHARSETS.iter().find(|c| c.1 == src as u32),
         3 if src != 0 => {
             let bits = crate::rd32(src, 0);
             CHARSETS.iter().find(|c| bits & (1 << c.2) != 0)
@@ -540,7 +541,7 @@ pub extern "stdcall" fn TranslateCharsetInfo(src: u32, cs: u32, fl: u32) -> i32 
 /// LOGBRUSH, data) for the solid pens and brushes of the 16 VGA colours
 /// and the hatched brushes, until it returns 0.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumObjects(h: u32, ty: i32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumObjects(h: u32, ty: i32, f: usize, lp: usize) -> i32 {
     const VGA: [u32; 16] = [
         0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
     ];
@@ -554,19 +555,19 @@ pub extern "stdcall" fn EnumObjects(h: u32, ty: i32, f: u32, lp: u32) -> i32 {
             for &c in &VGA {
                 // LOGPEN: style, width (POINT), colour.
                 let lp_ = [0u32, 1, 0, bgr(c)];
-                r = crate::call4_2(f, lp_.as_ptr() as u32, lp) as i32;
+                r = crate::call4_2(f, lp_.as_ptr() as usize, lp) as i32;
                 if r == 0 {
                     break;
                 }
             }
         }
         2 => {
-            let mut list: Vec<[u32; 3]> = VGA.iter().map(|&c| [0, bgr(c), 0]).collect();
+            let mut list: Vec<[u32; 4]> = VGA.iter().map(|&c| [0, bgr(c), 0, 0]).collect();
             for hs in 0..6 {
-                list.push([2, 0, hs]);
+                list.push([2, 0, hs, 0]);
             }
             for b in list {
-                r = crate::call4_2(f, b.as_ptr() as u32, lp) as i32;
+                r = crate::call4_2(f, b.as_ptr() as usize, lp) as i32;
                 if r == 0 {
                     break;
                 }
@@ -579,7 +580,7 @@ pub extern "stdcall" fn EnumObjects(h: u32, ty: i32, f: u32, lp: u32) -> i32 {
 
 /// CreateDIBPatternBrush(HGLOBAL of a packed DIB, usage).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDIBPatternBrush(hg: u32, usage: u32) -> u32 {
+pub extern "stdcall" fn CreateDIBPatternBrush(hg: usize, usage: u32) -> usize {
     let p = crate::kern::global_lock(hg);
     if p == 0 {
         return 0;
@@ -590,7 +591,7 @@ pub extern "stdcall" fn CreateDIBPatternBrush(hg: u32, usage: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FixBrushOrgEx(_h: u32, _x: i32, _y: i32, _p: u32) -> i32 {
+pub extern "stdcall" fn FixBrushOrgEx(_h: u32, _x: i32, _y: i32, _p: usize) -> i32 {
     0
 }
 
@@ -601,26 +602,26 @@ pub extern "stdcall" fn CancelDC(h: u32) -> i32 {
 
 /// DrawEscape: no drawing escapes (0: not implemented by the device).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawEscape(_h: u32, _e: i32, _n: i32, _p: u32) -> i32 {
+pub extern "stdcall" fn DrawEscape(_h: u32, _e: i32, _n: i32, _p: usize) -> i32 {
     0
 }
 
 /// ResetDC(A/W)(hdc, DEVMODE): the DC as it is (its device's settings
 /// are those it was made with).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ResetDCA(h: u32, _dm: u32) -> u32 {
-    if dc(h16(h)).is_some() { h } else { 0 }
+pub extern "stdcall" fn ResetDCA(h: u32, _dm: usize) -> usize {
+    if dc(h16(h)).is_some() { crate::handle(h) } else { 0 }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ResetDCW(h: u32, _dm: u32) -> u32 {
+pub extern "stdcall" fn ResetDCW(h: u32, _dm: usize) -> usize {
     ResetDCA(h, _dm)
 }
 
 /// GetAspectRatioFilterEx: none (SetMapperFlags' aspect filtering does
 /// not change which fonts are chosen).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetAspectRatioFilterEx(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetAspectRatioFilterEx(h: u32, p: usize) -> i32 {
     if dc(h16(h)).is_none() {
         return 0;
     }
@@ -701,7 +702,7 @@ fn scalable_font_resource(fot: Vec<u8>, ttf: Vec<u8>, path: Vec<u8>) -> i32 {
     crate::emf::write_path(&fot, &data) as i32
 }
 
-fn str_arg(p: u32, wide: bool) -> Vec<u8> {
+fn str_arg(p: usize, wide: bool) -> Vec<u8> {
     match (p, wide) {
         (0, _) => Vec::new(),
         (_, true) => crate::narrow(unsafe { crate::wstr(p as *const u16) }),
@@ -710,12 +711,12 @@ fn str_arg(p: u32, wide: bool) -> Vec<u8> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateScalableFontResourceA(_hidden: u32, fot: u32, ttf: u32, path: u32) -> i32 {
+pub extern "stdcall" fn CreateScalableFontResourceA(_hidden: u32, fot: usize, ttf: usize, path: usize) -> i32 {
     scalable_font_resource(str_arg(fot, false), str_arg(ttf, false), str_arg(path, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateScalableFontResourceW(_hidden: u32, fot: u32, ttf: u32, path: u32) -> i32 {
+pub extern "stdcall" fn CreateScalableFontResourceW(_hidden: u32, fot: usize, ttf: usize, path: usize) -> i32 {
     scalable_font_resource(str_arg(fot, true), str_arg(ttf, true), str_arg(path, true))
 }
 
@@ -730,7 +731,7 @@ pub extern "stdcall" fn SetMetaRgn(h: u32) -> i32 {
         return 0;
     }
     let mut r = [0i32; 4];
-    let kind = crate::gdi32::GetClipBox(h, r.as_mut_ptr() as u32);
+    let kind = crate::gdi32::GetClipBox(h, r.as_mut_ptr() as usize);
     attrs(hdc).meta = Some(alloc::vec![r]);
     crate::gdi32::SelectClipRgn(h, 0);
     kind
@@ -762,7 +763,7 @@ pub extern "stdcall" fn GetRandomRgn(h: u32, r: u32, which: i32) -> i32 {
     match which {
         2 => return GetMetaRgn(h, r),
         1 | 3 | 4 => {
-            if crate::gdi32::GetClipBox(h, b.as_mut_ptr() as u32) == 0 {
+            if crate::gdi32::GetClipBox(h, b.as_mut_ptr() as usize) == 0 {
                 return -1;
             }
             if which == 4 {
@@ -807,13 +808,13 @@ fn create_color_space(p: *const u8, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateColorSpaceA(p: *const u8) -> u32 {
-    create_color_space(p, false)
+pub extern "stdcall" fn CreateColorSpaceA(p: *const u8) -> usize {
+    crate::handle(create_color_space(p, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateColorSpaceW(p: *const u8) -> u32 {
-    create_color_space(p, true)
+pub extern "stdcall" fn CreateColorSpaceW(p: *const u8) -> usize {
+    crate::handle(create_color_space(p, true))
 }
 
 #[unsafe(no_mangle)]
@@ -833,11 +834,11 @@ pub extern "stdcall" fn DeleteColorSpace(h: u32) -> i32 {
 
 /// SetColorSpace(hdc, space): the previous one back.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetColorSpace(h: u32, s: u32) -> u32 {
+pub extern "stdcall" fn SetColorSpace(h: u32, s: u32) -> usize {
     if dc(h16(h)).is_none() || (s != STOCK_COLOR_SPACE && space(s).is_none()) {
         return 0;
     }
-    core::mem::replace(&mut attrs(h16(h)).color_space, s)
+    crate::handle(core::mem::replace(&mut attrs(h16(h)).color_space, s))
 }
 
 /// GetLogColorSpace(A/W)(space, LOGCOLORSPACE, n): as made; the stock
@@ -880,7 +881,7 @@ pub extern "stdcall" fn GetLogColorSpaceW(h: u32, p: *mut u8, n: u32) -> i32 {
 /// CheckColorsInGamut(hdc, RGBTRIPLE[], out, n): every colour is in
 /// gamut (each byte 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CheckColorsInGamut(h: u32, _c: u32, out: *mut u8, n: u32) -> i32 {
+pub extern "stdcall" fn CheckColorsInGamut(h: u32, _c: usize, out: *mut u8, n: u32) -> i32 {
     if dc(h16(h)).is_none() || out.is_null() {
         return 0;
     }
@@ -900,18 +901,18 @@ pub extern "stdcall" fn ColorMatchToTarget(h: u32, t: u32, _a: u32) -> i32 {
 
 /// EnumICMProfiles: there are no colour profiles (-1).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumICMProfilesA(_h: u32, _f: u32, _lp: u32) -> i32 {
+pub extern "stdcall" fn EnumICMProfilesA(_h: u32, _f: usize, _lp: usize) -> i32 {
     -1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumICMProfilesW(_h: u32, _f: u32, _lp: u32) -> i32 {
+pub extern "stdcall" fn EnumICMProfilesW(_h: u32, _f: usize, _lp: usize) -> i32 {
     -1
 }
 
 /// GetICMProfile: no profile is installed.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetICMProfileA(_h: u32, n: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn GetICMProfileA(_h: u32, n: usize, _p: usize) -> i32 {
     if n != 0 {
         crate::wr32(n, 0, 0);
     }
@@ -919,27 +920,27 @@ pub extern "stdcall" fn GetICMProfileA(_h: u32, n: u32, _p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetICMProfileW(h: u32, n: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetICMProfileW(h: u32, n: usize, p: usize) -> i32 {
     GetICMProfileA(h, n, p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetICMProfileA(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn SetICMProfileA(h: u32, _p: usize) -> i32 {
     dc(h16(h)).is_some() as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetICMProfileW(h: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn SetICMProfileW(h: u32, _p: usize) -> i32 {
     dc(h16(h)).is_some() as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateICMRegKeyA(_r: u32, _cm: u32, _f: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn UpdateICMRegKeyA(_r: u32, _cm: usize, _f: usize, _c: u32) -> i32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateICMRegKeyW(_r: u32, _cm: u32, _f: u32, _c: u32) -> i32 {
+pub extern "stdcall" fn UpdateICMRegKeyW(_r: u32, _cm: usize, _f: usize, _c: u32) -> i32 {
     1
 }
 
@@ -1088,9 +1089,9 @@ fn path_region(hdc: u16) -> Option<Vec<[i32; 4]>> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PathToRegion(h: u32) -> u32 {
+pub extern "stdcall" fn PathToRegion(h: u32) -> usize {
     match path_region(h16(h)) {
-        Some(r) => crate::region::new(r) as u32,
+        Some(r) => crate::handle(crate::region::new(r) as u32),
         None => crate::fail(1003, 0),
     }
 }
@@ -1117,7 +1118,7 @@ pub extern "stdcall" fn GetCharABCWidthsFloatI(h: u32, first: u32, n: u32, gi: u
         return 0;
     }
     let mut abc = alloc::vec![0i32; 3 * n as usize];
-    if crate::glyph::GetCharABCWidthsI(h, first, n, gi, abc.as_mut_ptr() as u32) == 0 {
+    if crate::glyph::GetCharABCWidthsI(h, first, n, gi as usize, abc.as_mut_ptr() as usize) == 0 {
         return 0;
     }
     for (i, v) in abc.iter().enumerate() {
@@ -1148,11 +1149,11 @@ pub extern "stdcall" fn PolyPatBlt(h: u32, rop: u32, p: u32, n: u32, _mode: u32)
     }
     for i in 0..n {
         let o = p + 20 * i;
-        let br = crate::rd32(o, 16);
+        let br = crate::rd32(o as usize, 16);
         let old = if br != 0 { crate::gdi32::SelectObject(h, br) } else { 0 };
-        crate::gdi32::PatBlt(h, crate::rd32(o, 0) as i32, crate::rd32(o, 4) as i32, crate::rd32(o, 8) as i32, crate::rd32(o, 12) as i32, rop);
+        crate::gdi32::PatBlt(h, crate::rd32(o as usize, 0) as i32, crate::rd32(o as usize, 4) as i32, crate::rd32(o as usize, 8) as i32, crate::rd32(o as usize, 12) as i32, rop);
         if old != 0 {
-            crate::gdi32::SelectObject(h, old);
+            crate::gdi32::SelectObject(h, old as u32);
         }
     }
     1
@@ -1161,13 +1162,13 @@ pub extern "stdcall" fn PolyPatBlt(h: u32, rop: u32, p: u32, n: u32, _mode: u32)
 /// GdiGetCharDimensions(hdc, TEXTMETRICW or NULL, &height): the average
 /// width of the alphabet (as USER sizes dialogs), the text height.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdiGetCharDimensions(h: u32, tm: u32, height: u32) -> i32 {
+pub extern "stdcall" fn GdiGetCharDimensions(h: u32, tm: usize, height: usize) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
     }
     let mut t = [0u8; 60];
-    crate::gdi32::GetTextMetricsW(h, t.as_mut_ptr() as u32);
+    crate::gdi32::GetTextMetricsW(h, t.as_mut_ptr() as usize);
     if tm != 0 {
         unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), tm as *mut u8, 60) };
     }
@@ -1183,7 +1184,7 @@ pub extern "stdcall" fn GdiGetCharDimensions(h: u32, tm: u32, height: u32) -> i3
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MirrorRgn(hwnd: u32, r: u32) -> i32 {
     let mut wr = [0i32; 4];
-    if crate::user32::GetWindowRect(hwnd, wr.as_mut_ptr() as u32) == 0 {
+    if crate::user32::GetWindowRect(hwnd, wr.as_mut_ptr() as usize) == 0 {
         return 0;
     }
     let w = wr[2] - wr[0];
@@ -1196,7 +1197,7 @@ pub extern "stdcall" fn MirrorRgn(hwnd: u32, r: u32) -> i32 {
 /// widths (0 if none overhang) and its narrowest advance, over code page
 /// 1252's characters (a raster face's A and C are 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCharWidthInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetCharWidthInfo(h: u32, p: usize) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() || p == 0 {
         return 0;
@@ -1223,7 +1224,7 @@ pub extern "stdcall" fn GetCharWidthInfo(h: u32, p: u32) -> i32 {
 /// and for 24 one file, face 0, and the bold (1) and italic (2) PM
 /// simulates (a face without its own bold or italic file).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFontRealizationInfo(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetFontRealizationInfo(h: u32, p: usize) -> i32 {
     let hdc = h16(h);
     let Some(d) = dc(hdc) else { return 0 };
     if p == 0 {
@@ -1277,7 +1278,7 @@ pub fn forget_alias(h: u16) {
 /// asked for when it is drawn with another face ("MS Shell Dlg" drawn as
 /// MS Sans Serif), else GetTextFace's.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTextFaceAliasW(h: u32, n: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetTextFaceAliasW(h: u32, n: i32, p: usize) -> i32 {
     crate::gdi32::text_face_as(h, n, p, true, true)
 }
 

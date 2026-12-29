@@ -9,13 +9,13 @@ use crate::{cstr, from_wide, wstr, TRUE};
 const SOURCE: u32 = 0x7ead_0002;
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterEventSourceA(_server: u32, _source: u32) -> u32 {
-    SOURCE
+pub extern "stdcall" fn RegisterEventSourceA(_server: usize, _source: usize) -> usize {
+    crate::handle(SOURCE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterEventSourceW(_server: u32, _source: u32) -> u32 {
-    SOURCE
+pub extern "stdcall" fn RegisterEventSourceW(_server: usize, _source: usize) -> usize {
+    crate::handle(SOURCE)
 }
 
 #[unsafe(no_mangle)]
@@ -33,14 +33,14 @@ fn report(id: u32, strings: Vec<Vec<u8>>) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReportEventA(_h: u32, _ty: u32, _cat: u32, id: u32, _sid: u32, n: u32, _size: u32, strings: *const *const u8, _data: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReportEventA(_h: u32, _ty: u32, _cat: u32, id: u32, _sid: usize, n: u32, _size: u32, strings: *const *const u8, _data: usize) -> i32 {
     let v = (0..(n & 0xffff) as usize).filter(|_| !strings.is_null()).map(|i| unsafe { cstr(*strings.add(i)) }.to_vec()).collect();
     report(id, v);
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReportEventW(_h: u32, _ty: u32, _cat: u32, id: u32, _sid: u32, n: u32, _size: u32, strings: *const *const u16, _data: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReportEventW(_h: u32, _ty: u32, _cat: u32, id: u32, _sid: usize, n: u32, _size: u32, strings: *const *const u16, _data: usize) -> i32 {
     let v = (0..(n & 0xffff) as usize).filter(|_| !strings.is_null()).map(|i| from_wide(unsafe { wstr(*strings.add(i)) })).collect();
     report(id, v);
     TRUE
@@ -52,23 +52,23 @@ pub unsafe extern "stdcall" fn ReportEventW(_h: u32, _ty: u32, _cat: u32, id: u3
 const LOG: u32 = 0x7ead_0003;
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenEventLogA(_server: u32, _source: u32) -> u32 {
-    LOG
+pub extern "stdcall" fn OpenEventLogA(_server: usize, _source: usize) -> usize {
+    crate::handle(LOG)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenEventLogW(_server: u32, _source: u32) -> u32 {
-    LOG
+pub extern "stdcall" fn OpenEventLogW(_server: usize, _source: usize) -> usize {
+    crate::handle(LOG)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenBackupEventLogA(_server: u32, _file: u32) -> u32 {
-    LOG
+pub extern "stdcall" fn OpenBackupEventLogA(_server: usize, _file: usize) -> usize {
+    crate::handle(LOG)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenBackupEventLogW(_server: u32, _file: u32) -> u32 {
-    LOG
+pub extern "stdcall" fn OpenBackupEventLogW(_server: usize, _file: usize) -> usize {
+    crate::handle(LOG)
 }
 
 #[unsafe(no_mangle)]
@@ -78,7 +78,7 @@ pub extern "stdcall" fn CloseEventLog(_h: u32) -> i32 {
 
 /// ReadEventLog: no records (ERROR_HANDLE_EOF).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadEventLogA(_h: u32, _flags: u32, _offset: u32, _buf: u32, _size: u32, read: *mut u32, needed: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadEventLogA(_h: u32, _flags: u32, _offset: u32, _buf: usize, _size: u32, read: *mut u32, needed: *mut u32) -> i32 {
     unsafe {
         for p in [read, needed] {
             if !p.is_null() {
@@ -90,7 +90,7 @@ pub unsafe extern "stdcall" fn ReadEventLogA(_h: u32, _flags: u32, _offset: u32,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadEventLogW(h: u32, flags: u32, offset: u32, buf: u32, size: u32, read: *mut u32, needed: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadEventLogW(h: u32, flags: u32, offset: u32, buf: usize, size: u32, read: *mut u32, needed: *mut u32) -> i32 {
     unsafe { ReadEventLogA(h, flags, offset, buf, size, read, needed) }
 }
 
@@ -111,23 +111,23 @@ pub unsafe extern "stdcall" fn GetOldestEventLogRecord(_h: u32, n: *mut u32) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ClearEventLogA(_h: u32, _backup: u32) -> i32 {
+pub extern "stdcall" fn ClearEventLogA(_h: u32, _backup: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ClearEventLogW(_h: u32, _backup: u32) -> i32 {
+pub extern "stdcall" fn ClearEventLogW(_h: u32, _backup: usize) -> i32 {
     TRUE
 }
 
 /// BackupEventLog: nothing to back up; refused (ERROR_ACCESS_DENIED)
 /// rather than leaving no file behind silently.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BackupEventLogA(_h: u32, _file: u32) -> i32 {
+pub extern "stdcall" fn BackupEventLogA(_h: u32, _file: usize) -> i32 {
     crate::fail(5, crate::FALSE)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BackupEventLogW(_h: u32, _file: u32) -> i32 {
+pub extern "stdcall" fn BackupEventLogW(_h: u32, _file: usize) -> i32 {
     crate::fail(5, crate::FALSE)
 }

@@ -121,10 +121,35 @@ int main(int argc, char **argv)
         DWORD bits = 0;
         n = 4;
         ok("2048 bits", CryptGetKeyParam(k, KP_KEYLEN, (BYTE *)&bits, &n, 0) && bits == 2048);
+        CERT_NAME_INFO *ni = NULL;
+        n = 0;
+        ok("its name's parts", CryptDecodeObjectEx(X509_ASN_ENCODING, X509_NAME, c->pCertInfo->Subject.pbData, c->pCertInfo->Subject.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &ni, &n)
+            && ni->cRDN && ni->rgRDN[0].cRDNAttr == 1 && !strncmp(ni->rgRDN[0].rgRDNAttr[0].pszObjId, "2.5.4.", 6) && ni->rgRDN[0].rgRDNAttr[0].Value.cbData);
+        ok("its dates", CertVerifyTimeValidity(&c->pCertInfo->NotBefore, c->pCertInfo) == 0);
+        CERT_CHAIN_PARA cp = { sizeof cp };
+        LPSTR use = szOID_PKIX_KP_CODE_SIGNING;
+        cp.RequestedUsage.Usage.cUsageIdentifier = 1;
+        cp.RequestedUsage.Usage.rgpszUsageIdentifier = &use;
+        PCCERT_CHAIN_CONTEXT ch = NULL;
+        ok("a chain", CertGetCertificateChain(NULL, c, &c->pCertInfo->NotBefore, mem, &cp, 0, NULL, &ch) && ch->cbSize == sizeof *ch && ch->cChain == 1);
+        if (ch) {
+            PCERT_SIMPLE_CHAIN sc = ch->rgpChain[0];
+            ok("of itself", sc->cbSize == sizeof *sc && sc->cElement == 1 && sc->rgpElement[0]->cbSize == sizeof(CERT_CHAIN_ELEMENT) && sc->rgpElement[0]->pCertContext->cbCertEncoded == c->cbCertEncoded);
+            CertFreeCertificateChain(ch);
+        }
         CertFreeCertificateContext(c);
     }
     CertCloseStore(mem, 0);
     CertCloseStore(root, 0);
+    WCHAR me[MAX_PATH];
+    GetModuleFileNameW(NULL, me, MAX_PATH);
+    WINTRUST_FILE_INFO f = { sizeof f, me };
+    WINTRUST_DATA d = { sizeof d };
+    d.dwUIChoice = WTD_UI_NONE;
+    d.dwUnionChoice = WTD_CHOICE_FILE;
+    d.pFile = &f;
+    GUID g = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    ok("no signature", WinVerifyTrust(NULL, &g, &d) == (LONG)TRUST_E_NOSIGNATURE);
     printf("SIG32: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

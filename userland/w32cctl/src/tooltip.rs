@@ -84,7 +84,7 @@ const TTDT_RESHOW: u32 = 1;
 const TTDT_AUTOPOP: u32 = 2;
 const TTDT_INITIAL: u32 = 3;
 
-const LPSTR_TEXTCALLBACK: u32 = u32::MAX;
+const LPSTR_TEXTCALLBACK: usize = usize::MAX;
 const CLR_DEFAULT: u32 = 0xff00_0000;
 const COLOR_INFOTEXT: i32 = 23;
 const COLOR_INFOBK: i32 = 24;
@@ -108,18 +108,18 @@ enum Text {
     Str(Vec<u16>),
     Callback,
     /// A string resource of `hinst`.
-    Res(u32),
+    Res(usize),
 }
 
 #[derive(Clone)]
 struct Tool {
     flags: u32,
     hwnd: u32,
-    id: u32,
+    id: usize,
     rect: Rect,
-    hinst: u32,
+    hinst: usize,
     text: Text,
-    lparam: u32,
+    lparam: usize,
     /// Its window takes W notifications (WM_NOTIFYFORMAT).
     wide: bool,
 }
@@ -165,13 +165,16 @@ fn default_delays() -> [u32; 3] {
 
 // ---- TOOLINFO ----
 
+/// Its size with lParam.
+pub const TOOLINFO: usize = at(44, 64);
+
 /// Read a TOOLINFO (A or W): cbSize, uFlags, hwnd, uId, rect, hinst,
 /// lpszText, lParam (TTTOOLINFO_V2 and later).
-fn read_tool(p: u32, wide: bool) -> Tool {
+fn read_tool(p: usize, wide: bool) -> Tool {
     let size = rd32(p, 0);
     let flags = rd32(p, 4);
-    let hinst = rd32(p, 32);
-    let tp = rd32(p, 36);
+    let hinst = rdw(p, at(32, 40));
+    let tp = rdw(p, at(36, 48));
     let text = if tp == LPSTR_TEXTCALLBACK {
         Text::Callback
     } else if tp != 0 && tp < 0x10000 {
@@ -182,46 +185,46 @@ fn read_tool(p: u32, wide: bool) -> Tool {
     Tool {
         flags,
         hwnd: rd32(p, 8),
-        id: rd32(p, 12),
-        rect: Rect::read(p + 16).unwrap_or_default(),
+        id: rdw(p, at(12, 16)),
+        rect: Rect::read(p + at(16, 24)).unwrap_or_default(),
         hinst,
         text,
-        lparam: if size >= 44 { rd32(p, 40) } else { 0 },
+        lparam: if size as usize >= TOOLINFO { rdw(p, at(40, 56)) } else { 0 },
         wide: false,
     }
 }
 
 /// Write a tool into a TOOLINFO: its text copied into the buffer
 /// lpszText points to (a callback's or a resource's as the value).
-fn write_tool(p: u32, t: &Tool, wide: bool) {
+fn write_tool(p: usize, t: &Tool, wide: bool) {
     let size = rd32(p, 0);
     wr32(p, 4, t.flags);
-    wr32(p, 8, t.hwnd);
-    wr32(p, 12, t.id);
-    t.rect.write(p + 16);
-    wr32(p, 32, t.hinst);
+    wrw(p, 8, crate::handle(t.hwnd));
+    wrw(p, at(12, 16), t.id);
+    t.rect.write(p + at(16, 24));
+    wrw(p, at(32, 40), t.hinst);
     match &t.text {
-        Text::Callback => wr32(p, 36, LPSTR_TEXTCALLBACK),
-        Text::Res(id) => wr32(p, 36, *id),
+        Text::Callback => wrw(p, at(36, 48), LPSTR_TEXTCALLBACK),
+        Text::Res(id) => wrw(p, at(36, 48), *id),
         Text::Str(s) => {
-            let buf = rd32(p, 36);
+            let buf = rdw(p, at(36, 48));
             if buf != 0 && buf != LPSTR_TEXTCALLBACK && buf >= 0x10000 {
                 put_text(s, buf, TEXT_MAX as i32, wide);
             }
         }
     }
-    if size >= 44 {
-        wr32(p, 40, t.lparam);
+    if size as usize >= TOOLINFO {
+        wrw(p, at(40, 56), t.lparam);
     }
 }
 
-fn find(t: &Tip, hwnd: u32, id: u32) -> Option<usize> {
+fn find(t: &Tip, hwnd: u32, id: usize) -> Option<usize> {
     t.tools.iter().position(|x| x.hwnd == hwnd && x.id == id)
 }
 
 /// The window a tool is: itself (TTF_IDISHWND) or the one it is in.
 fn tool_window(x: &Tool) -> u32 {
-    if x.flags & TTF_IDISHWND != 0 { x.id } else { x.hwnd }
+    if x.flags & TTF_IDISHWND != 0 { x.id as u32 } else { x.hwnd }
 }
 
 /// The tool at a point of window `w` (its client coordinates): a
@@ -231,7 +234,7 @@ fn hit_tool(t: &Tip, w: u32, x: i32, y: i32, track: bool) -> Option<usize> {
     t.tools
         .iter()
         .position(|k| ok(k) && k.flags & TTF_IDISHWND == 0 && k.hwnd == w && k.rect.contains(x, y))
-        .or_else(|| t.tools.iter().position(|k| ok(k) && k.flags & TTF_IDISHWND != 0 && k.id == w))
+        .or_else(|| t.tools.iter().position(|k| ok(k) && k.flags & TTF_IDISHWND != 0 && k.id == w as usize))
 }
 
 fn tool_at(t: &Tip, w: u32, x: i32, y: i32) -> Option<usize> {
@@ -242,7 +245,7 @@ fn tool_at(t: &Tip, w: u32, x: i32, y: i32) -> Option<usize> {
 fn tool_under_pointer(t: &Tip) -> Option<usize> {
     let mut p = [0i32; 2];
     unsafe { GetCursorPos(&mut p) };
-    let w = unsafe { WindowFromPoint(p[0], p[1]) };
+    let w = WindowFromPoint(p[0], p[1]);
     if w == 0 {
         return None;
     }
@@ -253,24 +256,31 @@ fn tool_under_pointer(t: &Tip) -> Option<usize> {
 
 // ---- Text ----
 
+/// A notification's NMHDR about a tool, `extra` zeroed bytes after it.
+fn tool_header(h: u32, x: &Tool, code: i32, extra: usize) -> Vec<u8> {
+    let mut b = alloc::vec![0u8; NMHDR + extra];
+    let p = b.as_mut_ptr() as usize;
+    wrw(p, 0, crate::handle(h));
+    wrw(p, W, x.id);
+    wr32(p, 2 * W, code as u32);
+    b
+}
+
 /// A notification to a tool's window (A or W code as it asked).
-fn notify_tool(h: u32, x: &Tool, code_a: i32, code_w: i32, extra: &[u8]) -> (u32, Vec<u8>) {
+fn notify_tool(h: u32, x: &Tool, code_a: i32, code_w: i32, extra: &[u8]) -> (usize, Vec<u8>) {
     let code = if x.wide { code_w } else { code_a };
-    let mut b = alloc::vec![0u8; 12 + extra.len()];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&x.id.to_le_bytes());
-    b[8..12].copy_from_slice(&code.to_le_bytes());
-    b[12..].copy_from_slice(extra);
+    let mut b = tool_header(h, x, code, extra.len());
+    b[NMHDR..].copy_from_slice(extra);
     if x.hwnd == 0 {
         return (0, b);
     }
-    let r = unsafe { SendMessageW(x.hwnd, WM_NOTIFY, x.id, b.as_mut_ptr() as u32) };
+    let r = unsafe { SendMessageW(x.hwnd, WM_NOTIFY, x.id, b.as_mut_ptr() as usize) };
     (r, b)
 }
 
-fn load_string(hinst: u32, id: u32) -> Vec<u16> {
+fn load_string(hinst: usize, id: usize) -> Vec<u16> {
     let mut b = [0u16; 512];
-    let n = unsafe { LoadStringW(hinst, id, b.as_mut_ptr(), 512) }.max(0) as usize;
+    let n = unsafe { LoadStringW(hinst, id as u32, b.as_mut_ptr(), 512) }.max(0) as usize;
     b[..n].to_vec()
 }
 
@@ -284,29 +294,24 @@ fn tool_text(h: u32, i: usize) -> Vec<u16> {
         Text::Res(id) => load_string(x.hinst, *id),
         Text::Callback => {
             let cw = if x.wide { 2 } else { 1 };
-            let mut e = alloc::vec![0u8; 4 + 80 * cw + 12];
-            let off = 4 + 80 * cw;
-            e[off + 4..off + 8].copy_from_slice(&x.flags.to_le_bytes());
-            e[off + 8..off + 12].copy_from_slice(&x.lparam.to_le_bytes());
-            // lpszText points at szText in the structure as sent; the
-            // address is known only once it is laid out, so fix it then.
-            let mut b = alloc::vec![0u8; 12 + e.len()];
+            // The offsets of szText, hinst, uFlags and lParam.
+            const SZ: usize = NMHDR + W;
+            let hi = SZ + 80 * cw;
+            let (fl, lp) = (hi + W, hi + 2 * W);
             let code = if x.wide { TTN_GETDISPINFOW } else { TTN_GETDISPINFOA };
-            b[0..4].copy_from_slice(&h.to_le_bytes());
-            b[4..8].copy_from_slice(&x.id.to_le_bytes());
-            b[8..12].copy_from_slice(&code.to_le_bytes());
-            b[12..].copy_from_slice(&e);
-            let sz = b.as_ptr() as u32 + 16;
-            b[12..16].copy_from_slice(&sz.to_le_bytes());
+            let mut b = tool_header(h, &x, code, lp + W - NMHDR);
+            let p = b.as_mut_ptr() as usize;
+            let sz = p + SZ;
+            wrw(p, NMHDR, sz);
+            wr32(p, fl, x.flags);
+            wrw(p, lp, x.lparam);
             if x.hwnd != 0 {
-                unsafe { SendMessageW(x.hwnd, WM_NOTIFY, x.id, b.as_mut_ptr() as u32) };
+                unsafe { SendMessageW(x.hwnd, WM_NOTIFY, x.id, p) };
             }
-            let p = u32::from_le_bytes(b[12..16].try_into().unwrap());
-            let hinst = u32::from_le_bytes(b[12 + off..16 + off].try_into().unwrap());
-            let flags = u32::from_le_bytes(b[16 + off..20 + off].try_into().unwrap());
+            let (p, hinst, flags) = (rdw(p, NMHDR), rdw(p, hi), rd32(p, fl));
             let s = if p == sz {
                 // In szText.
-                let raw = &b[16..16 + 80 * cw];
+                let raw = &b[SZ..SZ + 80 * cw];
                 if x.wide {
                     raw.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect()
                 } else {
@@ -423,8 +428,8 @@ fn show(h: u32, i: usize) {
     if x.flags & TTF_TRACK == 0 {
         let pop = st(h).map_or(5000, |t| t.delays[2]);
         unsafe {
-            SetTimer(h, TIMER_POP, pop, 0);
-            SetTimer(h, TIMER_LEAVE, 100, 0);
+            SetTimer(h, TIMER_POP as usize, pop, 0);
+            SetTimer(h, TIMER_LEAVE as usize, 100, 0);
         }
     }
 }
@@ -435,12 +440,12 @@ fn hide(h: u32, next: State) {
     let was = t.state;
     t.state = next;
     unsafe {
-        KillTimer(h, TIMER_POP);
+        KillTimer(h, TIMER_POP as usize);
         if !matches!(next, State::Pending(_) | State::Expired(_)) {
-            KillTimer(h, TIMER_LEAVE);
+            KillTimer(h, TIMER_LEAVE as usize);
         }
         if !matches!(next, State::Pending(_)) {
-            KillTimer(h, TIMER_SHOW);
+            KillTimer(h, TIMER_SHOW as usize);
         }
     }
     if let State::Shown(i) = was {
@@ -452,7 +457,7 @@ fn hide(h: u32, next: State) {
 }
 
 /// A mouse message on a tool's window (TTM_RELAYEVENT or the subclass).
-fn relay(h: u32, w: u32, m: u32, l: u32) {
+fn relay(h: u32, w: u32, m: u32, l: usize) {
     let Some(t) = st(h) else { return };
     if !t.active || t.tracking.is_some() {
         return;
@@ -472,15 +477,15 @@ fn relay(h: u32, w: u32, m: u32, l: u32) {
                     // Another tool: it shows after the reshow delay.
                     let d = t.delays[1];
                     hide(h, State::Pending(k));
-                    unsafe { SetTimer(h, TIMER_SHOW, d.max(1), 0) };
+                    unsafe { SetTimer(h, TIMER_SHOW as usize, d.max(1), 0) };
                 }
                 (_, Some(k)) => {
                     // Waiting: the pointer must rest for the delay.
                     let d = t.delays[0];
                     t.state = State::Pending(k);
                     unsafe {
-                        SetTimer(h, TIMER_SHOW, d.max(1), 0);
-                        SetTimer(h, TIMER_LEAVE, 100, 0);
+                        SetTimer(h, TIMER_SHOW as usize, d.max(1), 0);
+                        SetTimer(h, TIMER_LEAVE as usize, 100, 0);
                     }
                 }
             }
@@ -489,7 +494,7 @@ fn relay(h: u32, w: u32, m: u32, l: u32) {
             // A click hides it until the pointer comes to a tool again.
             if let Some(i) = tool_at(t, w, lo(l), hi(l)) {
                 hide(h, State::Expired(i));
-                unsafe { SetTimer(h, TIMER_LEAVE, 100, 0) };
+                unsafe { SetTimer(h, TIMER_LEAVE as usize, 100, 0) };
             } else {
                 hide(h, State::Idle);
             }
@@ -504,10 +509,11 @@ const OLD_PROC: &str = "Rs2TipOld";
 const CONTROL: &str = "Rs2TipCtl";
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CctlTipSubclassProc")]
     fn __w32t_Rs2CctlTipSubclassProc();
 }
 
-fn prop(w: u32, n: &str) -> u32 {
+fn prop(w: u32, n: &str) -> usize {
     let z = wz(n);
     unsafe { GetPropW(w, z.as_ptr()) }
 }
@@ -517,13 +523,13 @@ fn subclass(w: u32, h: u32) {
         return;
     }
     if prop(w, OLD_PROC) != 0 {
-        unsafe { SetPropW(w, wz(CONTROL).as_ptr(), h) };
+        unsafe { SetPropW(w, wz(CONTROL).as_ptr(), h as usize) };
         return;
     }
-    let old = unsafe { SetWindowLongW(w, GWL_WNDPROC, (__w32t_Rs2CctlTipSubclassProc as unsafe extern "C" fn()) as usize as u32) };
+    let old = unsafe { SetWindowLongPtrW(w, GWL_WNDPROC, (__w32t_Rs2CctlTipSubclassProc as unsafe extern "C" fn()) as usize) };
     unsafe {
         SetPropW(w, wz(OLD_PROC).as_ptr(), old);
-        SetPropW(w, wz(CONTROL).as_ptr(), h);
+        SetPropW(w, wz(CONTROL).as_ptr(), h as usize);
     }
 }
 
@@ -536,7 +542,7 @@ fn unsubclass(w: u32) {
         return;
     }
     unsafe {
-        SetWindowLongW(w, GWL_WNDPROC, old);
+        SetWindowLongPtrW(w, GWL_WNDPROC, old);
         RemovePropW(w, wz(OLD_PROC).as_ptr());
         RemovePropW(w, wz(CONTROL).as_ptr());
     }
@@ -545,15 +551,15 @@ fn unsubclass(w: u32) {
 /// Unsubclass `w` unless another tool of this control still needs it.
 fn release_window(h: u32, w: u32) {
     let used = st(h).is_some_and(|t| t.tools.iter().any(|x| x.flags & TTF_SUBCLASS != 0 && tool_window(x) == w));
-    if !used && prop(w, CONTROL) == h {
+    if !used && prop(w, CONTROL) as u32 == h {
         unsubclass(w);
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlTipSubclassProc(w: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlTipSubclassProc(w: u32, m: u32, wp: usize, lp: usize) -> usize {
     let old = prop(w, OLD_PROC);
-    let h = prop(w, CONTROL);
+    let h = prop(w, CONTROL) as u32;
     if old == 0 {
         return unsafe { DefWindowProcW(w, m, wp, lp) };
     }
@@ -592,12 +598,12 @@ fn on_paint(h: u32) {
 
 // ---- The procedure ----
 
-fn add(h: u32, p: u32, wide: bool) -> u32 {
+fn add(h: u32, p: usize, wide: bool) -> u32 {
     if p == 0 {
         return 0;
     }
     let mut x = read_tool(p, wide);
-    let nf = unsafe { SendMessageW(x.hwnd, WM_NOTIFYFORMAT, h, WM_NOTIFYFORMAT_QUERY) };
+    let nf = unsafe { SendMessageW(x.hwnd, WM_NOTIFYFORMAT, h as usize, WM_NOTIFYFORMAT_QUERY as usize) };
     x.wide = nf == 2; // NFR_UNICODE
     let Some(t) = st(h) else { return 0 };
     if let Some(i) = find(t, x.hwnd, x.id) {
@@ -611,12 +617,12 @@ fn add(h: u32, p: u32, wide: bool) -> u32 {
     1
 }
 
-fn delete(h: u32, p: u32) {
+fn delete(h: u32, p: usize) {
     if p == 0 {
         return;
     }
     let Some(t) = st(h) else { return };
-    let Some(i) = find(t, rd32(p, 8), rd32(p, 12)) else { return };
+    let Some(i) = find(t, rd32(p, 8), rdw(p, at(12, 16))) else { return };
     if matches!(t.state, State::Shown(k) | State::Pending(k) | State::Expired(k) if k == i) {
         hide(h, State::Idle);
     }
@@ -640,8 +646,8 @@ fn delete(h: u32, p: u32) {
 }
 
 /// The tool a TOOLINFO names.
-fn named(t: &Tip, p: u32) -> Option<usize> {
-    if p == 0 { None } else { find(t, rd32(p, 8), rd32(p, 12)) }
+fn named(t: &Tip, p: usize) -> Option<usize> {
+    if p == 0 { None } else { find(t, rd32(p, 8), rdw(p, at(12, 16))) }
 }
 
 /// The tool shown (or waiting), if any.
@@ -653,7 +659,7 @@ fn current(t: &Tip) -> Option<usize> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(
@@ -682,7 +688,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 let ws: Vec<u32> = t.tools.iter().filter(|x| x.flags & TTF_SUBCLASS != 0).map(tool_window).collect();
                 t.tools.clear();
                 for w in ws {
-                    if prop(w, CONTROL) == h {
+                    if prop(w, CONTROL) as u32 == h {
                         unsubclass(w);
                     }
                 }
@@ -702,10 +708,10 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
         }
         WM_ERASEBKGND => 1,
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_NCHITTEST => 1, // HTCLIENT
         // The pointer on the tip itself, or a click on it: it goes.
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
@@ -717,9 +723,9 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         WM_TIMER => {
-            match w {
+            match w as u32 {
                 TIMER_SHOW => {
-                    unsafe { KillTimer(h, TIMER_SHOW) };
+                    unsafe { KillTimer(h, crate::handle(TIMER_SHOW)) };
                     if let State::Pending(i) = t.state {
                         // Only if the pointer is still on it.
                         if tool_under_pointer(t) == Some(i) {
@@ -739,7 +745,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
                     match t.state {
                         State::Shown(i) | State::Pending(i) | State::Expired(i) if under != Some(i) => hide(h, State::Idle),
                         State::Idle => unsafe {
-                            KillTimer(h, TIMER_LEAVE);
+                            KillTimer(h, crate::handle(TIMER_LEAVE));
                         },
                         _ => {}
                     }
@@ -752,7 +758,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
         // WS_VISIBLE): no SWP_SHOWWINDOW.
         WM_WINDOWPOSCHANGING => {
             if !matches!(t.state, State::Shown(_)) && l != 0 {
-                unsafe { *((l + 24) as *mut u32) &= !0x40 };
+                unsafe { *((l + at(24, 32)) as *mut u32) &= !0x40 };
             }
             0
         }
@@ -767,7 +773,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
         }
         TTM_SETDELAYTIME => {
             let v = l as i32;
-            match w {
+            match w as u32 {
                 TTDT_AUTOMATIC => {
                     t.delays = if v < 0 { default_delays() } else { [v as u32, v as u32 / 5, v as u32 * 10] };
                 }
@@ -778,25 +784,25 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             }
             0
         }
-        TTM_GETDELAYTIME => match w {
-            TTDT_RESHOW => t.delays[1],
-            TTDT_AUTOPOP => t.delays[2],
-            _ => t.delays[0],
+        TTM_GETDELAYTIME => match w as u32 {
+            TTDT_RESHOW => crate::handle(t.delays[1]),
+            TTDT_AUTOPOP => crate::handle(t.delays[2]),
+            _ => crate::handle(t.delays[0]),
         },
-        TTM_ADDTOOLA | TTM_ADDTOOLW => add(h, l, wide_msg),
+        TTM_ADDTOOLA | TTM_ADDTOOLW => crate::handle(add(h, l, wide_msg)),
         TTM_DELTOOLA | TTM_DELTOOLW => {
             delete(h, l);
             0
         }
         TTM_NEWTOOLRECTA | TTM_NEWTOOLRECTW => {
             if let Some(i) = named(t, l) {
-                t.tools[i].rect = Rect::read(l + 16).unwrap_or_default();
+                t.tools[i].rect = Rect::read(l + at(16, 24)).unwrap_or_default();
             }
             0
         }
         TTM_RELAYEVENT => {
             if l != 0 {
-                relay(h, rd32(l, 0), rd32(l, 4), rd32(l, 12));
+                relay(h, rd32(l, 0), rd32(l, W), rdw(l, 3 * W));
             }
             0
         }
@@ -829,14 +835,14 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             if l == 0 {
                 return 0;
             }
-            let (hw, x, y) = (rd32(l, 0), rd32(l, 4) as i32, rd32(l, 8) as i32);
+            let (hw, x, y) = (rd32(l, 0), rd32(l, W) as i32, rd32(l, W + 4) as i32);
             let hit = hit_tool(t, hw, x, y, true);
             match hit {
                 Some(i) => {
-                    if rd32(l, 12) == 0 {
-                        wr32(l, 12, 44);
+                    if rd32(l, W + 8) == 0 {
+                        wr32(l, W + 8, TOOLINFO as u32);
                     }
-                    write_tool(l + 12, &t.tools[i], wide_msg);
+                    write_tool(l + W + 8, &t.tools[i], wide_msg);
                     1
                 }
                 None => 0,
@@ -845,7 +851,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
         TTM_GETTEXTA | TTM_GETTEXTW => {
             if let Some(i) = named(t, l) {
                 let s = tool_text(h, i);
-                let buf = rd32(l, 36);
+                let buf = rdw(l, at(36, 48));
                 let n = if w != 0 { w as i32 } else { TEXT_MAX as i32 };
                 if buf != 0 && buf != LPSTR_TEXTCALLBACK {
                     put_text(&s, buf, n, wide_msg);
@@ -864,7 +870,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             }
             0
         }
-        TTM_GETTOOLCOUNT => t.tools.len() as u32,
+        TTM_GETTOOLCOUNT => crate::handle(t.tools.len() as u32),
         TTM_ENUMTOOLSA | TTM_ENUMTOOLSW => match t.tools.get(w as usize) {
             Some(x) => {
                 if l != 0 {
@@ -887,7 +893,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             if l == 0 {
                 return 0;
             }
-            unsafe { WindowFromPoint(rd32(l, 0) as i32, rd32(l, 4) as i32) }
+            crate::handle(WindowFromPoint(rd32(l, 0) as i32, rd32(l, 4) as i32))
         }
         TTM_TRACKACTIVATE => {
             if w != 0 {
@@ -909,31 +915,31 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         TTM_SETTIPBKCOLOR => {
-            t.bk = w;
+            t.bk = w as u32;
             invalidate(h);
             0
         }
         TTM_SETTIPTEXTCOLOR => {
-            t.fg = w;
+            t.fg = w as u32;
             invalidate(h);
             0
         }
         TTM_GETTIPBKCOLOR => {
             if t.bk == CLR_DEFAULT {
-                sys(COLOR_INFOBK)
+                sys(COLOR_INFOBK) as usize
             } else {
-                t.bk
+                t.bk as usize
             }
         }
         TTM_GETTIPTEXTCOLOR => {
             if t.fg == CLR_DEFAULT {
-                sys(COLOR_INFOTEXT)
+                sys(COLOR_INFOTEXT) as usize
             } else {
-                t.fg
+                t.fg as usize
             }
         }
-        TTM_SETMAXTIPWIDTH => core::mem::replace(&mut t.max_width, l as i32) as u32,
-        TTM_GETMAXTIPWIDTH => t.max_width as u32,
+        TTM_SETMAXTIPWIDTH => crate::handle(core::mem::replace(&mut t.max_width, l as i32) as u32),
+        TTM_GETMAXTIPWIDTH => crate::handle(t.max_width as u32),
         TTM_SETMARGIN => {
             if let Some(r) = Rect::read(l) {
                 t.margin = r;
@@ -966,7 +972,7 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             let s = strip_prefix(h, &tool_text(h, i));
             let Some(t) = st(h) else { return 0 };
             let (bw, bh) = bubble(t, text_size_of(h, t, &s));
-            (bw as u32 & 0xffff) | (bh as u32) << 16
+            crate::handle((bw as u32 & 0xffff) | (bh as u32) << 16)
         }
         TTM_ADJUSTRECT => {
             // TRUE: a text rectangle to the window's; FALSE: back.
@@ -984,8 +990,8 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             t.title = text_arg(l, m == TTM_SETTITLEW).unwrap_or_default();
             1
         }
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

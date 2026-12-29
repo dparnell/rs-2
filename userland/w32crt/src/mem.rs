@@ -4,6 +4,7 @@
 use core::alloc::Layout;
 
 const HDR: usize = 16;
+const WORD: usize = size_of::<usize>();
 
 /// More than any block can be: such a size (-1 from an overflow, say)
 /// gets NULL, as in Windows.
@@ -25,7 +26,7 @@ pub fn heap_alloc(n: usize) -> *mut u8 {
     }
 }
 
-pub fn size_of(p: *const u8) -> usize {
+pub fn block_size(p: *const u8) -> usize {
     unsafe { (p.sub(HDR) as *const usize).read() }
 }
 
@@ -33,7 +34,7 @@ pub fn heap_free(p: *mut u8) {
     if p.is_null() {
         return;
     }
-    let n = size_of(p);
+    let n = block_size(p);
     unsafe { alloc::alloc::dealloc(p.sub(HDR), layout(n)) };
 }
 
@@ -69,7 +70,7 @@ pub extern "C" fn realloc(p: *mut u8, n: usize) -> *mut u8 {
         free(p);
         return core::ptr::null_mut();
     }
-    let old = size_of(p);
+    let old = block_size(p);
     let q = malloc(n);
     if !q.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(p, q, old.min(n)) };
@@ -80,17 +81,17 @@ pub extern "C" fn realloc(p: *mut u8, n: usize) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _msize(p: *mut u8) -> usize {
-    if p.is_null() { usize::MAX } else { size_of(p) }
+    if p.is_null() { usize::MAX } else { block_size(p) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _expand(p: *mut u8, n: usize) -> *mut u8 {
-    if !p.is_null() && n <= size_of(p) { p } else { core::ptr::null_mut() }
+    if !p.is_null() && n <= block_size(p) { p } else { core::ptr::null_mut() }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _recalloc(p: *mut u8, n: usize, size: usize) -> *mut u8 {
-    let old = if p.is_null() { 0 } else { size_of(p) };
+    let old = if p.is_null() { 0 } else { block_size(p) };
     let total = n.saturating_mul(size);
     let q = realloc(p, total);
     if !q.is_null() && total > old {
@@ -103,20 +104,20 @@ pub extern "C" fn _recalloc(p: *mut u8, n: usize, size: usize) -> *mut u8 {
 /// alignment, with the start in the word before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn _aligned_malloc(n: usize, align: usize) -> *mut u8 {
-    let align = align.max(4).next_power_of_two();
-    let raw = malloc(n.saturating_add(align + 4));
+    let align = align.max(WORD).next_power_of_two();
+    let raw = malloc(n.saturating_add(align + WORD));
     if raw.is_null() {
         return raw;
     }
-    let a = ((raw as usize + 4 + align - 1) & !(align - 1)) as *mut u8;
-    unsafe { (a.sub(4) as *mut usize).write(raw as usize) };
+    let a = ((raw as usize + WORD + align - 1) & !(align - 1)) as *mut u8;
+    unsafe { (a.sub(WORD) as *mut usize).write(raw as usize) };
     a
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _aligned_free(p: *mut u8) {
     if !p.is_null() {
-        free(unsafe { (p.sub(4) as *const usize).read() } as *mut u8);
+        free(unsafe { (p.sub(WORD) as *const usize).read() } as *mut u8);
     }
 }
 
@@ -125,8 +126,8 @@ pub extern "C" fn _aligned_realloc(p: *mut u8, n: usize, align: usize) -> *mut u
     if p.is_null() {
         return _aligned_malloc(n, align);
     }
-    let raw = unsafe { (p.sub(4) as *const usize).read() } as *mut u8;
-    let old = size_of(raw) - (p as usize - raw as usize);
+    let raw = unsafe { (p.sub(WORD) as *const usize).read() } as *mut u8;
+    let old = block_size(raw) - (p as usize - raw as usize);
     let q = _aligned_malloc(n, align);
     if !q.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(p, q, old.min(n)) };
@@ -158,6 +159,6 @@ pub extern "C" fn _heapmin() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _get_heap_handle() -> u32 {
+pub extern "C" fn _get_heap_handle() -> usize {
     0
 }

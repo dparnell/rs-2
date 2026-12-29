@@ -101,7 +101,7 @@ impl ImageList {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: i32, grow: i32) -> u32 {
+pub extern "stdcall" fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: i32, grow: i32) -> usize {
     if cx <= 0 || cy <= 0 {
         return 0;
     }
@@ -116,7 +116,7 @@ pub extern "stdcall" fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: 
         overlays: [-1; 4],
         bitmaps: None,
     });
-    Box::into_raw(l) as u32
+    crate::handle(Box::into_raw(l) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -228,11 +228,11 @@ fn cut_b(px: &[bool], w: i32, h: i32, cx: i32) -> Vec<bool> {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ImageList_ReplaceIcon(h: u32, i: i32, icon: u32) -> i32 {
     let Some(l) = il(h) else { return -1 };
-    let mut ii = [0u32; 5];
+    let mut ii = IconInfo::default();
     if unsafe { GetIconInfo(icon, &mut ii) } == 0 {
         return -1;
     }
-    let (hmask, hcolor) = (ii[3], ii[4]);
+    let (hmask, hcolor) = (ii.mask as u32, ii.color as u32);
     let mask = bitmap_bits(hmask);
     let color = if hcolor != 0 { bitmap_pels(hcolor) } else { None };
     // A monochrome icon: the mask bitmap is twice as high, AND over XOR.
@@ -399,18 +399,18 @@ fn bitmaps(l: &mut ImageList) -> (u32, u32) {
 
 /// ImageList_GetIcon: an icon of the image.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_GetIcon(h: u32, i: i32, _flags: u32) -> u32 {
+pub extern "stdcall" fn ImageList_GetIcon(h: u32, i: i32, _flags: u32) -> usize {
     let Some(l) = il(h) else { return 0 };
     let Some((img, m)) = l.images.get(i as usize).filter(|_| i >= 0) else { return 0 };
     let color = make_bitmap(l.cx, l.cy, img);
     let mask = make_mono(l.cx, l.cy, m);
-    let ii = [1u32, 0, 0, mask, color];
+    let ii = IconInfo { icon: 1, x: 0, y: 0, mask: crate::handle(mask), color: crate::handle(color) };
     let icon = unsafe { CreateIconIndirect(&ii) };
     unsafe {
         DeleteObject(color);
         DeleteObject(mask);
     }
-    icon
+    crate::handle(icon)
 }
 
 #[unsafe(no_mangle)]
@@ -434,10 +434,10 @@ pub extern "stdcall" fn ImageList_Copy(dst: u32, id: i32, src: u32, is: i32, fla
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_Duplicate(h: u32) -> u32 {
+pub extern "stdcall" fn ImageList_Duplicate(h: u32) -> usize {
     let Some(l) = il(h) else { return 0 };
     let n = ImageList_Create(l.cx, l.cy, l.flags, l.images.len() as i32, l.grow);
-    if let Some(c) = il(n) {
+    if let Some(c) = il(n as u32) {
         c.bk = l.bk;
         c.images = l.images.clone();
         c.overlays = l.overlays;
@@ -456,29 +456,29 @@ fn load(bm: u32, cx: i32, grow: i32, key: u32) -> u32 {
     let cx = if cx > 0 { cx } else { hh };
     let flags = if key != CLR_NONE { ILC_MASK } else { 0 } | 0x18; // ILC_COLOR24
     let h = ImageList_Create(cx, hh, flags, w / cx, grow);
-    let Some(l) = il(h) else { return 0 };
+    let Some(l) = il(h as u32) else { return 0 };
     let m: Option<Vec<bool>> = (key != CLR_NONE).then(|| {
         let k = if key == CLR_DEFAULT { px[((hh - 1) * w) as usize] } else { rgb_of(key) };
         px.iter().map(|&p| p == k).collect()
     });
     l.add(w, hh, &px, m.as_deref());
-    h
+    h as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_LoadImageA(hinst: u32, name: *const u8, cx: i32, grow: i32, key: u32, ty: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn ImageList_LoadImageA(hinst: usize, name: *const u8, cx: i32, grow: i32, key: u32, ty: u32, flags: u32) -> usize {
     if ty != 0 {
         return 0; // only IMAGE_BITMAP
     }
-    load(unsafe { LoadImageA(hinst, name, 0, 0, 0, flags) }, cx, grow, key)
+    crate::handle(load(unsafe { LoadImageA(hinst, name, 0, 0, 0, flags) }, cx, grow, key))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_LoadImageW(hinst: u32, name: *const u16, cx: i32, grow: i32, key: u32, ty: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn ImageList_LoadImageW(hinst: usize, name: *const u16, cx: i32, grow: i32, key: u32, ty: u32, flags: u32) -> usize {
     if ty != 0 {
         return 0;
     }
-    load(unsafe { LoadImageW(hinst, name, 0, 0, 0, flags) }, cx, grow, key)
+    crate::handle(load(unsafe { LoadImageW(hinst, name, 0, 0, 0, flags) }, cx, grow, key))
 }
 
 // ---- Dragging: accepted, nothing shown ----
@@ -522,25 +522,25 @@ pub extern "stdcall" fn ImageList_SetDragCursorImage(_h: u32, _i: i32, _x: i32, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_GetDragImage(_pt: u32, _hot: u32) -> u32 {
+pub extern "stdcall" fn ImageList_GetDragImage(_pt: usize, _hot: usize) -> usize {
     0
 }
 
 // ---- Streams: ILHEAD and the images as bitmap files ----
 
 /// IStream::Read (vtable slot 3) of `n` bytes; false if short.
-fn read(stream: u32, buf: &mut [u8]) -> bool {
+fn read(stream: usize, buf: &mut [u8]) -> bool {
     let mut got = 0u32;
-    let vt = unsafe { *(stream as *const *const u32) };
-    let f: extern "stdcall" fn(u32, *mut u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(*vt.add(3)) };
+    let vt = unsafe { *(stream as *const *const usize) };
+    let f: extern "stdcall" fn(usize, *mut u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(*vt.add(3)) };
     f(stream, buf.as_mut_ptr(), buf.len() as u32, &mut got) & 0x8000_0000 == 0 && got as usize == buf.len()
 }
 
 /// IStream::Write (slot 4).
-fn write(stream: u32, buf: &[u8]) -> bool {
+fn write(stream: usize, buf: &[u8]) -> bool {
     let mut put = 0u32;
-    let vt = unsafe { *(stream as *const *const u32) };
-    let f: extern "stdcall" fn(u32, *const u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(*vt.add(4)) };
+    let vt = unsafe { *(stream as *const *const usize) };
+    let f: extern "stdcall" fn(usize, *const u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(*vt.add(4)) };
     f(stream, buf.as_ptr(), buf.len() as u32, &mut put) & 0x8000_0000 == 0 && put as usize == buf.len()
 }
 
@@ -553,7 +553,7 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 }
 
 /// A bitmap file from the stream: its pels (top-down) and size.
-fn read_bitmap(stream: u32) -> Option<(i32, i32, Vec<u32>)> {
+fn read_bitmap(stream: usize) -> Option<(i32, i32, Vec<u32>)> {
     let mut fh = [0u8; 14];
     if !read(stream, &mut fh) || &fh[0..2] != b"BM" {
         return None;
@@ -617,7 +617,7 @@ fn read_bitmap(stream: u32) -> Option<(i32, i32, Vec<u32>)> {
 
 /// ImageList_Read(IStream): a new image list, or 0.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_Read(stream: u32) -> u32 {
+pub extern "stdcall" fn ImageList_Read(stream: usize) -> usize {
     let mut hd = [0u8; 28];
     if stream == 0 || !read(stream, &mut hd) || u16_at(&hd, 0) != 0x4c49 {
         return 0;
@@ -629,7 +629,7 @@ pub extern "stdcall" fn ImageList_Read(stream: u32) -> u32 {
     let Some((w, h, px)) = read_bitmap(stream) else { return 0 };
     let mask = if flags & ILC_MASK != 0 { read_bitmap(stream) } else { None };
     let hl = ImageList_Create(cx, cy, flags, count, grow);
-    let Some(l) = il(hl) else { return 0 };
+    let Some(l) = il(hl as u32) else { return 0 };
     l.bk = bk;
     for k in 0..4 {
         l.overlays[k] = u16_at(&hd, 20 + 2 * k) as i16 as i32;
@@ -657,7 +657,7 @@ pub extern "stdcall" fn ImageList_Read(stream: u32) -> u32 {
 }
 
 /// A 24-bit bitmap file of pels (or a 1-bit one of bits).
-fn write_bitmap(stream: u32, w: i32, h: i32, px: &[u32], mono: bool) -> bool {
+fn write_bitmap(stream: usize, w: i32, h: i32, px: &[u32], mono: bool) -> bool {
     let bpp = if mono { 1 } else { 24 };
     let stride = ((w * bpp + 31) / 32 * 4) as usize;
     let colors = if mono { 2 } else { 0 };
@@ -696,7 +696,7 @@ fn write_bitmap(stream: u32, w: i32, h: i32, px: &[u32], mono: bool) -> bool {
 
 /// ImageList_Write(himl, IStream).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImageList_Write(h: u32, stream: u32) -> i32 {
+pub extern "stdcall" fn ImageList_Write(h: u32, stream: usize) -> i32 {
     let Some(l) = il(h) else { return 0 };
     let n = l.images.len() as i32;
     let mut hd = [0u8; 28];

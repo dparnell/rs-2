@@ -39,12 +39,19 @@ mod diag;
 mod driver;
 mod handles;
 mod stmt;
+#[cfg(target_arch = "x86")]
 mod thunks;
 #[path = "../../w32odbcp/src/util.rs"]
 pub mod util;
 
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+// The handles, addresses, SQLLENs and SQLULENs (`usize`, `isize`) are 64
+// bits wide in Win64, and so are statements' attributes (docs/WIN64.md).
+
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
@@ -63,22 +70,22 @@ pub const INVALID_HANDLE: Ret = -2;
 /// SQL_NULL_TERMINATED.
 pub const NTS: i32 = -3;
 
-pub const H_ENV: u32 = 1;
-pub const H_DBC: u32 = 2;
-pub const H_STMT: u32 = 3;
-pub const H_DESC: u32 = 4;
+pub const H_ENV: usize = 1;
+pub const H_DBC: usize = 2;
+pub const H_STMT: usize = 3;
+pub const H_DESC: usize = 4;
 
 pub fn ok(r: Ret) -> bool {
     r == SUCCESS || r == INFO
 }
 
 /// Write an output argument, if wanted.
-pub fn put<T>(p: u32, v: T) {
+pub fn put<T>(p: usize, v: T) {
     if p != 0 {
         unsafe { (p as *mut T).write_unaligned(v) };
     }
 }
 
-pub fn peek<T: Copy>(p: u32) -> T {
+pub fn peek<T: Copy>(p: usize) -> T {
     unsafe { (p as *const T).read_unaligned() }
 }

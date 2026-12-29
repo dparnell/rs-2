@@ -77,7 +77,7 @@ fn play(s: &Sound) {
     }
 }
 
-extern "stdcall" fn run(p: u32) -> u32 {
+extern "stdcall" fn run(p: usize) -> u32 {
     urgent();
     let s = unsafe { Box::from_raw(p as *mut Sound) };
     play(&s);
@@ -90,7 +90,7 @@ fn alias(name: &str) -> Option<String> {
     let mut b = [0u8; 260];
     let k = z(name);
     unsafe { GetProfileStringA(c"sounds".as_ptr() as _, k.as_ptr(), c"".as_ptr() as _, b.as_mut_ptr(), 260) };
-    let v = text_a(b.as_ptr() as u32);
+    let v = text_a(b.as_ptr() as usize);
     let f = v.split(',').next().unwrap_or("").trim();
     (!f.is_empty()).then(|| String::from(f))
 }
@@ -102,13 +102,13 @@ fn file(name: &str) -> Option<Vec<u8>> {
     let n = z(name);
     if win16() {
         let found = host16(HOST_SOUND, n.as_ptr() as u32, b.as_mut_ptr() as u32, 0, 0, 0, 0) != 0;
-        return if found { read_file(&text_a(b.as_ptr() as u32)) } else { None };
+        return if found { read_file(&text_a(b.as_ptr() as usize)) } else { None };
     }
     let mut part = 0;
     if unsafe { SearchPathA(core::ptr::null(), n.as_ptr(), c".wav".as_ptr() as _, 260, b.as_mut_ptr(), &mut part) } == 0 {
         return None;
     }
-    read_file(&text_a(b.as_ptr() as u32))
+    read_file(&text_a(b.as_ptr() as usize))
 }
 
 /// What a WAVE file's bytes are to be played as.
@@ -119,12 +119,12 @@ fn sound(d: &[u8]) -> Option<(Format, Vec<u8>)> {
 }
 
 /// The WAVE file in memory at `p`: as long as its header says.
-fn memory(p: u32) -> &'static [u8] {
+fn memory(p: usize) -> &'static [u8] {
     if p == 0 || bytes(p, 4) != b"RIFF" { &[] } else { bytes(p, rd(p, 4).saturating_add(8)) }
 }
 
 /// The sound's bytes by its name and SND_ flags.
-fn find(name: u32, module: u32, fl: u32, wide: bool) -> Option<(Format, Vec<u8>)> {
+fn find(name: usize, module: usize, fl: u32, wide: bool) -> Option<(Format, Vec<u8>)> {
     if fl & SND_RESOURCE != 0 {
         let s = if name >> 16 == 0 { Vec::new() } else { z(&text(name, wide)) };
         let n = if name >> 16 == 0 { name as *const u8 } else { s.as_ptr() };
@@ -170,7 +170,7 @@ fn stop() -> u32 {
     TURN.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
 }
 
-pub fn play_sound(name: u32, module: u32, fl: u32, wide: bool) -> u32 {
+pub fn play_sound(name: usize, module: usize, fl: u32, wide: bool) -> u32 {
     if name == 0 || fl & SND_PURGE != 0 {
         stop();
         return 1;
@@ -196,7 +196,7 @@ pub fn play_sound(name: u32, module: u32, fl: u32, wide: bool) -> u32 {
     PLAYING.fetch_add(1, Ordering::AcqRel);
     if fl & SND_ASYNC != 0 {
         let p = Box::into_raw(Box::new(s));
-        if spawn(run, p as u32) {
+        if spawn(run, p as usize) {
             return 1;
         }
         drop(unsafe { Box::from_raw(p) });
@@ -209,28 +209,28 @@ pub fn play_sound(name: u32, module: u32, fl: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlaySoundA(name: u32, module: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn PlaySoundA(name: usize, module: usize, fl: u32) -> u32 {
     play_sound(name, module, fl, false)
 }
 
 /// WINMM has it under both names.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlaySound(name: u32, module: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn PlaySound(name: usize, module: usize, fl: u32) -> u32 {
     play_sound(name, module, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlaySoundW(name: u32, module: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn PlaySoundW(name: usize, module: usize, fl: u32) -> u32 {
     play_sound(name, module, fl, true)
 }
 
 /// sndPlaySound has only the flags below SND_ALIAS.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn sndPlaySoundA(name: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn sndPlaySoundA(name: usize, fl: u32) -> u32 {
     play_sound(name, 0, fl & 0x1f, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn sndPlaySoundW(name: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn sndPlaySoundW(name: usize, fl: u32) -> u32 {
     play_sound(name, 0, fl & 0x1f, true)
 }

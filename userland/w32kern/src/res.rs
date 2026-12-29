@@ -36,14 +36,14 @@ impl Name {
     }
 
     pub unsafe fn a(p: *const u8) -> Name {
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Name::Id(p as u16);
         }
         Name::from_wide(&to_wide(unsafe { cstr(p) }))
     }
 
     pub unsafe fn w(p: *const u16) -> Name {
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Name::Id(p as u16);
         }
         Name::from_wide(unsafe { wstr(p) })
@@ -164,52 +164,52 @@ pub fn names(h: u32, ty: &Name) -> Vec<Name> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindResourceA(h: u32, name: *const u8, ty: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn FindResourceA(h: usize, name: *const u8, ty: *const u8) -> usize {
     let (n, t) = unsafe { (Name::a(name), Name::a(ty)) };
-    find(h, &t, &n, None).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))
+    (find(h as u32, &t, &n, None).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindResourceW(h: u32, name: *const u16, ty: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn FindResourceW(h: usize, name: *const u16, ty: *const u16) -> usize {
     let (n, t) = unsafe { (Name::w(name), Name::w(ty)) };
-    find(h, &t, &n, None).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))
+    (find(h as u32, &t, &n, None).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindResourceExA(h: u32, ty: *const u8, name: *const u8, lang: u16) -> u32 {
+pub unsafe extern "stdcall" fn FindResourceExA(h: usize, ty: *const u8, name: *const u8, lang: u16) -> usize {
     let (n, t) = unsafe { (Name::a(name), Name::a(ty)) };
-    find(h, &t, &n, Some(lang)).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))
+    (find(h as u32, &t, &n, Some(lang)).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindResourceExW(h: u32, ty: *const u16, name: *const u16, lang: u16) -> u32 {
+pub unsafe extern "stdcall" fn FindResourceExW(h: usize, ty: *const u16, name: *const u16, lang: u16) -> usize {
     let (n, t) = unsafe { (Name::w(name), Name::w(ty)) };
-    find(h, &t, &n, Some(lang)).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))
+    (find(h as u32, &t, &n, Some(lang)).unwrap_or_else(|| fail(err::RESOURCE_NAME_NOT_FOUND, 0))) as usize
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadResource(h: u32, hrsrc: u32) -> u32 {
-    data(h, hrsrc).map_or_else(|| fail(err::INVALID_HANDLE, 0), |d| d.0)
+pub extern "stdcall" fn LoadResource(h: usize, hrsrc: usize) -> usize {
+    (data(h as u32, hrsrc as u32).map_or_else(|| fail(err::INVALID_HANDLE, 0), |d| d.0)) as usize
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LockResource(hg: u32) -> u32 {
+pub extern "stdcall" fn LockResource(hg: usize) -> usize {
     hg
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeResource(_hg: u32) -> i32 {
+pub extern "stdcall" fn FreeResource(_hg: usize) -> i32 {
     FALSE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SizeofResource(h: u32, hrsrc: u32) -> u32 {
-    data(h, hrsrc).map_or(0, |d| d.1)
+pub extern "stdcall" fn SizeofResource(h: usize, hrsrc: usize) -> u32 {
+    data(h as u32, hrsrc as u32).map_or(0, |d| d.1)
 }
 
 /// EnumResourceNamesA/W(h, type, proc, lparam): proc(h, type, name,
 /// lparam) for each name until it returns FALSE.
-fn enum_names(h: u32, ty: &Name, ty_arg: u32, f: u32, lp: u32, wide: bool) -> i32 {
+fn enum_names(h: u32, ty: &Name, ty_arg: usize, f: usize, lp: usize, wide: bool) -> i32 {
     let list = names(h, ty);
     if list.is_empty() {
         return fail(err::RESOURCE_TYPE_NOT_FOUND, FALSE);
@@ -217,7 +217,7 @@ fn enum_names(h: u32, ty: &Name, ty_arg: u32, f: u32, lp: u32, wide: bool) -> i3
     for n in list {
         let mut buf: Vec<u8> = Vec::new();
         let arg = match &n {
-            Name::Id(i) => *i as u32,
+            Name::Id(i) => *i as usize,
             Name::Str(s) => {
                 if wide {
                     for &c in s.iter().chain([0u16].iter()) {
@@ -227,12 +227,12 @@ fn enum_names(h: u32, ty: &Name, ty_arg: u32, f: u32, lp: u32, wide: bool) -> i3
                     buf = crate::text::from_wide(s);
                     buf.push(0);
                 }
-                buf.as_ptr() as u32
+                buf.as_ptr() as usize
             }
         };
         let r = unsafe {
-            let p: extern "stdcall" fn(u32, u32, u32, u32) -> i32 = core::mem::transmute(f);
-            p(h, ty_arg, arg, lp)
+            let p: extern "stdcall" fn(usize, usize, usize, usize) -> i32 = core::mem::transmute(f);
+            p(h as usize, ty_arg, arg, lp)
         };
         if r == 0 {
             break;
@@ -242,19 +242,19 @@ fn enum_names(h: u32, ty: &Name, ty_arg: u32, f: u32, lp: u32, wide: bool) -> i3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumResourceNamesA(h: u32, ty: *const u8, f: u32, lp: u32) -> i32 {
-    enum_names(h, &unsafe { Name::a(ty) }, ty as u32, f, lp, false)
+pub unsafe extern "stdcall" fn EnumResourceNamesA(h: usize, ty: *const u8, f: usize, lp: usize) -> i32 {
+    enum_names(h as u32, &unsafe { Name::a(ty) }, ty as usize, f, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumResourceNamesW(h: u32, ty: *const u16, f: u32, lp: u32) -> i32 {
-    enum_names(h, &unsafe { Name::w(ty) }, ty as u32, f, lp, true)
+pub unsafe extern "stdcall" fn EnumResourceNamesW(h: usize, ty: *const u16, f: usize, lp: usize) -> i32 {
+    enum_names(h as u32, &unsafe { Name::w(ty) }, ty as usize, f, lp, true)
 }
 
 /// EnumResourceLanguagesA/W(h, type, name, proc, lparam): proc(h, type,
 /// name, language, lparam) for each language of the resource until it
 /// returns FALSE.
-fn enum_langs(h: u32, ty: &Name, name: &Name, ty_arg: u32, name_arg: u32, f: u32, lp: u32) -> i32 {
+fn enum_langs(h: u32, ty: &Name, name: &Name, ty_arg: usize, name_arg: usize, f: usize, lp: usize) -> i32 {
     let Some((r, _)) = root(h) else { return fail(err::RESOURCE_DATA_NOT_FOUND, FALSE) };
     let Some(t) = lookup(r, 0, ty).filter(|t| t & 0x8000_0000 != 0) else {
         return fail(err::RESOURCE_TYPE_NOT_FOUND, FALSE);
@@ -265,8 +265,8 @@ fn enum_langs(h: u32, ty: &Name, name: &Name, ty_arg: u32, name_arg: u32, f: u32
     for (lang, _) in entries(r, n & 0x7fff_ffff) {
         let Name::Id(lang) = lang else { continue };
         let r = unsafe {
-            let p: extern "stdcall" fn(u32, u32, u32, u16, u32) -> i32 = core::mem::transmute(f);
-            p(h, ty_arg, name_arg, lang, lp)
+            let p: extern "stdcall" fn(usize, usize, usize, u16, usize) -> i32 = core::mem::transmute(f);
+            p(h as usize, ty_arg, name_arg, lang, lp)
         };
         if r == 0 {
             break;
@@ -276,23 +276,23 @@ fn enum_langs(h: u32, ty: &Name, name: &Name, ty_arg: u32, name_arg: u32, f: u32
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumResourceLanguagesA(h: u32, ty: *const u8, name: *const u8, f: u32, lp: u32) -> i32 {
-    enum_langs(h, &unsafe { Name::a(ty) }, &unsafe { Name::a(name) }, ty as u32, name as u32, f, lp)
+pub unsafe extern "stdcall" fn EnumResourceLanguagesA(h: usize, ty: *const u8, name: *const u8, f: usize, lp: usize) -> i32 {
+    enum_langs(h as u32, &unsafe { Name::a(ty) }, &unsafe { Name::a(name) }, ty as usize, name as usize, f, lp)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumResourceLanguagesW(h: u32, ty: *const u16, name: *const u16, f: u32, lp: u32) -> i32 {
-    enum_langs(h, &unsafe { Name::w(ty) }, &unsafe { Name::w(name) }, ty as u32, name as u32, f, lp)
+pub unsafe extern "stdcall" fn EnumResourceLanguagesW(h: usize, ty: *const u16, name: *const u16, f: usize, lp: usize) -> i32 {
+    enum_langs(h as u32, &unsafe { Name::w(ty) }, &unsafe { Name::w(name) }, ty as usize, name as usize, f, lp)
 }
 
 /// EnumResourceTypesA/W(h, proc, lparam): proc(h, type, lparam) for each
 /// type until it returns FALSE; a named type is passed as a string.
-fn enum_types(h: u32, f: u32, lp: u32, wide: bool) -> i32 {
+fn enum_types(h: u32, f: usize, lp: usize, wide: bool) -> i32 {
     let Some((r, _)) = root(h) else { return fail(err::RESOURCE_DATA_NOT_FOUND, FALSE) };
     for (ty, _) in entries(r, 0) {
         let mut buf: Vec<u8> = Vec::new();
         let arg = match &ty {
-            Name::Id(i) => *i as u32,
+            Name::Id(i) => *i as usize,
             Name::Str(s) => {
                 if wide {
                     for &c in s.iter().chain([0u16].iter()) {
@@ -302,12 +302,12 @@ fn enum_types(h: u32, f: u32, lp: u32, wide: bool) -> i32 {
                     buf = crate::text::from_wide(s);
                     buf.push(0);
                 }
-                buf.as_ptr() as u32
+                buf.as_ptr() as usize
             }
         };
         let r = unsafe {
-            let p: extern "stdcall" fn(u32, u32, u32) -> i32 = core::mem::transmute(f);
-            p(h, arg, lp)
+            let p: extern "stdcall" fn(usize, usize, usize) -> i32 = core::mem::transmute(f);
+            p(h as usize, arg, lp)
         };
         if r == 0 {
             break;
@@ -317,13 +317,13 @@ fn enum_types(h: u32, f: u32, lp: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumResourceTypesA(h: u32, f: u32, lp: u32) -> i32 {
-    enum_types(h, f, lp, false)
+pub extern "stdcall" fn EnumResourceTypesA(h: usize, f: usize, lp: usize) -> i32 {
+    enum_types(h as u32, f, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumResourceTypesW(h: u32, f: u32, lp: u32) -> i32 {
-    enum_types(h, f, lp, true)
+pub extern "stdcall" fn EnumResourceTypesW(h: usize, f: usize, lp: usize) -> i32 {
+    enum_types(h as u32, f, lp, true)
 }
 
 // ---- Updating a file's resources (peres does the work) ----
@@ -337,19 +337,19 @@ struct Update {
 static UPDATES: crate::Global<Vec<Option<Update>>> = crate::Global::new(Vec::new());
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BeginUpdateResourceA(file: *const u8, delete: i32) -> u32 {
+pub unsafe extern "stdcall" fn BeginUpdateResourceA(file: *const u8, delete: i32) -> usize {
     let path = crate::file::full_path(unsafe { cstr(file) });
     let Some(b) = whole_file(&path) else { return 0 };
     let Some(list) = peres::read(&b) else { return fail(193, 0) };
     let u = Update { path, file: b, list: if delete != 0 { Vec::new() } else { list } };
-    UPDATES.with(|l| {
+    crate::handle(UPDATES.with(|l| {
         l.push(Some(u));
         0x5500_0000 + l.len() as u32
-    })
+    }))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BeginUpdateResourceW(file: *const u16, delete: i32) -> u32 {
+pub unsafe extern "stdcall" fn BeginUpdateResourceW(file: *const u16, delete: i32) -> usize {
     let mut f = crate::text::from_wide(unsafe { wstr(file) });
     f.push(0);
     unsafe { BeginUpdateResourceA(f.as_ptr(), delete) }
@@ -359,14 +359,14 @@ fn whole_file(path: &[u8]) -> Option<Vec<u8>> {
     let mut p = path.to_vec();
     p.push(0);
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == crate::handles::INVALID_HANDLE_VALUE {
+    if h as u32 == crate::handles::INVALID_HANDLE_VALUE {
         return None;
     }
-    let n = unsafe { crate::file::GetFileSize(h, core::ptr::null_mut()) };
+    let n = unsafe { crate::file::GetFileSize(h as u32, core::ptr::null_mut()) };
     let mut b = alloc::vec![0u8; n as usize];
     let mut got = 0;
-    let ok = unsafe { crate::file::ReadFile(h, b.as_mut_ptr(), n, &mut got, 0) };
-    crate::handles::CloseHandle(h);
+    let ok = unsafe { crate::file::ReadFile(h as u32, b.as_mut_ptr(), n, &mut got, 0) };
+    crate::handles::CloseHandle(h as u32);
     (ok != 0 && got == n).then_some(b)
 }
 
@@ -390,13 +390,13 @@ fn update(h: u32, ty: Name, name: Name, lang: u16, data: u32, size: u32) -> i32 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn UpdateResourceA(h: u32, ty: *const u8, name: *const u8, lang: u16, data: u32, size: u32) -> i32 {
-    unsafe { update(h, Name::a(ty), Name::a(name), lang, data, size) }
+pub unsafe extern "stdcall" fn UpdateResourceA(h: u32, ty: *const u8, name: *const u8, lang: u16, data: usize, size: u32) -> i32 {
+    unsafe { update(h, Name::a(ty), Name::a(name), lang, data as u32, size) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn UpdateResourceW(h: u32, ty: *const u16, name: *const u16, lang: u16, data: u32, size: u32) -> i32 {
-    unsafe { update(h, Name::w(ty), Name::w(name), lang, data, size) }
+pub unsafe extern "stdcall" fn UpdateResourceW(h: u32, ty: *const u16, name: *const u16, lang: u16, data: usize, size: u32) -> i32 {
+    unsafe { update(h, Name::w(ty), Name::w(name), lang, data as u32, size) }
 }
 
 #[unsafe(no_mangle)]
@@ -413,12 +413,12 @@ pub unsafe extern "stdcall" fn EndUpdateResourceA(h: u32, discard: i32) -> i32 {
     unsafe {
         // (TRUNCATE_EXISTING keeps the file's attributes.)
         let f = crate::file::CreateFileA(p.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 5, 0, 0);
-        if f == crate::handles::INVALID_HANDLE_VALUE {
+        if f as u32 == crate::handles::INVALID_HANDLE_VALUE {
             return FALSE;
         }
         let mut done = 0;
-        let ok = crate::file::WriteFile(f, b.as_ptr(), b.len() as u32, &mut done, 0);
-        crate::handles::CloseHandle(f);
+        let ok = crate::file::WriteFile(f as u32, b.as_ptr(), b.len() as u32, &mut done, 0);
+        crate::handles::CloseHandle(f as u32);
         if ok != 0 && done == b.len() as u32 { TRUE } else { fail(112, FALSE) }
     }
 }

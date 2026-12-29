@@ -47,13 +47,13 @@ impl Name {
     }
 
     /// From an A or W pointer.
-    pub unsafe fn of(p: u32, wide: bool) -> Option<Name> {
+    pub unsafe fn of(p: usize, wide: bool) -> Option<Name> {
         unsafe { if wide { Name::w(p as *const u16) } else { Name::a(p as *const u8) } }
     }
 }
 
 /// A resource's bytes.
-pub fn find(hinst: u32, ty: u16, name: &Name) -> Option<&'static [u8]> {
+pub fn find(hinst: usize, ty: u16, name: &Name) -> Option<&'static [u8]> {
     let mut z: Vec<u16>;
     let np = match name {
         Name::Id(i) => *i as usize as *const u16,
@@ -67,7 +67,7 @@ pub fn find(hinst: u32, ty: u16, name: &Name) -> Option<&'static [u8]> {
 }
 
 /// A string of a string table (blocks of 16 counted UTF-16 strings).
-pub fn string(hinst: u32, id: u32) -> Option<&'static [u16]> {
+pub fn string(hinst: usize, id: u32) -> Option<&'static [u16]> {
     let block = find(hinst, RT_STRING, &Name::Id((id / 16 + 1) as u16))?;
     let mut p = 0;
     for i in 0..16 {

@@ -44,7 +44,7 @@ unsafe fn value(v: *const Variant) -> Result<Val, u32> {
     }
     let d = unsafe { deref(&*v)? };
     if d.vt == VT_DISPATCH {
-        let mut x = unsafe { default_value(d.val as u32)? };
+        let mut x = unsafe { default_value(d.val as usize)? };
         let r = read(&x);
         unsafe { VariantClear(&mut x) };
         return r;
@@ -834,7 +834,7 @@ pub unsafe extern "stdcall" fn VarMonthName(month: i32, abbrev: i32, _flags: u32
 /// GetAltMonthNames: a language's other month names (the genitive ones
 /// of Polish and Russian, the Hijri calendar's): none here.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetAltMonthNames(_lcid: u32, names: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetAltMonthNames(_lcid: u32, names: *mut usize) -> u32 {
     if names.is_null() {
         return E_INVALIDARG;
     }

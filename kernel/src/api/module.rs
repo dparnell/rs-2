@@ -370,7 +370,7 @@ pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, a
     // from `start_term`) never returns to the frames on the stack, which
     // may be what ended the process (a stack overflow): from its top.
     let ending = !at_start && result_handle.is_none() && p.exit_info().is_some();
-    if ending && p.exe().format == loader::Format::Elf64 {
+    if ending && p.exe().format.is64() {
         super::exceptions64::forget_handlers(p, t);
     }
     let stack_top = if at_start || ending {

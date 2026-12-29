@@ -1,0 +1,18 @@
+[package]
+name = "w32crt"
+description = "The 64-bit W32CRT.DLL: userland/w32crt for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32crt/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+timezone = { path = "../../crates/timezone" }
+
+
+[build-dependencies]
+w64build = { path = "../w64build" }

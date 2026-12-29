@@ -5,10 +5,10 @@
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tls {
-    pub start: u32,
-    pub end: u32,
-    pub index: u32,
-    pub callbacks: u32,
+    pub start: usize,
+    pub end: usize,
+    pub index: usize,
+    pub callbacks: usize,
     pub zero_fill: u32,
 }
 
@@ -38,6 +38,8 @@ pub unsafe fn optional(base: u32) -> Option<u32> {
 pub unsafe fn dir(base: u32, i: u32) -> Option<(u32, u32)> {
     unsafe {
         let o = optional(base)?;
+        // PE32+ has 64-bit sizes for the stack and the heap before them.
+        let o = if rd16(o) == 0x20b { o + 16 } else { o };
         if i >= rd32(o + 92) {
             return None;
         }
@@ -68,8 +70,10 @@ pub unsafe fn subsystem(base: u32) -> u16 {
 pub unsafe fn tls(base: u32) -> Option<Tls> {
     unsafe {
         let (rva, _) = dir(base, 9)?;
-        let a = base + rva;
-        Some(Tls { start: rd32(a), end: rd32(a + 4), index: rd32(a + 8), callbacks: rd32(a + 12), zero_fill: rd32(a + 16) })
+        // (The running program's own width.)
+        let w = (base + rva) as *const usize;
+        let g = |i| w.add(i).read_unaligned();
+        Some(Tls { start: g(0), end: g(1), index: g(2), callbacks: g(3), zero_fill: *(w.add(4) as *const u32) })
     }
 }
 

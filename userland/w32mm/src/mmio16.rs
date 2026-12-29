@@ -7,7 +7,7 @@ use crate::sys::*;
 
 /// Where each of the 32-bit double words is in the 16-bit one, and its
 /// size: the error and the handles are words.
-const PLACES: [(u32, bool); 18] = {
+const PLACES: [(usize, bool); 18] = {
     let mut p = [(0, true); 18];
     let (mut i, mut at) = (0, 0);
     while i < 18 {
@@ -19,23 +19,24 @@ const PLACES: [(u32, bool); 18] = {
     p
 };
 /// The bytes of it all.
-const SIZE: u32 = PLACES[17].0 + 2;
+const SIZE: usize = PLACES[17].0 + 2;
 
 fn pointer(i: usize) -> bool {
     matches!(i, BUF | NEXT | END_READ | END_WRITE)
 }
 
-fn load(p: u32) -> [u32; 18] {
+fn load(p: usize) -> Info {
     core::array::from_fn(|i| {
         let (at, long) = PLACES[i];
         let v = if long { rd(p, at) } else { rd16(p, at) };
-        if pointer(i) { flat(v) } else { v }
+        (if pointer(i) { flat(v) } else { v }) as usize
     })
 }
 
-fn store(p: u32, info: &[u32; 18]) {
+fn store(p: usize, info: &Info) {
     for (i, &(at, long)) in PLACES.iter().enumerate() {
-        let v = if pointer(i) { far(info[i]) } else { info[i] };
+        let v = info[i] as u32;
+        let v = if pointer(i) { far(v) } else { v };
         if long { wr(p, at, v) } else { wr16(p, at, v) }
     }
 }
@@ -58,39 +59,39 @@ impl Drop for Low {
 }
 
 /// Call a program's I/O procedure.
-pub fn call(f: u32, info: &mut [u32; 18], m: u32, a: u32, b: u32) -> u32 {
+pub fn call(f: u32, info: &mut Info, m: u32, a: u32, b: u32) -> u32 {
     let data = matches!(m, MMIOM_READ | MMIOM_WRITE | MMIOM_WRITEFLUSH);
     let extra = if data { b } else { 0 };
     let low = Low::new(1024 + extra);
     if low.0.is_null() {
         return u32::MAX;
     }
-    let p = low.0 as u32;
+    let p = low.0 as usize;
     store(p, info);
     let mut a16 = a;
     let mut b16 = b;
     match m {
         MMIOM_OPEN if a != 0 => {
-            give(p + 128, 400, &text_a(a), false);
-            a16 = far(p + 128);
+            give(p + 128, 400, &text_a(a as usize), false);
+            a16 = far(p as u32 + 128);
         }
         MMIOM_RENAME => {
-            give(p + 128, 400, &text_a(a), false);
-            give(p + 528, 400, &text_a(b), false);
-            (a16, b16) = (far(p + 128), far(p + 528));
+            give(p + 128, 400, &text_a(a as usize), false);
+            give(p + 528, 400, &text_a(b as usize), false);
+            (a16, b16) = (far(p as u32 + 128), far(p as u32 + 528));
         }
         // The data may be anywhere (the stack of a call from here).
         _ if data => {
             if m != MMIOM_READ {
-                put(p + 1024, b, bytes(a, b));
+                put(p + 1024, b, bytes(a as usize, b));
             }
-            a16 = far(p + 1024);
+            a16 = far(p as u32 + 1024);
         }
         _ => {}
     }
-    let r = host16(HOST_IOPROC, f, far(p), m, a16, b16, 0);
+    let r = host16(HOST_IOPROC, f, far(p as u32), m, a16, b16, 0);
     if m == MMIOM_READ && r as i32 > 0 {
-        put(a, r.min(b), bytes(p + 1024, b));
+        put(a as usize, r.min(b), bytes(p + 1024, b));
     }
     let i = load(p);
     info[DISK_AT] = i[DISK_AT];
@@ -101,9 +102,9 @@ pub fn call(f: u32, info: &mut [u32; 18], m: u32, a: u32, b: u32) -> u32 {
 /// mmioOpen: `name` and `info` flat.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MmIoOpen16(name: u32, info: u32, fl: u32) -> u32 {
-    let n = (name != 0).then(|| text_a(name));
-    let mut i = (info != 0).then(|| load(info));
-    let mut p = i.as_ref().map(|i| i[PROC]).filter(|&p| p != 0).map(Proc::Far);
+    let n = (name != 0).then(|| text_a(name as usize));
+    let mut i = (info != 0).then(|| load(info as usize));
+    let mut p = i.as_ref().map(|i| i[PROC]).filter(|&p| p != 0).map(|p| Proc::Far(p as u32));
     if let Some(i) = &i {
         // By a DOS handle of the program's.
         if n.is_none() && p.is_none() && i[FCC] == 0 {
@@ -112,11 +113,11 @@ pub extern "C" fn Rs2MmIoOpen16(name: u32, info: u32, fl: u32) -> u32 {
     }
     let (h, full) = open(n.as_deref(), i.as_mut(), fl, p);
     if let Some(i) = i {
-        wr16(info, PLACES[ERR].0, i[ERR]);
-        wr16(info, PLACES[HMMIO].0, i[HMMIO]);
+        wr16(info as usize, PLACES[ERR].0, i[ERR] as u32);
+        wr16(info as usize, PLACES[HMMIO].0, i[HMMIO] as u32);
     }
     if let Some(f) = full {
-        give(name, 128, &f, false);
+        give(name as usize, 128, &f, false);
     }
     h
 }
@@ -127,14 +128,14 @@ pub extern "C" fn Rs2MmIoGetInfo16(h: u32, p: u32) -> u32 {
     if p == 0 {
         return crate::err::INVALPARAM;
     }
-    store(p, &f.info);
+    store(p as usize, &f.info);
     0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MmIoSetInfo16(h: u32, p: u32) -> u32 {
     let Some(f) = file(h) else { return crate::err::INVALHANDLE };
-    if p == 0 { crate::err::INVALPARAM } else { take_info(f, &load(p)) }
+    if p == 0 { crate::err::INVALPARAM } else { take_info(f, &load(p as usize)) }
 }
 
 #[unsafe(no_mangle)]
@@ -143,10 +144,10 @@ pub extern "C" fn Rs2MmIoAdvance16(h: u32, p: u32, fl: u32) -> u32 {
     if p == 0 {
         return advance(f, None, fl);
     }
-    let mut i = load(p);
+    let mut i = load(p as usize);
     let e = advance(f, Some(&mut i), fl);
     if e == 0 {
-        store(p, &i);
+        store(p as usize, &i);
     }
     e
 }

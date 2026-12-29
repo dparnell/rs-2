@@ -17,7 +17,7 @@ unsafe impl Sync for Object {}
 pub static OBJECT: Object = Object(&VTBL);
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2AcQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2AcQuery(this: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -26,19 +26,19 @@ pub extern "stdcall" fn Rs2AcQuery(this: u32, riid: u32, out: *mut u32) -> u32 {
     if ok { S_OK } else { E_NOINTERFACE }
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2AcInit(_this: u32, _edit: u32, _list: u32, _key: u32, _format: u32) -> u32 {
+pub extern "stdcall" fn Rs2AcInit(_this: usize, _edit: u32, _list: usize, _key: usize, _format: usize) -> u32 {
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2AcEnable(_this: u32, _on: i32) -> u32 {
+pub extern "stdcall" fn Rs2AcEnable(_this: usize, _on: i32) -> u32 {
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2AcSetOptions(_this: u32, _o: u32) -> u32 {
+pub extern "stdcall" fn Rs2AcSetOptions(_this: usize, _o: u32) -> u32 {
     S_OK
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2AcGetOptions(_this: u32, o: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2AcGetOptions(_this: usize, o: *mut u32) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -47,12 +47,19 @@ pub extern "stdcall" fn Rs2AcGetOptions(_this: u32, o: *mut u32) -> u32 {
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AcQuery")]
     fn __w32t_Rs2AcQuery();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CfAddRef")]
     fn __w32t_Rs2CfAddRef();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CfRelease")]
     fn __w32t_Rs2CfRelease();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AcInit")]
     fn __w32t_Rs2AcInit();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AcEnable")]
     fn __w32t_Rs2AcEnable();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AcSetOptions")]
     fn __w32t_Rs2AcSetOptions();
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2AcGetOptions")]
     fn __w32t_Rs2AcGetOptions();
 }
 static VTBL: Vtbl<7> = Vtbl([

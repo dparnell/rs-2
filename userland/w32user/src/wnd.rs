@@ -128,7 +128,7 @@ const WM_RS2_HWHEEL: u32 = 0x0ffa;
 
 /// Lines a wheel message of `wp` scrolls (SPI_GETWHEELSCROLLLINES, 3, a
 /// notch) and whether up (towards the start); for the controls.
-pub fn wheel_lines(wp: u32) -> (i32, bool) {
+pub fn wheel_lines(wp: usize) -> (i32, bool) {
     let amount = (wp >> 16) as i16 as i32;
     ((amount.abs() * 3 / 120).max(1), amount > 0)
 }
@@ -196,13 +196,13 @@ pub struct Class {
     pub name: Vec<u8>,
     pub atom: u16,
     pub style: u32,
-    pub proc_: u32,
+    pub proc_: usize,
     /// The procedure takes the W forms of messages (RegisterClassW).
     pub unicode: bool,
     pub cls_extra: Vec<u8>,
     pub wnd_extra: u32,
     /// The module (0: the system's classes).
-    pub hinst: u32,
+    pub hinst: usize,
     pub icon: u32,
     pub icon_sm: u32,
     pub cursor: u32,
@@ -218,15 +218,15 @@ pub struct Wnd {
     /// The PM window of the client area.
     pub client: u32,
     pub class: usize,
-    pub proc_: u32,
+    pub proc_: usize,
     pub unicode: bool,
     pub style: u32,
     pub exstyle: u32,
     /// The parent (child windows) or the owner (top-level windows).
     pub parent: u16,
-    pub id: u32,
-    pub hinst: u32,
-    pub user_data: u32,
+    pub id: usize,
+    pub hinst: usize,
+    pub user_data: usize,
     pub extra: Vec<u8>,
     /// The window text (windows without a title bar).
     pub text: Vec<u8>,
@@ -242,7 +242,7 @@ pub struct Wnd {
     pub vsb: Option<crate::scroll::Bar>,
     pub hsb: Option<crate::scroll::Bar>,
     /// SetProp's properties: (name, data); an atom's name is "#atom".
-    pub props: Vec<(Vec<u8>, u32)>,
+    pub props: Vec<(Vec<u8>, usize)>,
     /// WM_NCCREATE has been sent: PM's messages reach the procedure from
     /// then on.
     pub created: bool,
@@ -253,7 +253,7 @@ pub struct Wnd {
     /// The thread that made it.
     pub tid: u32,
     /// The icons of WM_SETICON (big, small).
-    pub icons: (u32, u32),
+    pub icons: (usize, usize),
     /// DestroyWindow is under way: it sends WM_DESTROY itself.
     pub destroying: bool,
     /// SetWindowRgn's region (window coordinates), for GetWindowRgn.
@@ -275,9 +275,9 @@ struct InFlight {
 
 struct Timer {
     hwnd: u16,
-    id: u32,
+    id: usize,
     pm_id: u32,
-    proc_: u32,
+    proc_: usize,
     tid: u32,
 }
 
@@ -294,7 +294,7 @@ struct User {
     /// The characters of the WM_KEYDOWNs translated but not yet given to
     /// TranslateMessage: (PM time, hwnd, wParam, lParam, WM_CHAR or
     /// WM_SYSCHAR, the character).
-    chars: Vec<(u32, u16, u32, u32, u16, u32)>,
+    chars: Vec<(u32, u16, usize, usize, u16, u32)>,
     timers: Vec<Timer>,
     next_timer: u32,
     cascade: i32,
@@ -302,7 +302,7 @@ struct User {
     msg_pos: u32,
     /// Procedures replaced by subclassing, and whether each takes W
     /// messages (CallWindowProc calls them in their form).
-    procs: Vec<(u32, bool)>,
+    procs: Vec<(usize, bool)>,
     /// Depth of built-in procedures running (freeing waits).
     native_depth: u32,
     pm_registered: bool,
@@ -509,19 +509,19 @@ pub fn screen_size() -> (i32, i32) {
 
 /// The built-in procedures: (their address for programs, the Rust
 /// procedure). Their addresses are their exports' (stdcall thunks).
-pub type Native = fn(u16, u16, u32, u32) -> u32;
+pub type Native = fn(u16, u16, usize, usize) -> usize;
 
-static NATIVES: Global<Vec<(u32, Native)>> = Global::new(Vec::new());
+static NATIVES: Global<Vec<(usize, Native)>> = Global::new(Vec::new());
 
-pub fn add_native(addr: u32, f: Native) {
+pub fn add_native(addr: usize, f: Native) {
     NATIVES.get().push((addr, f));
 }
 
-pub fn native(p: u32) -> Option<Native> {
+pub fn native(p: usize) -> Option<Native> {
     NATIVES.get().iter().find(|n| n.0 == p).map(|n| n.1)
 }
 
-pub fn is_native(p: u32) -> bool {
+pub fn is_native(p: usize) -> bool {
     native(p).is_some()
 }
 
@@ -537,7 +537,7 @@ pub fn native_depth() -> u32 {
 /// procedure addresses to these and back, and the host calls them.
 static PROCS16: Global<Vec<u32>> = Global::new(Vec::new());
 
-pub fn proc16(far: u32) -> u32 {
+pub fn proc16(far: u32) -> usize {
     if far == 0 {
         return 0;
     }
@@ -546,11 +546,11 @@ pub fn proc16(far: u32) -> u32 {
         v.push(far);
         v.len() - 1
     });
-    0xffff_0000 | i as u32
+    0xffff_0000 | i
 }
 
 /// The 16:16 address of a 16-bit procedure's handle.
-pub fn far16(p: u32) -> Option<u32> {
+pub fn far16(p: usize) -> Option<u32> {
     if p >> 16 != 0xffff {
         return None;
     }
@@ -559,20 +559,20 @@ pub fn far16(p: u32) -> Option<u32> {
 
 /// Rs2W32Proc16(far): the handle of a 16-bit procedure (0 for 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32Proc16(far: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32Proc16(far: u32) -> usize {
     proc16(far)
 }
 
 /// Rs2W32Far16(proc): a 16-bit procedure's 16:16 address, 0 if `proc`
 /// is not one.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32Far16(p: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32Far16(p: usize) -> u32 {
     far16(p).unwrap_or(0)
 }
 
 /// Call a procedure of the shape (a, b, c, d): a window, dialog or timer
 /// procedure, the program's (stdcall) or a 16-bit one through the host.
-pub fn call_proc4(p: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+pub fn call_proc4(p: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     if let Some(f) = far16(p) {
         return crate::kern::host().map_or(0, |hst| unsafe { (hst.call16)(0, f, a, b, c, d) });
     }
@@ -581,15 +581,15 @@ pub fn call_proc4(p: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
 
 /// A font enumeration callback (ENUMLOGFONT, NEWTEXTMETRIC, type,
 /// lParam): a 16-bit one through the host (kind 3).
-pub fn call_enum_font(p: u32, lf: u32, tm: u32, ty: u32, lp: u32) -> u32 {
+pub fn call_enum_font(p: usize, lf: usize, tm: usize, ty: u32, lp: usize) -> u32 {
     if let Some(f) = far16(p) {
-        return crate::kern::host().map_or(0, |h| unsafe { (h.call16)(3, f, lf, tm, ty, lp) });
+        return crate::kern::host().map_or(0, |h| unsafe { (h.call16)(3, f, lf, tm, ty as usize, lp) } as u32);
     }
-    call4(p, lf, tm, ty, lp)
+    call4(p, lf, tm, ty as usize, lp) as u32
 }
 
 /// Call a window procedure with a message in its own form.
-fn raw_call(p: u32, h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn raw_call(p: usize, h: u16, m: u16, wp: usize, lp: usize) -> usize {
     if p == 0 {
         return 0;
     }
@@ -605,13 +605,13 @@ fn raw_call(p: u32, h: u16, m: u16, wp: u32, lp: u32) -> u32 {
     if crate::tracing() {
         trace(format_args!("W32 msg {h:#x} {m:#x} {wp:#x} {lp:#x} proc {p:#x}"));
     }
-    call_proc4(p, h as u32, m as u32, wp, lp)
+    call_proc4(p, h as usize, m as usize, wp, lp)
 }
 
 /// Call a procedure that takes the W (`proc_wide`) or A form with a
 /// message in the W (`args_wide`) or A form, converting the text of the
 /// messages that carry it.
-pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args_wide: bool) -> u32 {
+pub fn call_conv(p: usize, proc_wide: bool, h: u16, m: u16, wp: usize, lp: usize, args_wide: bool) -> usize {
     let proc_wide = proc_wide && !is_native(p);
     if proc_wide == args_wide {
         return raw_call(p, h, m, wp, lp);
@@ -620,33 +620,32 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
         W_SETTEXT | W_SETTINGCHANGE if lp != 0 => {
             if args_wide {
                 let s = z(&crate::narrow(unsafe { crate::wstr(lp as *const u16) }));
-                raw_call(p, h, m, wp, s.as_ptr() as u32)
+                raw_call(p, h, m, wp, s.as_ptr() as usize)
             } else {
                 let s = crate::zw(&crate::to_wide(unsafe { crate::cstr(lp as *const u8) }));
-                raw_call(p, h, m, wp, s.as_ptr() as u32)
+                raw_call(p, h, m, wp, s.as_ptr() as usize)
             }
         }
         W_GETTEXT if lp != 0 && wp != 0 => {
             if args_wide {
                 // The A procedure fills bytes; the caller wants UTF-16.
                 let mut b = alloc::vec![0u8; wp as usize * 2 + 1];
-                raw_call(p, h, m, b.len() as u32, b.as_mut_ptr() as u32);
+                raw_call(p, h, m, b.len() as usize, b.as_mut_ptr() as usize);
                 let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
                 let w = crate::to_wide(&b[..n]);
-                crate::copy_out_w(&w, lp as *mut u16, wp as i32) as u32
+                crate::copy_out_w(&w, lp as *mut u16, wp as i32) as usize
             } else {
                 let mut b = alloc::vec![0u16; wp as usize + 1];
-                raw_call(p, h, m, b.len() as u32, b.as_mut_ptr() as u32);
+                raw_call(p, h, m, b.len() as usize, b.as_mut_ptr() as usize);
                 let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
                 let a = crate::narrow(&b[..n]);
-                crate::copy_out(&a, lp as *mut u8, wp as i32) as u32
+                crate::copy_out(&a, lp as *mut u8, wp as i32) as usize
             }
         }
         W_NCCREATE | W_CREATE if lp != 0 => {
-            // CREATESTRUCT: the name (offset 36) and class (40) converted.
-            let mut cs = [0u32; 12];
-            unsafe { core::ptr::copy_nonoverlapping(lp as *const u32, cs.as_mut_ptr(), 12) };
-            let conv = |v: u32| -> Option<Vec<u8>> {
+            // CREATESTRUCT: the name and class converted.
+            let mut cs = unsafe { (lp as *const CreateStruct).read_unaligned() };
+            let conv = |v: usize| -> Option<Vec<u8>> {
                 if v >> 16 == 0 {
                     return None;
                 }
@@ -657,14 +656,14 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
                     w.iter().flat_map(|c| c.to_le_bytes()).collect()
                 })
             };
-            let (name, class) = (conv(cs[9]), conv(cs[10]));
+            let (name, class) = (conv(cs.name), conv(cs.class));
             if let Some(n) = &name {
-                cs[9] = n.as_ptr() as u32;
+                cs.name = n.as_ptr() as usize;
             }
             if let Some(c) = &class {
-                cs[10] = c.as_ptr() as u32;
+                cs.class = c.as_ptr() as usize;
             }
-            let r = raw_call(p, h, m, wp, cs.as_ptr() as u32);
+            let r = raw_call(p, h, m, wp, &raw const cs as usize);
             // (A procedure may change lpCreateParams' fields: none kept.)
             r
         }
@@ -674,10 +673,10 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
         0x143 | 0x145 | 0x14a | 0x14c | 0x14d | 0x158 | 0x180 | 0x181 | 0x18c | 0x18d | 0x18f | 0x196 | 0x1a2 | 0x00c2 if lp != 0 && holds_strings(h, m) => {
             if args_wide {
                 let s = z(&crate::narrow(unsafe { crate::wstr(lp as *const u16) }));
-                raw_call(p, h, m, wp, s.as_ptr() as u32)
+                raw_call(p, h, m, wp, s.as_ptr() as usize)
             } else {
                 let s = crate::zw(&crate::to_wide(unsafe { crate::cstr(lp as *const u8) }));
-                raw_call(p, h, m, wp, s.as_ptr() as u32)
+                raw_call(p, h, m, wp, s.as_ptr() as usize)
             }
         }
         // An item's text into lParam's buffer (no size given: the item's
@@ -691,22 +690,22 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
             let n = n as usize;
             if args_wide {
                 let mut b = alloc::vec![0u8; n + 2];
-                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32);
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as usize);
                 if r as i32 <= 0 {
                     return r;
                 }
                 let k = b.iter().position(|&c| c == 0).unwrap_or(n);
                 let w = crate::to_wide(&b[..k]);
-                crate::copy_out_w(&w, lp as *mut u16, w.len() as i32 + 1) as u32
+                crate::copy_out_w(&w, lp as *mut u16, w.len() as i32 + 1) as usize
             } else {
                 let mut b = alloc::vec![0u16; n + 2];
-                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32);
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as usize);
                 if r as i32 <= 0 {
                     return r;
                 }
                 let k = b.iter().position(|&c| c == 0).unwrap_or(n);
                 let a = crate::narrow(&b[..k]);
-                crate::copy_out(&a, lp as *mut u8, a.len() as i32 + 1) as u32
+                crate::copy_out(&a, lp as *mut u8, a.len() as i32 + 1) as usize
             }
         }
         // EM_GETLINE: the buffer's first WORD is its size.
@@ -715,21 +714,21 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
             if args_wide {
                 let mut b = alloc::vec![0u8; n * 2 + 2];
                 b[0..2].copy_from_slice(&((n * 2) as u16).to_le_bytes());
-                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32) as usize;
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as usize) as usize;
                 let w = crate::to_wide(&b[..r.min(b.len())]);
                 let k = w.len().min(n);
                 for (i, c) in w[..k].iter().enumerate() {
                     unsafe { (lp as *mut u16).add(i).write_unaligned(*c) };
                 }
-                k as u32
+                k as usize
             } else {
                 let mut b = alloc::vec![0u16; n + 1];
                 b[0] = n as u16;
-                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32) as usize;
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as usize) as usize;
                 let a = crate::narrow(&b[..r.min(b.len())]);
                 let k = a.len().min(n);
                 unsafe { core::ptr::copy_nonoverlapping(a.as_ptr(), lp as *mut u8, k) };
-                k as u32
+                k as usize
             }
         }
         W_CHAR | W_SYSCHAR | W_DEADCHAR => {
@@ -739,7 +738,7 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
             } else {
                 crate::to_wide(&[wp as u8]).first().copied().unwrap_or(0x3f) as u32
             };
-            raw_call(p, h, m, c, lp)
+            raw_call(p, h, m, c as usize, lp)
         }
         _ => raw_call(p, h, m, wp, lp),
     }
@@ -757,7 +756,7 @@ fn holds_strings(h: u16, m: u16) -> bool {
 }
 
 /// Deliver a message to a window's procedure (A form unless `wide`).
-pub fn deliver(hwnd: u16, msg: u16, wp: u32, lp: u32, wide: bool) -> u32 {
+pub fn deliver(hwnd: u16, msg: u16, wp: usize, lp: usize, wide: bool) -> usize {
     if msg == 0x03e4 {
         // (A WM_DDE_INITIATE broadcast was answered: progman.rs.)
         crate::progman::note_ack();
@@ -766,7 +765,7 @@ pub fn deliver(hwnd: u16, msg: u16, wp: u32, lp: u32, wide: bool) -> u32 {
     if t != tid() {
         // Another thread's window: its thread takes the message.
         let c = wnd(hwnd).map_or(0, |w| w.client);
-        return unsafe { WinSendMsg(c, if wide { XSEND_W } else { XSEND_A } | msg as u32, wp, lp) };
+        return pm_send(c, if wide { XSEND_W } else { XSEND_A } | msg as u32, wp, lp);
     }
     // WH_CALLWNDPROC hooks see it first, and may change the window's
     // procedure (subclassing a window being created).
@@ -780,7 +779,7 @@ pub fn deliver(hwnd: u16, msg: u16, wp: u32, lp: u32, wide: bool) -> u32 {
 }
 
 /// Send a message (A form) to a window: its procedure, now.
-pub fn send(hwnd: u16, msg: u16, wp: u32, lp: u32) -> u32 {
+pub fn send(hwnd: u16, msg: u16, wp: usize, lp: usize) -> usize {
     if hwnd == 0xffff || wnd(hwnd).is_none() {
         // All top-level windows, or another task's window (the host).
         if let Some(r) = crate::kern::send_foreign(hwnd as u32, msg as u32, wp, lp) {
@@ -796,14 +795,45 @@ pub fn send(hwnd: u16, msg: u16, wp: u32, lp: u32) -> u32 {
     deliver(hwnd, msg, wp, lp, false)
 }
 
+/// CREATESTRUCT.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CreateStruct {
+    pub param: usize,
+    pub hinst: usize,
+    pub menu: usize,
+    pub parent: usize,
+    pub cy: i32,
+    pub cx: i32,
+    pub y: i32,
+    pub x: i32,
+    pub style: u32,
+    pub name: usize,
+    pub class: usize,
+    pub exstyle: u32,
+}
+
+/// WINDOWPOS.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WindowPos {
+    pub hwnd: usize,
+    pub after: usize,
+    pub x: i32,
+    pub y: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub fl: u32,
+}
+
 /// WM_COMMAND notification from a control to its parent.
 pub fn notify(ctl: u16, code: u16) {
     let Some((parent, id)) = wnd(ctl).map(|w| (w.parent, w.id)) else { return };
-    send(parent, W_COMMAND, (code as u32) << 16 | id & 0xffff, ctl as u32);
+    send(parent, W_COMMAND, ((code as u32) << 16 | (id & 0xffff) as u32) as usize, ctl as usize);
 }
 
 /// Send a translated PM message: DefWindowProc for it goes to PM.
-fn send_inflight(hwnd: u16, msg: u16, wp: u32, lp: u32, q: QMsg) -> u32 {
+fn send_inflight(hwnd: u16, msg: u16, wp: usize, lp: usize, q: QMsg) -> usize {
     u().inflight.push(InFlight { hwnd, msg, q });
     let r = send(hwnd, msg, wp, lp);
     u().inflight.pop();
@@ -818,7 +848,7 @@ pub fn collect() {
 }
 
 /// Remember the form of a procedure a window had (subclassing).
-pub fn note_proc(p: u32, wide: bool) {
+pub fn note_proc(p: usize, wide: bool) {
     let v = &mut u().procs;
     if let Some(e) = v.iter_mut().find(|e| e.0 == p) {
         e.1 = wide;
@@ -828,7 +858,7 @@ pub fn note_proc(p: u32, wide: bool) {
 }
 
 /// Whether a procedure takes W messages, if known.
-pub fn proc_form(p: u32) -> Option<bool> {
+pub fn proc_form(p: usize) -> Option<bool> {
     if is_native(p) {
         return Some(false);
     }
@@ -842,8 +872,8 @@ pub fn proc_form(p: u32) -> Option<bool> {
 pub fn queue_created(hab: u32) {
     unsafe {
         // CS_MOVENOTIFY: WM_MOVE when a window moves.
-        WinRegisterClass(hab, client_class().as_ptr(), pm_wndproc, 0x0001, 4);
-        WinRegisterClass(hab, b"Win32Frame\0".as_ptr(), frame_proc, 0, 4);
+        WinRegisterClass(hab, client_class().as_ptr(), pm_proc(pm_wndproc), 0x0001, 4);
+        WinRegisterClass(hab, b"Win32Frame\0".as_ptr(), pm_proc(frame_proc), 0, 4);
     }
     crate::scroll::register(hab);
     if core::mem::replace(&mut u().pm_registered, true) {
@@ -863,11 +893,11 @@ pub fn client_class() -> &'static [u8] {
 pub struct NewClass {
     pub name: Vec<u8>,
     pub style: u32,
-    pub proc_: u32,
+    pub proc_: usize,
     pub unicode: bool,
     pub cls_extra: u32,
     pub wnd_extra: u32,
-    pub hinst: u32,
+    pub hinst: usize,
     pub icon: u32,
     pub icon_sm: u32,
     pub cursor: u32,
@@ -910,7 +940,7 @@ pub fn register_class(c: NewClass) -> u16 {
 }
 
 /// A built-in class (no instance).
-pub fn register_system(name: &[u8], atom: u16, style: u32, proc_: u32, extra: u32, cursor: u32, brush: u32) {
+pub fn register_system(name: &[u8], atom: u16, style: u32, proc_: usize, extra: u32, cursor: u32, brush: u32) {
     u().classes.push(Class {
         name: name.to_vec(),
         atom,
@@ -935,7 +965,7 @@ pub enum ClassName {
 }
 
 impl ClassName {
-    pub fn of(p: u32, wide: bool) -> ClassName {
+    pub fn of(p: usize, wide: bool) -> ClassName {
         if p >> 16 == 0 {
             return ClassName::Atom(p as u16);
         }
@@ -951,7 +981,7 @@ pub fn class_name(ci: usize) -> Option<Vec<u8>> {
 
 /// A class as Windows finds it for a module: the module's own classes,
 /// then the global ones (CS_GLOBALCLASS), then the system's.
-pub fn find_class(name: &ClassName, hinst: u32) -> Option<usize> {
+pub fn find_class(name: &ClassName, hinst: usize) -> Option<usize> {
     let s = u();
     let hit = |c: &Class| match name {
         ClassName::Name(n) => !c.name.is_empty() && c.name.eq_ignore_ascii_case(n),
@@ -976,7 +1006,7 @@ pub fn class(i: usize) -> Option<&'static mut Class> {
     u().classes.get_mut(i)
 }
 
-pub fn unregister_class(name: &ClassName, hinst: u32) -> bool {
+pub fn unregister_class(name: &ClassName, hinst: usize) -> bool {
     let Some(i) = find_class(name, hinst) else { return false };
     if u().classes[i].hinst == 0 || u().wnds.iter().any(|w| w.class == i) {
         return false;
@@ -1078,8 +1108,8 @@ pub struct Create {
     pub class: usize,
     pub title: Vec<u8>,
     /// The title and class as the program gave them (for CREATESTRUCT).
-    pub title_arg: u32,
-    pub class_arg: u32,
+    pub title_arg: usize,
+    pub class_arg: usize,
     /// Those are W strings.
     pub wide: bool,
     pub style: u32,
@@ -1087,8 +1117,8 @@ pub struct Create {
     pub parent: u16,
     /// The menu (top-level windows) or the ID (child windows).
     pub menu: u32,
-    pub hinst: u32,
-    pub param: u32,
+    pub hinst: usize,
+    pub param: usize,
 }
 
 /// Create a window: the PM windows, the table entry, WM_NCCREATE and
@@ -1154,7 +1184,7 @@ pub fn create(c: &Create) -> u16 {
         let fs = if mdi_child { WS_CLIPSIBLINGS } else { 0 };
         let f = unsafe { WinCreateStdWindow(pm_parent, fs, &mut fcf, client_class().as_ptr(), text.as_ptr(), pm_clip_children(style), 0, 0, &mut client) };
         if f != 0 {
-            let old = unsafe { WinSubclassWindow(f, std_frame_proc) };
+            let old = unsafe { WinSubclassWindow(f, pm_proc(std_frame_proc)) };
             STD_FRAME_PROC.store(old, core::sync::atomic::Ordering::Relaxed);
         }
         (f, client)
@@ -1203,7 +1233,7 @@ pub fn create(c: &Create) -> u16 {
         style: style & !WS_VISIBLE,
         exstyle: c.exstyle,
         parent,
-        id: if child { c.menu } else { 0 },
+        id: if child { crate::handle(c.menu) } else { 0 },
         hinst: c.hinst,
         user_data: 0,
         extra: alloc::vec![0; cextra as usize],
@@ -1268,26 +1298,24 @@ pub fn create(c: &Create) -> u16 {
     if child && c.exstyle & WS_EX_TRANSPARENT != 0 {
         unsafe { WinSetWindowBits(frame, QWL_STYLE, crate::pm::TRANSPARENT, crate::pm::TRANSPARENT) };
     }
-    // WM_NCCREATE and WM_CREATE get a CREATESTRUCT: lpCreateParams,
-    // hInstance, hMenu, hwndParent, cy, cx, y, x, style, lpszName,
-    // lpszClass, dwExStyle (the strings in the form they were given).
-    let atom = u().classes[ci].atom as u32;
-    let cs: [u32; 12] = [
-        c.param,
-        c.hinst,
-        c.menu,
-        parent as u32,
-        cy as u32,
-        cx as u32,
-        y as u32,
-        x as u32,
+    // WM_NCCREATE and WM_CREATE get a CREATESTRUCT (the strings in the
+    // form they were given).
+    let cs = CreateStruct {
+        param: c.param,
+        hinst: c.hinst,
+        menu: crate::handle(c.menu),
+        parent: parent as usize,
+        cy,
+        cx,
+        y,
+        x,
         style,
-        if c.title_arg != 0 { c.title_arg } else { text.as_ptr() as u32 },
-        if c.class_arg != 0 { c.class_arg } else { atom },
-        c.exstyle,
-    ];
+        name: if c.title_arg != 0 { c.title_arg } else { text.as_ptr() as usize },
+        class: if c.class_arg != 0 { c.class_arg } else { u().classes[ci].atom as usize },
+        exstyle: c.exstyle,
+    };
     let wide_args = c.wide && c.title_arg != 0;
-    let csp = cs.as_ptr() as u32;
+    let csp = &raw const cs as usize;
     if let Some(w) = wnd(hwnd) {
         w.created = true;
     }
@@ -1296,8 +1324,8 @@ pub fn create(c: &Create) -> u16 {
     // registers its classes with DefWindowProc and subclasses each window
     // to its own procedure here. A nonzero answer refuses the window.
     if crate::hook::has(crate::hook::WH_CBT) {
-        let cbt: [u32; 2] = [csp, 0];
-        if crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_CREATEWND, hwnd as u32, cbt.as_ptr() as u32) != 0 {
+        let cbt: [usize; 2] = [csp, 0];
+        if crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_CREATEWND, hwnd as usize, cbt.as_ptr() as usize) != 0 {
             destroy_window(hwnd);
             return 0;
         }
@@ -1314,7 +1342,7 @@ pub fn create(c: &Create) -> u16 {
         send_size_move(hwnd);
     }
     if child && c.exstyle & WS_EX_NOPARENTNOTIFY == 0 {
-        send(parent, W_PARENTNOTIFY, (c.menu & 0xffff) << 16 | W_CREATE as u32, hwnd as u32);
+        send(parent, W_PARENTNOTIFY, ((c.menu & 0xffff) << 16 | W_CREATE as u32) as usize, hwnd as usize);
     }
     // WS_MAXIMIZE without WS_VISIBLE: Windows maximizes the window, still
     // hidden, before CreateWindow returns (Word lays out its command bars
@@ -1369,7 +1397,7 @@ pub fn nc_calc_size(h: u16) {
     }
     let wr = window_rect(h);
     let mut rc = wr;
-    send(h, W_NCCALCSIZE, 0, rc.as_mut_ptr() as u32);
+    send(h, W_NCCALCSIZE, 0, rc.as_mut_ptr() as usize);
     let std = std_insets(h);
     let got = [rc[0] - wr[0], rc[1] - wr[1], wr[2] - rc[2], wr[3] - rc[3]];
     let ex = [0, 1, 2, 3].map(|i| (got[i] - std[i]).max(0));
@@ -1401,7 +1429,7 @@ pub fn give_frame(h: u16) {
     unsafe { WinQueryWindowPos(pm, &mut swp) };
     let siblings = if !child || w.style & W_CLIPSIBLINGS != 0 { WS_CLIPSIBLINGS } else { 0 };
     let vis = if visible { crate::pm::WS_VISIBLE } else { 0 };
-    let f = unsafe { WinCreateWindow(pm_parent, b"Win32Frame\0".as_ptr(), b"\0".as_ptr(), crate::pm::WS_CLIPCHILDREN | siblings | vis, swp.x, swp.y, swp.cx, swp.cy, pm_parent, pm, id, core::ptr::null(), core::ptr::null()) };
+    let f = unsafe { WinCreateWindow(pm_parent, b"Win32Frame\0".as_ptr(), b"\0".as_ptr(), crate::pm::WS_CLIPCHILDREN | siblings | vis, swp.x, swp.y, swp.cx, swp.cy, pm_parent, pm, id as u32, core::ptr::null(), core::ptr::null()) };
     if f == 0 {
         return;
     }
@@ -1470,7 +1498,6 @@ static STD_FRAME_PROC: core::sync::atomic::AtomicUsize = core::sync::atomic::Ato
 /// (WM_ACTIVATE); the program's own system menu items are WM_SYSCOMMAND.
 extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     let old = STD_FRAME_PROC.load(core::sync::atomic::Ordering::Relaxed);
-    let old: WndProc = unsafe { core::mem::transmute(old) };
     // An MDI child's title bar buttons: Windows' WM_SYSCOMMAND to the
     // child (DefMDIChildProc maximizes it the MDI way).
     if msg == WM_SYSCOMMAND {
@@ -1483,11 +1510,11 @@ extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     if msg == WM_SYSCOMMAND && mp1 & 0xffff < 0x8000 {
         if let Some(h) = by_frame(pmh).filter(|w| w.created).map(|w| w.hwnd) {
             let q = QMsg { hwnd: pmh, msg, mp1, mp2, ..Default::default() };
-            return send_inflight(h, W_SYSCOMMAND, mp1 & 0xffff, 0, q);
+            return (send_inflight(h, W_SYSCOMMAND, (mp1 & 0xffff) as usize, 0, q)) as u32;
         }
     }
     // WM_QUERYTRACKINFO (0x4e): a window's minimum size (WM_GETMINMAXINFO).
-    let r = old(pmh, msg, mp1, mp2);
+    let r = call_pm_proc(old, pmh, msg, mp1, mp2);
     if msg == 0x004e {
         if let Some(h) = by_frame(pmh).filter(|w| w.created).map(|w| w.hwnd) {
             min_max_info(h, mp2);
@@ -1510,6 +1537,7 @@ fn min_max_info(h: u16, ti: u32) {
     if ti == 0 {
         return;
     }
+    let ti = ti as usize;
     let (sx, sy) = screen_size();
     // MINMAXINFO: ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize,
     // ptMaxTrackSize.
@@ -1518,7 +1546,7 @@ fn min_max_info(h: u16, ti: u32) {
         mmi[6] = (*((ti + 56) as *const i32)).max(1);
         mmi[7] = (*((ti + 60) as *const i32)).max(1);
     }
-    send(h, W_GETMINMAXINFO, 0, mmi.as_mut_ptr() as u32);
+    send(h, W_GETMINMAXINFO, 0, mmi.as_mut_ptr() as usize);
     unsafe {
         *((ti + 56) as *mut i32) = mmi[6];
         *((ti + 60) as *mut i32) = mmi[7];
@@ -1543,12 +1571,12 @@ fn activate(h: u16, active: bool, other_pm: u32, q: QMsg) {
     if !top && wnd(h).is_none_or(|w| w.destroying) {
         return;
     }
-    send(h, W_NCACTIVATE, active as u32, 0);
+    send(h, W_NCACTIVATE, active as usize, 0);
     if !top {
         return;
     }
     let min = if is_iconic(h) { 0x1_0000 } else { 0 };
-    send_inflight(h, W_ACTIVATE, active as u32 | min, other, q);
+    send_inflight(h, W_ACTIVATE, (active as u32 | min) as usize, other as usize, q);
     crate::mdi::top_activated(h, active);
     if !active {
         activate_app(false);
@@ -1585,7 +1613,7 @@ fn activate_app(active: bool) {
     let lp = if active { u().was_active } else { other };
     for h in top_levels() {
         if wnd(h).is_some_and(|w| w.created && w.tid == t) {
-            send(h, W_ACTIVATEAPP, active as u32, lp);
+            send(h, W_ACTIVATEAPP, active as usize, lp as usize);
         }
     }
 }
@@ -1595,7 +1623,7 @@ fn palette_changed(frame: u32) {
     let from = by_frame(frame).map_or(0, |w| w.hwnd);
     for h in top_levels() {
         if wnd(h).is_some_and(|w| w.created) {
-            send(h, W_PALETTECHANGED, from as u32, 0);
+            send(h, W_PALETTECHANGED, from as usize, 0);
         }
     }
 }
@@ -1830,12 +1858,12 @@ fn deepest_at(h: u16, sx: i32, sy: i32) -> u16 {
 /// The window a mouse message goes to: `h`, or the first window under it
 /// or parent of it that does not answer WM_NCHITTEST with HTTRANSPARENT
 /// (-1); `lp` in that window's client coordinates.
-fn hit_target(h: u16, lp: u32) -> (u16, u32) {
+fn hit_target(h: u16, lp: usize) -> (u16, usize) {
     let (sx, sy) = to_screen(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
     let mut t = enabled_ancestor(h).unwrap_or(h);
     for _ in 0..16 {
         let at = (sy as u16 as u32) << 16 | sx as u16 as u32;
-        if send(t, W_NCHITTEST, 0, at) as i32 != -1 {
+        if send(t, W_NCHITTEST, 0, at as usize) as i32 != -1 {
             break;
         }
         // HTTRANSPARENT: the window under it there, a sibling lower in
@@ -1851,15 +1879,15 @@ fn hit_target(h: u16, lp: u32) -> (u16, u32) {
         }
     }
     if t == h {
-        return (h, lp);
+        return (h, (lp as u32) as usize);
     }
     let (x, y) = to_client(t, sx, sy);
-    (t, (y as u16 as u32) << 16 | x as u16 as u32)
+    (t, ((y as u16 as u32) << 16 | x as u16 as u32) as usize)
 }
 
 /// WM_PARENTNOTIFY for a button pressed in a child window: each parent up
 /// the chain hears of it, unless the child has WS_EX_NOPARENTNOTIFY.
-fn parent_notify_click(h: u16, m: u16, lp: u32) {
+fn parent_notify_click(h: u16, m: u16, lp: usize) {
     let (sx, sy) = to_screen(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
     let mut c = h;
     for _ in 0..16 {
@@ -1868,7 +1896,7 @@ fn parent_notify_click(h: u16, m: u16, lp: u32) {
             break;
         }
         let (x, y) = to_client(parent, sx, sy);
-        send(parent, W_PARENTNOTIFY, m as u32, (y as u16 as u32) << 16 | x as u16 as u32);
+        send(parent, W_PARENTNOTIFY, m as usize, ((y as u16 as u32) << 16 | x as u16 as u32) as usize);
         c = parent;
     }
 }
@@ -1917,12 +1945,12 @@ fn send_size_move(h: u16) {
     let (cw, ch) = client_size(h);
     // SIZE_MAXIMIZED 2, SIZE_MINIMIZED 1, else SIZE_RESTORED.
     let kind = if is_zoomed(h) { 2 } else if is_iconic(h) { 1 } else { 0 };
-    send(h, W_SIZE, kind, (ch as u32) << 16 | cw as u32 & 0xffff);
+    send(h, W_SIZE, kind, ((ch as u32) << 16 | cw as u32 & 0xffff) as usize);
     let o = client_origin(h);
     if let Some(w) = wnd(h) {
         w.moved_to = Some(o);
     }
-    send(h, W_MOVE, 0, o);
+    send(h, W_MOVE, 0, o as usize);
 }
 
 /// Whether the startup show state (STARTUPINFO's wShowWindow) has been
@@ -2085,9 +2113,8 @@ pub fn set_window_pos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: 
     ok
 }
 
-/// WINDOWPOS: hwnd, hwndInsertAfter, x, y, cx, cy, flags.
-fn windowpos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> [u32; 7] {
-    [h as u32, after, x as u32, y as u32, cx as u32, cy as u32, fl]
+fn windowpos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> WindowPos {
+    WindowPos { hwnd: h as usize, after: crate::handle(after), x, y, cx, cy, fl }
 }
 
 /// Send WM_WINDOWPOSCHANGING for a move/size (the fields SWP_NOMOVE or
@@ -2101,9 +2128,8 @@ pub fn pos_changing(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u3
     let (x, y) = if fl & 2 != 0 { (r[0], r[1]) } else { (x, y) };
     let (cx, cy) = if fl & 1 != 0 { (r[2] - r[0], r[3] - r[1]) } else { (cx, cy) };
     let mut wp = windowpos(h, after, x, y, cx, cy, fl);
-    send(h, W_WINDOWPOSCHANGING, 0, wp.as_mut_ptr() as u32);
-    let (x, y, cx, cy, fl) = (wp[2] as i32, wp[3] as i32, wp[4] as i32, wp[5] as i32, wp[6]);
-    Some((x, y, cx, cy, fl))
+    send(h, W_WINDOWPOSCHANGING, 0, &raw mut wp as usize);
+    Some((wp.x, wp.y, wp.cx, wp.cy, wp.fl))
 }
 
 /// Send WM_WINDOWPOSCHANGED with where the window is now.
@@ -2113,7 +2139,7 @@ pub fn pos_changed(h: u16, after: u32, fl: u32) {
     }
     let r = window_rect(h);
     let mut wp = windowpos(h, after, r[0], r[1], r[2] - r[0], r[3] - r[1], fl);
-    send(h, W_WINDOWPOSCHANGED, 0, wp.as_mut_ptr() as u32);
+    send(h, W_WINDOWPOSCHANGED, 0, &raw mut wp as usize);
 }
 
 fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
@@ -2190,7 +2216,7 @@ pub fn destroy_window(h: u16) -> bool {
         return true;
     }
     if crate::hook::has(crate::hook::WH_CBT) && wnd(h).is_some_and(|w| w.created) {
-        crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_DESTROYWND, h as u32, 0);
+        crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_DESTROYWND, h as usize, 0);
     }
     crate::caret::window_gone(h);
     crate::clip::window_going(h);
@@ -2272,7 +2298,7 @@ pub fn enable_window(h: u16, on: bool) -> bool {
     if !on && (focus() == h || is_child(h, focus())) {
         unsafe { WinSetFocus(HWND_DESKTOP, 0) };
     }
-    send(h, W_ENABLE, on as u32, 0);
+    send(h, W_ENABLE, on as usize, 0);
     was
 }
 
@@ -2351,7 +2377,7 @@ pub fn release_capture() {
 /// released it itself): WPF lets go of the mouse then.
 fn capture_changed(old: u16, new: u16) {
     if old != 0 && old != new && wnd(old).is_some_and(|w| w.tid == tid()) {
-        send(old, W_CAPTURECHANGED, 0, new as u32);
+        send(old, W_CAPTURECHANGED, 0, new as usize);
     }
 }
 
@@ -2438,7 +2464,7 @@ fn track_tick() {
         (k.at, k.since) = ((x, y), now);
     } else if k.flags & TME_HOVER != 0 && now.wrapping_sub(k.since) >= k.hover {
         k.flags &= !TME_HOVER;
-        post(h, W_MOUSEHOVER, mouse_keys(0), (cy as u32 & 0xffff) << 16 | cx as u32 & 0xffff);
+        post(h, W_MOUSEHOVER, mouse_keys(0) as usize, ((cy as u32 & 0xffff) << 16 | cx as u32 & 0xffff) as usize);
     }
 }
 
@@ -2504,7 +2530,7 @@ fn caption_text(h: u16) -> Vec<u8> {
         return window_text(h);
     }
     let mut b = [0u8; 256];
-    let n = deliver(h, W_GETTEXT, 256, b.as_mut_ptr() as u32, false) as usize;
+    let n = deliver(h, W_GETTEXT, 256, b.as_mut_ptr() as usize, false) as usize;
     b[..n.min(255)].to_vec()
 }
 
@@ -2737,7 +2763,7 @@ static CURSOR: Global<u32> = Global::new(crate::icon::cursor_handle(32512));
 // ---- Timers ----
 
 /// SetTimer: the timer's ID (a window's: the ID given).
-pub fn set_timer(h: u16, id: u32, ms: u32, proc_: u32) -> u32 {
+pub fn set_timer(h: u16, id: usize, ms: u32, proc_: usize) -> usize {
     let pm = if h == 0 {
         0
     } else {
@@ -2753,7 +2779,7 @@ pub fn set_timer(h: u16, id: u32, ms: u32, proc_: u32) -> u32 {
             id
         } else {
             s.next_timer += 1;
-            s.next_timer
+            s.next_timer as usize
         }
     } else {
         id
@@ -2766,8 +2792,8 @@ pub fn set_timer(h: u16, id: u32, ms: u32, proc_: u32) -> u32 {
         Some(x) => x.pm_id,
         None => {
             let taken = |p: u32| s.timers.iter().any(|x| x.hwnd == h && x.pm_id == p);
-            let p = id & 0x7fff;
-            if p != 0 && (h == 0 || p == id) && !taken(p) {
+            let p = id as u32 & 0x7fff;
+            if p != 0 && (h == 0 || p as usize == id) && !taken(p) {
                 p
             } else {
                 match (0x6000..0x7000u32).find(|&p| !taken(p)) {
@@ -2785,7 +2811,7 @@ pub fn set_timer(h: u16, id: u32, ms: u32, proc_: u32) -> u32 {
     if h == 0 { id } else { id.max(1) }
 }
 
-pub fn kill_timer(h: u16, id: u32) -> bool {
+pub fn kill_timer(h: u16, id: usize) -> bool {
     let Some(i) = u().timers.iter().position(|t| t.hwnd == h && t.id == id) else { return false };
     let t = u().timers.remove(i);
     let pm = wnd(h).map_or(0, |w| w.client);
@@ -2795,8 +2821,87 @@ pub fn kill_timer(h: u16, id: u32) -> bool {
 
 // ---- Posting and the message loop ----
 
+// PM's messages have two 32-bit parameters. Those of a 64-bit program
+// that do not fit (sign-extended ones too) wait in FAR while the message is
+// in the queue, which has their number: messages that a program gets late
+// or never keep their places, so the oldest of many goes when they are
+// used up.
+const FAR_SLOTS: usize = 1024;
+static FAR: Global<(Vec<(usize, usize)>, usize)> = Global::new((Vec::new(), 0));
+static FAR_LOCK: crate::Lock = crate::Lock::new();
+
+/// A posted message whose parameters are in FAR (mp1: which).
+const POSTED_FAR: u32 = 0x0009_0000;
+
+fn far_params(i: u32) -> Option<(usize, usize)> {
+    FAR_LOCK.with(|| FAR.get().0.get(i as usize).copied())
+}
+
+/// Post to a PM window, or to a queue.
+fn pm_post(pm: Option<u32>, hmq: u32, m: u16, wp: usize, lp: usize) -> bool {
+    let (mut msg, mut mp1, mp2) = (POSTED | m as u32, wp as u32, lp as u32);
+    if mp1 as usize != wp || mp2 as usize != lp {
+        let i = FAR_LOCK.with(|| {
+            let (v, next) = FAR.get();
+            if let Some(i) = v.iter().position(|&x| x == (wp, lp)) {
+                return i;
+            }
+            let i = *next % FAR_SLOTS;
+            *next += 1;
+            if i < v.len() { v[i] = (wp, lp) } else { v.push((wp, lp)) }
+            i
+        });
+        (msg, mp1) = (POSTED_FAR | m as u32, i as u32);
+    }
+    unsafe {
+        match pm {
+            Some(pm) => WinPostMsg(pm, msg, mp1, mp2) != 0,
+            None => WinPostQueueMsg(hmq, msg, mp1, mp2) != 0,
+        }
+    }
+}
+
+/// What another thread of the process sends in mp1's place.
+#[cfg(target_arch = "x86_64")]
+struct Sent {
+    wp: usize,
+    lp: usize,
+    r: usize,
+}
+
+/// Send to a window of another thread (XSEND_A, XSEND_W): its thread
+/// answers in `pm_sent`. A 64-bit program's parameters and result are on
+/// this thread's stack.
+fn pm_send(pm: u32, msg: u32, wp: usize, lp: usize) -> usize {
+    #[cfg(target_arch = "x86")]
+    return unsafe { WinSendMsg(pm, msg, wp as u32, lp as u32) } as usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut s = Sent { wp, lp, r: 0 };
+        unsafe { WinSendMsg(pm, msg, &raw mut s as u32, SENT) };
+        s.r
+    }
+}
+
+/// mp2 of a message with a `Sent` in mp1 (another process sends the two
+/// parameters themselves).
+#[cfg(target_arch = "x86_64")]
+const SENT: u32 = 0x5e47_a110;
+
+fn pm_sent(mp1: u32, mp2: u32, f: impl FnOnce(usize, usize) -> usize) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if mp2 == SENT {
+        let s = mp1 as usize as *mut Sent;
+        let (wp, lp) = unsafe { ((*s).wp, (*s).lp) };
+        let r = f(wp, lp);
+        unsafe { (*s).r = r };
+        return r as u32;
+    }
+    f(mp1 as usize, mp2 as usize) as u32
+}
+
 /// PostMessage: to a window's queue (0: the thread's).
-pub fn post(h: u16, m: u16, wp: u32, lp: u32) -> bool {
+pub fn post(h: u16, m: u16, wp: usize, lp: usize) -> bool {
     if h == 0xffff {
         for t in top_levels() {
             post(t, m, wp, lp);
@@ -2805,16 +2910,16 @@ pub fn post(h: u16, m: u16, wp: u32, lp: u32) -> bool {
     }
     let pm = match wnd(h) {
         Some(w) => w.client,
-        None if h == 0 => return unsafe { WinPostQueueMsg(queue().hmq, POSTED | m as u32, wp, lp) } != 0,
+        None if h == 0 => return pm_post(None, queue().hmq, m, wp, lp),
         None => return crate::fail(1400, false), // ERROR_INVALID_WINDOW_HANDLE
     };
-    unsafe { WinPostMsg(pm, POSTED | m as u32, wp, lp) != 0 }
+    pm_post(Some(pm), 0, m, wp, lp)
 }
 
 /// PostThreadMessage.
-pub fn post_thread(t: u32, m: u16, wp: u32, lp: u32) -> bool {
+pub fn post_thread(t: u32, m: u16, wp: usize, lp: usize) -> bool {
     match crate::queue_of(t) {
-        Some(q) if q.hmq != 0 => unsafe { WinPostQueueMsg(q.hmq, POSTED | m as u32, wp, lp) != 0 },
+        Some(q) if q.hmq != 0 => pm_post(None, q.hmq, m, wp, lp),
         _ => crate::fail(1444, false), // ERROR_INVALID_THREAD_ID
     }
 }
@@ -2998,7 +3103,7 @@ pub fn key_down(vk: u16) -> bool {
 
 /// Translate a PM message for a Windows window into the Windows one:
 /// (msg, wParam, lParam).
-fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
+fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, usize, usize)> {
     let w = wnd(w_hwnd)?;
     let ch = client_height(w.client);
     let cls_style = u().classes.get(w.class).map_or(0, |c| c.style);
@@ -3011,23 +3116,23 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
         WM_PAINT => (W_PAINT, 0, 0),
         WM_TIMER => {
             let t = u().timers.iter().find(|t| t.pm_id == q.mp1 & 0xffff && t.hwnd == w_hwnd);
-            (W_TIMER, t.map_or(q.mp1 & 0xffff, |t| t.id), t.map_or(0, |t| t.proc_))
+            (W_TIMER, t.map_or((q.mp1 & 0xffff) as usize, |t| t.id), t.map_or(0, |t| t.proc_))
         }
-        WM_MOUSEMOVE => (W_MOUSEMOVE, mouse_keys(q.msg), point(q.mp1)),
+        WM_MOUSEMOVE => (W_MOUSEMOVE, mouse_keys(q.msg) as usize, point(q.mp1) as usize),
         // The wheel: WM_MOUSEWHEEL with the amount and the keys in
         // wParam, the pointer in screen coordinates.
         WM_RS2_WHEEL | WM_RS2_HWHEEL => {
             let sy = screen_size().1;
             let (x, y) = (q.mp1 as i16 as i32, (q.mp1 >> 16) as i16 as i32);
             let m = if q.msg == WM_RS2_WHEEL { W_MOUSEWHEEL } else { W_MOUSEHWHEEL };
-            (m, (q.mp2 & 0xffff) << 16 | mouse_keys(0), ((sy - 1 - y) as u32 & 0xffff) << 16 | x as u32 & 0xffff)
+            (m, ((q.mp2 & 0xffff) << 16 | mouse_keys(0)) as usize, (((sy - 1 - y) as u32 & 0xffff) << 16 | x as u32 & 0xffff) as usize)
         }
         0x71..=0x79 => {
             let i = q.msg - 0x71;
             let (button, kind) = (i / 3, i % 3);
             let base = [0x201u16, 0x204, 0x207][button as usize];
             let kind = if kind == 2 && cls_style & CS_DBLCLKS == 0 { 0 } else { kind };
-            (base + kind as u16, mouse_keys(q.msg), point(q.mp1))
+            (base + kind as u16, mouse_keys(q.msg) as usize, point(q.mp1) as usize)
         }
         WM_CHAR => {
             let fs = q.mp1 as u16;
@@ -3063,21 +3168,22 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
                 let c = crate::kern::from_pm((chr & 0xff) as u8) as u16;
                 let c = if ctrl && !alt && (c as u8).is_ascii_alphabetic() { c & 0x1f } else { c };
                 let cs = &mut u().chars;
-                if !cs.iter().any(|x| x.0 == q.time && x.1 == w_hwnd && x.3 == lp) {
+                if !cs.iter().any(|x| x.0 == q.time && x.1 == w_hwnd && x.3 == lp as usize) {
                     // An earlier press of the key that never went through
                     // TranslateMessage (an accelerator took it, say) has
                     // no character any more: it must not become this
                     // one's (Ctrl+A's ^A typed for a later "a").
-                    cs.retain(|x| !(x.1 == w_hwnd && x.2 == wp && x.3 == lp));
+                    cs.retain(|x| !(x.1 == w_hwnd && x.2 == wp as usize && x.3 == lp as usize));
                     if cs.len() >= 32 {
                         cs.remove(0);
                     }
-                    cs.push((q.time, w_hwnd, wp, lp, if alt { W_SYSCHAR } else { W_CHAR }, c as u32));
+                    cs.push((q.time, w_hwnd, wp as usize, lp as usize, if alt { W_SYSCHAR } else { W_CHAR }, c as u32));
                 }
             }
-            (m, wp, lp)
+            (m, wp as usize, lp as usize)
         }
-        m if m & 0xffff_0000 == POSTED => ((m & 0xffff) as u16, q.mp1, q.mp2),
+        m if m & 0xffff_0000 == POSTED => ((m & 0xffff) as u16, q.mp1 as usize, q.mp2 as usize),
+        m if m & 0xffff_0000 == POSTED_FAR => far_params(q.mp1).map(|(wp, lp)| ((m & 0xffff) as u16, wp, lp))?,
         // DDE from another process (a Win32 program's: the host has its
         // own).
         m if crate::kern::host().is_none() && crate::dde::is_w16x(m) => crate::dde::incoming(m, q.mp1, q.mp2, Some(q.time)),
@@ -3094,6 +3200,9 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
 fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<QMsg> {
     let has = |a: u32, b: u32| lo <= b && a <= hi;
     let mut ranges: Vec<(u32, u32)> = alloc::vec![(POSTED | lo.min(0xffff), POSTED | hi.min(0xffff))];
+    if crate::W == 8 {
+        ranges.push((POSTED_FAR | lo.min(0xffff), POSTED_FAR | hi.min(0xffff)));
+    }
     if let Some(b) = crate::kern::posted_base() {
         // (with the host's flag bits under the base)
         ranges.push((b | lo.min(0xffff), b | 0x001f_ffff));
@@ -3149,30 +3258,35 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
 pub struct Msg {
     pub hwnd: u32,
     pub msg: u32,
-    pub wp: u32,
-    pub lp: u32,
+    pub wp: usize,
+    pub lp: usize,
     pub time: u32,
     pub x: i32,
     pub y: i32,
 }
 
 impl Msg {
-    pub fn write(&self, p: u32) {
+    pub fn write(&self, p: usize) {
         if p == 0 {
             return;
         }
-        let v = [self.hwnd, self.msg, self.wp, self.lp, self.time, self.x as u32, self.y as u32];
-        for (i, x) in v.iter().enumerate() {
-            crate::wr32(p, 4 * i as u32, *x);
+        use crate::{W, wr32, wrw};
+        wrw(p, 0, crate::handle(self.hwnd));
+        wr32(p, W, self.msg);
+        wrw(p, 2 * W, self.wp);
+        wrw(p, 3 * W, self.lp);
+        for (i, x) in [self.time, self.x as u32, self.y as u32].iter().enumerate() {
+            wr32(p, 4 * W + 4 * i, *x);
         }
     }
 
-    pub fn read(p: u32) -> Option<Msg> {
+    pub fn read(p: usize) -> Option<Msg> {
         if p == 0 {
             return None;
         }
-        let r = |i: u32| crate::rd32(p, 4 * i);
-        Some(Msg { hwnd: r(0), msg: r(1), wp: r(2), lp: r(3), time: r(4), x: r(5) as i32, y: r(6) as i32 })
+        use crate::{W, rd32, rdw};
+        let r = |i: usize| rd32(p, 4 * W + 4 * i);
+        Some(Msg { hwnd: rd32(p, 0), msg: rd32(p, W), wp: rdw(p, 2 * W), lp: rdw(p, 3 * W), time: r(0), x: r(1) as i32, y: r(2) as i32 })
     }
 }
 
@@ -3238,7 +3352,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         }
         if q.msg == WM_QUIT {
             let sy = screen_size().1;
-            return Some(Msg { hwnd: 0, msg: W_QUIT as u32, wp: q.mp1, lp: 0, time: q.time, x: q.x, y: sy - 1 - q.y });
+            return Some(Msg { hwnd: 0, msg: W_QUIT as u32, wp: q.mp1 as usize, lp: 0, time: q.time, x: q.x, y: sy - 1 - q.y });
         }
         let Some((mut hwnd, msg, wp, mut lp)) = win_message(&q) else {
             if crate::kern::foreign(&q) {
@@ -3266,7 +3380,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             // pressed; without the release it kept it, and the next click,
             // anywhere, selected the form).
             // (Messages a program posts go where it posted them.)
-            let input = q.msg & 0xffff_0000 != POSTED;
+            let input = !matches!(q.msg & 0xffff_0000, POSTED | POSTED_FAR);
             let cap = if input { by_client(unsafe { WinQueryCapture(HWND_DESKTOP) }).map_or(0, |w| w.hwnd) } else { 0 };
             if msg == W_MOUSEWHEEL {
                 // (in screen coordinates: no hit testing; the capture
@@ -3278,7 +3392,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if cap != hwnd {
                     let (sx, sy) = to_screen(hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32);
                     let (x, y) = to_client(cap, sx, sy);
-                    lp = (y as u16 as u32) << 16 | x as u16 as u32;
+                    lp = ((y as u16 as u32) << 16 | x as u16 as u32) as usize;
                 }
                 hwnd = cap;
             } else {
@@ -3286,7 +3400,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             }
         }
         if msg == W_MOUSEMOVE || (0x201..=0x209).contains(&msg) {
-            send(hwnd, W_SETCURSOR, hwnd as u32, (msg as u32) << 16 | 1);
+            send(hwnd, W_SETCURSOR, hwnd as usize, ((msg as u32) << 16 | 1) as usize);
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
             // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
@@ -3303,7 +3417,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             // on it activates nothing, as on Windows.
             let child_of_desktop = wnd(top).is_some_and(|w| w.style & WS_CHILD != 0);
             if top != active && top != 0 && !child_of_desktop {
-                let r = send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1);
+                let r = send(hwnd, W_MOUSEACTIVATE, top as usize, ((msg as u32) << 16 | 1) as usize);
                 u().no_activate = (r == 3 || r == 4).then_some(hwnd);
                 if r < 3 {
                     if let Some(f) = wnd(top).map(|w| w.frame) {
@@ -3313,7 +3427,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if r == 2 || r == 4 {
                     continue;
                 }
-            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1), 2 | 4) {
+            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as usize, ((msg as u32) << 16 | 1) as usize), 2 | 4) {
                 continue;
             }
             parent_notify_click(hwnd, msg, lp);
@@ -3354,13 +3468,16 @@ pub fn wait_message() {
 
 /// The Windows message (hwnd, msg, wParam, lParam) of a PM queue
 /// message, if it is one for the thread.
-fn win_message(q: &QMsg) -> Option<(u16, u16, u32, u32)> {
+fn win_message(q: &QMsg) -> Option<(u16, u16, usize, usize)> {
     let h = by_client(q.hwnd).map_or(0, |w| w.hwnd);
     if h != 0 {
         return translate_pm(h, q).map(|(m, wp, lp)| (h, m, wp, lp));
     }
     if q.msg & 0xffff_0000 == POSTED && (q.hwnd == 0 || hwnd_of(q.hwnd) == 0) {
-        return Some((0, q.msg as u16, q.mp1, q.mp2));
+        return Some((0, q.msg as u16, q.mp1 as usize, q.mp2 as usize));
+    }
+    if q.msg & 0xffff_0000 == POSTED_FAR && (q.hwnd == 0 || hwnd_of(q.hwnd) == 0) {
+        return far_params(q.mp1).map(|(wp, lp)| (0, q.msg as u16, wp, lp));
     }
     if q.msg == WM_TIMER && q.hwnd == 0 {
         let t = u().timers.iter().find(|t| t.hwnd == 0 && t.pm_id == q.mp1 & 0xffff)?;
@@ -3378,20 +3495,20 @@ pub fn translate(m: &Msg) -> bool {
     let cs = &mut u().chars;
     // The key's own press (its time), else (a MSG a program made up)
     // the latest of the key.
-    let same = |x: &(u32, u16, u32, u32, u16, u32)| x.1 == h && x.2 == m.wp && x.3 == m.lp;
+    let same = |x: &(u32, u16, usize, usize, u16, u32)| x.1 == h && x.2 == m.wp && x.3 == m.lp;
     let Some(i) = cs.iter().position(|x| same(x) && x.0 == m.time).or_else(|| cs.iter().rposition(same)) else { return false };
     let (_, _, _, _, cm, c) = cs.remove(i);
     let pm = wnd(h).map_or(0, |w| w.client);
-    unsafe { WinPostMsg(pm, POSTED | cm as u32, c, m.lp) != 0 }
+    pm_post(Some(pm), 0, cm, c as usize, m.lp)
 }
 
 /// DispatchMessage(A or W).
-pub fn dispatch(m: &Msg, wide: bool) -> u32 {
+pub fn dispatch(m: &Msg, wide: bool) -> usize {
     let (h, msg) = (hw(m.hwnd), m.msg as u16);
     // A timer's procedure gets WM_TIMER itself.
     if msg == W_TIMER && m.lp != 0 {
         let t = unsafe { WinGetCurrentTime(queue().hab) };
-        return call_proc4(m.lp, h as u32, W_TIMER as u32, m.wp, t);
+        return call_proc4(m.lp, h as usize, W_TIMER as usize, m.wp, t as usize);
     }
     if wnd(h).is_none() {
         return 0;
@@ -3461,16 +3578,16 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     // A DDE message another process sent (WM_DDE_INITIATE, its ACK).
     if crate::kern::host().is_none() && crate::dde::is_w16x(msg) {
         let (m, wp, lp) = crate::dde::incoming(msg, mp1, mp2, None);
-        return deliver(h, m, wp, lp, false);
+        return deliver(h, m, wp as usize, lp as usize, false) as u32;
     }
     // A message another thread (or process) sent.
     // WM_COPYDATA from another process (its data in shared memory).
     if msg == crate::foreign::XCOPY {
-        return crate::foreign::receive_copydata(h, mp1, mp2);
+        return crate::foreign::receive_copydata(h, mp1 as usize, mp2);
     }
     if msg & 0xffff_0000 == XSEND_A || msg & 0xffff_0000 == XSEND_W {
         let Some((p, uni)) = wnd(h).map(|w| (w.proc_, w.unicode)) else { return 0 };
-        return call_conv(p, uni, h, msg as u16, mp1, mp2, msg & 0xffff_0000 == XSEND_W);
+        return pm_sent(mp1, mp2, |wp, lp| call_conv(p, uni, h, msg as u16, wp, lp, msg & 0xffff_0000 == XSEND_W));
     }
     let q = QMsg { hwnd: pmh, msg, mp1, mp2, ..Default::default() };
     if (0x70..=0x79).contains(&msg) {
@@ -3515,7 +3632,7 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             let mut swp = Swp::default();
             unsafe { WinQueryWindowPos(f, &mut swp) };
             let kind = if swp.fl & SWP_MINIMIZE != 0 { 1 } else if swp.fl & SWP_MAXIMIZE != 0 { 2 } else { 0 };
-            send_inflight(h, W_SIZE, kind, (cy as u32) << 16 | cx as u32, q);
+            send_inflight(h, W_SIZE, kind, ((cy as u32) << 16 | cx as u32) as usize, q);
             0
         }
         WM_MOVE => {
@@ -3524,7 +3641,7 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                 if let Some(w) = wnd(h) {
                     w.moved_to = Some(o);
                 }
-                send_inflight(h, W_MOVE, 0, o, q);
+                send_inflight(h, W_MOVE, 0, o as usize, q);
             }
             0
         }
@@ -3535,9 +3652,9 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         WM_SETFOCUS => {
             let other = hwnd_of(mp1) as u32;
             if mp2 & 0xffff != 0 {
-                send_inflight(h, W_SETFOCUS, other, 0, q);
+                send_inflight(h, W_SETFOCUS, other as usize, 0, q);
             } else {
-                send_inflight(h, W_KILLFOCUS, other, 0, q);
+                send_inflight(h, W_KILLFOCUS, other as usize, 0, q);
             }
             0
         }
@@ -3574,7 +3691,7 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         _ => match translate_pm(h, &q) {
             Some((m, wp, lp)) => {
                 let r = send_inflight(h, m, wp, lp, q);
-                if (0x70..=0x7a).contains(&msg) { 1 } else { r }
+                if (0x70..=0x7a).contains(&msg) { 1 } else { r as u32 }
             }
             None => unsafe { WinDefWindowProc(pmh, msg, mp1, mp2) },
         },
@@ -3583,13 +3700,13 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
 
 /// DefWindowProc (A form): PM's default for a translated PM message,
 /// Windows' for the rest.
-pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let inflight = u().inflight.iter().rev().find(|f| f.hwnd == h && f.msg == m).copied();
     match m {
         W_NCHITTEST => return 1,
         W_NCCREATE => {
             // The window text, from CREATESTRUCT's lpszName.
-            let name = crate::rd32(lp, 36);
+            let name = crate::rdw(lp, crate::at(36, 56));
             if let (Some(w), Some(t)) = (wnd(h), far_str(name)) {
                 if !t.starts_with(&[0xff]) {
                     w.text = t.to_vec();
@@ -3645,7 +3762,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let window_text = win31 || m == W_CTLCOLOREDIT || m == W_CTLCOLORLISTBOX;
             gdi::set_text_color(hdc, gdi::sys_color(if window_text { gdi::COLOR_WINDOWTEXT } else { gdi::COLOR_BTNTEXT }));
             gdi::set_bk_color(hdc, gdi::sys_color(bk));
-            return gdi::sys_brush(br) as u32;
+            return gdi::sys_brush(br) as usize;
         }
         W_SETCURSOR => {
             if lp & 0xffff == 1 {
@@ -3706,9 +3823,9 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 return 0;
             }
             let t = window_text(h);
-            return crate::copy_out(&t, buf, wp as i32) as u32;
+            return crate::copy_out(&t, buf, wp as i32) as usize;
         }
-        W_GETTEXTLENGTH => return window_text(h).len() as u32,
+        W_GETTEXTLENGTH => return window_text(h).len() as usize,
         W_SETICON => {
             let Some(w) = wnd(h) else { return 0 };
             return if wp == 0 { core::mem::replace(&mut w.icons.1, lp) } else { core::mem::replace(&mut w.icons.0, lp) };
@@ -3731,7 +3848,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 },
                 _ => {
                     if let Some(fl) = inflight.filter(|f| f.q.msg == WM_SYSCOMMAND) {
-                        return unsafe { WinDefWindowProc(fl.q.hwnd, fl.q.msg, fl.q.mp1, fl.q.mp2) };
+                        return unsafe { WinDefWindowProc(fl.q.hwnd, fl.q.msg, fl.q.mp1, fl.q.mp2) as usize };
                     }
                 }
             }
@@ -3744,10 +3861,10 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 let tf = wnd(top_level(h)).filter(|w| w.framed).map_or(0, |w| w.frame);
                 // F10 alone: the menu bar (SC_APPMENU, from the keyboard).
                 if tf != 0 && m == W_SYSKEYDOWN && wp == 0x79 && f.q.mp1 & 0x0038 == 0 {
-                    return unsafe { WinSendMsg(tf, WM_SYSCOMMAND, 0x8006, 3) };
+                    return unsafe { WinSendMsg(tf, WM_SYSCOMMAND, 0x8006, 3) as usize };
                 }
                 if tf != 0 {
-                    return unsafe { WinSendMsg(tf, WM_CHAR, f.q.mp1, f.q.mp2) };
+                    return unsafe { WinSendMsg(tf, WM_CHAR, f.q.mp1, f.q.mp2) as usize };
                 }
             }
             return 0;
@@ -3782,14 +3899,14 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         _ => {}
     }
     match inflight {
-        Some(f) => unsafe { WinDefWindowProc(f.q.hwnd, f.q.msg, f.q.mp1, f.q.mp2) },
+        Some(f) => unsafe { WinDefWindowProc(f.q.hwnd, f.q.msg, f.q.mp1, f.q.mp2) as usize },
         None => 0,
     }
 }
 
 /// BeginPaint: the DC (erased with WM_ERASEBKGND) and PAINTSTRUCT (hdc,
 /// fErase, rcPaint, ...).
-pub fn begin_paint(h: u16, ps: u32) -> u16 {
+pub fn begin_paint(h: u16, ps: usize) -> u16 {
     let Some(c) = wnd(h).map(|w| w.client) else { return 0 };
     let mut rc = RectL::default();
     let hps = unsafe { WinBeginPaint(c, 0, &mut rc) };
@@ -3812,17 +3929,17 @@ pub fn begin_paint(h: u16, ps: u32) -> u16 {
     let ch = client_height(c);
     let hdc = own_dc(h).filter(|&d| gdi::begin_own_paint(d, hps)).unwrap_or_else(|| gdi::new_dc(hps, c, ch, gdi::DcKind::Paint));
     crate::caret::hide_for_paint(h);
-    let erased = send(h, W_ERASEBKGND, hdc as u32, 0) != 0;
+    let erased = send(h, W_ERASEBKGND, hdc as usize, 0) != 0;
     let mut more = RectL::default();
     if unsafe { WinQueryUpdateRect(c, &mut more) } != 0 && more.r > more.l && more.t > more.b {
         unsafe { WinValidateRect(c, core::ptr::null(), 0) };
         rc = RectL { l: rc.l.min(more.l), b: rc.b.min(more.b), r: rc.r.max(more.r), t: rc.t.max(more.t) };
     }
     if ps != 0 {
-        unsafe { core::ptr::write_bytes(ps as *mut u8, 0, 64) };
-        crate::wr32(ps, 0, hdc as u32);
-        crate::wr32(ps, 4, !erased as u32);
-        write_rect(ps + 8, [rc.l, ch - rc.t, rc.r, ch - rc.b]);
+        unsafe { core::ptr::write_bytes(ps as *mut u8, 0, crate::at(64, 72)) };
+        crate::wrw(ps, 0, hdc as usize);
+        crate::wr32(ps, crate::W, !erased as u32);
+        write_rect(ps + crate::W + 4, [rc.l, ch - rc.t, rc.r, ch - rc.b]);
     }
     hdc
 }
@@ -3832,7 +3949,7 @@ pub fn begin_paint(h: u16, ps: u32) -> u16 {
 pub static PAINT_DC: Global<u16> = Global::new(0);
 
 /// A built-in control's message: note the DC WM_PAINT may bring.
-pub fn note_paint(m: u16, wp: u32) {
+pub fn note_paint(m: u16, wp: usize) {
     if m == W_PAINT {
         *PAINT_DC.get() = if wp != 0 && wp <= 0xffff { wp as u16 } else { 0 };
     }
@@ -3865,7 +3982,7 @@ pub fn begin_paint_rs(h: u16) -> u16 {
 /// GWL_HWNDPARENT (-8), GWL_ID (-12), GWL_STYLE (-16), GWL_EXSTYLE
 /// (-20), GWL_USERDATA (-21), or the window's extra bytes (DWLP_* of a
 /// dialog are extra bytes too). Setting gives the old value.
-pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u32 {
+pub fn window_value(h: u16, i: i32, set: Option<usize>, n: usize, wide: bool) -> usize {
     let Some(w) = wnd(h) else { return crate::fail(1400, 0) };
     match i {
         -4 => {
@@ -3890,7 +4007,7 @@ pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u
             }
             return old;
         }
-        -8 => return w.parent as u32,
+        -8 => return w.parent as usize,
         -12 => {
             let old = w.id;
             if let Some(v) = set {
@@ -3906,22 +4023,23 @@ pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u
             return old;
         }
         -16 | -20 => {
-            let old = if i == -16 { w.style } else { w.exstyle };
-            let Some(v) = set else { return old };
+            let style = if i == -16 { w.style } else { w.exstyle };
+            let (old, Some(v)) = (style as usize, set) else { return style as usize };
+            let (was, v) = (style, v as u32);
             if i == -20 {
                 w.exstyle = v;
                 return old;
             }
             w.style = v;
-            if (old ^ v) & WS_CLIPCHILDREN != 0 {
+            if (was ^ v) & WS_CLIPCHILDREN != 0 {
                 let c = w.client;
                 unsafe { WinSetWindowBits(c, QWL_STYLE, pm_clip_children(v), crate::pm::WS_CLIPCHILDREN) };
             }
-            if (old ^ v) & W_CLIPSIBLINGS != 0 && v & WS_CHILD != 0 {
+            if (was ^ v) & W_CLIPSIBLINGS != 0 && v & WS_CHILD != 0 {
                 let f = w.frame;
                 unsafe { WinSetWindowBits(f, QWL_STYLE, if v & W_CLIPSIBLINGS != 0 { WS_CLIPSIBLINGS } else { 0 }, WS_CLIPSIBLINGS) };
             }
-            if (old ^ v) & WS_VISIBLE != 0 {
+            if (was ^ v) & WS_VISIBLE != 0 {
                 let f = w.frame;
                 unsafe { WinShowWindow(f, (v & WS_VISIBLE != 0) as u32) };
             }
@@ -3936,12 +4054,12 @@ pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u
     if i + n > w.extra.len() {
         return crate::fail(1413, 0);
     }
-    let mut old = [0u8; 4];
+    let mut old = [0u8; crate::W];
     old[..n].copy_from_slice(&w.extra[i..i + n]);
     if let Some(v) = set {
         w.extra[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
     }
-    u32::from_le_bytes(old)
+    usize::from_le_bytes(old)
 }
 
 /// Get/SetClassLong: GCL_MENUNAME (-8), GCL_HBRBACKGROUND (-10),
@@ -3949,16 +4067,22 @@ pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u
 /// GCL_CBWNDEXTRA (-18), GCL_CBCLSEXTRA (-20), GCL_WNDPROC (-24),
 /// GCL_STYLE (-26), GCW_ATOM (-32), GCL_HICONSM (-34), or the class's
 /// extra bytes.
-pub fn class_value(h: u16, i: i32, set: Option<u32>, n: usize) -> u32 {
+pub fn class_value(h: u16, i: i32, set: Option<usize>, n: usize) -> usize {
     let Some(ci) = wnd(h).map(|w| w.class) else { return crate::fail(1400, 0) };
     let c = &mut u().classes[ci];
+    let address = match i {
+        -16 => Some(&mut c.hinst),
+        -24 => Some(&mut c.proc_),
+        _ => None,
+    };
+    if let Some(f) = address {
+        return core::mem::replace(f, set.unwrap_or(*f));
+    }
     let field: Option<&mut u32> = match i {
         -10 => Some(&mut c.brush),
         -12 => Some(&mut c.cursor),
         -14 => Some(&mut c.icon),
-        -16 => Some(&mut c.hinst),
         -18 => Some(&mut c.wnd_extra),
-        -24 => Some(&mut c.proc_),
         -26 => Some(&mut c.style),
         -34 => Some(&mut c.icon_sm),
         _ => None,
@@ -3966,14 +4090,14 @@ pub fn class_value(h: u16, i: i32, set: Option<u32>, n: usize) -> u32 {
     if let Some(f) = field {
         let old = *f;
         if let Some(v) = set {
-            *f = v;
+            *f = v as u32;
         }
         // A class with no small icon of its own has its icon's.
-        return if i == -34 && old == 0 { crate::icon::small(c.icon) } else { old };
+        return crate::handle(if i == -34 && old == 0 { crate::icon::small(c.icon) } else { old });
     }
     match i {
-        -20 => return c.cls_extra.len() as u32,
-        -32 => return c.atom as u32,
+        -20 => return c.cls_extra.len() as usize,
+        -32 => return c.atom as usize,
         -8 => return 0,
         _ => {}
     }
@@ -3984,12 +4108,12 @@ pub fn class_value(h: u16, i: i32, set: Option<u32>, n: usize) -> u32 {
     if i + n > c.cls_extra.len() {
         return crate::fail(1413, 0);
     }
-    let mut old = [0u8; 4];
+    let mut old = [0u8; crate::W];
     old[..n].copy_from_slice(&c.cls_extra[i..i + n]);
     if let Some(v) = set {
         c.cls_extra[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
     }
-    u32::from_le_bytes(old)
+    usize::from_le_bytes(old)
 }
 
 /// GetSystemMetrics.
@@ -4056,7 +4180,7 @@ pub fn system_metric(i: i32) -> i32 {
 
 // ---- Properties ----
 
-pub fn set_prop(h: u16, name: Vec<u8>, v: u32) -> bool {
+pub fn set_prop(h: u16, name: Vec<u8>, v: usize) -> bool {
     let Some(w) = wnd(h) else { return false };
     let name = name.to_ascii_uppercase();
     match w.props.iter_mut().find(|p| p.0 == name) {
@@ -4066,12 +4190,12 @@ pub fn set_prop(h: u16, name: Vec<u8>, v: u32) -> bool {
     true
 }
 
-pub fn get_prop(h: u16, name: &[u8]) -> u32 {
+pub fn get_prop(h: u16, name: &[u8]) -> usize {
     let name = name.to_ascii_uppercase();
     wnd(h).and_then(|w| w.props.iter().find(|p| p.0 == name).map(|p| p.1)).unwrap_or(0)
 }
 
-pub fn remove_prop(h: u16, name: &[u8]) -> u32 {
+pub fn remove_prop(h: u16, name: &[u8]) -> usize {
     let name = name.to_ascii_uppercase();
     let Some(w) = wnd(h) else { return 0 };
     match w.props.iter().position(|p| p.0 == name) {
@@ -4081,7 +4205,7 @@ pub fn remove_prop(h: u16, name: &[u8]) -> u32 {
 }
 
 /// A property name argument: a string, or an atom (as "#atom").
-pub fn prop_name(p: u32, wide: bool) -> Vec<u8> {
+pub fn prop_name(p: usize, wide: bool) -> Vec<u8> {
     if p >> 16 == 0 {
         return alloc::format!("#{}", p & 0xffff).into_bytes();
     }
@@ -4134,6 +4258,6 @@ pub fn message_box(h: u16, text: &[u8], cap: &[u8], ty: u32) -> u32 {
 }
 
 /// The handles of the class brush (an HBRUSH, or a COLOR_* index + 1).
-pub fn read_rect_arg(p: u32) -> Option<[i32; 4]> {
+pub fn read_rect_arg(p: usize) -> Option<[i32; 4]> {
     read_rect(p)
 }

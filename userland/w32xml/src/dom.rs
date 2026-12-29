@@ -43,7 +43,7 @@ pub struct Node {
     /// Where it was last seen in its parent's children.
     pub hint: u32,
     /// Its COM object, when it has one.
-    pub com: u32,
+    pub com: usize,
 }
 
 /// A parse error, as IXMLDOMParseError gives it.
@@ -70,7 +70,7 @@ pub struct Doc {
     pub url: String,
     pub ready: i32,
     /// IDispatch of onreadystatechange.
-    pub onready: u32,
+    pub onready: usize,
     /// SelectionNamespaces' prefixes and URIs.
     pub sel_ns: Vec<(String, String)>,
     pub sel_ns_text: String,
@@ -82,7 +82,7 @@ pub struct Doc {
     /// The XDR schemas of its x-schema: namespaces.
     pub xschemas: Vec<(String, Rc<Schema>)>,
     /// `schemas`: an XMLSchemaCache (referenced), or 0.
-    pub schemas: u32,
+    pub schemas: usize,
     /// Attributes its DTD or schema added (not `specified`).
     pub defaulted: Vec<usize>,
 }

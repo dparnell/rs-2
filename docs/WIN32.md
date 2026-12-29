@@ -489,6 +489,15 @@ told otherwise); `cargo xtask build` puts them on drive C: as
 - `GUI32.EXE`: stage 2's checks (`gui32.c`, `gui32.rc`): a MinGW GUI
   program (`-mwindows`) with a menu, accelerators, strings, an icon and
   a dialog in its resources. See "Stage 2 as built".
+- `LIB32.EXE` (`lib32.c`): Winsock, SHELL32, SHLWAPI and COMCTL32 where
+  Win64's structures differ, and the exports' numbers; as LIB64 the same
+  for 64-bit programs (docs/WIN64.md). ADV64, CLIP64, VAR64, HLINK64,
+  SIG64, GDIP64, MM64, ODBC64, IE64 and GL64 are the 64-bit builds of the
+  programs below.
+- `AVX32.EXE`, `AVX64.EXE` (`avx.c`): the YMM registers over thread
+  switches, exceptions and in CONTEXTs. `DBG32.EXE`, `DBG64.EXE`
+  (`dbg64.c`): a debugger and its program: breakpoints, single steps,
+  watchpoints, first and last chances, registers read and changed.
 - `ADV32.EXE`: stage 3's checks (`adv32.c`): ADVAPI32, OLE32 and
   OLEAUT32 (with type libraries and out-of-process COM,
   `com/adv32com.c`: `ADV32 comserver` is its local server), and the
@@ -1784,6 +1793,20 @@ ProcessMessage for progress, records, views).
 Not planned: patches (.msp), advertisement, rollback (an install that
 fails leaves what it did), services, COM+ and ODBC actions (logged and
 skipped).
+
+**Packages for x64.** The summary information's Template says what a
+package is for. The 32-bit MSI.DLL refuses one for x64 with 1633
+(ERROR_INSTALL_PLATFORM_UNSUPPORTED); the 64-bit one (MSIEX64.EXE) takes
+both. It gives VersionNT64, Msix64, MsiAMD64, ProgramFiles64Folder,
+CommonFiles64Folder and System64Folder, and an x64 package's
+ProgramFilesFolder is `C:\Program Files (x86)`. A 64-bit component's
+registry keys go to the 64-bit view and the others' to the 32-bit one
+(`VIEW64`, `VIEW32` in crates/msi). A test package, made on the host:
+
+    cd crates/msi
+    MSI_X64_OUT=T64.MSI MSI_X64_FILE=HELLO64.EXE cargo test x64_package
+
+(absolute paths; the file becomes `C:\Program Files\T64\T64.EXE`).
 
 **Status (December 2026).** The JDK's package installs with MSIEXEC
 (`MSIEXEC /i jdk1.8.0_191.msi /qn /l*v LOG INSTALLDIR=E:\JDK8\`, about

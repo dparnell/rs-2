@@ -12,6 +12,9 @@ use crate::safearray::{self, Bound, SafeArray};
 use crate::variant::{self, Variant, VT_BSTR, VT_BYREF, VT_DISPATCH, VT_EMPTY, VT_UNKNOWN, VT_VARIANT};
 use crate::{alloc_zeroed, bstr, free};
 
+/// The size of a SAFEARRAY without its bounds.
+const ARRAY_HEAD: usize = crate::at(16, 24);
+
 const VT_ARRAY: u16 = 0x2000;
 const VT_DECIMAL: u16 = 14;
 const VT_RECORD: u16 = 36;
@@ -116,14 +119,14 @@ impl<'a> Rd<'a> {
 /// (IMarshal with an unmarshal class of its own: Office's balloon
 /// manager), the interface's IID, that class and the object's marshal
 /// data (2).
-pub unsafe fn put_iface(w: &mut W, p: u32, iid: &Guid) -> Res<()> {
+pub unsafe fn put_iface(w: &mut W, p: usize, iid: &Guid) -> Res<()> {
     unsafe { put_iface_ctx(w, p, iid, MSHCTX_LOCAL) }
 }
 
 /// put_iface in a marshaling context (MSHCTX_LOCAL for another process,
 /// MSHCTX_INPROC for another thread here): an object that marshals
 /// itself is asked in that context.
-pub unsafe fn put_iface_ctx(w: &mut W, p: u32, iid: &Guid, ctx: u32) -> Res<()> {
+pub unsafe fn put_iface_ctx(w: &mut W, p: usize, iid: &Guid, ctx: u32) -> Res<()> {
     if p == 0 {
         w.u8(0);
         return Ok(());
@@ -144,7 +147,7 @@ pub unsafe fn put_iface_ctx(w: &mut W, p: u32, iid: &Guid, ctx: u32) -> Res<()> 
 /// The interface pointer an object reference stands for (a new local
 /// reference: the object itself if it lives here, else a proxy, or what
 /// the object's unmarshal class makes of its marshal data).
-pub unsafe fn get_iface(r: &mut Rd) -> Res<u32> {
+pub unsafe fn get_iface(r: &mut Rd) -> Res<usize> {
     match r.u8()? {
         0 => Ok(0),
         2 => {
@@ -164,7 +167,7 @@ pub unsafe fn get_iface(r: &mut Rd) -> Res<u32> {
             mk.ok_or(crate::E_FAIL)
         }
         4 => {
-            let mut bc = 0u32;
+            let mut bc = 0usize;
             unsafe { crate::moniker::CreateBindCtx(0, &mut bc) };
             Ok(bc)
         }
@@ -183,12 +186,12 @@ const CLSID_STDMARSHAL: Guid = Guid { d1: 0x0000_0017, d2: 0, d3: 0, d4: [0xc0, 
 /// it marshals the standard way).
 const CLSID_INPROCFREEMARSHALER: Guid = Guid { d1: 0x0000_033a, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
 pub const MSHCTX_LOCAL: u32 = 0;
-const MSHLFLAGS_NORMAL: u32 = 0;
+const MSHLFLAGS_NORMAL: usize = 0;
 
 /// An object that marshals itself: its unmarshal class and the data its
 /// IMarshal::MarshalInterface writes, for another process on this
 /// machine. None: the standard way.
-pub unsafe fn custom_marshal(p: u32, iid: &Guid, ctx: u32) -> Res<Option<(Guid, Vec<u8>)>> {
+pub unsafe fn custom_marshal(p: usize, iid: &Guid, ctx: u32) -> Res<Option<(Guid, Vec<u8>)>> {
     // A proxy of ours stands for an object in another process: passed on
     // by reference to it.
     if unsafe { crate::proxy::remote_of(p) }.is_some() {
@@ -201,20 +204,20 @@ pub unsafe fn custom_marshal(p: u32, iid: &Guid, ctx: u32) -> Res<Option<(Guid, 
     if m == 0 {
         return Ok(None);
     }
-    let ip = iid as *const Guid as u32;
+    let ip = iid as *const Guid as usize;
     let mut clsid = Guid::NULL;
-    let hr = unsafe { crate::call_method(m, 3, &[ip, p, ctx, 0, MSHLFLAGS_NORMAL, &mut clsid as *mut Guid as u32]) };
+    let hr = unsafe { crate::call_method(m, 3, &[ip, p, ctx as usize, 0, MSHLFLAGS_NORMAL, &mut clsid as *mut Guid as usize]) };
     if hr != 0 || clsid == CLSID_STDMARSHAL || clsid == CLSID_INPROCFREEMARSHALER || clsid == Guid::NULL {
         unsafe { crate::call_method(m, 2, &[]) };
         return Ok(None);
     }
-    let mut s = 0u32;
+    let mut s = 0usize;
     let hr = unsafe { crate::ole2::CreateStreamOnHGlobal(0, 1, &mut s) };
     if hr != 0 {
         unsafe { crate::call_method(m, 2, &[]) };
         return Err(hr);
     }
-    let hr = unsafe { crate::call_method(m, 5, &[s, ip, p, ctx, 0, MSHLFLAGS_NORMAL]) };
+    let hr = unsafe { crate::call_method(m, 5, &[s, ip, p, ctx as usize, 0, MSHLFLAGS_NORMAL]) };
     unsafe { crate::call_method(m, 2, &[]) };
     let data = if hr == 0 { unsafe { stream_bytes(s) } } else { Err(hr) };
     unsafe { crate::call_method(s, 2, &[]) };
@@ -225,18 +228,18 @@ pub unsafe fn custom_marshal(p: u32, iid: &Guid, ctx: u32) -> Res<Option<(Guid, 
 }
 
 /// Everything in a stream (from its start).
-unsafe fn stream_bytes(s: u32) -> Res<Vec<u8>> {
+unsafe fn stream_bytes(s: usize) -> Res<Vec<u8>> {
     let mut end = [0u32; 2];
     // IStream::Seek(0, STREAM_SEEK_END) for the size, then from the start.
-    let hr = unsafe { crate::call_method(s, 5, &[0, 0, 2, end.as_mut_ptr() as u32]) };
+    let hr = unsafe { crate::ole2::seek(s, 0, 2, end.as_mut_ptr() as usize) };
     if hr != 0 {
         return Err(hr);
     }
     let n = end[0] as usize;
-    unsafe { crate::call_method(s, 5, &[0, 0, 0, 0]) };
+    unsafe { crate::ole2::seek(s, 0, 0, 0) };
     let mut b = alloc::vec![0u8; n];
     let mut got = 0u32;
-    let hr = unsafe { crate::call_method(s, 3, &[b.as_mut_ptr() as u32, n as u32, &mut got as *mut u32 as u32]) };
+    let hr = unsafe { crate::call_method(s, 3, &[b.as_mut_ptr() as usize, n, &mut got as *mut u32 as usize]) };
     if hr != 0 && hr != 1 {
         return Err(hr);
     }
@@ -246,8 +249,8 @@ unsafe fn stream_bytes(s: u32) -> Res<Vec<u8>> {
 
 /// The object custom marshal data stands for: the unmarshal class's
 /// IMarshal::UnmarshalInterface (in-process) reads it.
-pub unsafe fn custom_unmarshal(clsid: &Guid, data: &[u8], iid: &Guid) -> Res<u32> {
-    let mut m = 0u32;
+pub unsafe fn custom_unmarshal(clsid: &Guid, data: &[u8], iid: &Guid) -> Res<usize> {
+    let mut m = 0usize;
     let hr = unsafe { crate::com::CoCreateInstance(clsid, 0, 1, &IID_IMARSHAL, &mut m) };
     if hr != 0 || m == 0 {
         if crate::tracing() {
@@ -255,17 +258,17 @@ pub unsafe fn custom_unmarshal(clsid: &Guid, data: &[u8], iid: &Guid) -> Res<u32
         }
         return Err(if hr != 0 { hr } else { crate::E_NOINTERFACE });
     }
-    let mut s = 0u32;
+    let mut s = 0usize;
     let hr = unsafe { crate::ole2::CreateStreamOnHGlobal(0, 1, &mut s) };
     if hr != 0 {
         unsafe { crate::call_method(m, 2, &[]) };
         return Err(hr);
     }
     let mut put = 0u32;
-    unsafe { crate::call_method(s, 4, &[data.as_ptr() as u32, data.len() as u32, &mut put as *mut u32 as u32]) };
-    unsafe { crate::call_method(s, 5, &[0, 0, 0, 0]) };
-    let mut out = 0u32;
-    let hr = unsafe { crate::call_method(m, 6, &[s, iid as *const Guid as u32, &mut out as *mut u32 as u32]) };
+    unsafe { crate::call_method(s, 4, &[data.as_ptr() as usize, data.len(), &mut put as *mut u32 as usize]) };
+    unsafe { crate::ole2::seek(s, 0, 0, 0) };
+    let mut out = 0usize;
+    let hr = unsafe { crate::call_method(m, 6, &[s, iid as *const Guid as usize, &mut out as *mut usize as usize]) };
     unsafe { crate::call_method(s, 2, &[]) };
     unsafe { crate::call_method(m, 2, &[]) };
     if crate::tracing() {
@@ -288,8 +291,8 @@ pub unsafe fn put_value(w: &mut W, vt: u16, p: *const u8) -> Res<()> {
         match vt {
             VT_EMPTY | 1 => {}
             VT_BSTR => w.bstr(*(p as *const *const u16)),
-            VT_UNKNOWN => put_iface(w, *(p as *const u32), &crate::com::IID_IUNKNOWN)?,
-            VT_DISPATCH => put_iface(w, *(p as *const u32), &crate::com::IID_IDISPATCH)?,
+            VT_UNKNOWN => put_iface(w, *(p as *const usize), &crate::com::IID_IUNKNOWN)?,
+            VT_DISPATCH => put_iface(w, *(p as *const usize), &crate::com::IID_IDISPATCH)?,
             VT_VARIANT => put_variant(w, &*(p as *const Variant))?,
             VT_DECIMAL => w.0.extend_from_slice(core::slice::from_raw_parts(p, 16)),
             _ => {
@@ -311,7 +314,7 @@ pub unsafe fn get_value(r: &mut Rd, vt: u16, p: *mut u8) -> Res<()> {
         match vt {
             VT_EMPTY | 1 => {}
             VT_BSTR => *(p as *mut *mut u16) = r.bstr()?,
-            VT_UNKNOWN | VT_DISPATCH => *(p as *mut u32) = get_iface(r)?,
+            VT_UNKNOWN | VT_DISPATCH => *(p as *mut usize) = get_iface(r)?,
             VT_VARIANT => *(p as *mut Variant) = get_variant(r)?,
             VT_DECIMAL => core::ptr::copy_nonoverlapping(r.take(16)?.as_ptr(), p, 16),
             _ => {
@@ -332,7 +335,7 @@ pub unsafe fn put_variant(w: &mut W, v: &Variant) -> Res<()> {
         return Err(crate::invoke::DISP_E_BADVARTYPE);
     }
     if v.vt & VT_BYREF != 0 {
-        let p = v.val as u32 as *const u8;
+        let p = v.val as usize as *const u8;
         w.u8(!p.is_null() as u8);
         if !p.is_null() {
             unsafe { put_value(w, base, p)? };
@@ -352,13 +355,13 @@ pub unsafe fn put_variant(w: &mut W, v: &Variant) -> Res<()> {
 /// ([`free_byref`] frees it).
 pub unsafe fn get_variant(r: &mut Rd) -> Res<Variant> {
     let vt = r.u16()?;
-    let mut v = Variant { vt, r: [0; 3], val: 0 };
+    let mut v = Variant { vt, r: [0; 3], x: [0; variant::X], val: 0 };
     let base = vt & !VT_BYREF;
     if vt & VT_BYREF != 0 {
         if r.u8()? != 0 {
-            let p = alloc_zeroed(16);
+            let p = alloc_zeroed(size_of::<Variant>());
             unsafe { get_value(r, base, p)? };
-            v.val = p as u32 as u64;
+            v.val = p as u64;
         }
     } else if base == VT_DECIMAL {
         unsafe { core::ptr::copy_nonoverlapping(r.take(16)?.as_ptr(), &mut v as *mut Variant as *mut u8, 16) };
@@ -374,7 +377,7 @@ pub unsafe fn get_variant(r: &mut Rd) -> Res<Variant> {
 pub unsafe fn free_variant(v: &mut Variant) {
     unsafe {
         if v.vt & VT_BYREF != 0 {
-            let p = v.val as u32 as *mut u8;
+            let p = v.val as usize as *mut u8;
             if !p.is_null() {
                 variant::clear_value(v.vt & !VT_BYREF, p);
                 free(p);
@@ -401,7 +404,7 @@ pub unsafe fn put_array(w: &mut W, a: *mut SafeArray) -> Res<()> {
         w.u16(vt);
         w.u16(dims as u16);
         w.u32((*a).elem);
-        let bounds = core::slice::from_raw_parts((a as *const u8).add(16) as *const Bound, dims);
+        let bounds = core::slice::from_raw_parts((a as *const u8).add(ARRAY_HEAD) as *const Bound, dims);
         let mut count = 1usize;
         for b in bounds {
             w.u32(b.count);
@@ -447,7 +450,7 @@ pub unsafe fn get_array(r: &mut Rd) -> Res<*mut SafeArray> {
             safearray::SafeArrayAllocDescriptor(dims as u32, &mut a);
             if !a.is_null() {
                 (*a).elem = elem as u32;
-                let d = core::slice::from_raw_parts_mut((a as *mut u8).add(16) as *mut Bound, dims);
+                let d = core::slice::from_raw_parts_mut((a as *mut u8).add(ARRAY_HEAD) as *mut Bound, dims);
                 for (x, b) in d.iter_mut().zip(bounds.iter().rev()) {
                     *x = *b;
                 }
@@ -482,10 +485,10 @@ pub unsafe fn get_array(r: &mut Rd) -> Res<*mut SafeArray> {
 /// The bytes storage for a value of a kind needs.
 pub fn storage(k: &Kind) -> usize {
     match k {
-        Kind::Val(v) => variant::size_of(*v).unwrap_or(16).max(4) as usize,
-        Kind::Variant => 16,
+        Kind::Val(v) => (variant::size_of(*v).unwrap_or(16) as usize).max(crate::PTR),
+        Kind::Variant => size_of::<Variant>(),
         Kind::Record(n) => *n as usize,
-        _ => 4,
+        _ => crate::PTR,
     }
 }
 
@@ -495,10 +498,10 @@ pub unsafe fn put_kind(w: &mut W, k: &Kind, p: *const u8) -> Res<()> {
         match k {
             Kind::Val(vt) => put_value(w, *vt, p),
             Kind::Variant => put_variant(w, &*(p as *const Variant)),
-            Kind::Iface(iid, _) => put_iface(w, *(p as *const u32), iid),
+            Kind::Iface(iid, _) => put_iface(w, *(p as *const usize), iid),
             Kind::Array(_) => put_array(w, *(p as *const *mut SafeArray)),
             Kind::CStr(wide) => {
-                let s = *(p as *const u32);
+                let s = *(p as *const usize);
                 if s == 0 {
                     w.wstr(None);
                 } else if *wide {
@@ -519,7 +522,7 @@ pub unsafe fn put_kind(w: &mut W, k: &Kind, p: *const u8) -> Res<()> {
                 Ok(())
             }
             Kind::Ptr(inner) => {
-                let q = *(p as *const u32) as *const u8;
+                let q = *(p as *const usize) as *const u8;
                 w.u8(!q.is_null() as u8);
                 if !q.is_null() {
                     put_kind(w, inner, q)?;
@@ -542,7 +545,7 @@ pub unsafe fn get_kind(r: &mut Rd, k: &Kind, p: *mut u8) -> Res<()> {
                 Ok(())
             }
             Kind::Iface(..) => {
-                *(p as *mut u32) = get_iface(r)?;
+                *(p as *mut usize) = get_iface(r)?;
                 Ok(())
             }
             Kind::Array(_) => {
@@ -551,10 +554,10 @@ pub unsafe fn get_kind(r: &mut Rd, k: &Kind, p: *mut u8) -> Res<()> {
             }
             Kind::CStr(wide) => {
                 let s = r.wstr()?;
-                *(p as *mut u32) = match s {
+                *(p as *mut usize) = match s {
                     None => 0,
                     Some(s) => {
-                        let q = alloc_zeroed((s.len() as u32 + 1) * 2);
+                        let q = alloc_zeroed((s.len() + 1) * 2);
                         for (i, &c) in s.iter().enumerate() {
                             if *wide {
                                 *(q as *mut u16).add(i) = c;
@@ -562,7 +565,7 @@ pub unsafe fn get_kind(r: &mut Rd, k: &Kind, p: *mut u8) -> Res<()> {
                                 *q.add(i) = c as u8;
                             }
                         }
-                        q as u32
+                        q as usize
                     }
                 };
                 Ok(())
@@ -574,11 +577,11 @@ pub unsafe fn get_kind(r: &mut Rd, k: &Kind, p: *mut u8) -> Res<()> {
             }
             Kind::Ptr(inner) => {
                 if r.u8()? == 0 {
-                    *(p as *mut u32) = 0;
+                    *(p as *mut usize) = 0;
                     return Ok(());
                 }
-                let q = alloc_zeroed(storage(inner) as u32);
-                *(p as *mut u32) = q as u32;
+                let q = alloc_zeroed(storage(inner));
+                *(p as *mut usize) = q as usize;
                 get_kind(r, inner, q)
             }
             Kind::Void | Kind::Unsupported => Err(crate::invoke::DISP_E_BADVARTYPE),
@@ -594,24 +597,24 @@ pub unsafe fn free_kind(k: &Kind, p: *mut u8) {
             Kind::Val(vt) => variant::clear_value(*vt, p),
             Kind::Variant => free_variant(&mut *(p as *mut Variant)),
             Kind::Iface(..) => {
-                crate::release(*(p as *const u32));
-                *(p as *mut u32) = 0;
+                crate::release(*(p as *const usize));
+                *(p as *mut usize) = 0;
             }
             Kind::Array(_) => {
                 safearray::SafeArrayDestroy(*(p as *const *mut SafeArray));
-                *(p as *mut u32) = 0;
+                *(p as *mut usize) = 0;
             }
             Kind::CStr(_) => {
-                free(*(p as *const u32) as *mut u8);
-                *(p as *mut u32) = 0;
+                free(*(p as *const usize) as *mut u8);
+                *(p as *mut usize) = 0;
             }
             Kind::Ptr(inner) => {
-                let q = *(p as *const u32) as *mut u8;
+                let q = *(p as *const usize) as *mut u8;
                 if !q.is_null() {
                     free_kind(inner, q);
                     free(q);
                 }
-                *(p as *mut u32) = 0;
+                *(p as *mut usize) = 0;
             }
             _ => {}
         }
@@ -620,5 +623,5 @@ pub unsafe fn free_kind(k: &Kind, p: *mut u8) {
 
 /// Storage for a value of a kind, zeroed (a VARIANT empty).
 pub fn new_storage(k: &Kind) -> Box<[u8]> {
-    alloc::vec![0u8; storage(k).max(16)].into_boxed_slice()
+    alloc::vec![0u8; storage(k).max(size_of::<Variant>())].into_boxed_slice()
 }

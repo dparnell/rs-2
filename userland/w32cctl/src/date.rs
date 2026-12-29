@@ -29,22 +29,22 @@ impl Dt {
 
     /// Read a SYSTEMTIME (wYear, wMonth, wDayOfWeek, wDay, wHour,
     /// wMinute, wSecond, wMilliseconds).
-    pub fn read(p: u32) -> Option<Dt> {
+    pub fn read(p: usize) -> Option<Dt> {
         if p == 0 {
             return None;
         }
-        let w = |k: u32| unsafe { ((p + 2 * k) as *const u16).read_unaligned() } as i32;
+        let w = |k: u32| unsafe { ((p + (2 * k) as usize) as *const u16).read_unaligned() } as i32;
         let t = Dt { y: w(0), mo: w(1), d: w(3), h: w(4), mi: w(5), s: w(6) };
         t.valid().then_some(t)
     }
 
-    pub fn write(&self, p: u32) {
+    pub fn write(&self, p: usize) {
         if p == 0 {
             return;
         }
         let v = [self.y, self.mo, dow(self.y, self.mo, self.d), self.d, self.h, self.mi, self.s, 0];
         for (k, x) in v.iter().enumerate() {
-            unsafe { ((p + 2 * k as u32) as *mut u16).write_unaligned(*x as u16) };
+            unsafe { ((p + (2 * k as u32) as usize) as *mut u16).write_unaligned(*x as u16) };
         }
     }
 

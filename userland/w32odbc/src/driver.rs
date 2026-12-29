@@ -9,11 +9,11 @@ use crate::*;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryW"]
-    fn LoadLibraryW(name: *const u16) -> u32;
+    fn LoadLibraryW(name: *const u16) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32KERN.GetLastError"]
     fn GetLastError() -> u32;
 }
@@ -186,20 +186,21 @@ pub static FUNCS: [(&str, u16); COUNT] = [
 pub struct Driver {
     /// The DLL as the registry names it.
     pub path: W,
-    pub lib: u32,
+    pub lib: usize,
     /// It has SQLAllocHandle: an ODBC 3 driver.
     pub v3: bool,
     /// It has SQLConnectW or SQLDriverConnectW: strings are UTF-16.
     pub unicode: bool,
     /// NAME (or NAMEA), and NAMEW.
-    a: [u32; COUNT],
-    w: [u32; COUNT],
+    a: [usize; COUNT],
+    w: [usize; COUNT],
     /// The driver's environment.
-    pub env: Cell<u32>,
+    pub env: Cell<usize>,
 }
 
 // Calls of the driver: stdcall, the stack aligned, and ESP put back
 // whatever the driver pops.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl odbc_call",
     "odbc_call:",
@@ -225,9 +226,13 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
-    fn odbc_call(f: u32, args: *const u32, n: u32) -> u32;
+    fn odbc_call(f: usize, args: *const usize, n: usize) -> usize;
 }
+
+#[cfg(target_arch = "x86_64")]
+use crate::util::rs2_odbc_call64 as odbc_call;
 
 /// Trace a call's result.
 pub fn told(what: &str, r: Ret) -> Ret {
@@ -294,12 +299,12 @@ impl Driver {
 
     /// Call function `f`, in the form [`Driver::enc`] says; SQL_ERROR if
     /// it has none (callers ask [`Driver::has`] first when it may).
-    pub fn call(&self, f: usize, args: &[u32]) -> Ret {
+    pub fn call(&self, f: usize, args: &[usize]) -> Ret {
         let p = if self.enc(f) == Enc::W { self.w[f] } else { self.a[f] };
         if p == 0 {
             return ERROR;
         }
-        let r = unsafe { odbc_call(p, args.as_ptr(), args.len() as u32) } as i16 as Ret;
+        let r = unsafe { odbc_call(p, args.as_ptr(), args.len()) } as i16 as Ret;
         if tracing() {
             log(format_args!("odbc32:   driver SQL{}{:x?} = {r}", FUNCS[f].0, args));
         }

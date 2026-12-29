@@ -1,4 +1,4 @@
-/* GLU's callbacks into 32-bit programs (docs/GPU.md, "PGL").
+/* GLU's callbacks into the program (docs/GPU.md, "PGL").
  *
  * A program gives gluTessCallback (gluQuadricCallback, gluNurbsCallback)
  * a 32-bit _System function; GLU gets a 64-bit trampoline for that kind
@@ -6,7 +6,9 @@
  * with the arguments as dwords. GLU calls back during calls on the
  * object (gluEndPolygon, gluTessVertex, ...), and each of those first
  * makes the object this thread's current one (dispatch.c): the
- * trampolines find the program's functions there. */
+ * trampolines find the program's functions there. A 64-bit Win32
+ * program's functions go the same way (ogl_callback), with whole
+ * pointers. */
 
 #include "ogl64.h"
 
@@ -17,7 +19,7 @@
 
 struct glu_object {
     void *obj;
-    uint32_t fn[KINDS];
+    uintptr_t fn[KINDS];
     struct glu_object *next;
 };
 
@@ -49,8 +51,8 @@ static struct glu_object *find(void *obj, int make)
     return o;
 }
 
-/* The current object's 32-bit function for callback `kind`. */
-static uint32_t target(int kind)
+/* The program's function of the current object for callback `kind`. */
+static uintptr_t target(int kind)
 {
     pthread_once(&once, make_key);
     struct glu_object *o = find(pthread_getspecific(current_key), 0);
@@ -59,47 +61,52 @@ static uint32_t target(int kind)
 
 static void call0(int kind)
 {
-    uint32_t f = target(kind);
+    uintptr_t f = target(kind);
     if (f)
-        ogl_call32(f, 0, 0);
+        ogl_callback(f, 0, 0);
 }
 
-static void call1(int kind, uint32_t a)
+static void call1(int kind, uint64_t a)
 {
-    uint32_t f = target(kind);
+    uintptr_t f = target(kind);
     if (f)
-        ogl_call32(f, &a, 1);
+        ogl_callback(f, &a, 1);
 }
 
-static void call2(int kind, uint32_t a, uint32_t b)
+static void call2(int kind, uint64_t a, uint64_t b)
 {
-    uint32_t f = target(kind);
-    uint32_t v[2] = {a, b};
+    uintptr_t f = target(kind);
+    uint64_t v[2] = {a, b};
     if (f)
-        ogl_call32(f, v, 2);
+        ogl_callback(f, v, 2);
 }
 
 #define K(which) ((which) - GLU_TESS_BEGIN)
 
 static void GLAPIENTRY t_begin(GLenum t) { call1(K(GLU_TESS_BEGIN), t); }
-static void GLAPIENTRY t_vertex(void *d) { call1(K(GLU_TESS_VERTEX), ogl_ptr32(d, "GLU_TESS_VERTEX")); }
+static void GLAPIENTRY t_vertex(void *d) { call1(K(GLU_TESS_VERTEX), ogl_ptr(d, "GLU_TESS_VERTEX")); }
 static void GLAPIENTRY t_end(void) { call0(K(GLU_TESS_END)); }
 static void GLAPIENTRY t_error(GLenum e) { call1(K(GLU_TESS_ERROR), e); }
 static void GLAPIENTRY t_edge(GLboolean f) { call1(K(GLU_TESS_EDGE_FLAG), f); }
-static void GLAPIENTRY t_begin_d(GLenum t, void *p) { call2(K(GLU_TESS_BEGIN_DATA), t, ogl_ptr32(p, "")); }
-static void GLAPIENTRY t_vertex_d(void *d, void *p) { call2(K(GLU_TESS_VERTEX_DATA), ogl_ptr32(d, ""), ogl_ptr32(p, "")); }
-static void GLAPIENTRY t_end_d(void *p) { call1(K(GLU_TESS_END_DATA), ogl_ptr32(p, "")); }
-static void GLAPIENTRY t_error_d(GLenum e, void *p) { call2(K(GLU_TESS_ERROR_DATA), e, ogl_ptr32(p, "")); }
-static void GLAPIENTRY t_edge_d(GLboolean f, void *p) { call2(K(GLU_TESS_EDGE_FLAG_DATA), f, ogl_ptr32(p, "")); }
+static void GLAPIENTRY t_begin_d(GLenum t, void *p) { call2(K(GLU_TESS_BEGIN_DATA), t, ogl_ptr(p, "")); }
+static void GLAPIENTRY t_vertex_d(void *d, void *p) { call2(K(GLU_TESS_VERTEX_DATA), ogl_ptr(d, ""), ogl_ptr(p, "")); }
+static void GLAPIENTRY t_end_d(void *p) { call1(K(GLU_TESS_END_DATA), ogl_ptr(p, "")); }
+static void GLAPIENTRY t_error_d(GLenum e, void *p) { call2(K(GLU_TESS_ERROR_DATA), e, ogl_ptr(p, "")); }
+static void GLAPIENTRY t_edge_d(GLboolean f, void *p) { call2(K(GLU_TESS_EDGE_FLAG_DATA), f, ogl_ptr(p, "")); }
 
 /* GLU_TESS_COMBINE(coords, data[4], weight[4], outData): the vertex
  * pointers as dwords, the new one back from a dword. */
 static void combine(int kind, GLdouble *coords, void **data, GLfloat *weight, void **out, void *poly)
 {
-    uint32_t f = target(kind);
+    uintptr_t f = target(kind);
     uint32_t d32[4], o32 = 0;
     if (!f)
         return;
+    if (ogl_w64) {
+        uint64_t a[5] = {(uintptr_t)coords, (uintptr_t)data, (uintptr_t)weight, (uintptr_t)out, (uintptr_t)poly};
+        ogl_callback(f, a, kind == K(GLU_TESS_COMBINE) ? 4 : 5);
+        return;
+    }
     for (int i = 0; i < 4; i++)
         d32[i] = ogl_ptr32(data[i], "GLU_TESS_COMBINE");
     uint32_t a[5] = {ogl_ptr32(coords, ""), ogl_ptr32(d32, ""), ogl_ptr32(weight, ""), ogl_ptr32(&o32, ""),
@@ -135,7 +142,7 @@ static _GLUfuncptr tess_trampoline(uint32_t which)
 }
 
 /* Record the program's function; whether GLU is to call a trampoline. */
-static int record(void *obj, uint32_t which, uint32_t fn)
+static int record(void *obj, uint32_t which, uintptr_t fn)
 {
     if (which < GLU_TESS_BEGIN || which - GLU_TESS_BEGIN >= KINDS)
         return 0;
@@ -146,7 +153,7 @@ static int record(void *obj, uint32_t which, uint32_t fn)
     return 1;
 }
 
-void ogl_gluTessCallback(void *tess, uint32_t which, uint32_t fn)
+void ogl_gluTessCallback(void *tess, uint32_t which, uintptr_t fn)
 {
     _GLUfuncptr t = tess_trampoline(which);
     if (!t || !record(tess, which, fn)) {
@@ -156,14 +163,14 @@ void ogl_gluTessCallback(void *tess, uint32_t which, uint32_t fn)
     gluTessCallback(tess, which, fn ? t : 0);
 }
 
-void ogl_gluQuadricCallback(void *quad, uint32_t which, uint32_t fn)
+void ogl_gluQuadricCallback(void *quad, uint32_t which, uintptr_t fn)
 {
     if (which != GLU_ERROR || !record(quad, which, fn))
         return;
     gluQuadricCallback(quad, which, fn ? (_GLUfuncptr)q_error : 0);
 }
 
-void ogl_gluNurbsCallback(void *nurb, uint32_t which, uint32_t fn)
+void ogl_gluNurbsCallback(void *nurb, uint32_t which, uintptr_t fn)
 {
     if (which != GLU_ERROR || !record(nurb, which, fn)) {
         ogl_log("gluNurbsCallback: callback %u not supported", which);

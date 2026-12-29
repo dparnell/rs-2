@@ -1,4 +1,4 @@
-//! FILE streams. A FILE has MSVCRT's layout (32 bytes: _ptr, _cnt, _base,
+//! FILE streams. A FILE has MSVCRT's layout (32 bytes, 48 on x64: _ptr, _cnt, _base,
 //! _flag, _file, _charbuf, _bufsiz, _tmpfname), and stdin, stdout and
 //! stderr are the first three of `_iob`, as programs built for the old
 //! runtime expect; `_cnt` stays 0, so old getc/putc macros call _filbuf
@@ -17,14 +17,14 @@ use crate::{cstr, set_errno, wstr, Lock, EBADF, EINVAL};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct File {
-    ptr: u32,
+    ptr: usize,
     cnt: i32,
-    base: u32,
+    base: usize,
     flag: u32,
     file: i32,
     charbuf: i32,
     bufsiz: i32,
-    tmpfname: u32,
+    tmpfname: usize,
 }
 
 const EMPTY: File = File { ptr: 0, cnt: 0, base: 0, flag: 0, file: -1, charbuf: 0, bufsiz: 0, tmpfname: 0 };

@@ -134,21 +134,21 @@ impl Diag {
 pub struct Src {
     pub diag: &'static Diag,
     pub drv: Option<&'static Driver>,
-    pub kind: u32,
+    pub kind: usize,
     /// The driver's handle.
-    pub h: u32,
+    pub h: usize,
     /// The program's ODBC version.
-    pub ver: u32,
+    pub ver: usize,
 }
 
 /// Record `n` (from 1) of the driver's handle `h`, through SQLGetDiagRec.
-fn record3(drv: &Driver, kind: u32, h: u32, n: i16) -> Option<Rec> {
+fn record3(drv: &Driver, kind: usize, h: usize, n: i16) -> Option<Rec> {
     let wide = drv.enc(GET_DIAG_REC) == Enc::W;
     let mut cap = 1024usize;
     loop {
         let (mut st, mut native, mut len) = ([0u16; 8], 0i32, 0i16);
         let mut buf = alloc::vec![0u16; cap + 1];
-        let a = [kind, h, n as u32, st.as_mut_ptr() as u32, &mut native as *mut i32 as u32, buf.as_mut_ptr() as u32, cap as u32, &mut len as *mut i16 as u32];
+        let a = [kind, h, n as usize, st.as_mut_ptr() as usize, &mut native as *mut i32 as usize, buf.as_mut_ptr() as usize, cap as usize, &mut len as *mut i16 as usize];
         let r = drv.call(GET_DIAG_REC, &a);
         if !ok(r) {
             return None;
@@ -170,12 +170,12 @@ fn state_of(st: &[u16; 8], wide: bool) -> [u8; 5] {
 }
 
 /// The next record of an ODBC 2 driver's SQLError.
-fn record2(drv: &Driver, kind: u32, h: u32) -> Option<Rec> {
+fn record2(drv: &Driver, kind: usize, h: usize) -> Option<Rec> {
     let wide = drv.enc(crate::driver::ERROR_) == Enc::W;
     let (mut st, mut native, mut len) = ([0u16; 8], 0i32, 0i16);
     let mut buf = [0u16; 513];
     let on = |k| if k == kind { h } else { 0 };
-    let a = [on(H_ENV), on(H_DBC), on(H_STMT), st.as_mut_ptr() as u32, &mut native as *mut i32 as u32, buf.as_mut_ptr() as u32, 512, &mut len as *mut i16 as u32];
+    let a = [on(H_ENV), on(H_DBC), on(H_STMT), st.as_mut_ptr() as usize, &mut native as *mut i32 as usize, buf.as_mut_ptr() as usize, 512, &mut len as *mut i16 as usize];
     if !ok(drv.call(crate::driver::ERROR_, &a)) {
         return None;
     }
@@ -183,7 +183,7 @@ fn record2(drv: &Driver, kind: u32, h: u32) -> Option<Rec> {
 }
 
 /// All the records the driver has for its handle.
-pub fn driver_records(drv: &Driver, kind: u32, h: u32) -> Vec<Rec> {
+pub fn driver_records(drv: &Driver, kind: usize, h: usize) -> Vec<Rec> {
     let mut out = Vec::new();
     while out.len() < 64 {
         let r = if drv.v3 { record3(drv, kind, h, out.len() as i16 + 1) } else { record2(drv, kind, h) };
@@ -280,7 +280,7 @@ impl Src {
         let mut more = 0i32;
         if d.has(GET_DIAG_FIELD) {
             // SQL_DIAG_NUMBER
-            d.call(GET_DIAG_FIELD, &[self.kind, self.h, 0, 2, &mut more as *mut i32 as u32, (-6i32) as u32, 0]);
+            d.call(GET_DIAG_FIELD, &[self.kind, self.h, 0, 2, &mut more as *mut i32 as usize, (-6i32) as usize, 0]);
         } else {
             more = driver_records(d, self.kind, self.h).len() as i32;
         }
@@ -288,13 +288,13 @@ impl Src {
     }
 }
 
-fn give_state(e: Enc, s: [u8; 5], p: u32) {
+fn give_state(e: Enc, s: [u8; 5], p: usize) {
     if p != 0 {
         give(e, Unit::Chars, &a2w(&s), p, 6, 0, false);
     }
 }
 
-fn get_rec(e: Enc, kind: u32, h: u32, n: i16, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
+fn get_rec(e: Enc, kind: usize, h: usize, n: i16, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
     let Some(s) = handles::diag_of(kind, h) else { return INVALID_HANDLE };
     if n < 1 || cap < 0 {
         return ERROR;
@@ -306,17 +306,17 @@ fn get_rec(e: Enc, kind: u32, h: u32, n: i16, state: u32, native: u32, buf: u32,
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetDiagRec(kind: i16, h: u32, n: i16, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
-    get_rec(Enc::A, kind as u32, h, n, state, native, buf, cap, len)
+pub extern "stdcall" fn SQLGetDiagRec(kind: i16, h: usize, n: i16, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
+    get_rec(Enc::A, kind as usize, h, n, state, native, buf, cap, len)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetDiagRecW(kind: i16, h: u32, n: i16, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
-    get_rec(Enc::W, kind as u32, h, n, state, native, buf, cap, len)
+pub extern "stdcall" fn SQLGetDiagRecW(kind: i16, h: usize, n: i16, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
+    get_rec(Enc::W, kind as usize, h, n, state, native, buf, cap, len)
 }
 
 /// ODBC 2's: each record once, of the innermost handle given.
-fn error(e: Enc, henv: u32, hdbc: u32, hstmt: u32, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
+fn error(e: Enc, henv: usize, hdbc: usize, hstmt: usize, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
     let (kind, h) = if hstmt != 0 {
         (H_STMT, hstmt)
     } else if hdbc != 0 {
@@ -341,12 +341,12 @@ fn error(e: Enc, henv: u32, hdbc: u32, hstmt: u32, state: u32, native: u32, buf:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLError(henv: u32, hdbc: u32, hstmt: u32, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLError(henv: usize, hdbc: usize, hstmt: usize, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
     error(Enc::A, henv, hdbc, hstmt, state, native, buf, cap, len)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLErrorW(henv: u32, hdbc: u32, hstmt: u32, state: u32, native: u32, buf: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLErrorW(henv: usize, hdbc: usize, hstmt: usize, state: usize, native: usize, buf: usize, cap: i16, len: usize) -> Ret {
     error(Enc::W, henv, hdbc, hstmt, state, native, buf, cap, len)
 }
 
@@ -356,7 +356,7 @@ fn is_text(id: i16) -> bool {
     matches!(id, 4 | 6..=11)
 }
 
-fn get_field(e: Enc, kind: u32, h: u32, n: i16, id: i16, buf: u32, cap: i16, len: u32) -> Ret {
+fn get_field(e: Enc, kind: usize, h: usize, n: i16, id: i16, buf: usize, cap: i16, len: usize) -> Ret {
     let Some(s) = handles::diag_of(kind, h) else { return INVALID_HANDLE };
     if n < 0 {
         return ERROR;
@@ -383,15 +383,15 @@ fn get_field(e: Enc, kind: u32, h: u32, n: i16, id: i16, buf: u32, cap: i16, len
             if !header {
                 return NO_DATA;
             }
-            return if id == 7 { text("") } else { put(buf, 0i32); SUCCESS };
+            return if id == 7 { text("") } else { if matches!(id, 3 | -1249) { put(buf, 0isize) } else { put(buf, 0i32) }; SUCCESS };
         };
-        let n = if header { 0 } else { (n - before) as u32 };
+        let n = if header { 0 } else { (n - before) as usize };
         if !is_text(id) {
-            return d.call(GET_DIAG_FIELD, &[s.kind, s.h, n, id as u32, buf, cap as u32, len]);
+            return d.call(GET_DIAG_FIELD, &[s.kind, s.h, n, id as usize, buf, cap as usize, len]);
         }
         let mut o = Out::new(e, d.enc(GET_DIAG_FIELD), Unit::Bytes, buf, cap as i32, len, false);
         let a = o.args();
-        let r = d.call(GET_DIAG_FIELD, &[s.kind, s.h, n, id as u32, a[0], a[1], a[2]]);
+        let r = d.call(GET_DIAG_FIELD, &[s.kind, s.h, n, id as usize, a[0], a[1], a[2]]);
         // (A cut text is not a record of its own here.)
         static NONE: Diag = Diag::new();
         let r = o.done(r, &NONE);
@@ -414,8 +414,12 @@ fn get_field(e: Enc, kind: u32, h: u32, n: i16, id: i16, buf: u32, cap: i16, len
         9 => text(if st.starts_with("IM") || st.as_bytes()[2] == b'S' { "ODBC 3.0" } else { "ISO 9075" }),
         10 | 11 => text(""),
         // SQL_DIAG_COLUMN_NUMBER, SQL_DIAG_ROW_NUMBER: none.
-        -1247 | -1248 => {
+        -1247 => {
             put(buf, -1i32);
+            SUCCESS
+        }
+        -1248 => {
+            put(buf, -1isize);
             SUCCESS
         }
         _ => ERROR,
@@ -423,11 +427,11 @@ fn get_field(e: Enc, kind: u32, h: u32, n: i16, id: i16, buf: u32, cap: i16, len
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetDiagField(kind: i16, h: u32, n: i16, id: i16, buf: u32, cap: i16, len: u32) -> Ret {
-    get_field(Enc::A, kind as u32, h, n, id, buf, cap, len)
+pub extern "stdcall" fn SQLGetDiagField(kind: i16, h: usize, n: i16, id: i16, buf: usize, cap: i16, len: usize) -> Ret {
+    get_field(Enc::A, kind as usize, h, n, id, buf, cap, len)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetDiagFieldW(kind: i16, h: u32, n: i16, id: i16, buf: u32, cap: i16, len: u32) -> Ret {
-    get_field(Enc::W, kind as u32, h, n, id, buf, cap, len)
+pub extern "stdcall" fn SQLGetDiagFieldW(kind: i16, h: usize, n: i16, id: i16, buf: usize, cap: i16, len: usize) -> Ret {
+    get_field(Enc::W, kind as usize, h, n, id, buf, cap, len)
 }

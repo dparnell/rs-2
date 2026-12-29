@@ -80,7 +80,7 @@ fn calc(h: u32) {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let (_, out) = notify_with(h, PGN_CALCSIZE, &b);
-    let rd = |k: usize| i32::from_le_bytes(out[12 + 4 * k..16 + 4 * k].try_into().unwrap());
+    let rd = |k: usize| rd32(out.as_ptr() as usize, NMHDR + 4 * k) as i32;
     if let Some(t) = st(h) {
         t.extent = if horizontal { rd(1) } else { rd(2) };
     }
@@ -140,7 +140,7 @@ fn scroll(h: u32, dir: u32) {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let (_, out) = notify_with(h, PGN_SCROLL, &b);
-    let n = i32::from_le_bytes(out[12 + 32..12 + 36].try_into().unwrap()).max(1);
+    let n = (rd32(out.as_ptr() as usize, NMHDR + 32) as i32).max(1);
     let Some(t) = st(h) else { return };
     t.pos += if dir == 1 { -n } else { n };
     place(h);
@@ -169,7 +169,7 @@ fn on_paint(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Pager { child: 0, pos: 0, border: 0, button: 12, bk: u32::MAX, extent: 0, held: 0 });
@@ -205,13 +205,13 @@ pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                 let d = t.held;
                 unsafe {
                     SetCapture(h);
-                    SetTimer(h, TIMER_ID, 100, 0);
+                    SetTimer(h, crate::handle(TIMER_ID), 100, 0);
                 }
                 scroll(h, d);
             }
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             if t.held != 0 {
                 let d = t.held;
                 scroll(h, d);
@@ -221,7 +221,7 @@ pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: u32, l: u32) -> u32 
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if t.held != 0 {
                 t.held = 0;
-                unsafe { KillTimer(h, TIMER_ID) };
+                unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
                 if m == WM_LBUTTONUP {
                     unsafe { ReleaseCapture() };
                 }
@@ -235,7 +235,7 @@ pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             unsafe { SendMessageW(parent, m, w, l) }
         }
         PGM_SETCHILD => {
-            t.child = l;
+            t.child = l as u32;
             t.pos = 0;
             calc(h);
             place(h);
@@ -249,36 +249,36 @@ pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: u32, l: u32) -> u32 
         PGM_FORWARDMOUSE => 0,
         PGM_SETBKCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bk, l)
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
-        PGM_GETBKCOLOR => t.bk,
+        PGM_GETBKCOLOR => t.bk as usize,
         PGM_SETBORDER => {
             let old = core::mem::replace(&mut t.border, (l as i32).max(0));
             place(h);
-            old as u32
+            crate::handle(old as u32)
         }
-        PGM_GETBORDER => t.border as u32,
+        PGM_GETBORDER => crate::handle(t.border as u32),
         PGM_SETPOS => {
             t.pos = l as i32;
             place(h);
             0
         }
-        PGM_GETPOS => t.pos as u32,
+        PGM_GETPOS => crate::handle(t.pos as u32),
         PGM_SETBUTTONSIZE => {
             let old = core::mem::replace(&mut t.button, (l as i32).max(6));
             place(h);
-            old as u32
+            crate::handle(old as u32)
         }
-        PGM_GETBUTTONSIZE => t.button as u32,
+        PGM_GETBUTTONSIZE => crate::handle(t.button as u32),
         PGM_GETBUTTONSTATE => {
             if !scrolls(h, t) {
-                return PGF_INVISIBLE;
+                return crate::handle(PGF_INVISIBLE);
             }
             let (enabled, held) = match l {
                 1 => (t.pos > 0, t.held == 1),
                 _ => (t.pos < max_pos(h, t), t.held == 2),
             };
-            if held { PGF_DEPRESSED } else if enabled { PGF_NORMAL } else { PGF_GRAYED }
+            if held { crate::handle(PGF_DEPRESSED) } else if enabled { crate::handle(PGF_NORMAL) } else { crate::handle(PGF_GRAYED) }
         }
         PGM_GETDROPTARGET => 0,
         _ => unsafe { DefWindowProcW(h, m, w, l) },

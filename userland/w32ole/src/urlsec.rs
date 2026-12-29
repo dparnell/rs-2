@@ -53,7 +53,7 @@ unsafe fn put(s: &[u16], buf: *mut u16, n: u32, len: *mut u32) -> u32 {
 struct Single(*const u32);
 unsafe impl Sync for Single {}
 
-extern "stdcall" fn one1(_this: u32) -> u32 {
+extern "stdcall" fn one1(_this: usize) -> u32 {
     1
 }
 
@@ -71,7 +71,7 @@ const fn class_guid(d1: u32) -> Guid {
 const CLSID_SECURITYMANAGER: Guid = class_guid(0x7b8a_2d94);
 const CLSID_ZONEMANAGER: Guid = class_guid(0x7b8a_2d95);
 
-unsafe fn query(this: u32, iid: *const Guid, o: *mut u32, has: &[Guid]) -> u32 {
+unsafe fn query(this: usize, iid: *const Guid, o: *mut usize, has: &[Guid]) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -81,22 +81,22 @@ unsafe fn query(this: u32, iid: *const Guid, o: *mut u32, has: &[Guid]) -> u32 {
     if ok { S_OK } else { E_NOINTERFACE }
 }
 
-unsafe extern "stdcall" fn sm_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn sm_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { query(this, iid, o, &[IID_ISECURITYMANAGER, IID_ISECURITYMANAGEREX]) }
 }
 
-extern "stdcall" fn sm_set_site(_this: u32, _site: u32) -> u32 {
+extern "stdcall" fn sm_set_site(_this: usize, _site: usize) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn sm_get_site(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn sm_get_site(_this: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn sm_zone(_this: u32, url: *const u16, o: *mut u32, _flags: u32) -> u32 {
+unsafe extern "stdcall" fn sm_zone(_this: usize, url: *const u16, o: *mut u32, _flags: u32) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -109,7 +109,7 @@ unsafe extern "stdcall" fn sm_zone(_this: u32, url: *const u16, o: *mut u32, _fl
 }
 
 /// GetSecurityId: "scheme:host" and the zone, as Windows' bytes.
-unsafe extern "stdcall" fn sm_id(_this: u32, url: *const u16, buf: *mut u8, n: *mut u32, _r: u32) -> u32 {
+unsafe extern "stdcall" fn sm_id(_this: usize, url: *const u16, buf: *mut u8, n: *mut u32, _r: usize) -> u32 {
     if url.is_null() || n.is_null() {
         return E_INVALIDARG;
     }
@@ -133,7 +133,7 @@ unsafe extern "stdcall" fn sm_id(_this: u32, url: *const u16, buf: *mut u8, n: *
 
 /// ProcessUrlAction: URLPOLICY_ALLOW.
 #[allow(clippy::too_many_arguments)]
-unsafe extern "stdcall" fn sm_action(_this: u32, _url: u32, _action: u32, policy: *mut u32, n: u32, _ctx: u32, _nctx: u32, _flags: u32, _r: u32) -> u32 {
+unsafe extern "stdcall" fn sm_action(_this: usize, _url: usize, _action: u32, policy: *mut u32, n: u32, _ctx: usize, _nctx: u32, _flags: u32, _r: u32) -> u32 {
     if !policy.is_null() && n >= 4 {
         unsafe { *policy = 0 };
     }
@@ -141,7 +141,7 @@ unsafe extern "stdcall" fn sm_action(_this: u32, _url: u32, _action: u32, policy
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe extern "stdcall" fn sm_action_ex(_this: u32, _url: u32, _action: u32, policy: *mut u32, n: u32, _ctx: u32, _nctx: u32, _flags: u32, _r: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn sm_action_ex(_this: usize, _url: usize, _action: u32, policy: *mut u32, n: u32, _ctx: usize, _nctx: u32, _flags: u32, _r: u32, out: *mut u32) -> u32 {
     unsafe {
         if !policy.is_null() && n >= 4 {
             *policy = 0;
@@ -154,11 +154,11 @@ unsafe extern "stdcall" fn sm_action_ex(_this: u32, _url: u32, _action: u32, pol
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "stdcall" fn sm_custom(_this: u32, _url: u32, _key: u32, _pp: u32, _pn: u32, _ctx: u32, _n: u32, _r: u32) -> u32 {
+extern "stdcall" fn sm_custom(_this: usize, _url: usize, _key: usize, _pp: usize, _pn: usize, _ctx: usize, _n: u32, _r: u32) -> u32 {
     INET_E_DEFAULT_ACTION
 }
 
-extern "stdcall" fn no4(_this: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+extern "stdcall" fn no4(_this: usize, _a: u32, _b: usize, _c: u32) -> u32 {
     E_NOTIMPL
 }
 
@@ -179,13 +179,13 @@ static SM: Single = Single(&SM_VTBL as *const _ as *const u32);
 
 // ---- IInternetZoneManager ----
 
-unsafe extern "stdcall" fn zm_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn zm_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { query(this, iid, o, &[IID_IZONEMANAGER, IID_IZONEMANAGEREX]) }
 }
 
 /// GetZoneAttributes: ZONEATTRIBUTES (cbSize, the name, a description,
 /// an icon's path, levels, flags).
-unsafe extern "stdcall" fn zm_attrs(_this: u32, z: u32, p: *mut u8) -> u32 {
+unsafe extern "stdcall" fn zm_attrs(_this: usize, z: u32, p: *mut u8) -> u32 {
     let name = match z {
         0 => "My Computer",
         1 => "Local intranet",
@@ -208,23 +208,23 @@ unsafe extern "stdcall" fn zm_attrs(_this: u32, z: u32, p: *mut u8) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn zm_set_attrs(_this: u32, _z: u32, _p: u32) -> u32 {
+extern "stdcall" fn zm_set_attrs(_this: usize, _z: u32, _p: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn zm_policy6(_this: u32, _z: u32, _key: u32, _a: u32, _b: u32, _reg: u32) -> u32 {
+extern "stdcall" fn zm_policy6(_this: usize, _z: u32, _key: usize, _a: usize, _b: usize, _reg: u32) -> u32 {
     E_NOTIMPL
 }
 
 /// GetZoneActionPolicy: allowed.
-unsafe extern "stdcall" fn zm_action(_this: u32, _z: u32, _action: u32, p: *mut u32, n: u32, _reg: u32) -> u32 {
+unsafe extern "stdcall" fn zm_action(_this: usize, _z: u32, _action: u32, p: *mut u32, n: u32, _reg: u32) -> u32 {
     if !p.is_null() && n >= 4 {
         unsafe { *p = 0 };
     }
     S_OK
 }
 
-extern "stdcall" fn zm_set_action(_this: u32, _z: u32, _action: u32, _p: u32, _n: u32, _reg: u32) -> u32 {
+extern "stdcall" fn zm_set_action(_this: usize, _z: u32, _action: u32, _p: usize, _n: u32, _reg: u32) -> u32 {
     S_OK
 }
 
@@ -234,7 +234,7 @@ extern "stdcall" fn zm_prompt(_this: u32, _a: u32, _b: u32, _c: u32, _d: u32, _e
 }
 
 /// CreateZoneEnumerator(enumerator, count, flags): the five zones.
-unsafe extern "stdcall" fn zm_enum(_this: u32, e: *mut u32, n: *mut u32, _flags: u32) -> u32 {
+unsafe extern "stdcall" fn zm_enum(_this: usize, e: *mut u32, n: *mut u32, _flags: u32) -> u32 {
     unsafe {
         if !e.is_null() {
             *e = 1;
@@ -246,7 +246,7 @@ unsafe extern "stdcall" fn zm_enum(_this: u32, e: *mut u32, n: *mut u32, _flags:
     S_OK
 }
 
-unsafe extern "stdcall" fn zm_at(_this: u32, _e: u32, i: u32, z: *mut u32) -> u32 {
+unsafe extern "stdcall" fn zm_at(_this: usize, _e: u32, i: u32, z: *mut u32) -> u32 {
     if i > 4 || z.is_null() {
         return E_INVALIDARG;
     }
@@ -254,11 +254,11 @@ unsafe extern "stdcall" fn zm_at(_this: u32, _e: u32, i: u32, z: *mut u32) -> u3
     S_OK
 }
 
-extern "stdcall" fn zm_destroy(_this: u32, _e: u32) -> u32 {
+extern "stdcall" fn zm_destroy(_this: usize, _e: u32) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn zm_copy(_this: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+extern "stdcall" fn zm_copy(_this: usize, _a: u32, _b: u32, _c: u32) -> u32 {
     E_NOTIMPL
 }
 
@@ -282,22 +282,22 @@ static ZM: Single = Single(&ZM_VTBL as *const _ as *const u32);
 
 // ---- IInternetSession: name spaces and filters are taken and unused ----
 
-unsafe extern "stdcall" fn is_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn is_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { query(this, iid, o, &[IID_IINTERNETSESSION]) }
 }
-extern "stdcall" fn is_register7(_t: u32, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) -> u32 {
+extern "stdcall" fn is_register7(_t: usize, _a: usize, _b: usize, _c: usize, _d: u32, _e: usize, _f: u32) -> u32 {
     S_OK
 }
-extern "stdcall" fn is_unregister3(_t: u32, _a: u32, _b: u32) -> u32 {
+extern "stdcall" fn is_unregister3(_t: usize, _a: usize, _b: usize) -> u32 {
     S_OK
 }
-extern "stdcall" fn is_register4(_t: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+extern "stdcall" fn is_register4(_t: usize, _a: usize, _b: usize, _c: usize) -> u32 {
     S_OK
 }
-extern "stdcall" fn is_create(_t: u32, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32) -> u32 {
+extern "stdcall" fn is_create(_t: usize, _a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: u32) -> u32 {
     E_NOTIMPL
 }
-extern "stdcall" fn is_option(_t: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+extern "stdcall" fn is_option(_t: usize, _a: u32, _b: usize, _c: usize, _d: u32) -> u32 {
     E_NOTIMPL
 }
 thunk!(__is_query, is_query, 3);
@@ -312,17 +312,17 @@ static SESSION: Single = Single(&IS_VTBL as *const _ as *const u32);
 
 // ---- Their class objects ----
 
-unsafe extern "stdcall" fn cf_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cf_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { query(this, iid, o, &[IID_ICLASSFACTORY]) }
 }
-unsafe extern "stdcall" fn cf_create(this: u32, outer: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cf_create(this: usize, outer: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if outer != 0 {
         return 0x8004_0110; // CLASS_E_NOAGGREGATION
     }
-    let p = if this == &SM_CLASS as *const _ as u32 { &SM } else { &ZM };
-    unsafe { crate::call_method(p as *const _ as u32, 0, &[iid as u32, o as u32]) }
+    let p = if this == &SM_CLASS as *const _ as usize { &SM } else { &ZM };
+    unsafe { crate::call_method(p as *const _ as usize, 0, &[iid as usize, o as usize]) }
 }
-extern "stdcall" fn cf_lock(_this: u32, _on: u32) -> u32 {
+extern "stdcall" fn cf_lock(_this: usize, _on: u32) -> u32 {
     S_OK
 }
 thunk!(__us_cf_query, cf_query, 3);
@@ -333,36 +333,36 @@ static SM_CLASS: Single = Single(&CF_VTBL as *const _ as *const u32);
 static ZM_CLASS: Single = Single(&CF_VTBL as *const _ as *const u32);
 
 /// The class objects CoGetClassObject finds here, not in the registry.
-pub fn class(g: &Guid) -> Option<u32> {
+pub fn class(g: &Guid) -> Option<usize> {
     if *g == CLSID_SECURITYMANAGER {
-        Some(&SM_CLASS as *const _ as u32)
+        Some(&SM_CLASS as *const _ as usize)
     } else if *g == CLSID_ZONEMANAGER {
-        Some(&ZM_CLASS as *const _ as u32)
+        Some(&ZM_CLASS as *const _ as usize)
     } else {
         crate::inproc::class(g)
     }
 }
 
-unsafe fn give(o: *mut u32, p: &'static Single) -> u32 {
+unsafe fn give(o: *mut usize, p: &'static Single) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
-    unsafe { *o = p as *const _ as u32 };
+    unsafe { *o = p as *const _ as usize };
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoInternetCreateSecurityManager(_sp: u32, o: *mut u32, _r: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoInternetCreateSecurityManager(_sp: usize, o: *mut usize, _r: u32) -> u32 {
     unsafe { give(o, &SM) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoInternetCreateZoneManager(_sp: u32, o: *mut u32, _r: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoInternetCreateZoneManager(_sp: usize, o: *mut usize, _r: u32) -> u32 {
     unsafe { give(o, &ZM) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoInternetGetSession(_mode: u32, o: *mut u32, _r: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoInternetGetSession(_mode: u32, o: *mut usize, _r: u32) -> u32 {
     unsafe { give(o, &SESSION) }
 }
 
@@ -436,14 +436,14 @@ pub unsafe extern "stdcall" fn CoInternetParseUrl(url: *const u16, action: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoInternetGetSecurityUrl(url: *const u16, o: *mut u32, _action: u32, _r: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoInternetGetSecurityUrl(url: *const u16, o: *mut usize, _action: u32, _r: u32) -> u32 {
     if url.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
     let u = unsafe { wstr(url) };
-    let p = crate::com::CoTaskMemAlloc((u.len() as u32 + 1) * 2) as *mut u16;
+    let p = crate::com::CoTaskMemAlloc(((u.len() as u32 + 1) * 2) as usize) as *mut u16;
     unsafe {
-        *o = p as u32;
+        *o = p as usize;
         put(&u, p, u.len() as u32 + 1, core::ptr::null_mut())
     }
 }
@@ -501,26 +501,26 @@ pub extern "stdcall" fn CoInternetIsFeatureEnabled(_feature: u32, _flags: u32) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInternetIsFeatureEnabledForUrl(_feature: u32, _flags: u32, _url: u32, _mgr: u32) -> u32 {
+pub extern "stdcall" fn CoInternetIsFeatureEnabledForUrl(_feature: u32, _flags: u32, _url: usize, _mgr: usize) -> u32 {
     S_FALSE
 }
 
 /// IsAsyncMoniker: URL monikers are.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn IsAsyncMoniker(m: u32) -> u32 {
+pub unsafe extern "stdcall" fn IsAsyncMoniker(m: usize) -> u32 {
     if m == 0 {
         return E_INVALIDARG;
     }
     let (iid, mut p) = (urlmon_guid(0x79ea_c9d3), 0u32);
-    if unsafe { crate::call_method(m, 0, &[&iid as *const Guid as u32, &mut p as *mut u32 as u32]) } != S_OK || p == 0 {
+    if unsafe { crate::call_method(m, 0, &[&iid as *const Guid as usize, &mut p as *mut u32 as usize]) } != S_OK || p == 0 {
         return S_FALSE;
     }
-    unsafe { crate::call_method(p, 2, &[]) };
+    unsafe { crate::call_method(p as usize, 2, &[]) };
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInternetIsFeatureZoneElevationEnabled(_from: u32, _to: u32, _mgr: u32, _flags: u32) -> u32 {
+pub extern "stdcall" fn CoInternetIsFeatureZoneElevationEnabled(_from: usize, _to: usize, _mgr: usize, _flags: u32) -> u32 {
     S_FALSE
 }
 
@@ -625,7 +625,7 @@ const BY_EXT: [(&str, &str); 24] = [
 /// text or not.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "stdcall" fn FindMimeFromData(_bc: u32, url: *const u16, data: *const u8, n: u32, proposed: *const u16, _flags: u32, o: *mut u32, _r: u32) -> u32 {
+pub unsafe extern "stdcall" fn FindMimeFromData(_bc: usize, url: *const u16, data: *const u8, n: u32, proposed: *const u16, _flags: u32, o: *mut usize, _r: u32) -> u32 {
     if o.is_null() || (url.is_null() && data.is_null()) {
         return E_INVALIDARG;
     }
@@ -651,13 +651,13 @@ pub unsafe extern "stdcall" fn FindMimeFromData(_bc: u32, url: *const u16, data:
             }
         }
     };
-    let p = crate::com::CoTaskMemAlloc((found.len() as u32 + 1) * 2) as *mut u16;
+    let p = crate::com::CoTaskMemAlloc(((found.len() as u32 + 1) * 2) as usize) as *mut u16;
     if p.is_null() {
         return crate::E_OUTOFMEMORY;
     }
     unsafe {
         put(&found, p, found.len() as u32 + 1, core::ptr::null_mut());
-        *o = p as u32;
+        *o = p as usize;
     }
     S_OK
 }

@@ -22,17 +22,17 @@ const CPL_EXIT: u32 = 7;
 const CPL_NEWINQUIRE: u32 = 8;
 const CPL_STARTWPARMSA: u32 = 9;
 
-type Applet = unsafe extern "stdcall" fn(hwnd: u32, msg: u32, l1: u32, l2: u32) -> i32;
+type Applet = unsafe extern "stdcall" fn(hwnd: u32, msg: u32, l1: usize, l2: usize) -> i32;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32USER.LoadStringA"]
-    fn LoadStringA(h: u32, id: u32, buf: *mut u8, n: i32) -> i32;
+    fn LoadStringA(h: usize, id: u32, buf: *mut u8, n: i32) -> i32;
 }
 
 /// The parts of a command line: the file, the applet (`@N` or a name)
@@ -63,21 +63,24 @@ fn trim(s: &[u8]) -> &[u8] {
     &s[a..b]
 }
 
-/// An applet's name: NEWCPLINFO's szName (at 24), else CPLINFO's idName
+/// An applet's name: NEWCPLINFO's szName (at 24, or 32), else CPLINFO's idName
 /// from the DLL's strings.
-unsafe fn name_of(f: Applet, h: u32, hwnd: u32, i: u32) -> Vec<u8> {
-    let mut nci = [0u8; 244];
-    nci[0..4].copy_from_slice(&244u32.to_le_bytes());
-    unsafe { f(hwnd, CPL_NEWINQUIRE, i, nci.as_mut_ptr() as u32) };
-    let n = &nci[24..56];
+unsafe fn name_of(f: Applet, h: usize, hwnd: u32, i: usize) -> Vec<u8> {
+    const SIZE: usize = at(244, 256);
+    const NAME: usize = at(24, 32);
+    let mut nci = [0u8; SIZE];
+    nci[0..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    unsafe { f(hwnd, CPL_NEWINQUIRE, i, nci.as_mut_ptr() as usize) };
+    let n = &nci[NAME..NAME + 32];
     let n = &n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())];
     if !n.is_empty() {
         return n.to_vec();
     }
-    let mut ci = [0u32; 4];
-    unsafe { f(hwnd, CPL_INQUIRE, i, ci.as_mut_ptr() as u32) };
+    let ci = [0usize; at(4, 3)];
+    let ci = ci.as_ptr() as usize;
+    unsafe { f(hwnd, CPL_INQUIRE, i, ci) };
     let mut buf = [0u8; 64];
-    let k = unsafe { LoadStringA(h, ci[1], buf.as_mut_ptr(), 64) };
+    let k = unsafe { LoadStringA(h, rd32(ci, 4), buf.as_mut_ptr(), 64) };
     buf[..k.max(0) as usize].to_vec()
 }
 
@@ -97,36 +100,37 @@ pub fn run(hwnd: u32, cmd: &[u8]) -> bool {
         unsafe { FreeLibrary(h) };
         return false;
     }
-    let f: Applet = unsafe { core::mem::transmute(p as usize) };
+    let f: Applet = unsafe { core::mem::transmute(p) };
     if unsafe { f(hwnd, CPL_INIT, 0, 0) } == 0 {
         unsafe { FreeLibrary(h) };
         return false;
     }
-    let count = unsafe { f(hwnd, CPL_GETCOUNT, 0, 0) }.max(0) as u32;
+    let count = unsafe { f(hwnd, CPL_GETCOUNT, 0, 0) }.max(0) as usize;
     let mut infos = Vec::new();
     for i in 0..count {
-        let mut ci = [0u32; 4];
-        unsafe { f(hwnd, CPL_INQUIRE, i, ci.as_mut_ptr() as u32) };
-        infos.push(ci[3]);
+        let ci = [0usize; at(4, 3)];
+        let ci = ci.as_ptr() as usize;
+        unsafe { f(hwnd, CPL_INQUIRE, i, ci) };
+        infos.push(rdw(ci, at(12, 16)));
     }
     let which = match &applet {
         None => (count > 0).then_some(0),
         Some(a) if a.first() == Some(&b'@') => {
-            let n = a[1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32);
+            let n = a[1..].iter().take_while(|c| c.is_ascii_digit()).fold(0usize, |n, &c| n * 10 + (c - b'0') as usize);
             (n < count).then_some(n)
         }
         Some(a) => (0..count).find(|&i| unsafe { name_of(f, h, hwnd, i) }.eq_ignore_ascii_case(a)),
     };
     if let Some(i) = which {
-        let data = infos[i as usize];
+        let data = infos[i];
         // An applet that does not take the extra text is opened as usual.
-        let started = extra.as_ref().is_some_and(|e| unsafe { f(hwnd, CPL_STARTWPARMSA, i, z(e).as_ptr() as u32) } != 0);
+        let started = extra.as_ref().is_some_and(|e| unsafe { f(hwnd, CPL_STARTWPARMSA, i, z(e).as_ptr() as usize) } != 0);
         if !started {
             unsafe { f(hwnd, CPL_DBLCLK, i, data) };
         }
     }
     for i in 0..count {
-        unsafe { f(hwnd, CPL_STOP, i, infos[i as usize]) };
+        unsafe { f(hwnd, CPL_STOP, i, infos[i]) };
     }
     unsafe {
         f(hwnd, CPL_EXIT, 0, 0);

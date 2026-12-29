@@ -63,7 +63,7 @@ fn float(vt: u16, f: f64) -> Result<Variant, u32> {
 }
 
 fn val(vt: u16, v: u64) -> Variant {
-    Variant { vt, r: [0; 3], val: v }
+    Variant { vt, r: [0; 3], x: [0; crate::variant::X], val: v }
 }
 
 /// A whole result in the smallest of its class and those above that
@@ -244,7 +244,7 @@ unsafe fn operand(v: &Variant) -> Result<Operand, u32> {
     let mut d = unsafe { deref(v)? };
     let mut own = false;
     if d.vt == VT_DISPATCH {
-        d = unsafe { default_value(d.val as u32)? };
+        d = unsafe { default_value(d.val as usize)? };
         own = true;
     }
     let r = read(&d).map(|v| Operand { vt: d.vt, v });
@@ -271,7 +271,7 @@ unsafe fn give(out: *mut Variant, r: Result<Variant, u32>) -> u32 {
     }
 }
 
-const NULL: Variant = Variant { vt: VT_NULL, r: [0; 3], val: 0 };
+const NULL: Variant = Variant { vt: VT_NULL, r: [0; 3], x: [0; crate::variant::X], val: 0 };
 
 #[derive(Clone, Copy, PartialEq)]
 enum Op {
@@ -352,7 +352,7 @@ fn concat(a: &Operand, b: &Operand) -> Result<Variant, u32> {
     let mut s = text(a)?;
     s.extend(text(b)?);
     let p = bstr::from_slice(&s);
-    if p.is_null() { Err(crate::E_OUTOFMEMORY) } else { Ok(val(VT_BSTR, p as u32 as u64)) }
+    if p.is_null() { Err(crate::E_OUTOFMEMORY) } else { Ok(val(VT_BSTR, p as usize as u64)) }
 }
 
 #[unsafe(no_mangle)]
@@ -1033,12 +1033,12 @@ from_i8! {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VarBstrFromI8(x: i64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
-    unsafe { var_from(val(VT_I8, x as u64), VT_BSTR, out, 4) }
+    unsafe { var_from(val(VT_I8, x as u64), VT_BSTR, out, crate::PTR) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VarBstrFromUI8(x: u64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
-    unsafe { var_from(val(VT_UI8, x), VT_BSTR, out, 4) }
+    unsafe { var_from(val(VT_UI8, x), VT_BSTR, out, crate::PTR) }
 }
 
 /// The 64-bit integer of a 4-byte argument (`$conv` gives its VARIANT).

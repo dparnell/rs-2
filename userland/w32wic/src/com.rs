@@ -13,11 +13,15 @@ unsafe impl<const N: usize> Sync for Vtbl<N> {}
 /// `com_thunks! { thunk => rust_fn, argument_bytes; ... }`: a vtable's
 /// entries. Windows programs call with the stack 4-byte aligned and Rust
 /// code wants 16: each thunk realigns it, copies the arguments (`this`
-/// included), calls the Rust function (cdecl) and returns as stdcall.
+/// included), calls the Rust function (cdecl) and returns as stdcall. For
+/// x64 they are one convention.
 #[macro_export]
 macro_rules! com_thunks {
     ($($t:ident => $f:path, $n:expr;)*) => {
         $(
+            #[cfg(target_arch = "x86_64")]
+            core::arch::global_asm!(concat!(".globl ", stringify!($t)), concat!(stringify!($t), ":"), "jmp {f}", f = sym $f);
+            #[cfg(target_arch = "x86")]
             core::arch::global_asm!(
                 concat!(".globl ", stringify!($t)),
                 concat!(stringify!($t), ":"),
@@ -132,11 +136,11 @@ pub struct Obj<T> {
 }
 
 /// A new object with one reference, the caller's.
-pub fn make<T, const N: usize>(vtbl: &'static Vtbl<N>, v: T) -> u32 {
-    Box::into_raw(Box::new(Obj { vtbl: vtbl.0.as_ptr(), refs: AtomicU32::new(1), v })) as u32
+pub fn make<T, const N: usize>(vtbl: &'static Vtbl<N>, v: T) -> usize {
+    Box::into_raw(Box::new(Obj { vtbl: vtbl.0.as_ptr(), refs: AtomicU32::new(1), v })) as usize
 }
 
-pub fn is_of<const N: usize>(o: u32, vtbl: &'static Vtbl<N>) -> bool {
+pub fn is_of<const N: usize>(o: usize, vtbl: &'static Vtbl<N>) -> bool {
     o != 0 && unsafe { *(o as *const *const Fp) } == vtbl.0.as_ptr()
 }
 
@@ -153,7 +157,7 @@ pub(crate) unsafe extern "C" fn unref<T>(this: *mut Obj<T>) -> u32 {
 }
 
 /// QueryInterface of an object with one vtable for all its interfaces.
-pub fn query_self(this: u32, iid: *const Guid, o: *mut u32, has: &[Guid], what: &str) -> u32 {
+pub fn query_self(this: usize, iid: *const Guid, o: *mut usize, has: &[Guid], what: &str) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -171,49 +175,61 @@ pub fn query_self(this: u32, iid: *const Guid, o: *mut u32, has: &[Guid], what: 
 // ---- Other objects ----
 
 /// Method `slot` of a COM object with `args` (`obj` goes first); EAX.
-pub fn call(obj: u32, slot: usize, args: &[u32]) -> u32 {
+pub fn call(obj: usize, slot: usize, args: &[usize]) -> u32 {
     use core::mem::transmute as t;
     unsafe {
-        let f = *(*(obj as *const *const u32)).add(slot) as usize;
+        let f = *(*(obj as *const *const usize)).add(slot);
         let a = |i: usize| args[i];
         type S<A> = A;
         match args.len() {
-            0 => t::<_, S<extern "stdcall" fn(u32) -> u32>>(f)(obj),
-            1 => t::<_, S<extern "stdcall" fn(u32, u32) -> u32>>(f)(obj, a(0)),
-            2 => t::<_, S<extern "stdcall" fn(u32, u32, u32) -> u32>>(f)(obj, a(0), a(1)),
-            3 => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2)),
-            4 => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
-            _ => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
+            0 => t::<_, S<extern "stdcall" fn(usize) -> u32>>(f)(obj),
+            1 => t::<_, S<extern "stdcall" fn(usize, usize) -> u32>>(f)(obj, a(0)),
+            2 => t::<_, S<extern "stdcall" fn(usize, usize, usize) -> u32>>(f)(obj, a(0), a(1)),
+            3 => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2)),
+            4 => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
+            _ => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
         }
     }
 }
 
-pub fn add_ref(o: u32) {
+/// IStream::Seek.
+pub fn seek(stm: usize, by: i64, how: u32, at: *mut u64) -> u32 {
+    let f: extern "stdcall" fn(usize, i64, u32, *mut u64) -> u32 = unsafe { core::mem::transmute(*(*(stm as *const *const usize)).add(5)) };
+    f(stm, by, how, at)
+}
+
+/// IStream::SetSize.
+pub fn set_size(stm: usize, n: u64) -> u32 {
+    let f: extern "stdcall" fn(usize, u64) -> u32 = unsafe { core::mem::transmute(*(*(stm as *const *const usize)).add(6)) };
+    f(stm, n)
+}
+
+pub fn add_ref(o: usize) {
     if o != 0 {
         call(o, 1, &[]);
     }
 }
 
 /// A reference held: AddRef'd when cloned or taken, released when dropped.
-pub struct Ref(u32);
+pub struct Ref(usize);
 
 impl Ref {
     /// One of the caller's, AddRef'd (null: none).
-    pub fn of(o: u32) -> Option<Ref> {
+    pub fn of(o: usize) -> Option<Ref> {
         (o != 0).then(|| {
             add_ref(o);
             Ref(o)
         })
     }
     /// One handed over.
-    pub fn take(o: u32) -> Option<Ref> {
+    pub fn take(o: usize) -> Option<Ref> {
         (o != 0).then_some(Ref(o))
     }
-    pub fn get(&self) -> u32 {
+    pub fn get(&self) -> usize {
         self.0
     }
     /// The reference to hand out.
-    pub fn give(self) -> u32 {
+    pub fn give(self) -> usize {
         let o = self.0;
         core::mem::forget(self);
         o
@@ -233,19 +249,19 @@ impl Drop for Ref {
     }
 }
 
-pub fn addr<T>(p: &mut T) -> u32 {
-    p as *mut T as u32
+pub fn addr<T>(p: &mut T) -> usize {
+    p as *mut T as usize
 }
 
 /// Write an out parameter, if there is one.
-pub fn put(p: *mut u32, v: u32) {
+pub fn put<T>(p: *mut T, v: T) {
     if !p.is_null() {
         unsafe { p.write_unaligned(v) };
     }
 }
 
 /// Hand out a new object (or a failure).
-pub fn out(o: *mut u32, r: Result<u32, u32>) -> u32 {
+pub fn out(o: *mut usize, r: Result<usize, u32>) -> u32 {
     if o.is_null() {
         if let Ok(r) = r {
             drop(Ref::take(r));
@@ -293,7 +309,7 @@ pub fn put_str(s: &str, cch: u32, buf: *mut u16, actual: *mut u32) -> u32 {
 }
 
 /// What is left of a stream.
-pub fn read_all(stm: u32) -> Result<Vec<u8>, u32> {
+pub fn read_all(stm: usize) -> Result<Vec<u8>, u32> {
     let mut v: Vec<u8> = Vec::new();
     loop {
         let at = v.len();
@@ -301,7 +317,7 @@ pub fn read_all(stm: u32) -> Result<Vec<u8>, u32> {
         v.try_reserve(want).map_err(|_| E_OUTOFMEMORY)?;
         v.resize(at + want, 0);
         let mut got = 0u32;
-        let r = call(stm, 3, &[v[at..].as_mut_ptr() as u32, want as u32, addr(&mut got)]);
+        let r = call(stm, 3, &[v[at..].as_mut_ptr() as usize, want, addr(&mut got)]);
         v.truncate(at + (got as usize).min(want));
         if failed(r) {
             return Err(if at == 0 { r } else { STREAM_READ });
@@ -312,8 +328,8 @@ pub fn read_all(stm: u32) -> Result<Vec<u8>, u32> {
     }
 }
 
-pub fn write_all(stm: u32, b: &[u8]) -> u32 {
+pub fn write_all(stm: usize, b: &[u8]) -> u32 {
     let mut n = 0u32;
-    let r = call(stm, 4, &[b.as_ptr() as u32, b.len() as u32, addr(&mut n)]);
+    let r = call(stm, 4, &[b.as_ptr() as usize, b.len(), addr(&mut n)]);
     if failed(r) { r } else if n as usize == b.len() { S_OK } else { STREAM_WRITE }
 }

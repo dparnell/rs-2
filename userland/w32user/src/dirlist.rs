@@ -121,7 +121,7 @@ pub fn fill(attr: u32, spec: &[u8], mut add: impl FnMut(&[u8]) -> u32) -> u32 {
 /// DlgDirList / DlgDirListComboBox (A form): `spec` (in and out) names a
 /// directory, a pattern or both; the directory becomes the current one,
 /// the list shows what it holds, the static control its path.
-fn dir_list(h: u32, spec: u32, id: i32, st: i32, attr: u32, combo: bool) -> i32 {
+fn dir_list(h: u32, spec: usize, id: i32, st: i32, attr: u32, combo: bool) -> i32 {
     let given = if spec == 0 { Vec::new() } else { unsafe { crate::cstr(spec as *const u8) }.to_vec() };
     let (mut dir, mut pattern) = split(&given);
     // A spec that is a directory lists it.
@@ -156,13 +156,13 @@ fn dir_list(h: u32, spec: u32, id: i32, st: i32, attr: u32, combo: bool) -> i32 
         let (reset, dir_msg) = if combo { (CB_RESETCONTENT, CB_DIR) } else { (LB_RESETCONTENT, LB_DIR) };
         crate::wnd::send(c, reset, 0, 0);
         let z = crate::z(&pattern);
-        crate::wnd::send(c, dir_msg, attr, z.as_ptr() as u32);
+        crate::wnd::send(c, dir_msg, attr as usize, z.as_ptr() as usize);
     }
     if st != 0 {
         let c = crate::dialog::get_item(hw, st as u16);
         if c != 0 {
             let z = crate::z(&crate::comdlg::cur_dir());
-            crate::wnd::send(c, crate::wnd::W_SETTEXT, 0, z.as_ptr() as u32);
+            crate::wnd::send(c, crate::wnd::W_SETTEXT, 0, z.as_ptr() as usize);
         }
     }
     1
@@ -177,7 +177,7 @@ fn set_rel(d: &[u8]) -> bool {
 /// DlgDirSelectEx / DlgDirSelectComboBoxEx (A form): the selected item
 /// into `buf`: a drive "c:", a directory "name\", a file its name; TRUE
 /// for a drive or directory.
-fn dir_select(h: u32, buf: u32, n: i32, id: i32, combo: bool) -> i32 {
+fn dir_select(h: u32, buf: usize, n: i32, id: i32, combo: bool) -> i32 {
     let c = crate::dialog::get_item(h as u16, id as u16);
     if c == 0 || buf == 0 || n <= 0 {
         return 0;
@@ -192,7 +192,7 @@ fn dir_select(h: u32, buf: u32, n: i32, id: i32, combo: bool) -> i32 {
         return 0;
     }
     let mut t = vec![0u8; l as usize + 1];
-    crate::wnd::send(c, get, i, t.as_mut_ptr() as u32);
+    crate::wnd::send(c, get, i, t.as_mut_ptr() as usize);
     t.truncate(l as usize);
     let (out, is_dir) = if t.len() == 5 && t.starts_with(b"[-") && t.ends_with(b"-]") {
         (vec![t[2], b':'], true)
@@ -212,12 +212,12 @@ fn dir_select(h: u32, buf: u32, n: i32, id: i32, combo: bool) -> i32 {
 }
 
 /// A wide string argument as a narrow one (None for a null pointer).
-fn narrow_arg(p: u32) -> Option<Vec<u8>> {
+fn narrow_arg(p: usize) -> Option<Vec<u8>> {
     (p != 0).then(|| crate::z(&crate::narrow(unsafe { crate::wstr(p as *const u16) })))
 }
 
 /// Copy a narrow result back into a wide buffer of `n` characters.
-fn widen_back(a: &[u8], p: u32, n: usize) {
+fn widen_back(a: &[u8], p: usize, n: usize) {
     let w = crate::to_wide(unsafe { crate::cstr(a.as_ptr()) });
     let k = w.len().min(n.saturating_sub(1));
     unsafe {
@@ -227,60 +227,60 @@ fn widen_back(a: &[u8], p: u32, n: usize) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirListA(h: u32, p: u32, id: i32, s: i32, t: u32) -> i32 {
+pub extern "stdcall" fn DlgDirListA(h: u32, p: usize, id: i32, s: i32, t: u32) -> i32 {
     dir_list(h, p, id, s, t, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirListComboBoxA(h: u32, p: u32, id: i32, s: i32, t: u32) -> i32 {
+pub extern "stdcall" fn DlgDirListComboBoxA(h: u32, p: usize, id: i32, s: i32, t: u32) -> i32 {
     dir_list(h, p, id, s, t, true)
 }
 
-fn dir_list_w(h: u32, p: u32, id: i32, s: i32, t: u32, combo: bool) -> i32 {
+fn dir_list_w(h: u32, p: usize, id: i32, s: i32, t: u32, combo: bool) -> i32 {
     let Some(mut a) = narrow_arg(p) else { return dir_list(h, 0, id, s, t, combo) };
     a.resize(a.len().max(260), 0);
-    let r = dir_list(h, a.as_ptr() as u32, id, s, t, combo);
+    let r = dir_list(h, a.as_ptr() as usize, id, s, t, combo);
     let n = unsafe { crate::wstr(p as *const u16) }.len() + 1;
     widen_back(&a, p, n.max(13));
     r
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirListW(h: u32, p: u32, id: i32, s: i32, t: u32) -> i32 {
+pub extern "stdcall" fn DlgDirListW(h: u32, p: usize, id: i32, s: i32, t: u32) -> i32 {
     dir_list_w(h, p, id, s, t, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirListComboBoxW(h: u32, p: u32, id: i32, s: i32, t: u32) -> i32 {
+pub extern "stdcall" fn DlgDirListComboBoxW(h: u32, p: usize, id: i32, s: i32, t: u32) -> i32 {
     dir_list_w(h, p, id, s, t, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirSelectExA(h: u32, b: u32, n: i32, id: i32) -> i32 {
+pub extern "stdcall" fn DlgDirSelectExA(h: u32, b: usize, n: i32, id: i32) -> i32 {
     dir_select(h, b, n, id, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirSelectComboBoxExA(h: u32, b: u32, n: i32, id: i32) -> i32 {
+pub extern "stdcall" fn DlgDirSelectComboBoxExA(h: u32, b: usize, n: i32, id: i32) -> i32 {
     dir_select(h, b, n, id, true)
 }
 
-fn dir_select_w(h: u32, b: u32, n: i32, id: i32, combo: bool) -> i32 {
+fn dir_select_w(h: u32, b: usize, n: i32, id: i32, combo: bool) -> i32 {
     if b == 0 || n <= 0 {
         return 0;
     }
     let a = vec![0u8; n as usize * 2 + 1];
-    let r = dir_select(h, a.as_ptr() as u32, a.len() as i32, id, combo);
+    let r = dir_select(h, a.as_ptr() as usize, a.len() as i32, id, combo);
     widen_back(&a, b, n as usize);
     r
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirSelectExW(h: u32, b: u32, n: i32, id: i32) -> i32 {
+pub extern "stdcall" fn DlgDirSelectExW(h: u32, b: usize, n: i32, id: i32) -> i32 {
     dir_select_w(h, b, n, id, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DlgDirSelectComboBoxExW(h: u32, b: u32, n: i32, id: i32) -> i32 {
+pub extern "stdcall" fn DlgDirSelectComboBoxExW(h: u32, b: usize, n: i32, id: i32) -> i32 {
     dir_select_w(h, b, n, id, true)
 }

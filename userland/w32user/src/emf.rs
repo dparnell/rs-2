@@ -788,14 +788,14 @@ pub fn write_path(name: &[u8], data: &[u8]) -> bool {
 }
 
 /// A file name argument (A or W).
-fn name_arg(p: u32, wide: bool) -> Vec<u8> {
+fn name_arg(p: usize, wide: bool) -> Vec<u8> {
     if p == 0 {
         return Vec::new();
     }
     if wide { crate::wide_str(p).unwrap_or_default() } else { unsafe { crate::cstr(p as *const u8) }.to_vec() }
 }
 
-fn create(href: u32, file: Vec<u8>, frame: u32, desc: Vec<u16>) -> u32 {
+fn create(href: u32, file: Vec<u8>, frame: usize, desc: Vec<u16>) -> u32 {
     let hdc = crate::bitmap::create_memory_dc();
     if hdc == 0 {
         return 0;
@@ -812,7 +812,7 @@ fn create(href: u32, file: Vec<u8>, frame: u32, desc: Vec<u16>) -> u32 {
 }
 
 /// A description: "app\0title\0\0", UTF-16.
-fn desc_w(p: u32) -> Vec<u16> {
+fn desc_w(p: usize) -> Vec<u16> {
     if p == 0 {
         return Vec::new();
     }
@@ -830,7 +830,7 @@ fn desc_w(p: u32) -> Vec<u16> {
     v
 }
 
-fn desc_a(p: u32) -> Vec<u16> {
+fn desc_a(p: usize) -> Vec<u16> {
     if p == 0 {
         return Vec::new();
     }
@@ -849,17 +849,17 @@ fn desc_a(p: u32) -> Vec<u16> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEnhMetaFileA(href: u32, file: u32, frame: u32, desc: u32) -> u32 {
-    create(href, name_arg(file, false), frame, desc_a(desc))
+pub extern "stdcall" fn CreateEnhMetaFileA(href: u32, file: usize, frame: usize, desc: usize) -> usize {
+    crate::handle(create(href, name_arg(file, false), frame, desc_a(desc)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEnhMetaFileW(href: u32, file: u32, frame: u32, desc: u32) -> u32 {
-    create(href, name_arg(file, true), frame, desc_w(desc))
+pub extern "stdcall" fn CreateEnhMetaFileW(href: u32, file: usize, frame: usize, desc: usize) -> usize {
+    crate::handle(create(href, name_arg(file, true), frame, desc_w(desc)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CloseEnhMetaFile(h: u32) -> u32 {
+pub extern "stdcall" fn CloseEnhMetaFile(h: u32) -> usize {
     if crate::tracing() {
         crate::trace(format_args!("W32 CloseEnhMetaFile {h:#x}"));
     }
@@ -915,7 +915,7 @@ pub extern "stdcall" fn CloseEnhMetaFile(h: u32) -> u32 {
     if !r.file.is_empty() && !write_path(&r.file, &b) {
         return 0;
     }
-    store(b)
+    crate::handle(store(b))
 }
 
 #[unsafe(no_mangle)]
@@ -942,7 +942,7 @@ pub extern "stdcall" fn GetEnhMetaFileBits(h: u32, cb: u32, buf: *mut u8) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetEnhMetaFileBits(cb: u32, p: *const u8) -> u32 {
+pub extern "stdcall" fn SetEnhMetaFileBits(cb: u32, p: *const u8) -> usize {
     if p.is_null() || cb < 88 {
         return 0;
     }
@@ -950,7 +950,7 @@ pub extern "stdcall" fn SetEnhMetaFileBits(cb: u32, p: *const u8) -> u32 {
     if !valid(&b) {
         return 0;
     }
-    store(b)
+    crate::handle(store(b))
 }
 
 #[unsafe(no_mangle)]
@@ -976,13 +976,13 @@ fn copy(h: u32, file: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyEnhMetaFileA(h: u32, file: u32) -> u32 {
-    copy(h, name_arg(file, false))
+pub extern "stdcall" fn CopyEnhMetaFileA(h: u32, file: usize) -> usize {
+    crate::handle(copy(h, name_arg(file, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyEnhMetaFileW(h: u32, file: u32) -> u32 {
-    copy(h, name_arg(file, true))
+pub extern "stdcall" fn CopyEnhMetaFileW(h: u32, file: usize) -> usize {
+    crate::handle(copy(h, name_arg(file, true)))
 }
 
 /// GetEnhMetaFile: a metafile from a file.
@@ -994,13 +994,13 @@ fn load(file: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileA(file: u32) -> u32 {
-    load(name_arg(file, false))
+pub extern "stdcall" fn GetEnhMetaFileA(file: usize) -> usize {
+    crate::handle(load(name_arg(file, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileW(file: u32) -> u32 {
-    load(name_arg(file, true))
+pub extern "stdcall" fn GetEnhMetaFileW(file: usize) -> usize {
+    crate::handle(load(name_arg(file, true)))
 }
 
 /// GetEnhMetaFileDescription: the description's characters (with its
@@ -1039,7 +1039,7 @@ pub extern "stdcall" fn GetEnhMetaFileDescriptionW(h: u32, cch: u32, buf: *mut u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFilePaletteEntries(h: u32, _n: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn GetEnhMetaFilePaletteEntries(h: u32, _n: u32, _p: usize) -> u32 {
     if bytes(h).is_some() { 0 } else { 0xffff_ffff }
 }
 
@@ -1181,7 +1181,7 @@ impl Play {
 
     fn obj(&self, ih: u32) -> u32 {
         if ih & 0x8000_0000 != 0 {
-            return gdi32::GetStockObject((ih & 0x7fff_ffff) as i32);
+            return (gdi32::GetStockObject((ih & 0x7fff_ffff) as i32)) as u32;
         }
         self.objs.get(ih as usize).copied().unwrap_or(0)
     }
@@ -1299,7 +1299,7 @@ impl Play {
                     return;
                 }
                 let p = self.points(rec, 28, n, short);
-                let pp = p.as_ptr() as u32;
+                let pp = p.as_ptr() as usize;
                 match ty {
                     EMR_POLYGON | EMR_POLYGON16 => {
                         gdi32::Polygon(t, pp, n as i32);
@@ -1329,9 +1329,9 @@ impl Play {
                 let counts: Vec<u32> = (0..np).map(|i| rd(rec, 32 + 4 * i)).collect();
                 let p = self.points(rec, off, n, short);
                 if ty == EMR_POLYPOLYGON || ty == EMR_POLYPOLYGON16 {
-                    gdi32::PolyPolygon(t, p.as_ptr() as u32, counts.as_ptr() as u32, np as i32);
+                    gdi32::PolyPolygon(t, p.as_ptr() as usize, counts.as_ptr() as usize, np as i32);
                 } else {
-                    gdi32::PolyPolyline(t, p.as_ptr() as u32, counts.as_ptr() as u32, np as u32);
+                    gdi32::PolyPolyline(t, p.as_ptr() as usize, counts.as_ptr() as usize, np as u32);
                 }
             }
             EMR_SELECTOBJECT => {
@@ -1351,7 +1351,7 @@ impl Play {
             EMR_CREATEPEN => {
                 let w = self.len(a(2), false);
                 let h = gdi32::CreatePen(a(1), w, a(4) as u32);
-                self.set_obj(a(0) as u32, h);
+                self.set_obj(a(0) as u32, h as u32);
             }
             EMR_EXTCREATEPEN => {
                 // ihPen, offBmi, cbBmi, offBits, cbBits, then EXTLOGPEN:
@@ -1359,12 +1359,12 @@ impl Play {
                 let w = self.len(a(6), false);
                 let style = a(5) & 0xf;
                 let h = gdi32::CreatePen(if a(7) == 1 { 5 } else { style }, w, a(8) as u32);
-                self.set_obj(a(0) as u32, h);
+                self.set_obj(a(0) as u32, h as u32);
             }
             EMR_CREATEBRUSHINDIRECT => {
                 let lb = [a(1), a(2), a(3)];
-                let h = gdi32::CreateBrushIndirect(lb.as_ptr() as u32);
-                self.set_obj(a(0) as u32, h);
+                let h = gdi32::CreateBrushIndirect(lb.as_ptr() as usize);
+                self.set_obj(a(0) as u32, h as u32);
             }
             EMR_CREATEDIBPATTERNBRUSHPT => {
                 // ihBrush, iUsage, offBmi, cbBmi, offBits, cbBits: a packed
@@ -1376,7 +1376,7 @@ impl Play {
                     packed.extend_from_slice(b);
                 }
                 let h = if packed.is_empty() { gdi32::CreateSolidBrush(0x808080) } else { gdi32::CreateDIBPatternBrushPt(packed.as_ptr(), a(1) as u32) };
-                self.set_obj(a(0) as u32, h);
+                self.set_obj(a(0) as u32, h as u32);
             }
             EMR_EXTCREATEFONTINDIRECTW => {
                 let mut lf = [0u8; 92];
@@ -1388,8 +1388,8 @@ impl Play {
                 let w1 = if w0 == 0 { 0 } else { self.len(w0.abs(), false).max(1) };
                 lf[0..4].copy_from_slice(&h1.to_le_bytes());
                 lf[4..8].copy_from_slice(&w1.to_le_bytes());
-                let h = gdi32::CreateFontIndirectW(lf.as_ptr() as u32);
-                self.set_obj(a(0) as u32, h);
+                let h = gdi32::CreateFontIndirectW(lf.as_ptr() as usize);
+                self.set_obj(a(0) as u32, h as u32);
             }
             EMR_EXTTEXTOUTW | EMR_EXTTEXTOUTA => {
                 // bounds, iGraphicsMode, exScale, eyScale, then EMRTEXT.
@@ -1402,12 +1402,12 @@ impl Play {
                 let wide = ty == EMR_EXTTEXTOUTW;
                 let bytes = n * if wide { 2 } else { 1 };
                 let Some(s) = rec.get(off..off + bytes) else { return };
-                let rp = if opts & 6 != 0 { rc.as_ptr() as u32 } else { 0 };
+                let rp = if opts & 6 != 0 { rc.as_ptr() as usize } else { 0 };
                 if wide {
                     let w: Vec<u16> = s.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                    gdi32::ExtTextOutW(t, x, y, opts, rp, w.as_ptr() as u32, n as u32, 0);
+                    gdi32::ExtTextOutW(t, x, y, opts, rp, w.as_ptr() as usize, n as u32, 0);
                 } else {
-                    gdi32::ExtTextOutA(t, x, y, opts, rp, s.as_ptr() as u32, n as u32, 0);
+                    gdi32::ExtTextOutA(t, x, y, opts, rp, s.as_ptr() as usize, n as u32, 0);
                 }
             }
             EMR_BITBLT | EMR_STRETCHBLT => {
@@ -1473,18 +1473,18 @@ impl Play {
                     let (l, tp) = self.pt_dev(rdi(rec, o), rdi(rec, o + 4));
                     let (r, b) = self.pt_dev(rdi(rec, o + 8), rdi(rec, o + 12));
                     let mut p = [l, tp, r, b];
-                    gdi32::LPtoDP(t, p.as_mut_ptr() as u32, 2);
+                    gdi32::LPtoDP(t, p.as_mut_ptr() as usize, 2);
                     let one = gdi32::CreateRectRgn(p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3]));
                     if rgn == 0 {
                         rgn = one;
                     } else {
-                        gdi32::CombineRgn(rgn, rgn, one, 2);
-                        gdi32::DeleteObject(one);
+                        gdi32::CombineRgn(rgn as u32, rgn as u32, one as u32, 2);
+                        gdi32::DeleteObject(one as u32);
                     }
                 }
                 if rgn != 0 {
-                    gdi32::ExtSelectClipRgn(t, rgn, if mode == 5 { 1 } else { mode });
-                    gdi32::DeleteObject(rgn);
+                    gdi32::ExtSelectClipRgn(t, rgn as u32, if mode == 5 { 1 } else { mode });
+                    gdi32::DeleteObject(rgn as u32);
                 }
             }
             EMR_BEGINPATH => {
@@ -1578,8 +1578,8 @@ fn plain_play(hdc: u32) -> Play {
 /// restore.
 fn start_play(hdc: u32) -> i32 {
     let level = gdi32::SaveDC(hdc);
-    gdi32::SelectObject(hdc, gdi32::GetStockObject(0)); // WHITE_BRUSH
-    gdi32::SelectObject(hdc, gdi32::GetStockObject(7)); // BLACK_PEN
+    gdi32::SelectObject(hdc, gdi32::GetStockObject(0) as u32); // WHITE_BRUSH
+    gdi32::SelectObject(hdc, gdi32::GetStockObject(7) as u32); // BLACK_PEN
     gdi32::SetTextAlign(hdc, 0);
     gdi32::SaveDC(hdc);
     level
@@ -1632,7 +1632,7 @@ fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlayEnhMetaFile(hdc: u32, h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn PlayEnhMetaFile(hdc: u32, h: u32, r: usize) -> i32 {
     if crate::tracing() {
         crate::trace(format_args!("W32 PlayEnhMetaFile {hdc:#x}"));
     }
@@ -1651,7 +1651,7 @@ static PLAYS: Global<Vec<Play>> = Global::new(Vec::new());
 /// it returns 0; PlayEnhMetaFileRecord in it plays one onto hdc (the
 /// frame on `rect`). The table's first entry is the metafile.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u32) -> i32 {
+pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: usize, lp: usize, r: usize) -> i32 {
     if crate::tracing() {
         crate::trace(format_args!("W32 EnumEnhMetaFile {hdc:#x}"));
     }
@@ -1677,8 +1677,8 @@ pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u3
         if p.objs.len() < n {
             p.objs.resize(n, 0);
         }
-        let table = p.objs.as_ptr() as u32;
-        if crate::call4_5(f, hdc, table, b[at].as_ptr() as u32, n as u32, lp) == 0 {
+        let table: Vec<usize> = p.objs.iter().map(|&h| crate::handle(h)).collect();
+        if crate::call4_5(f, crate::handle(hdc), table.as_ptr() as usize, b[at].as_ptr() as usize, n as usize, lp) == 0 {
             ret = 0;
             break;
         }
@@ -1694,7 +1694,7 @@ pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u3
 /// onto hdc, in the EnumEnhMetaFile under way there (else unscaled, its
 /// objects in the table).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut u32, rec: *const u8, n: u32) -> i32 {
+pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut usize, rec: *const u8, n: u32) -> i32 {
     if rec.is_null() {
         return 0;
     }
@@ -1713,12 +1713,12 @@ pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut u32, rec: *cons
     }
     let mut p = plain_play(hdc);
     if !ht.is_null() {
-        p.objs = (0..n as usize).map(|i| unsafe { *ht.add(i) }).collect();
+        p.objs = (0..n as usize).map(|i| unsafe { *ht.add(i) } as u32).collect();
     }
     p.record(ty, &data);
     if !ht.is_null() {
         for (i, &h) in p.objs.iter().take(n as usize).enumerate() {
-            unsafe { *ht.add(i) = h };
+            unsafe { *ht.add(i) = crate::handle(h) };
         }
     }
     1
@@ -1726,7 +1726,7 @@ pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut u32, rec: *cons
 
 /// GetEnhMetaFilePixelFormat: the metafiles made here have none (0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFilePixelFormat(h: u32, _cb: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn GetEnhMetaFilePixelFormat(h: u32, _cb: u32, _p: usize) -> u32 {
     if bytes(h).is_some() { 0 } else { 0xffff_ffff }
 }
 

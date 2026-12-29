@@ -53,6 +53,11 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
+    pub fn u64(&self, off: usize) -> Result<u64, Error> {
+        let b = self.bytes(off, 8)?;
+        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+
     pub fn u32(&self, offset: usize) -> Result<u32, Error> {
         let b = self.bytes(offset, 4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

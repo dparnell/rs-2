@@ -118,7 +118,7 @@ pub unsafe extern "C" fn _ecvt(v: f64, count: i32, dec: *mut i32, sign: *mut i32
 #[unsafe(no_mangle)]
 pub static _HUGE: f64 = f64::INFINITY;
 
-/// The low-level I/O information (`ioinfo`, MSVCRT 6's 36 bytes: the
+/// The low-level I/O information (`ioinfo`, MSVCRT 6's 36 bytes on i386: the
 /// OS handle, flags, pipe character, lock) programs built with the CRT's
 /// macros read: blocks of 32 descriptors. The first block has the
 /// standard handles as open text files (FOPEN | FTEXT, FDEV for a
@@ -126,18 +126,18 @@ pub static _HUGE: f64 = f64::INFINITY;
 /// closed.
 #[repr(C)]
 pub struct IoInfo {
-    handle: u32,
+    handle: usize,
     flags: u8,
     pipech: u8,
     _pad: u16,
     lockinit: u32,
-    lock: [u32; 6],
+    lock: [usize; if size_of::<usize>() == 8 { 5 } else { 6 }],
 }
 
-const CLOSED: IoInfo = IoInfo { handle: u32::MAX, flags: 0, pipech: 10, _pad: 0, lockinit: 0, lock: [0; 6] };
+const CLOSED: IoInfo = IoInfo { handle: usize::MAX, flags: 0, pipech: 10, _pad: 0, lockinit: 0, lock: [0; if size_of::<usize>() == 8 { 5 } else { 6 }] };
 
 #[unsafe(no_mangle)]
-pub static mut __badioinfo: IoInfo = IoInfo { handle: u32::MAX, flags: 0x80, pipech: 10, _pad: 0, lockinit: 0, lock: [0; 6] };
+pub static mut __badioinfo: IoInfo = IoInfo { handle: usize::MAX, flags: 0x80, pipech: 10, _pad: 0, lockinit: 0, lock: [0; if size_of::<usize>() == 8 { 5 } else { 6 }] };
 
 static mut FIRST_BLOCK: [IoInfo; 32] = [CLOSED; 32];
 
@@ -149,23 +149,24 @@ pub fn init_ioinfo() {
     unsafe {
         let b = &mut *(&raw mut FIRST_BLOCK);
         for (fd, std) in [(0usize, -10i32 as u32), (1, -11i32 as u32), (2, -12i32 as u32)] {
-            b[fd].handle = crate::k::GetStdHandle(std);
+            b[fd].handle = crate::k::GetStdHandle(std) as i32 as isize as usize;
             b[fd].flags = 0x01 | 0x80 | 0x40;
         }
         (*(&raw mut __pioinfo))[0] = b.as_mut_ptr();
     }
 }
 
-static SE_TRANSLATOR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static SE_TRANSLATOR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// `_set_se_translator` (exported by its C++ name): the function
 /// structured exceptions become C++ ones through; rs2 keeps it but its
 /// C++ exception handling does not call it.
 #[unsafe(no_mangle)]
-pub extern "C" fn _set_se_translator(f: u32) -> u32 {
+pub extern "C" fn _set_se_translator(f: usize) -> usize {
     SE_TRANSLATOR.swap(f, core::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(".globl rs2_crt_set_se_translator", "rs2_crt_set_se_translator:", "jmp __w32t__set_se_translator",);
 
 #[unsafe(no_mangle)]

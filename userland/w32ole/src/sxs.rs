@@ -15,21 +15,21 @@ use crate::Global;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetModuleFileNameW"]
-    fn GetModuleFileNameW(h: u32, buf: *mut u16, n: u32) -> u32;
+    fn GetModuleFileNameW(h: usize, buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.FindResourceW"]
-    fn FindResourceW(h: u32, name: *const u16, ty: *const u16) -> u32;
+    fn FindResourceW(h: usize, name: *const u16, ty: *const u16) -> usize;
     #[link_name = "W32KERN.LoadResource"]
-    fn LoadResource(h: u32, r: u32) -> u32;
+    fn LoadResource(h: usize, r: usize) -> usize;
     #[link_name = "W32KERN.LockResource"]
-    fn LockResource(h: u32) -> *const u8;
+    fn LockResource(h: usize) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
-    fn SizeofResource(h: u32, r: u32) -> u32;
+    fn SizeofResource(h: usize, r: usize) -> u32;
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, how: u32, attrs: u32, template: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, how: u32, attrs: u32, template: u32) -> u32;
     #[link_name = "W32KERN.GetFileSize"]
     fn GetFileSize(h: u32, high: *mut u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> u32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: usize) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> u32;
 }

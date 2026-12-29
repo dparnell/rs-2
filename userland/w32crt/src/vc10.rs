@@ -4,7 +4,7 @@
 //! JDK 8 (java.exe, the JVM and its DLLs) needs them.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::k;
 
@@ -20,23 +20,27 @@ const CONTINUE_EXECUTION: u32 = 0;
 const CONTINUE_SEARCH: u32 = 1;
 const TOPMOST: i32 = -2;
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_crt_call_ebp(code: u32, ebp: u32) -> i32;
     fn rs2_crt_jump_except(code: u32, ebp: u32) -> !;
 }
 
+#[cfg(target_arch = "x86")]
 unsafe extern "stdcall" {
     #[link_name = "W32NTDLL.RtlUnwind"]
-    fn RtlUnwind(target: u32, ip: u32, rec: u32, ret: u32) -> u32;
+    fn RtlUnwind(target: usize, ip: usize, rec: usize, ret: usize) -> u32;
 }
 
 /// The scope table of an SEH4 registration: its pointer is kept XORed
 /// with the module's security cookie. Records (12 bytes) follow four
 /// cookie offsets.
+#[cfg(target_arch = "x86")]
 unsafe fn scope4(frame: *mut u32, cookie: *const u32) -> *const u32 {
     unsafe { ((frame.add(2).read() ^ cookie.read()) as *const u32).add(4) }
 }
 
+#[cfg(target_arch = "x86")]
 unsafe fn local_unwind4(frame: *mut u32, cookie: *const u32, stop: i32) {
     unsafe {
         let scope = scope4(frame, cookie);
@@ -61,6 +65,7 @@ unsafe fn local_unwind4(frame: *mut u32, cookie: *const u32, stop: i32) {
 /// dispatcher)`: Visual C++ 2005+'s `__try` handler (the program's own
 /// `_except_handler4` passes its security cookie). The cookies of the
 /// frame are not checked.
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _except_handler4_common(cookie: *const u32, _check: u32, rec: *mut u32, frame: *mut u32, ctx: u32, _dc: u32) -> u32 {
     unsafe {
@@ -84,7 +89,7 @@ pub unsafe extern "C" fn _except_handler4_common(cookie: *const u32, _check: u32
                     return CONTINUE_EXECUTION;
                 }
                 if r > 0 {
-                    RtlUnwind(frame as u32, 0, rec as u32, 0);
+                    RtlUnwind((frame as u32) as usize, 0, (rec as u32) as usize, 0);
                     local_unwind4(frame, cookie, level);
                     frame.add(3).write(e.read());
                     rs2_crt_jump_except(e.add(2).read(), ebp);
@@ -98,8 +103,8 @@ pub unsafe extern "C" fn _except_handler4_common(cookie: *const u32, _check: u32
 
 /// The filter of C++ code's startup: as `_XcptFilter`.
 #[unsafe(no_mangle)]
-pub extern "C" fn __CppXcptFilter(code: u32, pointers: u32) -> i32 {
-    crate::seh::_XcptFilter(code, pointers)
+pub extern "C" fn __CppXcptFilter(code: u32, pointers: usize) -> i32 {
+    crate::sys::_XcptFilter(code, pointers)
 }
 
 // ---- The CRT's locks (_lock(n), _unlock(n)): recursive ----
@@ -140,15 +145,15 @@ pub extern "C" fn _unlock(n: i32) {
 pub extern "C" fn _crt_debugger_hook(_n: i32) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn __clean_type_info_names_internal(_p: u32) {}
+pub extern "C" fn __clean_type_info_names_internal(_p: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _encoded_null() -> u32 {
+pub extern "C" fn _encoded_null() -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _invoke_watson(_e: u32, _f: u32, _file: u32, _line: u32, _r: u32) -> ! {
+pub extern "C" fn _invoke_watson(_e: usize, _f: usize, _file: usize, _line: u32, _r: usize) -> ! {
     crate::start::abort()
 }
 
@@ -172,12 +177,12 @@ pub extern "C" fn _realloc_crt(p: *mut u8, n: usize) -> *mut u8 {
     crate::mem::realloc(p, n)
 }
 
-static NEW_HANDLER: AtomicU32 = AtomicU32::new(0);
+static NEW_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 /// `_set_new_handler` (also as C++ `?_set_new_handler@@...`): kept, not
 /// called (allocation failures return null).
 #[unsafe(no_mangle)]
-pub extern "C" fn _set_new_handler(h: u32) -> u32 {
+pub extern "C" fn _set_new_handler(h: usize) -> usize {
     NEW_HANDLER.swap(h, Ordering::Relaxed)
 }
 
@@ -501,10 +506,11 @@ pub unsafe extern "C" fn vswprintf_s(buf: *mut u16, size: usize, fmt: *const u16
 /// `_vswprintf_c_l(buf, count, fmt, locale, va)`: the C locale's
 /// `_vsnwprintf` (count units at most).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _vswprintf_c_l(buf: *mut u16, count: usize, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn _vswprintf_c_l(buf: *mut u16, count: usize, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     unsafe { crate::fmt::_vsnwprintf(buf, count, fmt, va) }
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // exception::exception(const char *const &): the message kept (not
     // copied: MSVCR100 copies it, but programs pass literals).
@@ -541,6 +547,7 @@ core::arch::global_asm!(
     ".globl rs2_ci_fmod", "rs2_ci_fmod:", "sub esp, 16", "fstp qword ptr [esp+8]", "fstp qword ptr [esp]", "call __w32t_fmod", "add esp, 16", "ret",
 );
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // Exports that are other exports' functions under a second name: each
     // its own entry (one symbol, one export).

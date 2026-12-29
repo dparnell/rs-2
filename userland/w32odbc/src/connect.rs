@@ -13,7 +13,7 @@ use crate::*;
 
 unsafe extern "stdcall" {
     #[link_name = "W32ODBCP.Rs2OdbcPickDsn"]
-    fn Rs2OdbcPickDsn(hwnd: u32, buf: *mut u16) -> i32;
+    fn Rs2OdbcPickDsn(hwnd: usize, buf: *mut u16) -> i32;
     #[link_name = "W32ODBCP.SQLReadFileDSNW"]
     fn SQLReadFileDSNW(file: *const u16, app: *const u16, key: *const u16, buf: *mut u16, cap: u16, len: *mut u16) -> i32;
     #[link_name = "W32ODBCP.SQLWriteFileDSNW"]
@@ -28,7 +28,7 @@ const FETCH_FIRST: u16 = 2;
 const FETCH_FIRST_USER: u16 = 31;
 const FETCH_FIRST_SYSTEM: u16 = 32;
 
-fn sources(e: Enc, h: u32, dir: u16, name: u32, cap: i16, len: u32, desc: u32, dcap: i16, dlen: u32) -> Ret {
+fn sources(e: Enc, h: usize, dir: u16, name: usize, cap: i16, len: usize, desc: usize, dcap: i16, dlen: usize) -> Ret {
     let Some(env) = handles::env(h) else { return INVALID_HANDLE };
     env.diag.clear();
     if env.ver.get() == 0 {
@@ -55,16 +55,16 @@ fn sources(e: Enc, h: u32, dir: u16, name: u32, cap: i16, len: u32, desc: u32, d
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDataSources(h: u32, dir: u16, name: u32, cap: i16, len: u32, desc: u32, dcap: i16, dlen: u32) -> Ret {
+pub extern "stdcall" fn SQLDataSources(h: usize, dir: u16, name: usize, cap: i16, len: usize, desc: usize, dcap: i16, dlen: usize) -> Ret {
     told("SQLDataSources", sources(Enc::A, h, dir, name, cap, len, desc, dcap, dlen))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDataSourcesW(h: u32, dir: u16, name: u32, cap: i16, len: u32, desc: u32, dcap: i16, dlen: u32) -> Ret {
+pub extern "stdcall" fn SQLDataSourcesW(h: usize, dir: u16, name: usize, cap: i16, len: usize, desc: usize, dcap: i16, dlen: usize) -> Ret {
     told("SQLDataSourcesW", sources(Enc::W, h, dir, name, cap, len, desc, dcap, dlen))
 }
 
-fn installed(e: Enc, h: u32, dir: u16, name: u32, cap: i16, len: u32, attrs: u32, acap: i16, alen: u32) -> Ret {
+fn installed(e: Enc, h: usize, dir: u16, name: usize, cap: i16, len: usize, attrs: usize, acap: i16, alen: usize) -> Ret {
     let Some(env) = handles::env(h) else { return INVALID_HANDLE };
     env.diag.clear();
     if env.ver.get() == 0 {
@@ -97,12 +97,12 @@ fn installed(e: Enc, h: u32, dir: u16, name: u32, cap: i16, len: u32, attrs: u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDrivers(h: u32, dir: u16, name: u32, cap: i16, len: u32, attrs: u32, acap: i16, alen: u32) -> Ret {
+pub extern "stdcall" fn SQLDrivers(h: usize, dir: u16, name: usize, cap: i16, len: usize, attrs: usize, acap: i16, alen: usize) -> Ret {
     told("SQLDrivers", installed(Enc::A, h, dir, name, cap, len, attrs, acap, alen))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDriversW(h: u32, dir: u16, name: u32, cap: i16, len: u32, attrs: u32, acap: i16, alen: u32) -> Ret {
+pub extern "stdcall" fn SQLDriversW(h: usize, dir: u16, name: usize, cap: i16, len: usize, attrs: usize, acap: i16, alen: usize) -> Ret {
     told("SQLDriversW", installed(Enc::W, h, dir, name, cap, len, attrs, acap, alen))
 }
 
@@ -141,8 +141,8 @@ fn attach(d: &'static Dbc, path: &[u16]) -> Result<&'static Driver, Ret> {
     };
     d.drv.set(Some(drv));
     if drv.env.get() == 0 {
-        let mut h = 0u32;
-        let out = &mut h as *mut u32 as u32;
+        let mut h = 0usize;
+        let out = &mut h as *mut usize as usize;
         let r = if drv.v3 { drv.call(driver::ALLOC_HANDLE, &[H_ENV, 0, out]) } else { drv.call(driver::ALLOC_ENV, &[out]) };
         if !ok(r) {
             return Err(d.diag.post("IM004"));
@@ -156,8 +156,8 @@ fn attach(d: &'static Dbc, path: &[u16]) -> Result<&'static Driver, Ret> {
         }
         drv.env.set(h);
     }
-    let mut h = 0u32;
-    let out = &mut h as *mut u32 as u32;
+    let mut h = 0usize;
+    let out = &mut h as *mut usize as usize;
     let r = if drv.v3 { drv.call(driver::ALLOC_HANDLE, &[H_DBC, drv.env.get(), out]) } else { drv.call(driver::ALLOC_CONNECT, &[drv.env.get(), out]) };
     if !ok(r) {
         for x in driver_records(drv, H_ENV, drv.env.get()) {
@@ -183,7 +183,7 @@ fn set_attr(d: &Dbc, drv: &Driver, a: &Attr) -> Ret {
     let f = if drv.v3 { driver::SET_CONNECT_ATTR } else { driver::SET_CONNECT_OPTION };
     let s = a.text.as_ref().map(|t| In::of(t, drv.enc(f), true, Unit::Bytes));
     let (p, len) = s.as_ref().map_or((a.val, a.len), |s| (s.p, s.len));
-    if drv.v3 { drv.call(f, &[d.h.get(), a.id as u32, p, len as u32]) } else { drv.call(f, &[d.h.get(), a.id as u32, p]) }
+    if drv.v3 { drv.call(f, &[d.h.get(), a.id as usize, p, len as usize]) } else { drv.call(f, &[d.h.get(), a.id as usize, p]) }
 }
 
 /// The driver's side gone again (a connection that failed or ended); its
@@ -225,7 +225,7 @@ fn settle(d: &Dbc, r: Ret, attrs: bool) -> Ret {
     }
 }
 
-fn start(h: u32, e: Enc, browsing: bool) -> Result<&'static Dbc, Ret> {
+fn start(h: usize, e: Enc, browsing: bool) -> Result<&'static Dbc, Ret> {
     let d = handles::dbc(h).ok_or(INVALID_HANDLE)?;
     d.diag.clear();
     match d.link.get() {
@@ -237,12 +237,12 @@ fn start(h: u32, e: Enc, browsing: bool) -> Result<&'static Dbc, Ret> {
     Ok(d)
 }
 
-fn connect(e: Enc, h: u32, dsn: [u32; 2], uid: [u32; 2], pwd: [u32; 2]) -> Ret {
+fn connect(e: Enc, h: usize, dsn: [usize; 2], uid: [usize; 2], pwd: [usize; 2]) -> Ret {
     let d = match start(h, e, false) {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let len = |x: [u32; 2]| x[1] as i32;
+    let len = |x: [usize; 2]| x[1] as i32;
     let Ok(name) = text(e, dsn[0], len(dsn), Unit::Chars) else { return d.diag.post("HY090") };
     let name = name.unwrap_or_default();
     if name.len() > 32 {
@@ -267,7 +267,7 @@ fn connect(e: Enc, h: u32, dsn: [u32; 2], uid: [u32; 2], pwd: [u32; 2]) -> Ret {
     for s in [dsn, uid, pwd] {
         match In::new(e, to, s[0], len(s), Unit::Chars) {
             Ok(i) => {
-                args.extend_from_slice(&[i.p, i.len as u32]);
+                args.extend_from_slice(&[i.p, i.len as usize]);
                 keep.push(i);
             }
             Err(()) => {
@@ -280,13 +280,13 @@ fn connect(e: Enc, h: u32, dsn: [u32; 2], uid: [u32; 2], pwd: [u32; 2]) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLConnect(h: u32, dsn: u32, n: i16, uid: u32, un: i16, pwd: u32, pn: i16) -> Ret {
-    told("SQLConnect", connect(Enc::A, h, [dsn, n as i32 as u32], [uid, un as i32 as u32], [pwd, pn as i32 as u32]))
+pub extern "stdcall" fn SQLConnect(h: usize, dsn: usize, n: i16, uid: usize, un: i16, pwd: usize, pn: i16) -> Ret {
+    told("SQLConnect", connect(Enc::A, h, [dsn, n as i32 as usize], [uid, un as i32 as usize], [pwd, pn as i32 as usize]))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLConnectW(h: u32, dsn: u32, n: i16, uid: u32, un: i16, pwd: u32, pn: i16) -> Ret {
-    told("SQLConnectW", connect(Enc::W, h, [dsn, n as i32 as u32], [uid, un as i32 as u32], [pwd, pn as i32 as u32]))
+pub extern "stdcall" fn SQLConnectW(h: usize, dsn: usize, n: i16, uid: usize, un: i16, pwd: usize, pn: i16) -> Ret {
+    told("SQLConnectW", connect(Enc::W, h, [dsn, n as i32 as usize], [uid, un as i32 as usize], [pwd, pn as i32 as usize]))
 }
 
 /// "KEY=value;", the value in braces when it needs them.
@@ -340,7 +340,7 @@ const PROMPT: u16 = 2;
 
 /// Find the driver a connection string names; the string may gain the
 /// data source the user picks (`Picked`) or a file's keywords.
-fn resolve(d: &'static Dbc, given: &mut Option<W>, hwnd: u32, completion: u16) -> Result<W, Ret> {
+fn resolve(d: &'static Dbc, given: &mut Option<W>, hwnd: usize, completion: u16) -> Result<W, Ret> {
     let s = given.clone().unwrap_or_default();
     let mut p = pairs(&s);
     let alt = |x: &[u16]| is(x, "DSN") || is(x, "DRIVER") || is(x, "FILEDSN");
@@ -390,7 +390,7 @@ fn resolve(d: &'static Dbc, given: &mut Option<W>, hwnd: u32, completion: u16) -
 }
 
 /// SQLDriverConnect, and SQLBrowseConnect (`completion` None).
-fn with_string(e: Enc, h: u32, hwnd: u32, s: u32, n: i16, out: u32, cap: i16, len: u32, completion: Option<u16>) -> Ret {
+fn with_string(e: Enc, h: usize, hwnd: usize, s: usize, n: i16, out: usize, cap: i16, len: usize, completion: Option<u16>) -> Ret {
     let browse = completion.is_none();
     let d = match start(h, e, browse) {
         Ok(d) => d,
@@ -432,7 +432,7 @@ fn with_string(e: Enc, h: u32, hwnd: u32, s: u32, n: i16, out: u32, cap: i16, le
         let to = drv.enc(driver::CONNECT);
         let part = |k| In::of(value(&p, k).map_or(&[], |v| v), to, true, Unit::Chars);
         let (a, b, c) = (part("DSN"), part("UID"), part("PWD"));
-        let r = drv.call(driver::CONNECT, &[d.h.get(), a.p, a.len as u32, b.p, b.len as u32, c.p, c.len as u32]);
+        let r = drv.call(driver::CONNECT, &[d.h.get(), a.p, a.len as usize, b.p, b.len as usize, c.p, c.len as usize]);
         let r = settle(d, r, attrs);
         if ok(r) && give(e, Unit::Chars, &t, out, cap as i32, len, false) {
             return d.diag.info("01004");
@@ -445,8 +445,8 @@ fn with_string(e: Enc, h: u32, hwnd: u32, s: u32, n: i16, out: u32, cap: i16, le
     let mut o = Out::new(e, to, Unit::Chars, out, cap as i32, len, false);
     let a = o.args();
     let r = match completion {
-        Some(c) => drv.call(f, &[d.h.get(), hwnd, i.p, i.len as u32, a[0], a[1], a[2], c as u32]),
-        None => drv.call(f, &[d.h.get(), i.p, i.len as u32, a[0], a[1], a[2]]),
+        Some(c) => drv.call(f, &[d.h.get(), hwnd, i.p, i.len as usize, a[0], a[1], a[2], c as usize]),
+        None => drv.call(f, &[d.h.get(), i.p, i.len as usize, a[0], a[1], a[2]]),
     };
     let r = settle(d, r, attrs);
     let r = o.done(r, &d.diag);
@@ -475,27 +475,27 @@ fn save(p: &[(W, W)], file: &[u16], path: &[u16]) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDriverConnect(h: u32, hwnd: u32, s: u32, n: i16, out: u32, cap: i16, len: u32, completion: u16) -> Ret {
+pub extern "stdcall" fn SQLDriverConnect(h: usize, hwnd: usize, s: usize, n: i16, out: usize, cap: i16, len: usize, completion: u16) -> Ret {
     told("SQLDriverConnect", with_string(Enc::A, h, hwnd, s, n, out, cap, len, Some(completion)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDriverConnectW(h: u32, hwnd: u32, s: u32, n: i16, out: u32, cap: i16, len: u32, completion: u16) -> Ret {
+pub extern "stdcall" fn SQLDriverConnectW(h: usize, hwnd: usize, s: usize, n: i16, out: usize, cap: i16, len: usize, completion: u16) -> Ret {
     told("SQLDriverConnectW", with_string(Enc::W, h, hwnd, s, n, out, cap, len, Some(completion)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBrowseConnect(h: u32, s: u32, n: i16, out: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLBrowseConnect(h: usize, s: usize, n: i16, out: usize, cap: i16, len: usize) -> Ret {
     told("SQLBrowseConnect", with_string(Enc::A, h, 0, s, n, out, cap, len, None))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLBrowseConnectW(h: u32, s: u32, n: i16, out: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLBrowseConnectW(h: usize, s: usize, n: i16, out: usize, cap: i16, len: usize) -> Ret {
     told("SQLBrowseConnectW", with_string(Enc::W, h, 0, s, n, out, cap, len, None))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLDisconnect(h: u32) -> Ret {
+pub extern "stdcall" fn SQLDisconnect(h: usize) -> Ret {
     let Some(d) = handles::dbc(h) else { return INVALID_HANDLE };
     d.diag.clear();
     if d.link.get() == Link::Off {
@@ -516,7 +516,7 @@ pub extern "stdcall" fn SQLDisconnect(h: u32) -> Ret {
 }
 
 /// A connected connection and its driver.
-fn connected(h: u32) -> Result<(&'static Dbc, &'static Driver), Ret> {
+fn connected(h: usize) -> Result<(&'static Dbc, &'static Driver), Ret> {
     let d = handles::dbc(h).ok_or(INVALID_HANDLE)?;
     d.diag.clear();
     match (d.drv.get(), d.link.get()) {
@@ -529,9 +529,9 @@ fn connected(h: u32) -> Result<(&'static Dbc, &'static Driver), Ret> {
 
 fn end(d: &Dbc, drv: &Driver, how: i16) -> Ret {
     let r = if drv.v3 {
-        drv.call(driver::END_TRAN, &[H_DBC, d.h.get(), how as u32])
+        drv.call(driver::END_TRAN, &[H_DBC, d.h.get(), how as usize])
     } else {
-        drv.call(driver::TRANSACT, &[0, d.h.get(), how as u32])
+        drv.call(driver::TRANSACT, &[0, d.h.get(), how as usize])
     };
     d.diag.from_driver(r);
     if ok(r) {
@@ -541,7 +541,7 @@ fn end(d: &Dbc, drv: &Driver, how: i16) -> Ret {
     r
 }
 
-fn end_tran(kind: u32, h: u32, how: i16) -> Ret {
+fn end_tran(kind: usize, h: usize, how: i16) -> Ret {
     if kind == H_DBC {
         return match connected(h) {
             Ok((d, _)) if !(0..=1).contains(&how) => d.diag.post("HY012"),
@@ -578,12 +578,12 @@ fn end_tran(kind: u32, h: u32, how: i16) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLEndTran(kind: i16, h: u32, how: i16) -> Ret {
-    told("SQLEndTran", end_tran(kind as u32, h, how))
+pub extern "stdcall" fn SQLEndTran(kind: i16, h: usize, how: i16) -> Ret {
+    told("SQLEndTran", end_tran(kind as usize, h, how))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLTransact(henv: u32, hdbc: u32, how: u16) -> Ret {
+pub extern "stdcall" fn SQLTransact(henv: usize, hdbc: usize, how: u16) -> Ret {
     told("SQLTransact", if hdbc != 0 { end_tran(H_DBC, hdbc, how as i16) } else { end_tran(H_ENV, henv, how as i16) })
 }
 
@@ -606,7 +606,14 @@ fn is_text(id: i32, len: i32) -> bool {
     }
 }
 
-fn set_connect(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
+/// Whether an attribute is as wide as a pointer: SQL_ATTR_ASYNC_ENABLE,
+/// _ODBC_CURSORS, _QUIET_MODE and _ENLIST_IN_DTC. The other numbers are
+/// SQLUINTEGERs.
+fn long(id: i32) -> bool {
+    matches!(id, 4 | ODBC_CURSORS | 111 | 1207)
+}
+
+fn set_connect(e: Enc, h: usize, id: i32, val: usize, len: i32) -> Ret {
     let Some(d) = handles::dbc(h) else { return INVALID_HANDLE };
     d.diag.clear();
     let string = is_text(id, len);
@@ -655,7 +662,7 @@ fn set_connect(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
     }
     // A string in the driver's own characters: as the program gave it.
     let r = if string && drv.v3 && drv.enc(f) == e {
-        drv.call(f, &[d.h.get(), id as u32, val, len as u32])
+        drv.call(f, &[d.h.get(), id as usize, val, len as usize])
     } else {
         set_attr(d, drv, &a)
     };
@@ -663,12 +670,12 @@ fn set_connect(e: Enc, h: u32, id: i32, val: u32, len: i32) -> Ret {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetConnectAttr(h: u32, id: i32, val: u32, len: i32) -> Ret {
+pub extern "stdcall" fn SQLSetConnectAttr(h: usize, id: i32, val: usize, len: i32) -> Ret {
     told("SQLSetConnectAttr", set_connect(Enc::A, h, id, val, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetConnectAttrW(h: u32, id: i32, val: u32, len: i32) -> Ret {
+pub extern "stdcall" fn SQLSetConnectAttrW(h: usize, id: i32, val: usize, len: i32) -> Ret {
     told("SQLSetConnectAttrW", set_connect(Enc::W, h, id, val, len))
 }
 
@@ -678,21 +685,21 @@ fn option_len(id: u16) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetConnectOption(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLSetConnectOption(h: usize, id: u16, val: usize) -> Ret {
     told("SQLSetConnectOption", set_connect(Enc::A, h, id as i32, val, option_len(id)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLSetConnectOptionW(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLSetConnectOptionW(h: usize, id: u16, val: usize) -> Ret {
     told("SQLSetConnectOptionW", set_connect(Enc::W, h, id as i32, val, option_len(id)))
 }
 
-fn get_connect(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+fn get_connect(e: Enc, h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     let Some(d) = handles::dbc(h) else { return INVALID_HANDLE };
     d.diag.clear();
-    let number = |v: u32| {
-        put(val, v);
-        put(len, 4u32);
+    let number = |v: usize| {
+        if long(id) { put(val, v) } else { put(val, v as u32) };
+        put(len, if long(id) { size_of::<usize>() as u32 } else { 4 });
         SUCCESS
     };
     let string = |t: &[u16]| if give(e, Unit::Bytes, t, val, cap, len, true) { d.diag.info("01004") } else { SUCCESS };
@@ -722,16 +729,16 @@ fn get_connect(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
         return d.diag.post("IM001");
     }
     if !is_text(id, 0) {
-        let r = if drv.v3 { drv.call(f, &[d.h.get(), id as u32, val, cap as u32, len]) } else { drv.call(f, &[d.h.get(), id as u32, val]) };
+        let r = if drv.v3 { drv.call(f, &[d.h.get(), id as usize, val, cap as usize, len]) } else { drv.call(f, &[d.h.get(), id as usize, val]) };
         if ok(r) && !drv.v3 {
-            put(len, 4u32);
+            put(len, if long(id) { size_of::<usize>() as u32 } else { 4 });
         }
         return d.diag.from_driver(r);
     }
     if !drv.v3 {
         // SQL_MAX_OPTION_STRING_LENGTH
         let mut b = [0u16; 257];
-        let r = d.diag.from_driver(drv.call(f, &[d.h.get(), id as u32, b.as_mut_ptr() as u32]));
+        let r = d.diag.from_driver(drv.call(f, &[d.h.get(), id as usize, b.as_mut_ptr() as usize]));
         if !ok(r) {
             return r;
         }
@@ -740,27 +747,27 @@ fn get_connect(e: Enc, h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
     }
     let mut o = Out::new(e, drv.enc(f), Unit::Bytes, val, cap, len, true);
     let a = o.args();
-    let r = d.diag.from_driver(drv.call(f, &[d.h.get(), id as u32, a[0], a[1], a[2]]));
+    let r = d.diag.from_driver(drv.call(f, &[d.h.get(), id as usize, a[0], a[1], a[2]]));
     o.done(r, &d.diag)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetConnectAttr(h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetConnectAttr(h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     told("SQLGetConnectAttr", get_connect(Enc::A, h, id, val, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetConnectAttrW(h: u32, id: i32, val: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetConnectAttrW(h: usize, id: i32, val: usize, cap: i32, len: usize) -> Ret {
     told("SQLGetConnectAttrW", get_connect(Enc::W, h, id, val, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetConnectOption(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLGetConnectOption(h: usize, id: u16, val: usize) -> Ret {
     told("SQLGetConnectOption", get_connect(Enc::A, h, id as i32, val, if is_text(id as i32, 0) { 256 } else { 0 }, 0))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetConnectOptionW(h: u32, id: u16, val: u32) -> Ret {
+pub extern "stdcall" fn SQLGetConnectOptionW(h: usize, id: u16, val: usize) -> Ret {
     told("SQLGetConnectOptionW", get_connect(Enc::W, h, id as i32, val, if is_text(id as i32, 0) { 512 } else { 0 }, 0))
 }
 
@@ -771,7 +778,7 @@ const TEXT_INFO: &[u16] = &[
     2, 6, 7, 10, 11, 13, 14, 16, 17, 18, 19, 20, 21, 25, 27, 29, 36, 37, 38, 39, 40, 41, 42, 45, 47, 73, 77, 87, 89, 90, 94, 103, 111, 113, 171, 10000, 10002, 10003, 10004,
 ];
 
-fn get_info(e: Enc, h: u32, id: u16, val: u32, cap: i16, len: u32) -> Ret {
+fn get_info(e: Enc, h: usize, id: u16, val: usize, cap: i16, len: usize) -> Ret {
     let Some(d) = handles::dbc(h) else { return INVALID_HANDLE };
     d.diag.clear();
     if cap < 0 && TEXT_INFO.contains(&id) {
@@ -803,28 +810,28 @@ fn get_info(e: Enc, h: u32, id: u16, val: u32, cap: i16, len: u32) -> Ret {
     };
     if let Some(v) = own {
         put(val, v);
-        put(len, 4u16);
+        put(len, size_of::<usize>() as u16);
         return SUCCESS;
     }
     if !drv.has(driver::GET_INFO) {
         return d.diag.post("IM001");
     }
     if !TEXT_INFO.contains(&id) {
-        return d.diag.from_driver(drv.call(driver::GET_INFO, &[d.h.get(), id as u32, val, cap as i32 as u32, len]));
+        return d.diag.from_driver(drv.call(driver::GET_INFO, &[d.h.get(), id as usize, val, cap as i32 as usize, len]));
     }
     let mut o = Out::new(e, drv.enc(driver::GET_INFO), Unit::Bytes, val, cap as i32, len, false);
     let a = o.args();
-    let r = d.diag.from_driver(drv.call(driver::GET_INFO, &[d.h.get(), id as u32, a[0], a[1], a[2]]));
+    let r = d.diag.from_driver(drv.call(driver::GET_INFO, &[d.h.get(), id as usize, a[0], a[1], a[2]]));
     o.done(r, &d.diag)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetInfo(h: u32, id: u16, val: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetInfo(h: usize, id: u16, val: usize, cap: i16, len: usize) -> Ret {
     told("SQLGetInfo", get_info(Enc::A, h, id, val, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetInfoW(h: u32, id: u16, val: u32, cap: i16, len: u32) -> Ret {
+pub extern "stdcall" fn SQLGetInfoW(h: usize, id: u16, val: usize, cap: i16, len: usize) -> Ret {
     told("SQLGetInfoW", get_info(Enc::W, h, id, val, cap, len))
 }
 
@@ -853,7 +860,7 @@ fn supported(drv: &Driver, f: usize) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLGetFunctions(h: u32, id: u16, out: u32) -> Ret {
+pub extern "stdcall" fn SQLGetFunctions(h: usize, id: u16, out: usize) -> Ret {
     let (d, drv) = match connected(h) {
         Ok(v) => v,
         // ODBC's answer for an unconnected one: HY010.
@@ -888,7 +895,7 @@ pub extern "stdcall" fn SQLGetFunctions(h: u32, id: u16, out: u32) -> Ret {
     told("SQLGetFunctions", SUCCESS)
 }
 
-fn native(e: Enc, h: u32, s: u32, n: i32, buf: u32, cap: i32, len: u32) -> Ret {
+fn native(e: Enc, h: usize, s: usize, n: i32, buf: usize, cap: i32, len: usize) -> Ret {
     let (d, drv) = match connected(h) {
         Ok(v) => v,
         Err(r) => return r,
@@ -900,16 +907,16 @@ fn native(e: Enc, h: u32, s: u32, n: i32, buf: u32, cap: i32, len: u32) -> Ret {
     let Ok(i) = In::new(e, to, s, n, Unit::Chars) else { return d.diag.post("HY090") };
     let mut o = Out::new(e, to, Unit::Chars, buf, cap, len, true);
     let a = o.args();
-    let r = d.diag.from_driver(drv.call(driver::NATIVE_SQL, &[d.h.get(), i.p, i.len as u32, a[0], a[1], a[2]]));
+    let r = d.diag.from_driver(drv.call(driver::NATIVE_SQL, &[d.h.get(), i.p, i.len as usize, a[0], a[1], a[2]]));
     o.done(r, &d.diag)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLNativeSql(h: u32, s: u32, n: i32, buf: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLNativeSql(h: usize, s: usize, n: i32, buf: usize, cap: i32, len: usize) -> Ret {
     told("SQLNativeSql", native(Enc::A, h, s, n, buf, cap, len))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SQLNativeSqlW(h: u32, s: u32, n: i32, buf: u32, cap: i32, len: u32) -> Ret {
+pub extern "stdcall" fn SQLNativeSqlW(h: usize, s: usize, n: i32, buf: usize, cap: i32, len: usize) -> Ret {
     told("SQLNativeSqlW", native(Enc::W, h, s, n, buf, cap, len))
 }

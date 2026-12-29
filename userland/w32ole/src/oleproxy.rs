@@ -13,9 +13,9 @@ use alloc::{boxed::Box, vec::Vec};
 use crate::com::{CoTaskMemFree, Guid};
 use crate::dataobj::{block_bytes, new_block};
 use crate::handler::{picture_bits, picture_handle};
-use crate::ole2::ReleaseStgMedium;
+use crate::ole2::{self, ReleaseStgMedium};
 use crate::wire::{self, Rd, Res, W};
-use crate::{call_method, E_FAIL, E_INVALIDARG, E_NOTIMPL, S_OK};
+use crate::{at, call_method, handle, PTR, E_FAIL, E_INVALIDARG, E_NOTIMPL, S_OK};
 
 /// A parameter. Pointers may be NULL unless the method needs them.
 #[derive(Clone, Copy)]
@@ -25,8 +25,9 @@ pub enum P {
     Q,
     /// DWORDs the method writes: 1, 2 (a SIZEL, a ULARGE_INTEGER)...
     Out(usize),
-    /// Bytes the method reads: a RECT, a MSG, a FILETIME.
+    /// Bytes the method reads: a RECT, a FILETIME.
     In(usize),
+    Msg,
     Str,
     OutStr,
     Guid,
@@ -173,7 +174,7 @@ static TABLE: [Fixed; 19] = [
             &[D, D, OutIf(MONIKER)],
             &[If(DATAOBJECT), D, D],
             &[D, OutIf(DATAOBJECT)],
-            &[D, In(28), If(CLIENTSITE), D, D, In(16)],
+            &[D, Msg, If(CLIENTSITE), D, D, In(16)],
             &[OutIf(ENUMVERB)],
             &[],
             &[],
@@ -214,22 +215,27 @@ pub fn find(iid: &Guid) -> Option<&'static Fixed> {
 
 // ---- Values ----
 
-unsafe fn rd(p: u32, k: usize) -> u32 {
+unsafe fn rd(p: usize, k: usize) -> u32 {
     unsafe { (p as *const u32).add(k).read_unaligned() }
 }
 
-unsafe fn raw<'a>(p: u32, n: usize) -> &'a [u8] {
+/// A pointer or handle there.
+unsafe fn rp(p: usize) -> usize {
+    unsafe { (p as *const usize).read_unaligned() }
+}
+
+unsafe fn raw<'a>(p: usize, n: usize) -> &'a [u8] {
     if p == 0 || n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p as *const u8, n) } }
 }
 
-unsafe fn poke(p: u32, b: &[u8]) {
+unsafe fn poke(p: usize, b: &[u8]) {
     if p != 0 {
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, b.len()) };
     }
 }
 
 /// An interface pointer, NULL if it cannot be sent: whether it was.
-unsafe fn put_if(w: &mut W, p: u32, iid: &Guid) -> bool {
+unsafe fn put_if(w: &mut W, p: usize, iid: &Guid) -> bool {
     let at = w.0.len();
     if p != 0 && *iid == MONIKER {
         if let Some(b) = crate::moniker::to_bytes(p) {
@@ -250,27 +256,28 @@ unsafe fn put_if(w: &mut W, p: u32, iid: &Guid) -> bool {
     p == 0
 }
 
-unsafe fn put_format(w: &mut W, p: u32) {
+unsafe fn put_format(w: &mut W, p: usize) {
     w.u8((p != 0) as u8);
     if p != 0 {
-        for k in [0, 2, 3, 4] {
-            w.u32(unsafe { rd(p, k) });
+        let f = unsafe { *(p as *const ole2::Format) };
+        for v in [f.cf, f.aspect, f.lindex, f.tymed] {
+            w.u32(v);
         }
     }
 }
 
-fn get_format(r: &mut Rd) -> Res<Option<[u32; 5]>> {
+fn get_format(r: &mut Rd) -> Res<Option<ole2::Format>> {
     if r.u8()? == 0 {
         return Ok(None);
     }
-    Ok(Some([r.u32()? & 0xffff, 0, r.u32()?, r.u32()?, r.u32()?]))
+    Ok(Some(ole2::Format { cf: r.u32()? & 0xffff, ptd: 0, aspect: r.u32()?, lindex: r.u32()?, tymed: r.u32()? }))
 }
 
 const DV_E_TYMED: u32 = 0x8004_0069;
 
 /// An STGMEDIUM (`cf`: what format it holds).
-unsafe fn put_medium(w: &mut W, p: u32) -> Res<()> {
-    let (tymed, h) = if p == 0 { (0, 0) } else { unsafe { (rd(p, 0), rd(p, 1)) } };
+unsafe fn put_medium(w: &mut W, p: usize) -> Res<()> {
+    let ole2::Medium { tymed, h, .. } = if p == 0 { ole2::Medium::NONE } else { unsafe { *(p as *const ole2::Medium) } };
     if h == 0 {
         w.u32(tymed);
         w.u8(0);
@@ -302,10 +309,10 @@ unsafe fn put_medium(w: &mut W, p: u32) -> Res<()> {
     Ok(())
 }
 
-unsafe fn get_medium(r: &mut Rd) -> Res<[u32; 3]> {
+unsafe fn get_medium(r: &mut Rd) -> Res<ole2::Medium> {
     let tymed = r.u32()?;
     if r.u8()? == 0 {
-        return Ok([tymed, 0, 0]);
+        return Ok(ole2::Medium { tymed, ..ole2::Medium::NONE });
     }
     let h = match tymed {
         1 => new_block(r.bytes()?, 0x2002),
@@ -316,88 +323,133 @@ unsafe fn get_medium(r: &mut Rd) -> Res<[u32; 3]> {
             picture_handle(tymed, head, r.bytes()?)
         }
     };
-    if h == 0 { Err(crate::E_OUTOFMEMORY) } else { Ok([tymed, h, 0]) }
+    if h == 0 { Err(crate::E_OUTOFMEMORY) } else { Ok(ole2::Medium { tymed, h, unk: 0 }) }
 }
 
 /// A string for the caller to CoTaskMemFree.
-fn task_wstr(s: &[u16]) -> u32 {
-    let p = crate::com::CoTaskMemAlloc(2 * s.len() as u32 + 2) as *mut u16;
+fn task_wstr(s: &[u16]) -> usize {
+    let p = crate::com::CoTaskMemAlloc(2 * s.len() + 2) as *mut u16;
     if !p.is_null() {
         unsafe {
             core::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len());
             p.add(s.len()).write(0);
         }
     }
-    p as u32
+    p as usize
 }
 
-const STAT: usize = 72;
-const VERB: usize = 16;
+/// A structure with a name (CoTaskMemAlloc'd): its size, where the name
+/// is, and its other parts, which go as they are in either width.
+struct Named {
+    size: usize,
+    name: usize,
+    parts: [(usize, usize); 2],
+}
 
-/// A structure that begins with a name (STATSTG) or has one at `at`
-/// (OLEVERB): the name, then its other bytes.
-unsafe fn put_named(w: &mut W, p: u32, size: usize, at: usize) {
-    let s = unsafe { rd(p, at) };
+/// STATSTG: the name, the type, the rest from cbSize.
+const STAT: Named = Named { size: at(72, 80), name: 0, parts: [(PTR, 4), (2 * PTR, 64)] };
+/// OLEVERB: the verb, the name, flags and attributes.
+const VERB: Named = Named { size: at(16, 24), name: PTR, parts: [(0, 4), (2 * PTR, 8)] };
+
+unsafe fn put_named(w: &mut W, p: usize, n: &Named) {
+    let s = unsafe { rp(p + n.name) };
     w.wstr(if s == 0 { None } else { Some(unsafe { crate::wstr(s as *const u16) }) });
-    w.bytes(unsafe { raw(p, size) });
+    for (o, len) in n.parts {
+        w.0.extend_from_slice(unsafe { raw(p + o, len) });
+    }
 }
 
-unsafe fn get_named(r: &mut Rd, p: u32, at: usize) -> Res<()> {
+unsafe fn get_named(r: &mut Rd, p: usize, n: &Named) -> Res<()> {
     let s = r.wstr()?;
-    let b = r.bytes()?;
-    if p != 0 {
-        unsafe {
-            poke(p, b);
-            ((p as *mut u32).add(at)).write_unaligned(s.map_or(0, |s| task_wstr(&s)));
+    for (o, len) in n.parts {
+        let b = r.take(len)?;
+        if p != 0 {
+            unsafe { poke(p + o, b) };
         }
+    }
+    if p != 0 {
+        unsafe { ((p + n.name) as *mut usize).write_unaligned(s.map_or(0, |s| task_wstr(&s))) };
     }
     Ok(())
 }
 
+/// A MSG's numbers: the first four, handles and parameters, are a
+/// pointer's size each but the second; time and point follow.
+unsafe fn put_msg(w: &mut W, p: usize) {
+    w.u8((p != 0) as u8);
+    if p != 0 {
+        for k in [0, PTR, 2 * PTR, 3 * PTR, 4 * PTR, 4 * PTR + 4, 4 * PTR + 8] {
+            w.u32(unsafe { rd(p + k, 0) });
+        }
+    }
+}
+
+fn get_msg(r: &mut Rd) -> Res<Option<Vec<u8>>> {
+    if r.u8()? == 0 {
+        return Ok(None);
+    }
+    let mut b = Vec::new();
+    for _ in 0..4 {
+        b.extend_from_slice(&handle(r.u32()?).to_le_bytes());
+    }
+    b.extend_from_slice(r.take(12)?);
+    b.resize(at(28, 48), 0);
+    Ok(Some(b))
+}
+
+/// A structure's bytes.
+fn bytes_of<T>(t: &T) -> Vec<u8> {
+    unsafe { core::slice::from_raw_parts(t as *const T as *const u8, size_of::<T>()) }.to_vec()
+}
+
+const FORMAT: usize = size_of::<ole2::Format>();
+const MEDIUM: usize = size_of::<ole2::Medium>();
+
 // ---- The proxy ----
 
 /// A method's parameters: where each is on the stack, and how many
-/// DWORDs there are.
+/// words there are.
 fn layout(m: &[P]) -> (Vec<usize>, usize) {
     let mut n = 0;
     let at = m
         .iter()
         .map(|p| {
             let k = n;
-            n += if matches!(p, Q) { 2 } else { 1 };
+            n += if matches!(p, Q) { 8 / PTR } else { 1 };
             k
         })
         .collect();
     (at, n)
 }
 
-/// A proxy's call through slot `slot`: the result and how many DWORDs of
+/// A proxy's call through slot `slot`: the result and how many words of
 /// arguments there were.
-pub fn call(f: &Fixed, slot: u32, a: &dyn Fn(usize) -> u32, send: &dyn Fn(&[u8]) -> Res<Vec<u8>>) -> (u32, usize) {
+pub fn call(f: &Fixed, slot: u32, a: &dyn Fn(usize) -> usize, send: &dyn Fn(&[u8]) -> Res<Vec<u8>>) -> (u32, usize) {
     let Some(m) = f.methods.get(slot as usize - 3) else { return (crate::E_UNEXPECTED, 0) };
     let (at, n) = layout(m);
-    let r = unsafe { call_(f, m, &|k| a(at[k]), &|k| a(at[k] + 1), send) };
+    let r = unsafe { call_(f, m, &|k| a(at[k]), &|k| if PTR == 8 { (a(at[k]) as u64 >> 32) as u32 } else { a(at[k] + 1) as u32 }, send) };
     if crate::tracing() && !matches!(r, Ok(h) if h & 0x8000_0000 == 0) {
         crate::trace(format_args!("{:#x} slot {slot}: {:#x}", f.iid.d1, r.unwrap_or_else(|e| e)));
     }
     (r.unwrap_or_else(|e| e), n)
 }
 
-unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize) -> u32, send: &dyn Fn(&[u8]) -> Res<Vec<u8>>) -> Res<u32> {
+unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> usize, hi: &dyn Fn(usize) -> u32, send: &dyn Fn(&[u8]) -> Res<Vec<u8>>) -> Res<u32> {
     let mut w = W::default();
     for (k, p) in m.iter().enumerate() {
         let v = a(k);
         unsafe {
             match *p {
-                D => w.u32(v),
+                D => w.u32(v as u32),
                 Q => {
-                    w.u32(v);
+                    w.u32(v as u32);
                     w.u32(hi(k));
                 }
                 In(n) => {
                     w.u8((v != 0) as u8);
                     w.0.extend_from_slice(raw(v, n * (v != 0) as usize));
                 }
+                Msg => put_msg(&mut w, v),
                 Str => w.wstr(if v == 0 { None } else { Some(crate::wstr(v as *const u16)) }),
                 P::Guid => {
                     w.u8((v != 0) as u8);
@@ -413,15 +465,15 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
                 Format => put_format(&mut w, v),
                 Medium | FillMedium => put_medium(&mut w, v)?,
                 Palette => w.bytes(raw(v, if v == 0 { 0 } else { 4 + 4 * (rd(v, 0) >> 16) as usize })),
-                InArr(n, size) => w.bytes(raw(v, a(n) as usize * size)),
+                InArr(n, size) => w.bytes(raw(v, a(n) as u32 as usize * size)),
                 // What comes back starts empty.
                 OutIf(_) | OutAny(_) | OutStr => {
                     if v == 0 {
                         return Err(E_INVALIDARG);
                     }
-                    poke(v, &[0; 4]);
+                    poke(v, &[0; PTR]);
                 }
-                OutMedium => poke(v, &[0; 12]),
+                OutMedium => poke(v, &[0; MEDIUM]),
                 Out(_) | OutGuid | OutFormat | OutStat | Null | OutBytes(_) | OutFormats(_) | OutStats(_) | OutVerbs(_) => {}
             }
         }
@@ -452,32 +504,32 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
                 }
                 OutStr => {
                     let s = r.wstr()?;
-                    (v as *mut u32).write_unaligned(s.map_or(0, |s| task_wstr(&s)));
+                    (v as *mut usize).write_unaligned(s.map_or(0, |s| task_wstr(&s)));
                 }
                 OutIf(_) | OutAny(_) => {
                     let p = wire::get_iface(&mut r)?;
-                    (v as *mut u32).write_unaligned(p);
+                    (v as *mut usize).write_unaligned(p);
                 }
                 OutFormat => {
                     if let (Some(x), true) = (get_format(&mut r)?, v != 0) {
-                        (v as *mut [u32; 5]).write_unaligned(x);
+                        (v as *mut ole2::Format).write_unaligned(x);
                     }
                 }
                 OutMedium => {
                     let x = get_medium(&mut r)?;
                     if v != 0 {
-                        (v as *mut [u32; 3]).write_unaligned(x);
+                        (v as *mut ole2::Medium).write_unaligned(x);
                     }
                 }
                 FillMedium => {
                     // A block filled in there comes back into the caller's.
                     let b = r.bytes()?;
                     if v != 0 && rd(v, 0) == 1 {
-                        crate::dataobj::fill_block(rd(v, 1), b);
+                        crate::dataobj::fill_block((*(v as *const ole2::Medium)).h, b);
                     }
                 }
                 OutStat => {
-                    get_named(&mut r, v, 0)?;
+                    get_named(&mut r, v, &STAT)?;
                 }
                 OutBytes(_) => {
                     let b = r.bytes()?;
@@ -486,22 +538,22 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
                 OutFormats(_) => {
                     for j in 0..r.u32()? {
                         if let Some(x) = get_format(&mut r)? {
-                            ((v + 20 * j) as *mut [u32; 5]).write_unaligned(x);
+                            ((v + FORMAT * j as usize) as *mut ole2::Format).write_unaligned(x);
                         }
                     }
                 }
                 OutStats(_) => {
                     for j in 0..r.u32()? {
-                        get_named(&mut r, v + STAT as u32 * j, 0)?;
+                        get_named(&mut r, v + STAT.size * j as usize, &STAT)?;
                     }
                 }
                 OutVerbs(_) => {
                     for j in 0..r.u32()? {
-                        get_named(&mut r, v + VERB as u32 * j, 1)?;
+                        get_named(&mut r, v + VERB.size * j as usize, &VERB)?;
                     }
                 }
                 // SetData's medium is the object's now: ours goes.
-                Medium if !f.void && a(k + 1) != 0 && v != 0 => ReleaseStgMedium(v as *mut u32),
+                Medium if !f.void && a(k + 1) != 0 && v != 0 => ReleaseStgMedium(v as *mut ole2::Medium),
                 _ => {}
             }
         }
@@ -512,27 +564,28 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
 // ---- The stub ----
 
 /// Room for a parameter the method reads or writes.
-fn room(n: usize) -> Box<[u32]> {
-    alloc::vec![0u32; n.div_ceil(4).max(1)].into_boxed_slice()
+fn room(n: usize) -> Box<[u64]> {
+    alloc::vec![0u64; n.div_ceil(8).max(1)].into_boxed_slice()
 }
 
 /// Call the object for a proxy: its reply.
-pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
+pub unsafe fn serve(f: &Fixed, obj: usize, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
     let Some(m) = (slot as usize).checked_sub(3).and_then(|k| f.methods.get(k)) else { return Err(E_NOTIMPL) };
     // Each parameter's value(s) and what it points to.
-    let mut vals: Vec<[u32; 2]> = Vec::new();
-    let mut keep: Vec<Box<[u32]>> = Vec::new();
+    let mut vals: Vec<[usize; 2]> = Vec::new();
+    let mut keep: Vec<Box<[u64]>> = Vec::new();
     for p in m.iter() {
         let mut mem: Option<Vec<u8>> = None;
-        let mut v = [0u32; 2];
+        let mut v = [0usize; 2];
         match *p {
-            D => v[0] = r.u32()?,
-            Q => v = [r.u32()?, r.u32()?],
+            D => v[0] = r.u32()? as usize,
+            Q => v = [r.u32()? as usize, r.u32()? as usize],
             In(n) => {
                 if r.u8()? != 0 {
                     mem = Some(r.take(n)?.to_vec());
                 }
             }
+            Msg => mem = get_msg(r)?,
             Str => mem = r.wstr()?.map(|s| s.iter().chain(&[0]).flat_map(|c| c.to_le_bytes()).collect()),
             P::Guid => {
                 if r.u8()? != 0 {
@@ -540,24 +593,24 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                 }
             }
             If(_) => v[0] = unsafe { wire::get_iface(r) }.unwrap_or(0),
-            Format => mem = get_format(r)?.map(|x| x.iter().flat_map(|v| v.to_le_bytes()).collect()),
-            Medium | FillMedium => mem = Some(unsafe { get_medium(r)? }.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            Format => mem = get_format(r)?.map(|x| bytes_of(&x)),
+            Medium | FillMedium => mem = Some(bytes_of(&unsafe { get_medium(r)? })),
             Palette | InArr(..) => {
                 let b = r.bytes()?;
                 mem = (!b.is_empty()).then(|| b.to_vec());
             }
             Out(n) => mem = Some(alloc::vec![0; 4 * n]),
             OutGuid => mem = Some(alloc::vec![0; 16]),
-            OutStr | OutIf(_) | OutAny(_) => mem = Some(alloc::vec![0; 4]),
-            OutFormat => mem = Some(alloc::vec![0; 20]),
-            OutMedium => mem = Some(alloc::vec![0; 12]),
-            OutStat => mem = Some(alloc::vec![0; STAT]),
+            OutStr | OutIf(_) | OutAny(_) => mem = Some(alloc::vec![0; PTR]),
+            OutFormat => mem = Some(alloc::vec![0; FORMAT]),
+            OutMedium => mem = Some(alloc::vec![0; MEDIUM]),
+            OutStat => mem = Some(alloc::vec![0; STAT.size]),
             Null | OutBytes(_) | OutFormats(_) | OutStats(_) | OutVerbs(_) => {}
         }
         if let Some(b) = mem {
             let b2 = room(b.len());
-            unsafe { poke(b2.as_ptr() as u32, &b) };
-            v[0] = b2.as_ptr() as u32;
+            unsafe { poke(b2.as_ptr() as usize, &b) };
+            v[0] = b2.as_ptr() as usize;
             keep.push(b2);
         }
         vals.push(v);
@@ -566,23 +619,24 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
     for (k, p) in m.iter().enumerate() {
         let (n, size) = match *p {
             OutBytes(n) => (n, 1),
-            OutFormats(n) => (n, 20),
-            OutStats(n) => (n, STAT),
-            OutVerbs(n) => (n, VERB),
+            OutFormats(n) => (n, FORMAT),
+            OutStats(n) => (n, STAT.size),
+            OutVerbs(n) => (n, VERB.size),
             _ => continue,
         };
         // (A caller asks for more than there can be.)
-        let count = (vals[n][0] as usize).min((64 << 20) / size);
-        vals[n][0] = count as u32;
+        let count = vals[n][0].min((64 << 20) / size);
+        vals[n][0] = count;
         let b = room(count * size);
-        vals[k][0] = b.as_ptr() as u32;
+        vals[k][0] = b.as_ptr() as usize;
         keep.push(b);
     }
     let mut args = Vec::new();
     for (p, v) in m.iter().zip(&vals) {
-        args.push(v[0]);
         if matches!(p, Q) {
-            args.push(v[1]);
+            crate::invoke::push_u64(&mut args, v[0] as u64 | (v[1] as u64) << 32);
+        } else {
+            args.push(v[0]);
         }
     }
     let mut hr = unsafe { call_method(obj, slot as usize, &args) };
@@ -600,7 +654,7 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                 OutFormats(n) | OutStats(n) | OutVerbs(n) => (vals[n][0], k + 1),
                 _ => return 0,
             };
-            unsafe { rd(vals[done][0], 0) }.min(n)
+            unsafe { rd(vals[done][0], 0) }.min(n as u32) as usize
         };
         unsafe {
             match *p {
@@ -611,7 +665,7 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                 }
                 OutGuid if ok => out.guid(&(v as *const Guid).read_unaligned()),
                 OutStr if ok => {
-                    let s = rd(v, 0);
+                    let s = rp(v);
                     out.wstr(if s == 0 { None } else { Some(crate::wstr(s as *const u16)) });
                     CoTaskMemFree(s as *mut u8);
                 }
@@ -621,7 +675,7 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                         OutAny(n) if vals[n][0] != 0 => (vals[n][0] as *const Guid).read_unaligned(),
                         _ => crate::com::IID_IUNKNOWN,
                     };
-                    let i = rd(v, 0);
+                    let i = rp(v);
                     if !put_if(&mut out, i, &g) {
                         hr = E_FAIL;
                     }
@@ -634,34 +688,34 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                     if let Err(e) = put_medium(&mut out, v) {
                         hr = e;
                     }
-                    ReleaseStgMedium(v as *mut u32);
+                    ReleaseStgMedium(v as *mut ole2::Medium);
                 }
                 FillMedium => {
                     if ok {
-                        out.bytes(&if rd(v, 0) == 1 { block_bytes(rd(v, 1)) } else { Vec::new() });
+                        out.bytes(&if rd(v, 0) == 1 { block_bytes((*(v as *const ole2::Medium)).h) } else { Vec::new() });
                     }
-                    ReleaseStgMedium(v as *mut u32);
+                    ReleaseStgMedium(v as *mut ole2::Medium);
                 }
                 // The object keeps SetData's medium if told to.
-                Medium if f.void || !ok || vals[k + 1][0] == 0 => ReleaseStgMedium(v as *mut u32),
+                Medium if f.void || !ok || vals[k + 1][0] == 0 => ReleaseStgMedium(v as *mut ole2::Medium),
                 OutStat if ok => {
-                    put_named(&mut out, v, STAT, 0);
-                    CoTaskMemFree(rd(v, 0) as *mut u8);
+                    put_named(&mut out, v, &STAT);
+                    CoTaskMemFree(rp(v) as *mut u8);
                 }
-                OutBytes(_) if ok => out.bytes(raw(v, got() as usize)),
+                OutBytes(_) if ok => out.bytes(raw(v, got())),
                 OutFormats(_) if ok => {
-                    out.u32(got());
+                    out.u32(got() as u32);
                     for j in 0..got() {
-                        put_format(&mut out, v + 20 * j);
+                        put_format(&mut out, v + FORMAT * j);
                     }
                 }
                 OutStats(_) | OutVerbs(_) if ok => {
-                    let (size, at) = if matches!(p, OutStats(_)) { (STAT, 0) } else { (VERB, 1) };
-                    out.u32(got());
+                    let n = if matches!(p, OutStats(_)) { &STAT } else { &VERB };
+                    out.u32(got() as u32);
                     for j in 0..got() {
-                        let q = v + size as u32 * j;
-                        put_named(&mut out, q, size, at);
-                        CoTaskMemFree(rd(q, at) as *mut u8);
+                        let q = v + n.size * j;
+                        put_named(&mut out, q, n);
+                        CoTaskMemFree(rp(q + n.name) as *mut u8);
                     }
                 }
                 If(_) if v != 0 => crate::release(v),

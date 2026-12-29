@@ -14,6 +14,7 @@ mod lxload;
 pub use lxload::drop_kept_exes;
 mod neload;
 pub mod peload;
+mod peload64;
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -99,9 +100,19 @@ pub enum Format {
     Elf64,
     /// A 32-bit Windows module (PE32, docs/WIN32.md).
     Pe,
+    /// A 64-bit Windows module (PE32+, docs/WIN64.md).
+    Pe64,
+}
+
+impl Format {
+    /// A module of 64-bit code, in the 64-bit modules' namespace.
+    pub fn is64(self) -> bool {
+        matches!(self, Format::Elf64 | Format::Pe64)
+    }
 }
 
 pub use elfload::{is_elf64, resource as elf_resource};
+pub use peload64::is_pe64;
 
 /// A loaded object (LX) or segment (NE).
 pub struct Object {
@@ -303,15 +314,20 @@ impl Module {
                 Pending::target(&module_name(module), ImportBy::Name(name))
             }
             Some(Export::ForwardOrdinal { module, ordinal }) if depth < 8 => {
-                let m = load_global(module)?;
+                let m = self.forwarded(module)?;
                 m.resolve_ordinal(*ordinal, depth + 1)
             }
             Some(Export::ForwardName { module, name }) if depth < 8 => {
-                let m = load_global(module)?;
+                let m = self.forwarded(module)?;
                 m.resolve_name(name, depth + 1)
             }
             _ => Err(err::INVALID_ORDINAL),
         }
+    }
+
+    /// The module a forwarder of this one names: a 64-bit DLL's is one too.
+    fn forwarded(&self, module: &str) -> Result<Arc<Module>, u32> {
+        if self.format == Format::Pe64 { load_for64(module, None) } else { load_global(module) }
     }
 
     pub fn resolve_name(&self, name: &str, depth: u32) -> Result<Target, u32> {
@@ -553,7 +569,7 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
     let found = {
         let r = REGISTRY.lock();
         // 64-bit modules are another namespace (load_global64).
-        let named = |m: &&Arc<Module>| m.is_dll && m.format != Format::Elf64 && m.name.eq_ignore_ascii_case(&mname);
+        let named = |m: &&Arc<Module>| m.is_dll && !m.format.is64() && m.name.eq_ignore_ascii_case(&mname);
         let m = if by_path {
             // The kernel's API modules have no file.
             r.modules.iter().filter(named).find(|m| m.format == Format::Virtual)
@@ -562,7 +578,7 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
         };
         m.cloned()
     }
-    .or_else(|| if by_path { find_loaded_path(name) } else { None });
+    .or_else(|| if by_path { find_loaded_path(name).filter(|m| m.format != Format::Pe64) } else { None });
     if let Some(m) = found.and_then(reuse) {
         return Ok(m);
     }
@@ -582,7 +598,7 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
     // The LIBPATH led to a file already loaded: by its path, or under an
     // internal name that is not the file's (Open Watcom 2.0's wlink names
     // MYDLL.DLL "MYDLL.DLL"), which a load by name does not find.
-    if let Some(m) = find_loaded_path(&path).and_then(reuse) {
+    if let Some(m) = find_loaded_path(&path).filter(|m| m.format != Format::Pe64).and_then(reuse) {
         return Ok(m);
     }
     if is_elf64(&data) {
@@ -597,7 +613,7 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
 }
 
 /// Load (or find) a 64-bit DLL system-wide (docs/API64.md): the kernel's
-/// API modules, or ELF64 DLLs, found in `\RS2\DLL64` of the boot drive
+/// API modules, or 64-bit DLLs (ELF64, PE32+), found in `\RS2\DLL64` of the boot drive
 /// and then along the LIBPATH (files that are not 64-bit are passed over).
 /// 64-bit and 32-bit modules of one name are different modules.
 pub fn load_global64(name: &str) -> Result<Arc<Module>, u32> {
@@ -619,18 +635,18 @@ pub fn load_for64(name: &str, of: Option<&str>) -> Result<Arc<Module>, u32> {
             .find(|m| {
                 m.is_dll
                     && m.name.eq_ignore_ascii_case(&mname)
-                    && (m.format == Format::Virtual || (m.format == Format::Elf64 && !m.specific && !by_path))
+                    && (m.format == Format::Virtual || (m.format.is64() && !m.specific && !by_path))
             })
             .cloned()
     }
-    .or_else(|| if by_path { find_loaded_path(name).filter(|m| m.format == Format::Elf64) } else { None });
+    .or_else(|| if by_path { find_loaded_path(name).filter(|m| m.format.is64()) } else { None });
     // One of that name is loaded: from another place than the one beside?
     let mut another = false;
     if let Some(m) = found {
-        let beside = dir.filter(|_| m.format == Format::Elf64).map(|d| alloc::format!("{d}\\{mname}.DLL"));
+        let beside = dir.filter(|_| m.format.is64()).map(|d| alloc::format!("{d}\\{mname}.DLL"));
         match beside.filter(|b| !b.eq_ignore_ascii_case(&m.path) && crate::fs::exists(b)) {
             Some(b) => match find_loaded_path(&b) {
-                Some(m) if m.format == Format::Elf64 => return Ok(m),
+                Some(m) if m.format.is64() => return Ok(m),
                 _ => another = true,
             },
             None => return Ok(m),
@@ -640,11 +656,17 @@ pub fn load_for64(name: &str, of: Option<&str>) -> Result<Arc<Module>, u32> {
         set_fail(name);
         if e == err::FILE_NOT_FOUND { err::MOD_NOT_FOUND } else { e }
     })?;
-    if let Some(m) = find_loaded_path(&path).filter(|m| m.format == Format::Elf64) {
+    if let Some(m) = find_loaded_path(&path).filter(|m| m.format.is64()) {
         return Ok(m);
     }
-    let m = elfload::load(&path, data, true, by_path || another, None).inspect_err(|e| crate::trace!("loader: {path}: error {e}"))?;
+    if !is_elf64(&data) && !is_pe64(&data) {
+        return Err(err::BAD_EXE_FORMAT);
+    }
+    let m = load_image(&path, data, true, by_path || another, None).inspect_err(|e| crate::trace!("loader: {path}: error {e}"))?;
     register(m.clone());
+    if m.format == Format::Pe64 {
+        Pending::loaded(&m);
+    }
     Ok(m)
 }
 
@@ -1002,7 +1024,8 @@ fn load_image(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, space: Opt
     match os2_exe::detect(&data) {
         Ok(os2_exe::Format::Lx { header }) => lxload::load(path, data.clone(), header, dll, specific, space),
         Ok(os2_exe::Format::Ne { header }) => neload::load(path, data.clone(), header, dll, specific, space),
-        // Windows' 32-bit modules: rs2's Win32 layer (docs/WIN32.md).
+        // Windows' modules: rs2's Win32 layer (docs/WIN32.md, WIN64.md).
+        Ok(os2_exe::Format::Pe { header }) if is_pe64(&data) => peload64::load(path, data.clone(), header, dll, specific, space),
         Ok(os2_exe::Format::Pe { header }) => peload::load(path, data.clone(), header, dll, specific, space),
         // As IBM's _ldrOpenNewExe: DOS and LE (DOS extenders) files are
         // not OS/2 modules.
@@ -1109,7 +1132,9 @@ impl Pending {
             v
         };
         for i in importers {
-            let found = REGISTRY.lock().modules.iter().find(|x| x.name.eq_ignore_ascii_case(&i)).cloned();
+            // (The Win32 DLLs have a 32- and a 64-bit build of one name.)
+            let kin = |x: &&Arc<Module>| x.name.eq_ignore_ascii_case(&i) && x.format.is64() == m.format.is64();
+            let found = REGISTRY.lock().modules.iter().find(kin).cloned();
             if let Some(x) = found {
                 let mut c = x.cyclic.lock();
                 if !c.iter().any(|y| Arc::ptr_eq(y, m)) {
@@ -1136,6 +1161,11 @@ impl Imports {
     /// Load the modules `own` imports (system-wide, not attached); those
     /// still loading (a circular reference) are resolved from PENDING.
     fn load(own: &str, names: &[String]) -> Result<Imports, u32> {
+        Imports::load_with(own, names, load_global)
+    }
+
+    /// The same with `load` to load a module.
+    fn load_with(own: &str, names: &[String], load: impl Fn(&str) -> Result<Arc<Module>, u32>) -> Result<Imports, u32> {
         let mut v = Vec::with_capacity(names.len());
         for n in names {
             let mname = module_name(n);
@@ -1149,7 +1179,7 @@ impl Imports {
                 WAITING.lock().push((own.to_string(), mname.clone()));
                 v.push(Err(key));
             } else {
-                v.push(Ok(load_global(n)?));
+                v.push(Ok(load(n)?));
             }
         }
         Ok(Imports(v))
@@ -1236,6 +1266,7 @@ pub fn win16_import(name: &str) -> (String, u32) {
 /// rs2 DLLs that implement them (exporting Windows' names).
 pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("KERNEL32", "W32KERN"),
+    ("KERNELBASE", "W32KERN"),
     ("NTDLL", "W32NTDLL"),
     ("USER32", "W32USER"),
     ("GDI32", "W32USER"),
@@ -1257,6 +1288,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSVCR110", "W32CRT"),
     ("MSVCR120", "W32CRT"),
     ("UCRTBASE", "W32CRT"),
+    // Visual C++ 2015's and later: exceptions and the memory functions.
+    ("VCRUNTIME140", "W32CRT"),
+    ("VCRUNTIME140_1", "W32CRT"),
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
@@ -1381,16 +1415,20 @@ pub fn prefer_installed(name: &str) -> Option<&'static str> {
 /// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
     let m = module_name(name);
-    m.starts_with("API-MS-WIN-CRT-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
+    m.starts_with("API-MS-WIN-CRT-") || m.starts_with("API-MS-WIN-CORE-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
 }
 
 /// The module an import of `name` by a Win32 module loads: an rs2 Win32
 /// DLL for the system DLLs (the UCRT's API sets, `api-ms-win-crt-*`, are
-/// W32CRT), else the module name.
+/// W32CRT, KERNEL32's, `api-ms-win-core-*`, W32KERN), else the module
+/// name.
 pub fn win32_import(name: &str) -> String {
     let m = module_name(name);
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
+    }
+    if m.starts_with("API-MS-WIN-CORE-") {
+        return String::from("W32KERN");
     }
     match WIN32_MODULES.iter().find(|(n, _)| *n == m) {
         Some(&(_, rs2)) => String::from(rs2),

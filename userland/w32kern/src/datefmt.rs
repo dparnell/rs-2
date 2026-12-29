@@ -286,16 +286,21 @@ unsafe fn num_fmt(p: *const u32, currency: bool, wide: bool) -> NumFmt {
         };
     }
     let w = |i: usize| unsafe { p.add(i).read_unaligned() };
-    let s = |i: usize| if wide { pic_w(w(i) as *const u16) } else { pic_a(w(i) as *const u8) }.unwrap_or_default();
+    // The strings are pointers: where they are depends on their width.
+    let at = |off32: usize, off64: usize| if size_of::<usize>() == 8 { off64 } else { off32 };
+    let s = |off: usize| {
+        let v = unsafe { (p.byte_add(off) as *const usize).read_unaligned() };
+        if wide { pic_w(v as *const u16) } else { pic_a(v as *const u8) }.unwrap_or_default()
+    };
     NumFmt {
         digits: w(0),
         leading_zero: w(1) != 0,
         grouping: w(2),
-        decimal: s(3),
-        thousand: s(4),
-        negative: w(5),
-        positive: if currency { w(6) } else { 0 },
-        symbol: if currency { s(7) } else { Vec::new() },
+        decimal: s(at(12, 16)),
+        thousand: s(at(16, 24)),
+        negative: w(at(20, 32) / 4),
+        positive: if currency { w(at(24, 36) / 4) } else { 0 },
+        symbol: if currency { s(at(28, 40)) } else { Vec::new() },
     }
 }
 
@@ -447,8 +452,8 @@ fn each(f: usize, list: &[&[u8]], wide: bool) -> i32 {
         let mut z = s.to_vec();
         z.push(0);
         let w = to_wide(&z);
-        let p = if wide { w.as_ptr() as u32 } else { z.as_ptr() as u32 };
-        let f: unsafe extern "stdcall" fn(u32) -> i32 = unsafe { core::mem::transmute(f) };
+        let p = if wide { w.as_ptr() as usize } else { z.as_ptr() as usize };
+        let f: unsafe extern "stdcall" fn(usize) -> i32 = unsafe { core::mem::transmute(f) };
         if unsafe { f(p) } == 0 {
             break;
         }
@@ -566,8 +571,8 @@ fn enum_item(proc_: u32, cal: u32, ty: u32) -> Result<Vec<u8>, u32> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumCalendarInfoA(proc_: u32, _lcid: u32, cal: u32, ty: u32) -> i32 {
-    match enum_item(proc_, cal, ty) {
+pub unsafe extern "stdcall" fn EnumCalendarInfoA(proc_: usize, _lcid: u32, cal: u32, ty: u32) -> i32 {
+    match enum_item(proc_ as u32, cal, ty) {
         Ok(s) => {
             let f: EnumA = unsafe { core::mem::transmute(proc_ as usize) };
             unsafe { f(crate::z(&s).as_ptr()) };
@@ -578,8 +583,8 @@ pub unsafe extern "stdcall" fn EnumCalendarInfoA(proc_: u32, _lcid: u32, cal: u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumCalendarInfoW(proc_: u32, _lcid: u32, cal: u32, ty: u32) -> i32 {
-    match enum_item(proc_, cal, ty) {
+pub unsafe extern "stdcall" fn EnumCalendarInfoW(proc_: usize, _lcid: u32, cal: u32, ty: u32) -> i32 {
+    match enum_item(proc_ as u32, cal, ty) {
         Ok(s) => {
             let f: EnumW = unsafe { core::mem::transmute(proc_ as usize) };
             let mut w = to_wide(&s);
@@ -592,8 +597,8 @@ pub unsafe extern "stdcall" fn EnumCalendarInfoW(proc_: u32, _lcid: u32, cal: u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumCalendarInfoExA(proc_: u32, _lcid: u32, cal: u32, ty: u32) -> i32 {
-    match enum_item(proc_, cal, ty) {
+pub unsafe extern "stdcall" fn EnumCalendarInfoExA(proc_: usize, _lcid: u32, cal: u32, ty: u32) -> i32 {
+    match enum_item(proc_ as u32, cal, ty) {
         Ok(s) => {
             let f: EnumExA = unsafe { core::mem::transmute(proc_ as usize) };
             unsafe { f(crate::z(&s).as_ptr(), CAL_GREGORIAN) };
@@ -604,8 +609,8 @@ pub unsafe extern "stdcall" fn EnumCalendarInfoExA(proc_: u32, _lcid: u32, cal: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn EnumCalendarInfoExW(proc_: u32, _lcid: u32, cal: u32, ty: u32) -> i32 {
-    match enum_item(proc_, cal, ty) {
+pub unsafe extern "stdcall" fn EnumCalendarInfoExW(proc_: usize, _lcid: u32, cal: u32, ty: u32) -> i32 {
+    match enum_item(proc_ as u32, cal, ty) {
         Ok(s) => {
             let f: EnumExW = unsafe { core::mem::transmute(proc_ as usize) };
             let mut w = to_wide(&s);

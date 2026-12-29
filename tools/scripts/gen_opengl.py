@@ -12,7 +12,7 @@ Signatures come from Mesa's GL registry (gl.xml, work/mesa after
 userland64/mesa/build.sh) and GLU's glu.h (work/opengl after
 userland64/opengl/build.sh); PGL's are below.
 
-    gen_opengl.py            write the three files
+    gen_opengl.py            write the files
 """
 
 import os
@@ -252,6 +252,55 @@ def wrapper(o, name, ret, params, call, proc=False):
     return f"static uint64_t e{o}(const uint32_t *a) {{ (void)a; {body} }} /* {name} */\n", words
 
 
+def wrapper64(o, name, ret, params, call, proc=False, ci=False):
+    """The entry of `o` for 64-bit Win32 programs: a function in Windows'
+    x64 convention with the C types themselves, so nothing is widened or
+    narrowed. It puts its arguments in a structure and has them passed on
+    (`c<o>`) on the thread's own stack (ogl_w64_run). With `ci`, color
+    index contexts get it first, as dwords (a pointer's high half beside
+    them)."""
+    fields = [(t, f"a{i}") for i, (t, _, _) in enumerate(params)]
+    void = kind(ret) == "v"
+    out = []
+    if fields or not void:
+        out.append(f"struct s{o} {{ " + "".join(f"{t} {n}; " for t, n in fields) + ("" if void else f"{ret} r; ") + "};\n")
+        get = f"struct s{o} *s = p; "
+    else:
+        get = "(void)p; "
+    body = get
+    if ci:
+        words = []
+        high = "0"
+        for t, n in fields:
+            k = kind(t)
+            if k == "f":
+                words.append(f"FW(s->{n})")
+            elif k == "d":
+                words += [f"DW(s->{n}, 0)", f"DW(s->{n}, 1)"]
+            elif k == "p":
+                words.append(f"(uint32_t)(uintptr_t)s->{n}")
+                high = f"(uintptr_t)s->{n} >> 32"
+            else:
+                words.append(f"(uint32_t)s->{n}")
+        body += (f"if (ogl_ci_count) {{ uint32_t d[] = {{{', '.join(words or ['0'])}}}; uint64_t r; "
+                 f"if (ogl_ci_call64({o}, d, {high}, &r)) {{ {'' if void else f's->r = ({ret})r; '}return; }} }} ")
+    if proc:
+        body += (f"static __typeof__({name}) *f; "
+                 f"if (!f && !(f = (__typeof__({name}) *)ogl_proc(\"{name}\"))) return; ")
+        call = "f"
+    if params and any(x in params[0][0] for x in GLU_OBJECTS):
+        body += "ogl_glu_object((void *)s->a0); "
+    body += ("" if void else "s->r = ") + f"{call}({', '.join('s->' + n for _, n in fields)});"
+    out.append(f"static void c{o}(void *p) {{ {body} }}\n")
+    args = ", ".join(f"{t} {n}" for t, n in fields) or "void"
+    if fields or not void:
+        run = f"struct s{o} s = {{{', '.join(n for _, n in fields) or '0'}}}; ogl_w64_run(c{o}, &s);" + ("" if void else " return s.r;")
+    else:
+        run = f"ogl_w64_run(c{o}, 0);"
+    out.append(f"static WIN64 {ret} w{o}({args}) {{ {run} }} /* {name} */\n")
+    return "".join(out)
+
+
 # WGL, for Win32 programs (W32GL.DLL): (return, argument count), all
 # dwords; handled in userland64/opengl/wgl.c. The ordinals follow GLU's.
 WGL = [
@@ -317,6 +366,16 @@ def main():
     c.append("#define GL_GLEXT_PROTOTYPES\n#include \"ogl64.h\"\n\n#include <stdlib.h>\n\n")
     table = []
     words = {}
+    # The entries for 64-bit Win32 programs (dispatch64.c).
+    c64 = []
+    table64 = []
+    with open(os.path.join(ROOT, "userland64/opengl/ci.c")) as f:
+        hooked = set(re.findall(r"OGL_(gl\w+)", f.read()))
+
+    def add64(o, name, ret, params, call, proc=False):
+        c64.append(wrapper64(o, name, ret, params, call, proc, name in hooked))
+        table64.append(f"    [{o}] = w{o},\n")
+
     for o, name in ords:
         if name in PGL_OWN:
             words[name] = (o, PGL[name][1])
@@ -329,12 +388,15 @@ def main():
             if name in GLU_SPECIAL:
                 w = f"static uint64_t e{o}(const uint32_t *a) {{ ogl_{name}(P(a[0]), a[1], a[2]); return 0; }} /* {name} */\n"
                 at = 3
+                add64(o, name, "void", [("void *", "o", None), ("GLenum", "which", None), ("uintptr_t", "fn", None)], "ogl_" + name)
             else:
                 ret, params = glu[name]
                 w, at = wrapper(o, name, ret, params, name)
+                add64(o, name, ret, params, name)
         else:
             ret, params = gl[name]
             w, at = wrapper(o, name, ret, params, ("ogl_" + name) if name in GL_SPECIAL else name)
+            add64(o, name, ret, params, ("ogl_" + name) if name in GL_SPECIAL else name)
         c.append(w)
         table.append(f"    [{o}] = e{o},\n")
         words[name] = (o, at)
@@ -347,6 +409,8 @@ def main():
             continue
         params = [("uint32_t", f"a{i}", None) for i in range(n)]
         w, at = wrapper(o, name, "uint32_t", params, "ogl_" + name)
+        # Handles are numbers of 32 bits, pointers are whole.
+        add64(o, name, "uint64_t", [("uint64_t", p, None) for _, p, _ in params], "ogl_" + name)
         c.append(w)
         table.append(f"    [{o}] = e{o},\n")
         words[name] = (o, at)
@@ -360,6 +424,7 @@ def main():
         w = wrapper(o, name, ret, params, name)
         if w is None:
             continue
+        add64(o, name, ret, params, name)
         c.append(w[0])
         table.append(f"    [{o}] = e{o},\n")
         words[name] = (o, w[1])
@@ -369,6 +434,7 @@ def main():
     for name, o, n in INTERNAL:
         params = [("uint32_t", f"a{i}", None) for i in range(n)]
         w, at = wrapper(o, name, "uint32_t", params, name)
+        add64(o, name, "uint64_t", [("uint64_t", p, None) for _, p, _ in params], name)
         c.append(w)
         table.append(f"    [{o}] = e{o},\n")
     o = EXT_FIRST
@@ -382,6 +448,10 @@ def main():
         if w is None:
             skipped.append(name)
             continue
+        if name in CALLBACKS:
+            add64(o, name, "void", [("uintptr_t", "fn", None), ("uintptr_t", "user", None)], "ogl_" + name)
+        else:
+            add64(o, name, ret, params, name, proc=True)
         c.append(w[0])
         table.append(f"    [{o}] = e{o},\n")
         words[name] = (o, w[1])
@@ -394,6 +464,17 @@ def main():
     c.append(f"const unsigned ogl_nentries = {n};\n")
     with open(os.path.join(ROOT, "userland64/opengl/dispatch.c"), "w") as f:
         f.write("".join(c))
+    with open(os.path.join(ROOT, "userland64/opengl/dispatch64.c"), "w") as f:
+        f.write("/* Generated by tools/scripts/gen_opengl.py: OGL64.DLL's entries for 64-bit\n"
+                " * Win32 programs (the 64-bit W32GL.DLL), numbered as dispatch.c's, in\n"
+                " * Windows' x64 convention. */\n\n"
+                "#define GL_GLEXT_PROTOTYPES\n#include \"ogl64.h\"\n\n"
+                "#define WIN64 __attribute__((ms_abi))\n"
+                "static inline uint32_t FW(float f) { uint32_t w; memcpy(&w, &f, 4); return w; }\n"
+                "static inline uint32_t DW(double d, int i) { uint32_t w[2]; memcpy(w, &d, 8); return w[i]; }\n\n")
+        f.write("".join(c64))
+        f.write(f"\nvoid *const ogl_entries_w64[{n}] = {{\n" + "".join(table64) + "};\n")
+        f.write(f"const unsigned ogl_nentries_w64 = {n};\n")
 
     with open(os.path.join(ROOT, "userland64/opengl/ordinals.h"), "w") as f:
         f.write("/* Generated by tools/scripts/gen_opengl.py: OGL64.DLL's entry numbers\n"

@@ -39,7 +39,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.IsWindowEnabled"]
     pub fn IsWindowEnabled(h: u32) -> i32;
     #[link_name = "W32USER.CreateWindowExW"]
-    pub fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: u32, param: u32) -> u32;
+    pub fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: usize, param: usize) -> u32;
     #[link_name = "W32USER.DestroyWindow"]
     pub fn DestroyWindow(h: u32) -> i32;
     #[link_name = "W32USER.UpdateWindow"]
@@ -59,9 +59,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.GetSystemMetrics"]
     pub fn GetSystemMetrics(i: i32) -> i32;
     #[link_name = "W32USER.SetTimer"]
-    pub fn SetTimer(h: u32, id: u32, ms: u32, f: u32) -> u32;
+    pub fn SetTimer(h: u32, id: usize, ms: u32, f: usize) -> usize;
     #[link_name = "W32USER.KillTimer"]
-    pub fn KillTimer(h: u32, id: u32) -> i32;
+    pub fn KillTimer(h: u32, id: usize) -> i32;
     #[link_name = "W32USER.IsWindowVisible"]
     pub fn IsWindowVisible(h: u32) -> i32;
     #[link_name = "W32USER.DrawFocusRect"]
@@ -89,15 +89,15 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.Rectangle"]
     pub fn Rectangle(hdc: u32, l: i32, t: i32, r: i32, b: i32) -> i32;
     #[link_name = "W32USER.TrackMouseEvent"]
-    pub fn TrackMouseEvent(p: u32) -> i32;
+    pub fn TrackMouseEvent(p: usize) -> i32;
     #[link_name = "W32USER.RegisterClassW"]
     pub fn RegisterClassW(wc: *const WndClassW) -> u16;
     #[link_name = "W32USER.GetClassInfoW"]
-    pub fn GetClassInfoW(hinst: u32, name: *const u16, wc: *mut WndClassW) -> i32;
+    pub fn GetClassInfoW(hinst: usize, name: *const u16, wc: *mut WndClassW) -> i32;
     #[link_name = "W32USER.DefWindowProcW"]
-    pub fn DefWindowProcW(h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn DefWindowProcW(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.SendMessageW"]
-    pub fn SendMessageW(h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn SendMessageW(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.GetParent"]
     pub fn GetParent(h: u32) -> u32;
     #[link_name = "W32USER.GetWindowLongW"]
@@ -109,9 +109,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.InvalidateRect"]
     pub fn InvalidateRect(h: u32, r: *const Rect, erase: i32) -> i32;
     #[link_name = "W32USER.BeginPaint"]
-    pub fn BeginPaint(h: u32, ps: *mut [u32; 16]) -> u32;
+    pub fn BeginPaint(h: u32, ps: *mut PaintStruct) -> u32;
     #[link_name = "W32USER.EndPaint"]
-    pub fn EndPaint(h: u32, ps: *const [u32; 16]) -> i32;
+    pub fn EndPaint(h: u32, ps: *const PaintStruct) -> i32;
     #[link_name = "W32USER.GetSysColor"]
     pub fn GetSysColor(i: i32) -> u32;
     #[link_name = "W32USER.GetSysColorBrush"]
@@ -143,29 +143,40 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.DeleteDC"]
     pub fn DeleteDC(hdc: u32) -> i32;
     #[link_name = "W32USER.GetIconInfo"]
-    pub fn GetIconInfo(h: u32, ii: *mut [u32; 5]) -> i32;
+    pub fn GetIconInfo(h: u32, ii: *mut IconInfo) -> i32;
     #[link_name = "W32USER.CreateIconIndirect"]
-    pub fn CreateIconIndirect(ii: *const [u32; 5]) -> u32;
+    pub fn CreateIconIndirect(ii: *const IconInfo) -> u32;
     #[link_name = "W32USER.LoadImageW"]
-    pub fn LoadImageW(hinst: u32, name: *const u16, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
+    pub fn LoadImageW(hinst: usize, name: *const u16, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
     #[link_name = "W32USER.SetPropW"]
-    pub fn SetPropW(h: u32, n: *const u16, v: u32) -> i32;
+    pub fn SetPropW(h: u32, n: *const u16, v: usize) -> i32;
     #[link_name = "W32USER.GetPropW"]
-    pub fn GetPropW(h: u32, n: *const u16) -> u32;
+    pub fn GetPropW(h: u32, n: *const u16) -> usize;
     #[link_name = "W32USER.RemovePropW"]
-    pub fn RemovePropW(h: u32, n: *const u16) -> u32;
+    pub fn RemovePropW(h: u32, n: *const u16) -> usize;
     #[link_name = "W32USER.BitBlt"]
     pub fn BitBlt(hdc: u32, x: i32, y: i32, w: i32, h: i32, src: u32, sx: i32, sy: i32, rop: u32) -> i32;
     #[link_name = "W32USER.SetParent"]
     pub fn SetParent(h: u32, p: u32) -> u32;
     #[link_name = "W32USER.LoadCursorW"]
-    pub fn LoadCursorW(hinst: u32, n: u32) -> u32;
+    pub fn LoadCursorW(hinst: usize, n: usize) -> u32;
     #[link_name = "W32USER.SetCursor"]
     pub fn SetCursor(c: u32) -> u32;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32USER.WindowFromPoint"]
-    pub fn WindowFromPoint(x: i32, y: i32) -> u32;
+    fn window_from_point(x: i32, y: i32) -> u32;
+    // (A POINT is one argument in Win64.)
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.WindowFromPoint"]
+    fn window_from_point(p: u64) -> u32;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.GetWindowLongPtrW"]
+    pub fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.SetWindowLongPtrW"]
+    pub fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
     #[link_name = "W32USER.LoadStringW"]
-    pub fn LoadStringW(hinst: u32, id: u32, buf: *mut u16, n: i32) -> i32;
+    pub fn LoadStringW(hinst: usize, id: u32, buf: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.MapVirtualKeyW"]
     pub fn MapVirtualKeyW(code: u32, ty: u32) -> u32;
     #[link_name = "W32USER.GetKeyNameTextW"]
@@ -189,7 +200,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.GetWindowTextW"]
     pub fn GetWindowTextW(h: u32, s: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.CallWindowProcW"]
-    pub fn CallWindowProcW(p: u32, h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn CallWindowProcW(p: usize, h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.IsWindow"]
     pub fn IsWindow(h: u32) -> i32;
     #[link_name = "W32KERN.GetTickCount"]
@@ -197,7 +208,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetLocaleInfoW"]
     pub fn GetLocaleInfoW(lcid: u32, ty: u32, buf: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.LoadImageA"]
-    pub fn LoadImageA(hinst: u32, name: *const u8, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
+    pub fn LoadImageA(hinst: usize, name: *const u8, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
 }
 
 #[repr(C)]
@@ -209,18 +220,54 @@ pub struct Rect {
     pub b: i32,
 }
 
+/// ICONINFO.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct IconInfo {
+    pub icon: i32,
+    pub x: i32,
+    pub y: i32,
+    pub mask: usize,
+    pub color: usize,
+}
+
+/// PAINTSTRUCT, which begins with the HDC.
+pub type PaintStruct = [usize; crate::at(16, 9)];
+
 #[repr(C)]
 pub struct WndClassW {
     pub style: u32,
-    pub proc_: u32,
+    pub proc_: usize,
     pub cls_extra: i32,
     pub wnd_extra: i32,
-    pub hinst: u32,
-    pub icon: u32,
-    pub cursor: u32,
-    pub background: u32,
+    pub hinst: usize,
+    pub icon: usize,
+    pub cursor: usize,
+    pub background: usize,
     pub menu: *const u16,
     pub name: *const u16,
+}
+
+/// The window at a point of the screen.
+pub fn WindowFromPoint(x: i32, y: i32) -> u32 {
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        window_from_point(x, y)
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        window_from_point(x as u32 as u64 | (y as u32 as u64) << 32)
+    }
+}
+
+#[cfg(target_arch = "x86")]
+pub unsafe fn GetWindowLongPtrW(h: u32, i: i32) -> usize {
+    unsafe { GetWindowLongW(h, i) as usize }
+}
+
+#[cfg(target_arch = "x86")]
+pub unsafe fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize {
+    unsafe { SetWindowLongW(h, i, v as u32) as usize }
 }
 
 /// A NUL-terminated UTF-16 copy of an ASCII string.
@@ -230,8 +277,8 @@ pub fn wz(s: &str) -> Vec<u16> {
 
 /// The pels of a bitmap, top-down, as 0x00RRGGBB, and its size.
 pub fn bitmap_pels(hbm: u32) -> Option<(i32, i32, Vec<u32>)> {
-    let mut bm = [0u8; 24];
-    if unsafe { GetObjectW(hbm, 24, bm.as_mut_ptr()) } == 0 {
+    let mut bm = [0u8; crate::at(24, 32)];
+    if unsafe { GetObjectW(hbm, bm.len() as i32, bm.as_mut_ptr()) } == 0 {
         return None;
     }
     let w = i32::from_le_bytes(bm[4..8].try_into().unwrap());

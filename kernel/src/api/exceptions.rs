@@ -261,6 +261,10 @@ pub fn fpu_fault(vector: u64) -> usize {
 /// Entry point for CPU exceptions raised by user code.
 pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) {
     if super::exceptions64::is64(f) {
+        // A Win64 process: W32NTDLL's dispatcher (api/win64.rs).
+        if super::win64::deliver(f, p) {
+            return;
+        }
         super::exceptions64::deliver(f, p, t);
         return;
     }

@@ -206,9 +206,9 @@ fn contours(ops: &[Op], dev: f64) -> Vec<Vec<(f64, f64)>> {
 /// The vertices GLU_TESS_COMBINE made for the polygon being tessellated.
 static COMBINED: AtomicPtr<Vec<Box<[f64; 3]>>> = AtomicPtr::new(core::ptr::null_mut());
 
-extern "stdcall" fn combine(coords: *const f64, _d: *const u32, _w: *const f32, out: *mut u32) {
+extern "stdcall" fn combine(coords: *const f64, _d: *const u32, _w: *const f32, out: *mut usize) {
     let v = Box::new(unsafe { [*coords, *coords.add(1), *coords.add(2)] });
-    let p = &*v as *const [f64; 3] as u32;
+    let p = &*v as *const [f64; 3] as usize;
     let list = COMBINED.load(Ordering::Acquire);
     if !list.is_null() {
         unsafe { (*list).push(v) };
@@ -219,22 +219,22 @@ extern "stdcall" fn combine(coords: *const f64, _d: *const u32, _w: *const f32, 
 }
 
 /// The glyph's face at z, facing +z (`front`) or -z, tessellated.
-fn face(tess: u32, cs: &[Vec<(f64, f64)>], z: f64, front: bool) {
+fn face(tess: usize, cs: &[Vec<(f64, f64)>], z: f64, front: bool) {
     let verts: Vec<Vec<[f64; 3]>> = cs.iter().map(|c| c.iter().map(|&(x, y)| [x, y, z]).collect()).collect();
     let nz = if front { 1.0 } else { -1.0 };
     gl!(glNormal3f, (f32, f32, f32), 0.0, 0.0, nz as f32);
-    gl!(gluTessNormal, (u32, f64, f64, f64), tess, 0.0, 0.0, nz);
+    gl!(gluTessNormal, (usize, f64, f64, f64), tess, 0.0, 0.0, nz);
     let mut made: Vec<Box<[f64; 3]>> = Vec::new();
     COMBINED.store(&mut made, Ordering::Release);
-    gl!(gluTessBeginPolygon, (u32, u32), tess, 0);
+    gl!(gluTessBeginPolygon, (usize, usize), tess, 0);
     for c in &verts {
-        gl!(gluTessBeginContour, (u32), tess);
+        gl!(gluTessBeginContour, (usize), tess);
         for v in c {
-            gl!(gluTessVertex, (u32, *const f64, *const f64), tess, v.as_ptr(), v.as_ptr());
+            gl!(gluTessVertex, (usize, *const f64, *const f64), tess, v.as_ptr(), v.as_ptr());
         }
-        gl!(gluTessEndContour, (u32), tess);
+        gl!(gluTessEndContour, (usize), tess);
     }
-    gl!(gluTessEndPolygon, (u32), tess);
+    gl!(gluTessEndPolygon, (usize), tess);
     COMBINED.store(core::ptr::null_mut(), Ordering::Release);
     drop(made);
 }
@@ -288,22 +288,22 @@ pub extern "C" fn use_font_outlines(hdc: u32, first: u32, count: u32, base: u32,
     let ext = ext.max(0.0);
     let polygons = format == WGL_FONT_POLYGONS;
 
-    let tess = if polygons { glr!(gluNewTess, () -> u32,) } else { 0 };
+    let tess = if polygons { glr!(gluNewTess, () -> usize,) } else { 0 };
     if polygons {
         if tess == 0 {
             return 0;
         }
-        gl!(gluTessCallback, (u32, u32, usize), tess, GLU_TESS_BEGIN, addr(exports::glBegin));
-        gl!(gluTessCallback, (u32, u32, usize), tess, GLU_TESS_VERTEX, addr(exports::glVertex3dv));
-        gl!(gluTessCallback, (u32, u32, usize), tess, GLU_TESS_END, addr(exports::glEnd));
-        gl!(gluTessCallback, (u32, u32, usize), tess, GLU_TESS_COMBINE, combine as *const () as usize);
-        gl!(gluTessProperty, (u32, u32, f64), tess, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_NONZERO);
+        gl!(gluTessCallback, (usize, u32, usize), tess, GLU_TESS_BEGIN, addr(exports::glBegin));
+        gl!(gluTessCallback, (usize, u32, usize), tess, GLU_TESS_VERTEX, addr(exports::glVertex3dv));
+        gl!(gluTessCallback, (usize, u32, usize), tess, GLU_TESS_END, addr(exports::glEnd));
+        gl!(gluTessCallback, (usize, u32, usize), tess, GLU_TESS_COMBINE, combine as *const () as usize);
+        gl!(gluTessProperty, (usize, u32, f64), tess, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_NONZERO);
     }
     for i in 0..count {
         let c = first + i;
         let Some((ops, adv)) = native(glyph, hdc, if wide != 0 { c & 0xffff } else { c & 0xff }, em) else {
             if polygons {
-                gl!(gluDeleteTess, (u32), tess);
+                gl!(gluDeleteTess, (usize), tess);
             }
             return 0;
         };
@@ -341,7 +341,7 @@ pub extern "C" fn use_font_outlines(hdc: u32, first: u32, count: u32, base: u32,
         }
     }
     if polygons {
-        gl!(gluDeleteTess, (u32), tess);
+        gl!(gluDeleteTess, (usize), tess);
     }
     1
 }

@@ -1,0 +1,9 @@
+[package]
+name = "w64build"
+description = "The build scripts of rs2's 64-bit Win32 DLLs: import libraries, thunks, exports"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ar_archive_writer = "0.5.5"

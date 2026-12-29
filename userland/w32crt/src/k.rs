@@ -6,9 +6,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileA"]
     pub fn CreateFileA(name: *const u8, access: u32, share: u32, sa: *const u32, disp: u32, flags: u32, tmpl: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32;
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    pub fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32;
+    pub fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.SetFilePointer"]
@@ -24,7 +24,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetStdHandle"]
     pub fn GetStdHandle(n: u32) -> u32;
     #[link_name = "W32KERN.DuplicateHandle"]
-    pub fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32, access: u32, inherit: i32, options: u32) -> i32;
+    pub fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, access: u32, inherit: i32, options: u32) -> i32;
     #[link_name = "W32KERN.GetCurrentProcess"]
     pub fn GetCurrentProcess() -> u32;
     #[link_name = "W32KERN.GetCommandLineA"]
@@ -38,7 +38,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.ExitProcess"]
     pub fn ExitProcess(code: u32) -> !;
     #[link_name = "W32KERN.CreateThread"]
-    pub fn CreateThread(sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32;
+    pub fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, tid: *mut u32) -> u32;
     #[link_name = "W32KERN.ExitThread"]
     pub fn ExitThread(code: u32) -> !;
     #[link_name = "W32KERN.GetLastError"]
@@ -60,7 +60,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.MoveFileA"]
     pub fn MoveFileA(from: *const u8, to: *const u8) -> i32;
     #[link_name = "W32KERN.CreateDirectoryA"]
-    pub fn CreateDirectoryA(name: *const u8, sa: u32) -> i32;
+    pub fn CreateDirectoryA(name: *const u8, sa: usize) -> i32;
     #[link_name = "W32KERN.RemoveDirectoryA"]
     pub fn RemoveDirectoryA(name: *const u8) -> i32;
     #[link_name = "W32KERN.GetCurrentDirectoryA"]
@@ -80,7 +80,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetTickCount"]
     pub fn GetTickCount() -> u32;
     #[link_name = "W32KERN.CreateProcessA"]
-    pub fn CreateProcessA(app: *const u8, cl: *const u8, psa: u32, tsa: u32, inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut u32) -> i32;
+    pub fn CreateProcessA(app: *const u8, cl: *const u8, psa: usize, tsa: usize, inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut u32) -> i32;
     #[link_name = "W32KERN.WaitForSingleObject"]
     pub fn WaitForSingleObject(h: u32, ms: u32) -> u32;
     #[link_name = "W32KERN.GetExitCodeProcess"]
@@ -106,7 +106,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetTempPathA"]
     pub fn GetTempPathA(n: u32, buf: *mut u8) -> u32;
     #[link_name = "W32KERN.GetModuleFileNameA"]
-    pub fn GetModuleFileNameA(h: u32, buf: *mut u8, n: u32) -> u32;
+    pub fn GetModuleFileNameA(h: usize, buf: *mut u8, n: u32) -> u32;
     #[link_name = "W32KERN.TerminateProcess"]
     pub fn TerminateProcess(h: u32, code: u32) -> i32;
     #[link_name = "W32KERN.OutputDebugStringA"]
@@ -116,13 +116,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetLogicalDrives"]
     pub fn GetLogicalDrives() -> u32;
     #[link_name = "W32KERN.CompareStringA"]
-    pub fn CompareStringA(lcid: u32, flags: u32, a: u32, na: i32, b: u32, nb: i32) -> i32;
+    pub fn CompareStringA(lcid: u32, flags: u32, a: usize, na: i32, b: usize, nb: i32) -> i32;
     #[link_name = "W32KERN.CompareStringW"]
-    pub fn CompareStringW(lcid: u32, flags: u32, a: u32, na: i32, b: u32, nb: i32) -> i32;
+    pub fn CompareStringW(lcid: u32, flags: u32, a: usize, na: i32, b: usize, nb: i32) -> i32;
     #[link_name = "W32KERN.LCMapStringA"]
-    pub fn LCMapStringA(lcid: u32, flags: u32, s: u32, n: i32, d: u32, size: i32) -> i32;
+    pub fn LCMapStringA(lcid: u32, flags: u32, s: usize, n: i32, d: usize, size: i32) -> i32;
     #[link_name = "W32KERN.LCMapStringW"]
-    pub fn LCMapStringW(lcid: u32, flags: u32, s: u32, n: i32, d: u32, size: i32) -> i32;
+    pub fn LCMapStringW(lcid: u32, flags: u32, s: usize, n: i32, d: usize, size: i32) -> i32;
     #[link_name = "W32KERN.GetStringTypeW"]
-    pub fn GetStringTypeW(ty: u32, s: u32, n: i32, out: u32) -> i32;
+    pub fn GetStringTypeW(ty: u32, s: usize, n: i32, out: usize) -> i32;
 }

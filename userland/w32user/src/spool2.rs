@@ -29,17 +29,17 @@ const ERROR_INVALID_FORM_NAME: u32 = 1902;
 const ERROR_SPL_NO_STARTDOC: u32 = 3003;
 const E_NOTIMPL: u32 = 0x8000_4001;
 
-fn rd(p: u32, o: u32) -> u32 {
-    crate::rd32(p, o)
+fn rd(p: usize, o: u32) -> u32 {
+    crate::rd32(p, o as usize)
 }
 
-fn wr(p: u32, o: u32, v: u32) {
+fn wr(p: usize, o: u32, v: u32) {
     if p != 0 {
-        crate::wr32(p, o, v)
+        crate::wr32(p, o as usize, v)
     }
 }
 
-fn str_arg(p: u32, wide: bool) -> Vec<u8> {
+fn str_arg(p: usize, wide: bool) -> Vec<u8> {
     match (p, wide) {
         (0, _) => Vec::new(),
         (_, true) => crate::narrow(unsafe { crate::wstr(p as *const u16) }),
@@ -53,15 +53,17 @@ fn z(s: &[u8]) -> Vec<u8> {
     v
 }
 
-/// A PMSPL entry point by ordinal.
-fn spl(ord: u32) -> usize {
-    print::spl_entry(ord)
-}
-
+/// A PMSPL entry point by ordinal, to call.
+#[macro_export]
 macro_rules! splcall {
     ($ord:expr, fn($($t:ty),*) -> $r:ty) => {{
-        let f = spl($ord);
-        (f != 0).then(|| unsafe { core::mem::transmute::<usize, extern "C" fn($($t),*) -> $r>(f) })
+        let f = $crate::print::spl_entry($ord);
+        #[cfg(target_arch = "x86")]
+        let f = (f != 0).then(|| unsafe { core::mem::transmute::<usize, extern "C" fn($($t),*) -> $r>(f) });
+        // (PMSPL is a 32-bit DLL.)
+        #[cfg(target_arch = "x86_64")]
+        let f = (f != 0).then(|| $crate::callback::fn32!(f, [a b c d e f g h i] [$($t),*] []));
+        f
     }};
 }
 
@@ -95,7 +97,7 @@ fn job_id(hspl: u32) -> u32 {
 
 /// StartDocPrinter(A/W)(h, 1, DOC_INFO_1: name, output file, data type):
 /// the job's ID.
-fn start_doc(h: u32, level: u32, di: u32, wide: bool) -> u32 {
+fn start_doc(h: u32, level: u32, di: usize, wide: bool) -> u32 {
     let Some(p) = printer(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
     if level != 1 && level != 2 && level != 3 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
@@ -103,8 +105,8 @@ fn start_doc(h: u32, level: u32, di: u32, wide: bool) -> u32 {
     if DOCS.get().contains_key(&h) {
         return crate::fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = if di != 0 { str_arg(rd(di, 0), wide) } else { Vec::new() };
-    let file = if di != 0 { str_arg(rd(di, 4), wide) } else { Vec::new() };
+    let name = if di != 0 { str_arg(crate::rdw(di, 0), wide) } else { Vec::new() };
+    let file = if di != 0 { str_arg(crate::rdw(di, crate::W), wide) } else { Vec::new() };
     if !file.is_empty() && !file.ends_with(b":") {
         DOCS.get().insert(h, Doc { hspl: 0, file, data: Vec::new(), job: 1 });
         return 1;
@@ -114,7 +116,7 @@ fn start_doc(h: u32, level: u32, di: u32, wide: bool) -> u32 {
     let drv = z(&p.driver);
     let raw = z(b"PM_Q_RAW");
     let doc = z(&name);
-    let dop = [q.as_ptr() as u32, drv.as_ptr() as u32, 0, raw.as_ptr() as u32, doc.as_ptr() as u32];
+    let dop: [u32; 5] = [q.as_ptr(), drv.as_ptr(), core::ptr::null(), raw.as_ptr(), doc.as_ptr()].map(|p| p as usize as u32);
     let tok = z(b"*");
     let hspl = open(tok.as_ptr(), dop.len() as i32, dop.as_ptr());
     if hspl == 0 || startdoc(hspl, doc.as_ptr()) == 0 {
@@ -126,12 +128,12 @@ fn start_doc(h: u32, level: u32, di: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn StartDocPrinterA(h: u32, level: u32, di: u32) -> u32 {
+pub extern "stdcall" fn StartDocPrinterA(h: u32, level: u32, di: usize) -> u32 {
     start_doc(h, level, di, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn StartDocPrinterW(h: u32, level: u32, di: u32) -> u32 {
+pub extern "stdcall" fn StartDocPrinterW(h: u32, level: u32, di: usize) -> u32 {
     start_doc(h, level, di, true)
 }
 
@@ -153,7 +155,7 @@ pub extern "stdcall" fn EndPagePrinter(h: u32) -> i32 {
 
 /// WritePrinter(h, data, n, &written).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WritePrinter(h: u32, p: *const u8, n: u32, written: u32) -> i32 {
+pub extern "stdcall" fn WritePrinter(h: u32, p: *const u8, n: u32, written: usize) -> i32 {
     wr(written, 0, 0);
     let Some(d) = DOCS.get().get_mut(&h) else { return crate::fail(ERROR_SPL_NO_STARTDOC, 0) };
     if n > 0 && p.is_null() {
@@ -174,7 +176,7 @@ pub extern "stdcall" fn WritePrinter(h: u32, p: *const u8, n: u32, written: u32)
 
 /// FlushPrinter(h, data, n, &written, sleep): as WritePrinter.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlushPrinter(h: u32, p: *const u8, n: u32, written: u32, _sleep: u32) -> i32 {
+pub extern "stdcall" fn FlushPrinter(h: u32, p: *const u8, n: u32, written: usize, _sleep: u32) -> i32 {
     WritePrinter(h, p, n, written)
 }
 
@@ -208,7 +210,7 @@ pub extern "stdcall" fn AbortPrinter(h: u32) -> i32 {
 
 /// ReadPrinter and SeekPrinter: the printers do not talk back.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReadPrinter(_h: u32, _p: u32, _n: u32, read: u32) -> i32 {
+pub extern "stdcall" fn ReadPrinter(_h: u32, _p: usize, _n: u32, read: usize) -> i32 {
     wr(read, 0, 0);
     crate::fail(ERROR_NOT_SUPPORTED, 0)
 }
@@ -222,7 +224,7 @@ pub extern "stdcall" fn SeekPrinter(_h: u32, _lo: u32, _hi: i32, _np: u32, _m: u
 /// for the job's data; ScheduleJob spools it.
 static ADDED_JOBS: crate::Global<Vec<(u32, u32, Vec<u8>)>> = crate::Global::new(Vec::new());
 
-fn add_job(h: u32, level: u32, p: u32, n: u32, need: u32, wide: bool) -> i32 {
+fn add_job(h: u32, level: u32, p: usize, n: u32, need: usize, wide: bool) -> i32 {
     if printer(h).is_none() {
         return crate::fail(ERROR_INVALID_HANDLE, 0);
     }
@@ -233,7 +235,7 @@ fn add_job(h: u32, level: u32, p: u32, n: u32, need: u32, wide: bool) -> i32 {
     let id = 0x8000 + jobs.len() as u32;
     let drive = crate::glyph::psfonts_path(b"").first().copied().unwrap_or(b'C') as char;
     let path = alloc::format!("{}:\\W32JOB{:04X}.SPL", drive, id).into_bytes();
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     pk.recs.push(alloc::vec![0, id]);
     pk.string(0, 0, &path);
     if !spool::deliver_pub(&pk, p, n, need) {
@@ -244,12 +246,12 @@ fn add_job(h: u32, level: u32, p: u32, n: u32, need: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddJobA(h: u32, level: u32, p: u32, n: u32, need: u32) -> i32 {
+pub extern "stdcall" fn AddJobA(h: u32, level: u32, p: usize, n: u32, need: usize) -> i32 {
     add_job(h, level, p, n, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddJobW(h: u32, level: u32, p: u32, n: u32, need: u32) -> i32 {
+pub extern "stdcall" fn AddJobW(h: u32, level: u32, p: usize, n: u32, need: usize) -> i32 {
     add_job(h, level, p, n, need, true)
 }
 
@@ -260,12 +262,12 @@ pub extern "stdcall" fn ScheduleJob(h: u32, id: u32) -> i32 {
     let (_, _, path) = jobs.remove(i);
     let data = crate::emf::read_path(&path).unwrap_or_default();
     let doc = z(b"Spooled job");
-    let di = [doc.as_ptr() as u32, 0, 0];
-    if start_doc(h, 1, di.as_ptr() as u32, false) == 0 {
+    let di = [doc.as_ptr() as usize, 0, 0];
+    if start_doc(h, 1, di.as_ptr() as usize, false) == 0 {
         return 0;
     }
     let mut w = 0u32;
-    WritePrinter(h, data.as_ptr(), data.len() as u32, (&mut w) as *mut u32 as u32);
+    WritePrinter(h, data.as_ptr(), data.len() as u32, (&mut w) as *mut u32 as usize);
     EndDocPrinter(h)
 }
 
@@ -327,6 +329,11 @@ fn systemtime(t: u32) -> [u16; 8] {
     [y as u16, m as u16 + 1, ((days + 4) % 7) as u16, d as u16 + 1, (rem / 3600) as u16, (rem / 60 % 60) as u16, (rem % 60) as u16, 0]
 }
 
+/// The pointers of a JOB_INFO_`level`.
+fn job_ptrs(level: u32) -> u32 {
+    if level == 1 { 0x7e } else { 0x1ffe }
+}
+
 /// A job as JOB_INFO_1 or JOB_INFO_2.
 fn add_job_rec(pk: &mut Packer, level: u32, p: &Printer, j: &(u32, u32, Vec<u8>, u32, u32, u32, u32, Vec<u8>, Vec<u8>, Vec<u8>)) -> bool {
     let r = pk.recs.len();
@@ -372,10 +379,10 @@ fn add_job_rec(pk: &mut Packer, level: u32, p: &Printer, j: &(u32, u32, Vec<u8>,
 }
 
 /// EnumJobs(A/W)(h, first, n, level, buffer, size, &needed, &returned).
-fn enum_jobs(h: u32, first: u32, n: u32, level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_jobs(h: u32, first: u32, n: u32, level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     let Some(p) = printer(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, job_ptrs(level));
     for j in queue_jobs(&p).iter().skip(first as usize).take(n as usize) {
         if !add_job_rec(&mut pk, level, &p, j) {
             return crate::fail(ERROR_INVALID_LEVEL, 0);
@@ -389,19 +396,19 @@ fn enum_jobs(h: u32, first: u32, n: u32, level: u32, buf: u32, cb: u32, need: u3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumJobsA(h: u32, f: u32, n: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumJobsA(h: u32, f: u32, n: u32, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_jobs(h, f, n, l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumJobsW(h: u32, f: u32, n: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumJobsW(h: u32, f: u32, n: u32, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_jobs(h, f, n, l, b, cb, need, ret, true)
 }
 
-fn get_job(h: u32, id: u32, level: u32, buf: u32, cb: u32, need: u32, wide: bool) -> i32 {
+fn get_job(h: u32, id: u32, level: u32, buf: usize, cb: u32, need: usize, wide: bool) -> i32 {
     let Some(p) = printer(h) else { return crate::fail(ERROR_INVALID_HANDLE, 0) };
     let Some(j) = queue_jobs(&p).into_iter().find(|j| j.0 == id) else { return crate::fail(ERROR_INVALID_PARAMETER, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, job_ptrs(level));
     if !add_job_rec(&mut pk, level, &p, &j) {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
@@ -409,12 +416,12 @@ fn get_job(h: u32, id: u32, level: u32, buf: u32, cb: u32, need: u32, wide: bool
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetJobA(h: u32, id: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetJobA(h: u32, id: u32, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     get_job(h, id, l, b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetJobW(h: u32, id: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetJobW(h: u32, id: u32, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     get_job(h, id, l, b, cb, need, true)
 }
 
@@ -436,12 +443,12 @@ fn set_job(h: u32, id: u32, cmd: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetJobA(h: u32, id: u32, _l: u32, _p: u32, cmd: u32) -> i32 {
+pub extern "stdcall" fn SetJobA(h: u32, id: u32, _l: u32, _p: usize, cmd: u32) -> i32 {
     set_job(h, id, cmd)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetJobW(h: u32, id: u32, _l: u32, _p: u32, cmd: u32) -> i32 {
+pub extern "stdcall" fn SetJobW(h: u32, id: u32, _l: u32, _p: usize, cmd: u32) -> i32 {
     set_job(h, id, cmd)
 }
 
@@ -464,24 +471,24 @@ fn set_printer(h: u32, cmd: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterA(h: u32, _l: u32, _p: u32, cmd: u32) -> i32 {
+pub extern "stdcall" fn SetPrinterA(h: u32, _l: u32, _p: usize, cmd: u32) -> i32 {
     set_printer(h, cmd)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterW(h: u32, _l: u32, _p: u32, cmd: u32) -> i32 {
+pub extern "stdcall" fn SetPrinterW(h: u32, _l: u32, _p: usize, cmd: u32) -> i32 {
     set_printer(h, cmd)
 }
 
 /// AddPrinter: printers are made with the Printer template (the
 /// spooler's queues); a program may not.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterA(_s: u32, _l: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn AddPrinterA(_s: usize, _l: u32, _p: usize) -> usize {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterW(_s: u32, _l: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn AddPrinterW(_s: usize, _l: u32, _p: usize) -> usize {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
@@ -492,32 +499,32 @@ pub extern "stdcall" fn DeletePrinter(h: u32) -> i32 {
 
 /// Network printers: none.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterConnectionA(_n: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterConnectionA(_n: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterConnectionW(_n: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterConnectionW(_n: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterConnection2A(_h: u32, _n: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterConnection2A(_h: u32, _n: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterConnection2W(_h: u32, _n: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterConnection2W(_h: u32, _n: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterConnectionA(_n: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterConnectionA(_n: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterConnectionW(_n: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterConnectionW(_n: usize) -> i32 {
     crate::fail(ERROR_INVALID_PRINTER_NAME, 0)
 }
 
@@ -533,32 +540,32 @@ fn set_default(name: Vec<u8>) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDefaultPrinterA(n: u32) -> i32 {
+pub extern "stdcall" fn SetDefaultPrinterA(n: usize) -> i32 {
     set_default(str_arg(n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDefaultPrinterW(n: u32) -> i32 {
+pub extern "stdcall" fn SetDefaultPrinterW(n: usize) -> i32 {
     set_default(str_arg(n, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenPrinter2A(n: u32, out: u32, _d: u32, _o: u32) -> i32 {
+pub extern "stdcall" fn OpenPrinter2A(n: usize, out: usize, _d: usize, _o: usize) -> i32 {
     crate::spool::open_printer(n, out, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenPrinter2W(n: u32, out: u32, _d: u32, _o: u32) -> i32 {
+pub extern "stdcall" fn OpenPrinter2W(n: usize, out: usize, _d: usize, _o: usize) -> i32 {
     crate::spool::open_printer(n, out, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ResetPrinterA(h: u32, _d: u32) -> i32 {
+pub extern "stdcall" fn ResetPrinterA(h: u32, _d: usize) -> i32 {
     printer(h).is_some() as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ResetPrinterW(h: u32, _d: u32) -> i32 {
+pub extern "stdcall" fn ResetPrinterW(h: u32, _d: usize) -> i32 {
     printer(h).is_some() as i32
 }
 
@@ -572,17 +579,17 @@ pub extern "stdcall" fn PrinterProperties(hwnd: u32, h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ConnectToPrinterDlg(_h: u32, _f: u32) -> u32 {
+pub extern "stdcall" fn ConnectToPrinterDlg(_h: u32, _f: u32) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrinterMessageBoxA(_h: u32, _e: u32, hwnd: u32, text: u32, cap: u32, ty: u32) -> u32 {
+pub extern "stdcall" fn PrinterMessageBoxA(_h: u32, _e: u32, hwnd: u32, text: usize, cap: usize, ty: u32) -> u32 {
     crate::user32::MessageBoxA(hwnd, text, cap, ty) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrinterMessageBoxW(_h: u32, _e: u32, hwnd: u32, text: u32, cap: u32, ty: u32) -> u32 {
+pub extern "stdcall" fn PrinterMessageBoxW(_h: u32, _e: u32, hwnd: u32, text: usize, cap: usize, ty: u32) -> u32 {
     crate::user32::MessageBoxW(hwnd, text, cap, ty) as u32
 }
 
@@ -601,13 +608,17 @@ fn forms() -> Vec<(Vec<u8>, u32, u32, bool)> {
 }
 
 /// FORM_INFO_1: Flags (FORM_BUILTIN 1), pName, Size, ImageableArea.
+/// The pointers of FORM_INFO_1 and 2: pName; pKeyword, pMuiDll,
+/// pDisplayName.
+const FORM_PTRS: u32 = 1 << 1 | 1 << 8 | 1 << 10 | 1 << 12;
+
 fn add_form(pk: &mut Packer, f: &(Vec<u8>, u32, u32, bool)) {
     let r = pk.recs.len();
     pk.recs.push(alloc::vec![if f.3 { 1 } else { 0 }, 0, f.1, f.2, 0, 0, f.1, f.2]);
     pk.string(r, 1, &f.0);
 }
 
-fn enum_forms(h: u32, level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_forms(h: u32, level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     if printer(h).is_none() {
         return crate::fail(ERROR_INVALID_HANDLE, 0);
@@ -615,7 +626,7 @@ fn enum_forms(h: u32, level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: 
     if level != 1 && level != 2 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, FORM_PTRS);
     for f in forms() {
         add_form(&mut pk, &f);
         if level == 2 {
@@ -633,16 +644,16 @@ fn enum_forms(h: u32, level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumFormsA(h: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumFormsA(h: u32, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_forms(h, l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumFormsW(h: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumFormsW(h: u32, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_forms(h, l, b, cb, need, ret, true)
 }
 
-fn get_form(h: u32, name: Vec<u8>, level: u32, buf: u32, cb: u32, need: u32, wide: bool) -> i32 {
+fn get_form(h: u32, name: Vec<u8>, level: u32, buf: usize, cb: u32, need: usize, wide: bool) -> i32 {
     if printer(h).is_none() {
         return crate::fail(ERROR_INVALID_HANDLE, 0);
     }
@@ -654,41 +665,41 @@ fn get_form(h: u32, name: Vec<u8>, level: u32, buf: u32, cb: u32, need: u32, wid
     let all = forms();
     let found = all.iter().position(|f| f.0.eq_ignore_ascii_case(&name)).or(long);
     let Some(f) = found.map(|i| all[i].clone()) else { return crate::fail(ERROR_INVALID_FORM_NAME, 0) };
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, FORM_PTRS);
     add_form(&mut pk, &f);
     spool::deliver_pub(&pk, buf, cb, need) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFormA(h: u32, n: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetFormA(h: u32, n: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     get_form(h, str_arg(n, false), l, b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFormW(h: u32, n: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetFormW(h: u32, n: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     get_form(h, str_arg(n, true), l, b, cb, need, true)
 }
 
 /// AddForm(A/W)(h, 1, FORM_INFO_1): a user form, for this process.
-fn add_user_form(h: u32, p: u32, wide: bool) -> i32 {
+fn add_user_form(h: u32, p: usize, wide: bool) -> i32 {
     if printer(h).is_none() || p == 0 {
         return crate::fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = str_arg(rd(p, 4), wide);
+    let name = str_arg(crate::rdw(p, crate::W), wide);
     if name.is_empty() || forms().iter().any(|f| f.0.eq_ignore_ascii_case(&name)) {
         return crate::fail(80, 0);
     }
-    USER_FORMS.get().push((name, rd(p, 8), rd(p, 12)));
+    USER_FORMS.get().push((name, rd(p, crate::at(8, 16) as u32), rd(p, crate::at(12, 20) as u32)));
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFormA(h: u32, _l: u32, p: u32) -> i32 {
+pub extern "stdcall" fn AddFormA(h: u32, _l: u32, p: usize) -> i32 {
     add_user_form(h, p, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFormW(h: u32, _l: u32, p: u32) -> i32 {
+pub extern "stdcall" fn AddFormW(h: u32, _l: u32, p: usize) -> i32 {
     add_user_form(h, p, true)
 }
 
@@ -704,21 +715,21 @@ fn delete_form(name: Vec<u8>) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeleteFormA(_h: u32, n: u32) -> i32 {
+pub extern "stdcall" fn DeleteFormA(_h: u32, n: usize) -> i32 {
     delete_form(str_arg(n, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeleteFormW(_h: u32, n: u32) -> i32 {
+pub extern "stdcall" fn DeleteFormW(_h: u32, n: usize) -> i32 {
     delete_form(str_arg(n, true))
 }
 
-fn set_form(name: Vec<u8>, p: u32) -> i32 {
+fn set_form(name: Vec<u8>, p: usize) -> i32 {
     let f = USER_FORMS.get();
     match f.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&name)) {
         Some(x) if p != 0 => {
-            x.1 = rd(p, 8);
-            x.2 = rd(p, 12);
+            x.1 = rd(p, crate::at(8, 16) as u32);
+            x.2 = rd(p, crate::at(12, 20) as u32);
             1
         }
         _ => crate::fail(ERROR_INVALID_FORM_NAME, 0),
@@ -726,12 +737,12 @@ fn set_form(name: Vec<u8>, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetFormA(_h: u32, n: u32, _l: u32, p: u32) -> i32 {
+pub extern "stdcall" fn SetFormA(_h: u32, n: usize, _l: u32, p: usize) -> i32 {
     set_form(str_arg(n, false), p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetFormW(_h: u32, n: u32, _l: u32, p: u32) -> i32 {
+pub extern "stdcall" fn SetFormW(_h: u32, n: usize, _l: u32, p: usize) -> i32 {
     set_form(str_arg(n, true), p)
 }
 
@@ -755,9 +766,9 @@ fn ports() -> Vec<Vec<u8>> {
 
 /// EnumPorts(A/W)(server, level, ...): PORT_INFO_1 (name) or 2 (name,
 /// monitor, description, type: write 1 | read 2, reserved).
-fn enum_ports(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_ports(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, if level == 1 { 1 } else { 7 });
     for p in ports() {
         let r = pk.recs.len();
         match level {
@@ -782,19 +793,19 @@ fn enum_ports(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPortsA(_s: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPortsA(_s: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_ports(l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPortsW(_s: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPortsW(_s: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_ports(l, b, cb, need, ret, true)
 }
 
 /// EnumMonitors(A/W): the one, "Local Port".
-fn enum_monitors(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_monitors(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, if level == 1 { 1 } else { 7 });
     match level {
         1 => {
             pk.recs.push(alloc::vec![0]);
@@ -803,7 +814,7 @@ fn enum_monitors(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool)
         2 => {
             pk.recs.push(alloc::vec![0, 0, 0]);
             pk.string(0, 0, b"Local Port");
-            pk.string(0, 1, b"Windows NT x86");
+            pk.string(0, 1, spool::ENVIRONMENT);
             pk.string(0, 2, b"localspl.dll");
         }
         _ => return crate::fail(ERROR_INVALID_LEVEL, 0),
@@ -816,12 +827,12 @@ fn enum_monitors(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumMonitorsA(_s: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumMonitorsA(_s: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_monitors(l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumMonitorsW(_s: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumMonitorsW(_s: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_monitors(l, b, cb, need, ret, true)
 }
 
@@ -836,12 +847,12 @@ fn qprocs() -> Vec<Vec<u8>> {
     (0..ret as usize).map(|i| unsafe { crate::cstr(buf.as_ptr().add(i * 13)) }.to_vec()).collect()
 }
 
-fn enum_qprocs(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_qprocs(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     if level != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     for (i, q) in qprocs().iter().enumerate() {
         pk.recs.push(alloc::vec![0]);
         pk.string(i, 0, q);
@@ -854,22 +865,22 @@ fn enum_qprocs(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintProcessorsA(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintProcessorsA(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_qprocs(l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintProcessorsW(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintProcessorsW(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_qprocs(l, b, cb, need, ret, true)
 }
 
 /// EnumPrintProcessorDatatypes: RAW.
-fn enum_datatypes(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_datatypes(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     if level != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 1);
     pk.recs.push(alloc::vec![0]);
     pk.string(0, 0, b"RAW");
     if !spool::deliver_pub(&pk, buf, cb, need) {
@@ -880,18 +891,25 @@ fn enum_datatypes(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintProcessorDatatypesA(_s: u32, _p: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintProcessorDatatypesA(_s: usize, _p: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_datatypes(l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrintProcessorDatatypesW(_s: u32, _p: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrintProcessorDatatypesW(_s: usize, _p: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_datatypes(l, b, cb, need, ret, true)
 }
 
 /// A directory as a Get*Directory answers: the string in the buffer,
 /// its bytes in `need`.
-fn directory(dir: &[u8], buf: u32, cb: u32, need: u32, wide: bool) -> i32 {
+/// A directory of the spooler, with the processor's.
+macro_rules! spool_dir {
+    ($d:literal) => {
+        if crate::W == 8 { concat!("C:\\WINDOWS\\SYSTEM32\\SPOOL\\", $d, "\\X64").as_bytes() } else { concat!("C:\\WINDOWS\\SYSTEM32\\SPOOL\\", $d, "\\W32X86").as_bytes() }
+    };
+}
+
+fn directory(dir: &[u8], buf: usize, cb: u32, need: usize, wide: bool) -> i32 {
     let n = (dir.len() as u32 + 1) * if wide { 2 } else { 1 };
     wr(need, 0, n);
     if buf == 0 || cb < n {
@@ -906,39 +924,39 @@ fn directory(dir: &[u8], buf: u32, cb: u32, need: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrintProcessorDirectoryA(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrintProcessorDirectoryA(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\PRTPROCS\\W32X86", b, cb, need, false)
+    directory(spool_dir!("PRTPROCS"), b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrintProcessorDirectoryW(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrintProcessorDirectoryW(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\PRTPROCS\\W32X86", b, cb, need, true)
+    directory(spool_dir!("PRTPROCS"), b, cb, need, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverDirectoryA(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriverDirectoryA(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86", b, cb, need, false)
+    directory(spool_dir!("DRIVERS"), b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverDirectoryW(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriverDirectoryW(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     if l != 1 {
         return crate::fail(ERROR_INVALID_LEVEL, 0);
     }
-    directory(b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86", b, cb, need, true)
+    directory(spool_dir!("DRIVERS"), b, cb, need, true)
 }
 
 /// EnumPrinterDrivers(A/W): the one driver, as GetPrinterDriver gives it.
-fn enum_drivers(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> i32 {
+fn enum_drivers(level: u32, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> i32 {
     wr(ret, 0, 0);
     let list = print::printers();
     let Some(i) = (!list.is_empty()).then_some(0) else {
@@ -954,22 +972,22 @@ fn enum_drivers(level: u32, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDriversA(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrinterDriversA(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_drivers(l, b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDriversW(_s: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32, ret: u32) -> i32 {
+pub extern "stdcall" fn EnumPrinterDriversW(_s: usize, _e: usize, l: u32, b: usize, cb: u32, need: usize, ret: usize) -> i32 {
     enum_drivers(l, b, cb, need, ret, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriver2A(_w: u32, h: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriver2A(_w: u32, h: u32, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     spool::get_printer_driver(h, l, b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriver2W(_w: u32, h: u32, _e: u32, l: u32, b: u32, cb: u32, need: u32) -> i32 {
+pub extern "stdcall" fn GetPrinterDriver2W(_w: u32, h: u32, _e: usize, l: u32, b: usize, cb: u32, need: usize) -> i32 {
     spool::get_printer_driver(h, l, b, cb, need, true)
 }
 
@@ -977,12 +995,12 @@ pub extern "stdcall" fn GetPrinterDriver2W(_w: u32, h: u32, _e: u32, l: u32, b: 
 // processors, providers and drivers are the system's.
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPortA(_s: u32, _w: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn AddPortA(_s: usize, _w: u32, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPortW(_s: u32, _w: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn AddPortW(_s: usize, _w: u32, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
@@ -997,153 +1015,153 @@ pub extern "stdcall" fn AddPortExW(_s: u32, _l: u32, _b: u32, _m: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePortA(_s: u32, _w: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DeletePortA(_s: usize, _w: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePortW(_s: u32, _w: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DeletePortW(_s: usize, _w: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ConfigurePortA(_s: u32, _w: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn ConfigurePortA(_s: usize, _w: u32, _p: usize) -> i32 {
     crate::fail(ERROR_NOT_SUPPORTED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ConfigurePortW(_s: u32, _w: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn ConfigurePortW(_s: usize, _w: u32, _p: usize) -> i32 {
     crate::fail(ERROR_NOT_SUPPORTED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPortA(_s: u32, _p: u32, _l: u32, _b: u32) -> i32 {
+pub extern "stdcall" fn SetPortA(_s: usize, _p: usize, _l: u32, _b: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPortW(_s: u32, _p: u32, _l: u32, _b: u32) -> i32 {
+pub extern "stdcall" fn SetPortW(_s: usize, _p: usize, _l: u32, _b: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddMonitorA(_s: u32, _l: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn AddMonitorA(_s: usize, _l: u32, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddMonitorW(_s: u32, _l: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn AddMonitorW(_s: usize, _l: u32, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeleteMonitorA(_s: u32, _e: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn DeleteMonitorA(_s: usize, _e: usize, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeleteMonitorW(_s: u32, _e: u32, _m: u32) -> i32 {
+pub extern "stdcall" fn DeleteMonitorW(_s: usize, _e: usize, _m: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrintProcessorA(_s: u32, _e: u32, _p: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn AddPrintProcessorA(_s: usize, _e: usize, _p: usize, _n: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrintProcessorW(_s: u32, _e: u32, _p: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn AddPrintProcessorW(_s: usize, _e: usize, _p: usize, _n: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrintProcessorA(_s: u32, _e: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn DeletePrintProcessorA(_s: usize, _e: usize, _n: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrintProcessorW(_s: u32, _e: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn DeletePrintProcessorW(_s: usize, _e: usize, _n: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrintProvidorA(_s: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrintProvidorA(_s: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrintProvidorW(_s: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrintProvidorW(_s: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrintProvidorA(_s: u32, _e: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DeletePrintProvidorA(_s: usize, _e: usize, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrintProvidorW(_s: u32, _e: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn DeletePrintProvidorW(_s: usize, _e: usize, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterDriverA(_s: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterDriverA(_s: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterDriverW(_s: u32, _l: u32, _p: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterDriverW(_s: usize, _l: u32, _p: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterDriverExA(_s: u32, _l: u32, _p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterDriverExA(_s: usize, _l: u32, _p: usize, _f: u32) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddPrinterDriverExW(_s: u32, _l: u32, _p: u32, _f: u32) -> i32 {
+pub extern "stdcall" fn AddPrinterDriverExW(_s: usize, _l: u32, _p: usize, _f: u32) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverA(_s: u32, _e: u32, _d: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterDriverA(_s: usize, _e: usize, _d: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverW(_s: u32, _e: u32, _d: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterDriverW(_s: usize, _e: usize, _d: usize) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverExA(_s: u32, _e: u32, _d: u32, _f: u32, _v: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterDriverExA(_s: usize, _e: usize, _d: usize, _f: u32, _v: u32) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverExW(_s: u32, _e: u32, _d: u32, _f: u32, _v: u32) -> i32 {
+pub extern "stdcall" fn DeletePrinterDriverExW(_s: usize, _e: usize, _d: usize, _f: u32, _v: u32) -> i32 {
     crate::fail(ERROR_ACCESS_DENIED, 0)
 }
 
 /// The driver package calls (Vista's): HRESULTs, not supported.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverPackageA(_s: u32, _i: u32, _e: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDriverPackageA(_s: usize, _i: usize, _e: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDriverPackageW(_s: u32, _i: u32, _e: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDriverPackageW(_s: usize, _i: usize, _e: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverPackagePathA(_s: u32, _e: u32, _l: u32, _i: u32, _b: u32, _n: u32, _r: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDriverPackagePathA(_s: usize, _e: usize, _l: usize, _i: usize, _b: usize, _n: u32, _r: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDriverPackagePathW(_s: u32, _e: u32, _l: u32, _i: u32, _b: u32, _n: u32, _r: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDriverPackagePathW(_s: usize, _e: usize, _l: usize, _i: usize, _b: usize, _n: u32, _r: usize) -> u32 {
     E_NOTIMPL
 }
 
@@ -1158,33 +1176,33 @@ pub extern "stdcall" fn InstallPrinterDriverFromPackageW(_s: u32, _i: u32, _m: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UploadPrinterDriverPackageA(_s: u32, _i: u32, _e: u32, _f: u32, _h: u32, _d: u32, _n: u32) -> u32 {
+pub extern "stdcall" fn UploadPrinterDriverPackageA(_s: usize, _i: usize, _e: usize, _f: u32, _h: u32, _d: usize, _n: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UploadPrinterDriverPackageW(_s: u32, _i: u32, _e: u32, _f: u32, _h: u32, _d: u32, _n: u32) -> u32 {
+pub extern "stdcall" fn UploadPrinterDriverPackageW(_s: usize, _i: usize, _e: usize, _f: u32, _h: u32, _d: usize, _n: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCorePrinterDriversA(_s: u32, _e: u32, _z: u32, _n: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn GetCorePrinterDriversA(_s: usize, _e: usize, _z: usize, _n: u32, _p: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCorePrinterDriversW(_s: u32, _e: u32, _z: u32, _n: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn GetCorePrinterDriversW(_s: usize, _e: usize, _z: usize, _n: u32, _p: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CorePrinterDriverInstalledA(_s: u32, _e: u32, _g0: u32, _g1: u32, _g2: u32, _g3: u32, _lo: u32, _hi: u32, _ver_lo: u32, _ver_hi: u32, r: u32) -> u32 {
+pub extern "stdcall" fn CorePrinterDriverInstalledA(_s: u32, _e: u32, _g0: u32, _g1: u32, _g2: u32, _g3: u32, _lo: u32, _hi: u32, _ver_lo: u32, _ver_hi: u32, r: usize) -> u32 {
     wr(r, 0, 0);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CorePrinterDriverInstalledW(_s: u32, _e: u32, _g0: u32, _g1: u32, _g2: u32, _g3: u32, _lo: u32, _hi: u32, _ver_lo: u32, _ver_hi: u32, r: u32) -> u32 {
+pub extern "stdcall" fn CorePrinterDriverInstalledW(_s: u32, _e: u32, _g0: u32, _g1: u32, _g2: u32, _g3: u32, _lo: u32, _hi: u32, _ver_lo: u32, _ver_hi: u32, r: usize) -> u32 {
     wr(r, 0, 0);
     0
 }
@@ -1200,7 +1218,7 @@ fn pname(h: u32) -> Option<Vec<u8>> {
 
 const DEFAULT_KEY: &[u8] = b"PRINTERDRIVERDATA";
 
-fn get_data(h: u32, key: Vec<u8>, name: Vec<u8>, ty: u32, p: u32, n: u32, need: u32) -> u32 {
+fn get_data(h: u32, key: Vec<u8>, name: Vec<u8>, ty: usize, p: usize, n: u32, need: usize) -> u32 {
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let Some((t, v)) = DATA.get().get(&(pn, key.to_ascii_uppercase(), name.to_ascii_uppercase())) else { return ERROR_FILE_NOT_FOUND };
     wr(ty, 0, *t);
@@ -1214,7 +1232,7 @@ fn get_data(h: u32, key: Vec<u8>, name: Vec<u8>, ty: u32, p: u32, n: u32, need: 
     0
 }
 
-fn set_data(h: u32, key: Vec<u8>, name: Vec<u8>, ty: u32, p: u32, n: u32) -> u32 {
+fn set_data(h: u32, key: Vec<u8>, name: Vec<u8>, ty: u32, p: usize, n: u32) -> u32 {
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let v = if p == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec() };
     DATA.get().insert((pn, key.to_ascii_uppercase(), name.to_ascii_uppercase()), (ty, v));
@@ -1236,78 +1254,78 @@ fn delete_data(h: u32, key: Vec<u8>, name: Option<Vec<u8>>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDataA(h: u32, n: u32, t: u32, p: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDataA(h: u32, n: usize, t: usize, p: usize, cb: u32, need: usize) -> u32 {
     get_data(h, DEFAULT_KEY.to_vec(), str_arg(n, false), t, p, cb, need)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDataW(h: u32, n: u32, t: u32, p: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDataW(h: u32, n: usize, t: usize, p: usize, cb: u32, need: usize) -> u32 {
     get_data(h, DEFAULT_KEY.to_vec(), str_arg(n, true), t, p, cb, need)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDataExA(h: u32, k: u32, n: u32, t: u32, p: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDataExA(h: u32, k: usize, n: usize, t: usize, p: usize, cb: u32, need: usize) -> u32 {
     get_data(h, str_arg(k, false), str_arg(n, false), t, p, cb, need)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetPrinterDataExW(h: u32, k: u32, n: u32, t: u32, p: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn GetPrinterDataExW(h: u32, k: usize, n: usize, t: usize, p: usize, cb: u32, need: usize) -> u32 {
     get_data(h, str_arg(k, true), str_arg(n, true), t, p, cb, need)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterDataA(h: u32, n: u32, t: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn SetPrinterDataA(h: u32, n: usize, t: u32, p: usize, cb: u32) -> u32 {
     set_data(h, DEFAULT_KEY.to_vec(), str_arg(n, false), t, p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterDataW(h: u32, n: u32, t: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn SetPrinterDataW(h: u32, n: usize, t: u32, p: usize, cb: u32) -> u32 {
     set_data(h, DEFAULT_KEY.to_vec(), str_arg(n, true), t, p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterDataExA(h: u32, k: u32, n: u32, t: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn SetPrinterDataExA(h: u32, k: usize, n: usize, t: u32, p: usize, cb: u32) -> u32 {
     set_data(h, str_arg(k, false), str_arg(n, false), t, p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetPrinterDataExW(h: u32, k: u32, n: u32, t: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn SetPrinterDataExW(h: u32, k: usize, n: usize, t: u32, p: usize, cb: u32) -> u32 {
     set_data(h, str_arg(k, true), str_arg(n, true), t, p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDataA(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDataA(h: u32, n: usize) -> u32 {
     delete_data(h, DEFAULT_KEY.to_vec(), Some(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDataW(h: u32, n: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDataW(h: u32, n: usize) -> u32 {
     delete_data(h, DEFAULT_KEY.to_vec(), Some(str_arg(n, true)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDataExA(h: u32, k: u32, n: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDataExA(h: u32, k: usize, n: usize) -> u32 {
     delete_data(h, str_arg(k, false), Some(str_arg(n, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterDataExW(h: u32, k: u32, n: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterDataExW(h: u32, k: usize, n: usize) -> u32 {
     delete_data(h, str_arg(k, true), Some(str_arg(n, true)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterKeyA(h: u32, k: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterKeyA(h: u32, k: usize) -> u32 {
     delete_data(h, str_arg(k, false), None)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeletePrinterKeyW(h: u32, k: u32) -> u32 {
+pub extern "stdcall" fn DeletePrinterKeyW(h: u32, k: usize) -> u32 {
     delete_data(h, str_arg(k, true), None)
 }
 
 /// EnumPrinterData(A/W)(h, index, name, name size, &name size, &type,
 /// data, data size, &data size): the default key's values by index.
-fn enum_data(h: u32, i: u32, name: u32, nsize: u32, nneed: u32, ty: u32, data: u32, dsize: u32, dneed: u32, wide: bool) -> u32 {
+fn enum_data(h: u32, i: u32, name: usize, nsize: u32, nneed: usize, ty: usize, data: usize, dsize: u32, dneed: usize, wide: bool) -> u32 {
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let vals: Vec<(Vec<u8>, u32, Vec<u8>)> = DATA.get().iter().filter(|(k, _)| k.0 == pn && k.1 == DEFAULT_KEY).map(|(k, v)| (k.2.clone(), v.0, v.1.clone())).collect();
     let Some((n, t, v)) = vals.get(i as usize) else { return ERROR_NO_MORE_ITEMS };
@@ -1330,23 +1348,23 @@ fn enum_data(h: u32, i: u32, name: u32, nsize: u32, nneed: u32, ty: u32, data: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDataA(h: u32, i: u32, n: u32, ns: u32, nn: u32, t: u32, d: u32, ds: u32, dn: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterDataA(h: u32, i: u32, n: usize, ns: u32, nn: usize, t: usize, d: usize, ds: u32, dn: usize) -> u32 {
     enum_data(h, i, n, ns, nn, t, d, ds, dn, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDataW(h: u32, i: u32, n: u32, ns: u32, nn: u32, t: u32, d: u32, ds: u32, dn: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterDataW(h: u32, i: u32, n: usize, ns: u32, nn: usize, t: usize, d: usize, ds: u32, dn: usize) -> u32 {
     enum_data(h, i, n, ns, nn, t, d, ds, dn, true)
 }
 
 /// EnumPrinterDataEx(A/W)(h, key, buffer, size, &needed, &count): a
 /// key's values as PRINTER_ENUM_VALUES (name, name size, type, data,
 /// data size).
-fn enum_data_ex(h: u32, key: Vec<u8>, buf: u32, cb: u32, need: u32, ret: u32, wide: bool) -> u32 {
+fn enum_data_ex(h: u32, key: Vec<u8>, buf: usize, cb: u32, need: usize, ret: usize, wide: bool) -> u32 {
     wr(ret, 0, 0);
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let key = key.to_ascii_uppercase();
-    let mut pk = Packer::new(wide);
+    let mut pk = Packer::new(wide, 0b1001);
     for (k, v) in DATA.get().iter().filter(|(k, _)| k.0 == pn && k.1 == key) {
         let r = pk.recs.len();
         let nb = (k.2.len() as u32 + 1) * if wide { 2 } else { 1 };
@@ -1363,18 +1381,18 @@ fn enum_data_ex(h: u32, key: Vec<u8>, buf: u32, cb: u32, need: u32, ret: u32, wi
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDataExA(h: u32, k: u32, b: u32, cb: u32, need: u32, ret: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterDataExA(h: u32, k: usize, b: usize, cb: u32, need: usize, ret: usize) -> u32 {
     enum_data_ex(h, str_arg(k, false), b, cb, need, ret, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterDataExW(h: u32, k: u32, b: u32, cb: u32, need: u32, ret: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterDataExW(h: u32, k: usize, b: usize, cb: u32, need: usize, ret: usize) -> u32 {
     enum_data_ex(h, str_arg(k, true), b, cb, need, ret, true)
 }
 
 /// EnumPrinterKey(A/W)(h, key, buffer, size, &needed): the subkeys, a
 /// list of strings ending with an empty one.
-fn enum_key(h: u32, key: Vec<u8>, buf: u32, cb: u32, need: u32, wide: bool) -> u32 {
+fn enum_key(h: u32, key: Vec<u8>, buf: usize, cb: u32, need: usize, wide: bool) -> u32 {
     let Some(pn) = pname(h) else { return ERROR_INVALID_HANDLE };
     let key = key.to_ascii_uppercase();
     let prefix = if key.is_empty() { Vec::new() } else { [key.as_slice(), b"\\"].concat() };
@@ -1406,24 +1424,24 @@ fn enum_key(h: u32, key: Vec<u8>, buf: u32, cb: u32, need: u32, wide: bool) -> u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterKeyA(h: u32, k: u32, b: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterKeyA(h: u32, k: usize, b: usize, cb: u32, need: usize) -> u32 {
     enum_key(h, str_arg(k, false), b, cb, need, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumPrinterKeyW(h: u32, k: u32, b: u32, cb: u32, need: u32) -> u32 {
+pub extern "stdcall" fn EnumPrinterKeyW(h: u32, k: usize, b: usize, cb: u32, need: usize) -> u32 {
     enum_key(h, str_arg(k, true), b, cb, need, true)
 }
 
 // ---- Change notifications: none come ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindFirstPrinterChangeNotification(_h: u32, _f: u32, _o: u32, _p: u32) -> u32 {
+pub extern "stdcall" fn FindFirstPrinterChangeNotification(_h: u32, _f: u32, _o: u32, _p: usize) -> usize {
     crate::fail(ERROR_NOT_SUPPORTED, 0xffff_ffff)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindNextPrinterChangeNotification(_h: u32, c: u32, _o: u32, i: u32) -> i32 {
+pub extern "stdcall" fn FindNextPrinterChangeNotification(_h: u32, c: usize, _o: usize, i: usize) -> i32 {
     wr(c, 0, 0);
     wr(i, 0, 0);
     crate::fail(ERROR_INVALID_HANDLE, 0)
@@ -1435,7 +1453,7 @@ pub extern "stdcall" fn FindClosePrinterChangeNotification(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreePrinterNotifyInfo(_p: u32) -> i32 {
+pub extern "stdcall" fn FreePrinterNotifyInfo(_p: usize) -> i32 {
     1
 }
 
@@ -1449,14 +1467,14 @@ pub extern "stdcall" fn WaitForPrinterChange(_h: u32, _f: u32) -> u32 {
 /// AdvancedDocumentProperties(A/W)(hwnd, h, device, out, in): the job
 /// properties dialog over `in`, into `out`; IDOK 1.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdvancedDocumentPropertiesA(hwnd: u32, h: u32, d: u32, out: u32, inp: u32) -> i32 {
+pub extern "stdcall" fn AdvancedDocumentPropertiesA(hwnd: u32, h: u32, d: usize, out: usize, inp: usize) -> i32 {
     let r = crate::spool::document_properties(h, d, out, inp, 2 | 4 | if inp != 0 { 8 } else { 0 }, false);
     let _ = hwnd;
     (r == 1) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdvancedDocumentPropertiesW(hwnd: u32, h: u32, d: u32, out: u32, inp: u32) -> i32 {
+pub extern "stdcall" fn AdvancedDocumentPropertiesW(hwnd: u32, h: u32, d: usize, out: usize, inp: usize) -> i32 {
     let r = crate::spool::document_properties(h, d, out, inp, 2 | 4 | if inp != 0 { 8 } else { 0 }, true);
     let _ = hwnd;
     (r == 1) as i32
@@ -1465,33 +1483,33 @@ pub extern "stdcall" fn AdvancedDocumentPropertiesW(hwnd: u32, h: u32, d: u32, o
 /// ExtDeviceMode(hwnd, hDriver, out, device, port, in, profile, mode):
 /// Windows 3.x's DocumentProperties.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtDeviceMode(_hwnd: u32, _hd: u32, out: u32, dev: u32, _port: u32, inp: u32, _prof: u32, mode: u32) -> i32 {
+pub extern "stdcall" fn ExtDeviceMode(_hwnd: u32, _hd: u32, out: usize, dev: usize, _port: usize, inp: usize, _prof: usize, mode: u32) -> i32 {
     let mut h = 0u32;
-    if crate::spool::open_printer(dev, (&mut h) as *mut u32 as u32, false) == 0 {
+    if crate::spool::open_printer(dev, (&mut h) as *mut u32 as usize, false) == 0 {
         return -1;
     }
     crate::spool::document_properties(h, dev, out, inp, mode, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EXTDEVICEMODE(hwnd: u32, hd: u32, out: u32, dev: u32, port: u32, inp: u32, prof: u32, mode: u32) -> i32 {
+pub extern "stdcall" fn EXTDEVICEMODE(hwnd: u32, hd: u32, out: usize, dev: usize, port: usize, inp: usize, prof: usize, mode: u32) -> i32 {
     ExtDeviceMode(hwnd, hd, out, dev, port, inp, prof, mode)
 }
 
 /// DeviceMode(hwnd, hDriver, device, port): the setup dialog.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeviceMode(hwnd: u32, hd: u32, dev: u32, port: u32) {
+pub extern "stdcall" fn DeviceMode(hwnd: u32, hd: u32, dev: usize, port: usize) {
     ExtDeviceMode(hwnd, hd, 0, dev, port, 0, 0, 4);
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DEVICEMODE(hwnd: u32, hd: u32, dev: u32, port: u32) {
-    DeviceMode(hwnd, hd, dev, port)
+    DeviceMode(hwnd, hd, dev as usize, port as usize)
 }
 
 /// AdvancedSetupDialog(hwnd, hDriver, in, out).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AdvancedSetupDialog(_hwnd: u32, _hd: u32, inp: u32, out: u32) -> i32 {
+pub extern "stdcall" fn AdvancedSetupDialog(_hwnd: u32, _hd: u32, inp: usize, out: usize) -> i32 {
     if inp == 0 || out == 0 {
         return -1;
     }
@@ -1502,44 +1520,44 @@ pub extern "stdcall" fn AdvancedSetupDialog(_hwnd: u32, _hd: u32, inp: u32, out:
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ADVANCEDSETUPDIALOG(hwnd: u32, hd: u32, inp: u32, out: u32) -> i32 {
-    AdvancedSetupDialog(hwnd, hd, inp, out)
+    AdvancedSetupDialog(hwnd, hd, inp as usize, out as usize)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DeviceCapabilities(d: u32, p: u32, cap: u32, out: u32, dm: u32) -> i32 {
+pub extern "stdcall" fn DeviceCapabilities(d: usize, p: usize, cap: u32, out: usize, dm: usize) -> i32 {
     crate::user32::DeviceCapabilitiesA(d, p, cap, out, dm)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DEVICECAPABILITIES(d: u32, p: u32, cap: u32, out: u32, dm: u32) -> i32 {
+pub extern "stdcall" fn DEVICECAPABILITIES(d: usize, p: usize, cap: u32, out: usize, dm: usize) -> i32 {
     crate::user32::DeviceCapabilitiesA(d, p, cap, out, dm)
 }
 
 /// IsValidDevmode(A/W)(DEVMODE, size): its sizes fit.
-fn valid_devmode(p: u32, size: u32, wide: bool) -> i32 {
+fn valid_devmode(p: usize, size: usize, wide: bool) -> i32 {
     if p == 0 {
         return 0;
     }
     let o = if wide { 68 } else { 36 };
     let (sz, extra) = (crate::rd32(p, o) & 0xffff, crate::rd32(p, o) >> 16);
     let min = if wide { 64 * 2 + 28 } else { 64 + 28 };
-    (sz >= min && sz + extra <= size) as i32
+    (sz >= min && sz + extra <= size as u32) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsValidDevmodeA(p: u32, size: u32) -> i32 {
+pub extern "stdcall" fn IsValidDevmodeA(p: usize, size: usize) -> i32 {
     valid_devmode(p, size, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsValidDevmodeW(p: u32, size: u32) -> i32 {
+pub extern "stdcall" fn IsValidDevmodeW(p: usize, size: usize) -> i32 {
     valid_devmode(p, size, true)
 }
 
 /// DEVMODEA <-> DEVMODEW: the device name (32 characters) and, at 102
 /// (A) / 134 (W), the form name; the rest as it is.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ConvertAnsiDevModeToUnicodeDevmode(a: u32, w: u32, size: u32) -> i32 {
+pub extern "stdcall" fn ConvertAnsiDevModeToUnicodeDevmode(a: usize, w: usize, size: u32) -> i32 {
     if a == 0 || w == 0 {
         return -1;
     }
@@ -1548,7 +1566,7 @@ pub extern "stdcall" fn ConvertAnsiDevModeToUnicodeDevmode(a: u32, w: u32, size:
     if size < out {
         return -1;
     }
-    let s = |o: u32, n: usize| unsafe { core::slice::from_raw_parts((a + o) as *const u8, n) };
+    let s = |o: u32, n: usize| unsafe { core::slice::from_raw_parts((a + o as usize) as *const u8, n) };
     let dev = crate::to_wide(&s(0, 32).iter().copied().take_while(|&c| c != 0).collect::<Vec<u8>>());
     unsafe { core::ptr::write_bytes(w as *mut u8, 0, out as usize) };
     crate::copy_out_w(&dev, w as *mut u16, 32);
@@ -1559,13 +1577,13 @@ pub extern "stdcall" fn ConvertAnsiDevModeToUnicodeDevmode(a: u32, w: u32, size:
         let rest = sz - 134;
         unsafe { core::ptr::copy_nonoverlapping((a + 134) as *const u8, (w + 198) as *mut u8, rest as usize) };
     }
-    unsafe { core::ptr::copy_nonoverlapping((a + sz) as *const u8, (w + sz + 64) as *mut u8, extra as usize) };
+    unsafe { core::ptr::copy_nonoverlapping((a + sz as usize) as *const u8, (w + sz as usize + 64) as *mut u8, extra as usize) };
     crate::wr32(w, 68, (sz + 64) | (extra << 16));
     out as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ConvertUnicodeDevModeToAnsiDevmode(w: u32, a: u32, size: u32) -> i32 {
+pub extern "stdcall" fn ConvertUnicodeDevModeToAnsiDevmode(w: usize, a: usize, size: u32) -> i32 {
     if a == 0 || w == 0 {
         return -1;
     }
@@ -1575,21 +1593,21 @@ pub extern "stdcall" fn ConvertUnicodeDevModeToAnsiDevmode(w: u32, a: u32, size:
         return -1;
     }
     unsafe { core::ptr::write_bytes(a as *mut u8, 0, out as usize) };
-    let ws = |o: u32| -> Vec<u8> { crate::narrow(&(0..32).map(|i| unsafe { *((w + o + 2 * i) as *const u16) }).take_while(|&c| c != 0).collect::<Vec<u16>>()) };
+    let ws = |o: u32| -> Vec<u8> { crate::narrow(&(0..32).map(|i| unsafe { *((w + o as usize + 2 * i) as *const u16) }).take_while(|&c| c != 0).collect::<Vec<u16>>()) };
     crate::copy_out(&ws(0), a as *mut u8, 32);
     unsafe { core::ptr::copy_nonoverlapping((w + 64) as *const u8, (a + 32) as *mut u8, 70) };
     if sz > 134 {
         crate::copy_out(&ws(134), (a + 102) as *mut u8, 32);
         unsafe { core::ptr::copy_nonoverlapping((w + 198) as *const u8, (a + 134) as *mut u8, (sz - 198) as usize) };
     }
-    unsafe { core::ptr::copy_nonoverlapping((w + sz) as *const u8, (a + sz - 64) as *mut u8, extra as usize) };
+    unsafe { core::ptr::copy_nonoverlapping((w + sz as usize) as *const u8, (a + sz as usize - 64) as *mut u8, extra as usize) };
     crate::wr32(a, 36, (sz - 64) | (extra << 16));
     out as i32
 }
 
 /// DevQueryPrint(Ex): every job can print.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DevQueryPrint(_h: u32, _dm: u32, r: u32) -> i32 {
+pub extern "stdcall" fn DevQueryPrint(_h: u32, _dm: u32, r: usize) -> i32 {
     wr(r, 0, 0);
     1
 }
@@ -1600,7 +1618,7 @@ pub extern "stdcall" fn DevQueryPrintEx(_p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SpoolerDevQueryPrintW(_h: u32, _dm: u32, r: u32, _e: u32, _n: u32) -> i32 {
+pub extern "stdcall" fn SpoolerDevQueryPrintW(_h: u32, _dm: u32, r: usize, _e: u32, _n: u32) -> i32 {
     wr(r, 0, 0);
     1
 }
@@ -1661,7 +1679,7 @@ pub extern "stdcall" fn GetSpoolFileHandle(_h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CommitSpoolData(_h: u32, _f: u32, _n: u32) -> u32 {
+pub extern "stdcall" fn CommitSpoolData(_h: u32, _f: u32, _n: u32) -> usize {
     0xffff_ffff
 }
 
@@ -1683,7 +1701,7 @@ pub extern "stdcall" fn StartDocDlgW(_h: u32, _d: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn XcvDataW(_h: u32, _n: u32, _i: u32, _ni: u32, _o: u32, _no: u32, _need: u32, st: u32) -> i32 {
+pub extern "stdcall" fn XcvDataW(_h: u32, _n: usize, _i: usize, _ni: u32, _o: usize, _no: u32, _need: usize, st: usize) -> i32 {
     wr(st, 0, ERROR_NOT_SUPPORTED);
     0
 }
@@ -1714,7 +1732,7 @@ pub extern "stdcall" fn DeleteJobNamedProperty(_h: u32, _j: u32, _n: u32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumJobNamedProperties(_h: u32, _j: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn EnumJobNamedProperties(_h: u32, _j: u32, n: usize, p: usize) -> u32 {
     wr(n, 0, 0);
     wr(p, 0, 0);
     ERROR_NOT_SUPPORTED
@@ -1727,13 +1745,13 @@ pub extern "stdcall" fn FreePrintNamedPropertyArray(_n: u32, _p: u32) {}
 pub extern "stdcall" fn FreePrintPropertyValue(_p: u32) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreatePrintAsyncNotifyChannel(_n: u32, _g: u32, _u: u32, _d: u32, _c: u32, out: u32) -> u32 {
+pub extern "stdcall" fn CreatePrintAsyncNotifyChannel(_n: u32, _g: u32, _u: u32, _d: u32, _c: u32, out: usize) -> u32 {
     wr(out, 0, 0);
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterForPrintAsyncNotifications(_n: u32, _g: u32, _u: u32, _c: u32, _cb: u32, out: u32) -> u32 {
+pub extern "stdcall" fn RegisterForPrintAsyncNotifications(_n: u32, _g: u32, _u: u32, _c: u32, _cb: u32, out: usize) -> u32 {
     wr(out, 0, 0);
     E_NOTIMPL
 }
@@ -1759,7 +1777,7 @@ pub extern "stdcall" fn PerfClose() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PerfCollect(_v: u32, _d: u32, n: u32, c: u32) -> u32 {
+pub extern "stdcall" fn PerfCollect(_v: u32, _d: u32, n: usize, c: usize) -> u32 {
     wr(n, 0, 0);
     wr(c, 0, 0);
     0

@@ -15,11 +15,11 @@ const STG_E_MEDIUMFULL: u32 = 0x8003_0070;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, how: u32, fl: u32, t: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, how: u32, fl: u32, t: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, p: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, p: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    fn WriteFile(h: u32, p: *const u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    fn WriteFile(h: u32, p: *const u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.SetFilePointer"]
     fn SetFilePointer(h: u32, lo: i32, hi: *mut i32, how: u32) -> u32;
     #[link_name = "W32KERN.SetEndOfFile"]
@@ -83,15 +83,15 @@ enum On {
 pub struct Stream(On);
 type S = Obj<Stream>;
 
-pub fn new() -> u32 {
+pub fn new() -> usize {
     make(&STREAM_VTBL, Stream(On::Nothing))
 }
 
-fn seek_to(s: u32, at: u64) -> u32 {
-    call(s, 5, &[at as u32, (at >> 32) as u32, 0, 0])
+fn seek_to(s: usize, at: u64) -> u32 {
+    crate::com::seek(s, at as i64, 0, core::ptr::null_mut())
 }
 
-unsafe extern "C" fn qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_STREAM, IID_ISTREAM, IID_ISEQUENTIALSTREAM], "IWICStream")
 }
 
@@ -105,10 +105,10 @@ unsafe extern "C" fn read(this: &mut S, p: *mut u8, n: u32, got: *mut u32) -> u3
             *at += g;
             S_OK
         }
-        On::Stream(s) => return call(s.get(), 3, &[p as u32, n, got as u32]),
+        On::Stream(s) => return call(s.get(), 3, &[p as usize, n as usize, got as usize]),
         On::Part { s, from, n: size, at } => {
             seek_to(s.get(), *from + *at);
-            let r = call(s.get(), 3, &[p as u32, (n as u64).min(*size - *at) as u32, addr(&mut g)]);
+            let r = call(s.get(), 3, &[p as usize, (n as u64).min(*size - *at) as usize, addr(&mut g)]);
             *at += g as u64;
             r
         }
@@ -132,14 +132,14 @@ unsafe extern "C" fn write(this: &mut S, p: *const u8, n: u32, got: *mut u32) ->
             g = n;
             S_OK
         }
-        On::Stream(s) => return call(s.get(), 4, &[p as u32, n, got as u32]),
+        On::Stream(s) => return call(s.get(), 4, &[p as usize, n as usize, got as usize]),
         On::Part { s, from, n: size, at } => {
             if n as u64 > *size - *at {
                 put(got, 0);
                 return STG_E_MEDIUMFULL;
             }
             seek_to(s.get(), *from + *at);
-            let r = call(s.get(), 4, &[p as u32, n, addr(&mut g)]);
+            let r = call(s.get(), 4, &[p as usize, n as usize, addr(&mut g)]);
             *at += g as u64;
             r
         }
@@ -166,7 +166,7 @@ unsafe extern "C" fn seek(this: &mut S, by: i64, how: u32, o: *mut u64) -> u32 {
             *at = t as u32;
             t
         }
-        On::Stream(s) => return call(s.get(), 5, &[by as u32, (by >> 32) as u32, how, o as u32]),
+        On::Stream(s) => return crate::com::seek(s.get(), by, how, o),
         On::Part { n, at, .. } => {
             let Some(t) = within(*at, *n) else { return E_INVALIDARG };
             *at = t;
@@ -189,7 +189,7 @@ unsafe extern "C" fn seek(this: &mut S, by: i64, how: u32, o: *mut u64) -> u32 {
 
 unsafe extern "C" fn set_size(this: &mut S, n: u64) -> u32 {
     match &mut this.v.0 {
-        On::Stream(s) => call(s.get(), 6, &[n as u32, (n >> 32) as u32]),
+        On::Stream(s) => crate::com::set_size(s.get(), n),
         On::File(f) => unsafe {
             let mut hi = 0i32;
             let was = SetFilePointer(f.0, 0, &mut hi, 1);
@@ -203,7 +203,7 @@ unsafe extern "C" fn set_size(this: &mut S, n: u64) -> u32 {
     }
 }
 
-unsafe extern "C" fn copy_to(this: &mut S, to: u32, n: u64, r: *mut u64, w: *mut u64) -> u32 {
+unsafe extern "C" fn copy_to(this: &mut S, to: usize, n: u64, r: *mut u64, w: *mut u64) -> u32 {
     let mut left = n;
     let mut done = 0u64;
     let mut b = alloc::vec![0u8; 1 << 16];
@@ -233,20 +233,20 @@ unsafe extern "C" fn copy_to(this: &mut S, to: u32, n: u64, r: *mut u64, w: *mut
 
 unsafe extern "C" fn commit(this: &mut S, fl: u32) -> u32 {
     match &this.v.0 {
-        On::Stream(s) => call(s.get(), 8, &[fl]),
+        On::Stream(s) => call(s.get(), 8, &[fl as usize]),
         _ => S_OK,
     }
 }
 
-unsafe extern "C" fn revert(_this: u32) -> u32 {
+unsafe extern "C" fn revert(_this: usize) -> u32 {
     E_NOTIMPL
 }
 
-unsafe extern "C" fn region(_this: u32, _at: u64, _n: u64, _kind: u32) -> u32 {
+unsafe extern "C" fn region(_this: usize, _at: u64, _n: u64, _kind: u32) -> u32 {
     E_NOTIMPL
 }
 
-/// Stat: STATSTG (72 bytes) with the type and size.
+/// Stat: STATSTG (72 or 80 bytes) with the type and size.
 unsafe extern "C" fn stat(this: &mut S, st: *mut u8, fl: u32) -> u32 {
     if st.is_null() {
         return E_INVALIDARG;
@@ -255,9 +255,9 @@ unsafe extern "C" fn stat(this: &mut S, st: *mut u8, fl: u32) -> u32 {
         On::Nothing => return NOT_INITIALIZED,
         On::Memory { n, .. } => *n as u64,
         On::Stream(s) | On::Part { s, .. } => {
-            let r = call(s.get(), 12, &[st as u32, fl]);
+            let r = call(s.get(), 12, &[st as usize, fl as usize]);
             if let On::Part { n, .. } = &this.v.0 {
-                unsafe { (st.add(8) as *mut u64).write_unaligned(*n) };
+                unsafe { (st.add(crate::at(8, 16)) as *mut u64).write_unaligned(*n) };
             }
             return r;
         }
@@ -268,14 +268,14 @@ unsafe extern "C" fn stat(this: &mut S, st: *mut u8, fl: u32) -> u32 {
         }
     };
     unsafe {
-        core::ptr::write_bytes(st, 0, 72);
-        (st.add(4) as *mut u32).write_unaligned(2);
-        (st.add(8) as *mut u64).write_unaligned(n);
+        core::ptr::write_bytes(st, 0, crate::at(72, 80));
+        (st.add(crate::PTR) as *mut u32).write_unaligned(2);
+        (st.add(crate::at(8, 16)) as *mut u64).write_unaligned(n);
     }
     S_OK
 }
 
-unsafe extern "C" fn clone(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn clone(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     E_NOTIMPL
 }
@@ -293,7 +293,7 @@ fn set(this: &mut S, on: Result<On, u32>) -> u32 {
     }
 }
 
-unsafe extern "C" fn from_stream(this: &mut S, s: u32) -> u32 {
+unsafe extern "C" fn from_stream(this: &mut S, s: usize) -> u32 {
     set(this, Ref::of(s).map(On::Stream).ok_or(E_INVALIDARG))
 }
 
@@ -305,7 +305,7 @@ unsafe extern "C" fn from_memory(this: &mut S, p: *mut u8, n: u32) -> u32 {
     set(this, if p.is_null() { Err(E_INVALIDARG) } else { Ok(On::Memory { p, n, at: 0 }) })
 }
 
-unsafe extern "C" fn from_part(this: &mut S, s: u32, from: u64, n: u64) -> u32 {
+unsafe extern "C" fn from_part(this: &mut S, s: usize, from: u64, n: u64) -> u32 {
     set(this, Ref::of(s).map(|s| On::Part { s, from, n, at: 0 }).ok_or(E_INVALIDARG))
 }
 

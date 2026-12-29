@@ -197,7 +197,7 @@ fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines, (usi
     Some((f, em, xr, font, (family, style)))
 }
 
-fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: u32, wide: bool) -> u32 {
+fn glyph_outline(h: u32, ch: u32, format: u32, gm: usize, cb: u32, buf: usize, mat: usize, wide: bool) -> u32 {
     let hdc = (h & 0xffff) as u16;
     if gm == 0 || mat == 0 || format & GGO_GLYPH_INDEX != 0 {
         return GDI_ERROR;
@@ -413,14 +413,14 @@ fn curves(ops: &[Op], bezier: bool) -> Vec<u8> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphOutlineA(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+pub extern "stdcall" fn GetGlyphOutlineA(h: u32, c: u32, f: u32, gm: usize, cb: u32, buf: usize, mat: usize) -> u32 {
     crate::fpu_quiet("GetGlyphOutlineA", || {
         glyph_outline(h, c, f, gm, cb, buf, mat, false)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: usize, cb: u32, buf: usize, mat: usize) -> u32 {
     crate::fpu_quiet("GetGlyphOutlineW", || {
         glyph_outline(h, c, f, gm, cb, buf, mat, true)
     })
@@ -433,7 +433,7 @@ pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u3
 /// from the start to strings after it: the family (the Windows face),
 /// the face ("Arial Bold"), the style and the file's full name. A
 /// buffer too small for all of it gets as much as fits.
-fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
+fn outline_text_metrics(h: u32, cb: u32, p: usize, wide: bool) -> u32 {
     let hdc = (h & 0xffff) as u16;
     let Some((f, em, xr, font, _)) = dc_face(hdc) else { return 0 };
     let wf = &gdi::wface_of(f.wface);
@@ -442,7 +442,7 @@ fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
     }
     let g = font.design();
     let mut tm = [0u8; 60];
-    let ok = if wide { crate::gdi32::GetTextMetricsW(h, tm.as_mut_ptr() as u32) } else { crate::gdi32::GetTextMetricsA(h, tm.as_mut_ptr() as u32) };
+    let ok = if wide { crate::gdi32::GetTextMetricsW(h, tm.as_mut_ptr() as usize) } else { crate::gdi32::GetTextMetricsA(h, tm.as_mut_ptr() as usize) };
     if ok == 0 {
         return 0;
     }
@@ -500,10 +500,10 @@ fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
     ] {
         b.extend_from_slice(&v.to_le_bytes());
     }
-    let names_at = b.len();
-    b.resize(names_at + 16, 0);
+    let names_at = b.len().next_multiple_of(crate::W);
+    b.resize(names_at.next_multiple_of(crate::W) + 4 * crate::W, 0);
     let fixed = b.len();
-    debug_assert_eq!(fixed, if wide { 216 } else { 212 });
+    debug_assert_eq!(fixed, if crate::W == 8 { 232 } else if wide { 216 } else { 212 });
 
     let family: &[u8] = wf.name;
     let style: &[u8] = match (bold, f.italic) {
@@ -519,8 +519,8 @@ fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
     }
     let full: &[u8] = if g.full_name.is_empty() { &face } else { &g.full_name };
     for (i, s) in [family, &face, style, full].into_iter().enumerate() {
-        let at = b.len() as u32;
-        b[names_at + 4 * i..names_at + 4 * i + 4].copy_from_slice(&at.to_le_bytes());
+        let at = b.len();
+        b[names_at + crate::W * i..names_at + crate::W * (i + 1)].copy_from_slice(&at.to_le_bytes());
         if wide {
             for &c in s {
                 b.extend_from_slice(&(c as u16).to_le_bytes());
@@ -542,14 +542,14 @@ fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOutlineTextMetricsA(h: u32, cb: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetOutlineTextMetricsA(h: u32, cb: u32, p: usize) -> u32 {
     crate::fpu_quiet("GetOutlineTextMetricsA", || {
         outline_text_metrics(h, cb, p, false)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOutlineTextMetricsW(h: u32, cb: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetOutlineTextMetricsW(h: u32, cb: u32, p: usize) -> u32 {
     crate::fpu_quiet("GetOutlineTextMetricsW", || {
         outline_text_metrics(h, cb, p, true)
     })
@@ -619,7 +619,7 @@ pub extern "stdcall" fn GetFontLanguageInfo(h: u32) -> u32 {
 /// units at its size: as many as `n` (all of them counted with no
 /// buffer); A form pairs as code page 1252 characters, those it lacks
 /// left out.
-fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
+fn kerning_pairs(h: u32, n: u32, p: usize, wide: bool) -> u32 {
     let Some((k, s)) = kerning((h & 0xffff) as u16) else { return 0 };
     let code = |c: char| -> Option<u16> {
         let c = c as u32;
@@ -635,7 +635,7 @@ fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
             if count >= n {
                 break;
             }
-            let o = p + 8 * count;
+            let o = p + (8 * count) as usize;
             crate::wr32(o, 0, a as u32 | (b as u32) << 16);
             crate::wr32(o, 4, floor(v as f64 * s + 0.5) as i32 as u32);
         }
@@ -645,14 +645,14 @@ fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKerningPairsA(h: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetKerningPairsA(h: u32, n: u32, p: usize) -> u32 {
     crate::fpu_quiet("GetKerningPairsA", || {
         kerning_pairs(h, n, p, false)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: usize) -> u32 {
     crate::fpu_quiet("GetKerningPairsW", || {
         kerning_pairs(h, n, p, true)
     })
@@ -797,14 +797,14 @@ impl Advances {
 
 /// The glyph indices an `I` function takes: `n` from `first`, or those
 /// listed.
-fn glyph_at(first: u32, gi: u32, i: u32) -> u16 {
+fn glyph_at(first: u32, gi: usize, i: u32) -> u16 {
     if gi != 0 { unsafe { *(gi as *const u16).add(i as usize) } } else { (first + i) as u16 }
 }
 
 /// GetCharABCWidthsI(hdc, first, n, indices, ABC *): by glyph index;
 /// TrueType faces only, as on Windows.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: usize, p: usize) -> i32 {
     crate::fpu_quiet("GetCharABCWidthsI", || {
         let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
         if p == 0 {
@@ -814,7 +814,7 @@ pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p
             let g = glyph_at(first, gi, i);
             let (outline, units) = adv.font.glyph_outline(g);
             let (a, b) = ab(&outline, adv.s);
-            let o = p + 12 * i;
+            let o = p + (12 * i) as usize;
             crate::wr32(o, 0, a as u32);
             crate::wr32(o, 4, b as u32);
             crate::wr32(o, 8, (adv.of(g, units) - a - b) as u32);
@@ -825,14 +825,14 @@ pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p
 
 /// GetCharWidthI(hdc, first, n, indices, INT *): glyphs' advances.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCharWidthI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetCharWidthI(h: u32, first: u32, n: u32, gi: usize, p: usize) -> i32 {
     crate::fpu_quiet("GetCharWidthI", || {
         let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
         if p == 0 {
             return 0;
         }
         for i in 0..n {
-            crate::wr32(p, 4 * i, adv.width(glyph_at(first, gi, i)) as u32);
+            crate::wr32(p, (4 * i) as usize, adv.width(glyph_at(first, gi, i)) as u32);
         }
         1
     })
@@ -841,7 +841,7 @@ pub extern "stdcall" fn GetCharWidthI(h: u32, first: u32, n: u32, gi: u32, p: u3
 /// GetTextExtentPointI(hdc, indices, n, SIZE *): a run of glyphs' width
 /// and the line's height.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: u32, n: i32, p: u32) -> i32 {
+pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: usize, n: i32, p: usize) -> i32 {
     crate::fpu_quiet("GetTextExtentPointI", || {
         let hdc = (h & 0xffff) as u16;
         let Some(adv) = Advances::new(hdc) else { return 0 };
@@ -860,7 +860,7 @@ pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: u32, n: i32, p: u32) -> 
 /// `dx`, how many fit in `max` in `fit`, the run's width and the line's
 /// height.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetTextExtentExPointI(h: u32, gi: u32, n: i32, max: i32, fit: u32, dx: u32, p: u32) -> i32 {
+pub extern "stdcall" fn GetTextExtentExPointI(h: u32, gi: usize, n: i32, max: i32, fit: usize, dx: usize, p: usize) -> i32 {
     crate::fpu_quiet("GetTextExtentExPointI", || {
         let hdc = (h & 0xffff) as u16;
         let Some(adv) = Advances::new(hdc) else { return 0 };
@@ -871,7 +871,7 @@ pub extern "stdcall" fn GetTextExtentExPointI(h: u32, gi: u32, n: i32, max: i32,
         for i in 0..n.max(0) as u32 {
             x += adv.width(glyph_at(0, gi, i));
             if dx != 0 {
-                crate::wr32(dx, 4 * i, x as u32);
+                crate::wr32(dx, (4 * i) as usize, x as u32);
             }
             if x <= max {
                 k = i + 1;
@@ -891,7 +891,7 @@ pub extern "stdcall" fn GetTextExtentExPointI(h: u32, gi: u32, n: i32, max: i32,
 /// GetGlyphIndices(hdc, text, n, indices, flags): each character's glyph
 /// in the DC's face (TrueType's, or a Type 1 font's in name order from
 /// 1); one it lacks is 0, or 0xffff with GGI_MARK_NONEXISTING_GLYPHS.
-fn glyph_indices(h: u32, t: u32, n: i32, out: u32, fl: u32, wide: bool) -> u32 {
+fn glyph_indices(h: u32, t: usize, n: i32, out: usize, fl: u32, wide: bool) -> u32 {
     let hdc = (h & 0xffff) as u16;
     let Some((_, _, _, font, _)) = dc_face(hdc) else { return GDI_ERROR };
     if t == 0 || out == 0 || n < 0 {
@@ -907,14 +907,14 @@ fn glyph_indices(h: u32, t: u32, n: i32, out: u32, fl: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphIndicesA(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn GetGlyphIndicesA(h: u32, t: usize, n: i32, out: usize, fl: u32) -> u32 {
     crate::fpu_quiet("GetGlyphIndicesA", || {
         glyph_indices(h, t, n, out, fl, false)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: usize, n: i32, out: usize, fl: u32) -> u32 {
     crate::fpu_quiet("GetGlyphIndicesW", || {
         glyph_indices(h, t, n, out, fl, true)
     })
@@ -929,7 +929,7 @@ pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: u32, n: i32, out: u32, fl: u
 /// GCP_MAXEXTENT only the characters that fit in `max`, nMaxFit their
 /// count. Returns the extent (width, then height in the high word) of
 /// what was laid out.
-fn character_placement(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32, wide: bool) -> u32 {
+fn character_placement(h: u32, t: usize, n: i32, max: i32, r: usize, flags: u32, wide: bool) -> u32 {
     const GCP_USEKERNING: u32 = 0x0008;
     const GCP_MAXEXTENT: u32 = 0x0010_0000;
     const GCPCLASS_LATIN: u8 = 1;
@@ -964,49 +964,49 @@ fn character_placement(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32, wid
     }
     let mut set = fit;
     if r != 0 {
-        let rd = |o: u32| crate::rd32(r, o);
-        set = set.min(rd(28) as usize);
-        let out = rd(4);
+        let rd = |i: usize| crate::rdw(r, i * crate::W);
+        set = set.min(crate::rd32(r, crate::at(28, 56)) as usize);
+        let out = rd(1);
         for i in 0..set {
             unsafe {
                 if out != 0 {
                     if wide { *(out as *mut u16).add(i) = chars[i] as u16 } else { *(out as *mut u8).add(i) = chars[i] as u8 }
                 }
             }
-            if rd(8) != 0 {
-                crate::wr32(rd(8), 4 * i as u32, i as u32);
+            if rd(2) != 0 {
+                crate::wr32(rd(2), (4 * i as u32) as usize, i as u32);
             }
-            if rd(12) != 0 {
-                crate::wr32(rd(12), 4 * i as u32, dx[i] as u32);
+            if rd(3) != 0 {
+                crate::wr32(rd(3), (4 * i as u32) as usize, dx[i] as u32);
             }
-            if rd(16) != 0 {
+            if rd(4) != 0 {
                 let pos: i32 = dx[..i].iter().sum();
-                crate::wr32(rd(16), 4 * i as u32, pos as u32);
+                crate::wr32(rd(4), (4 * i as u32) as usize, pos as u32);
             }
-            if rd(20) != 0 {
-                unsafe { *(rd(20) as *mut u8).add(i) = GCPCLASS_LATIN };
+            if rd(5) != 0 {
+                unsafe { *(rd(5) as *mut u8).add(i) = GCPCLASS_LATIN };
             }
-            if rd(24) != 0 {
+            if rd(6) != 0 {
                 let g = tt.map_or(chars[i] as u16, |(_, font)| font.glyph(to_char(chars[i], wide)));
-                unsafe { *(rd(24) as *mut u16).add(i) = g };
+                unsafe { *(rd(6) as *mut u16).add(i) = g };
             }
         }
-        crate::wr32(r, 28, set as u32);
-        crate::wr32(r, 32, fit as u32);
+        crate::wr32(r, crate::at(28, 56), set as u32);
+        crate::wr32(r, crate::at(32, 60), fit as u32);
     }
     let w: i32 = dx[..set].iter().sum();
     (w as u32 & 0xffff) | (gdi::line_height(hdc) as u32) << 16
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCharacterPlacementA(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn GetCharacterPlacementA(h: u32, t: usize, n: i32, max: i32, r: usize, flags: u32) -> u32 {
     crate::fpu_quiet("GetCharacterPlacementA", || {
         character_placement(h, t, n, max, r, flags, false)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
+pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: usize, n: i32, max: i32, r: usize, flags: u32) -> u32 {
     crate::fpu_quiet("GetCharacterPlacementW", || {
         character_placement(h, t, n, max, r, flags, true)
     })
@@ -1037,7 +1037,7 @@ fn runs(chars: impl Iterator<Item = u16>) -> (Vec<(u16, u16)>, u32) {
 /// raster face (System, Fixedsys, Terminal) with code page 1252's that
 /// its file has, flAccel GS_8BIT_INDICES.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: usize) -> u32 {
     const GS_8BIT_INDICES: u32 = 1;
     crate::fpu_quiet("GetFontUnicodeRanges", || {
         let Some((f, _, _, font, (family, style))) = dc_face((h & 0xffff) as u16) else { return 0 };
@@ -1069,7 +1069,7 @@ pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
             crate::wr32(p, 8, n);
             crate::wr32(p, 12, v.len() as u32);
             for (i, &(lo, k)) in v.iter().enumerate() {
-                crate::wr32(p, 16 + 4 * i as u32, lo as u32 | (k as u32) << 16);
+                crate::wr32(p, (16 + 4 * i as u32) as usize, lo as u32 | (k as u32) << 16);
             }
         }
         size
@@ -1087,7 +1087,7 @@ static TT_FILES: Slots<Option<&'static [u8]>> = crate::Global::new(Vec::new());
 /// it with IBM's Type 1 font (they are metric compatible). GDI_ERROR for
 /// a raster face, a table it lacks or an offset past the end.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: u32, n: u32) -> u32 {
+pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: usize, n: u32) -> u32 {
     crate::fpu_quiet("GetFontData", || {
         let Some((f, _, _, _, (family, style))) = dc_face((h & 0xffff) as u16) else { return GDI_ERROR };
         if !gdi::wface_of(f.wface).tt {
@@ -1123,12 +1123,12 @@ pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: u32, n: 
 
 /// GDI32's undecorated names (the A forms).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphOutline(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+pub extern "stdcall" fn GetGlyphOutline(h: u32, c: u32, f: u32, gm: usize, cb: u32, buf: usize, mat: usize) -> u32 {
     GetGlyphOutlineA(h, c, f, gm, cb, buf, mat)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKerningPairs(h: u32, n: u32, p: u32) -> u32 {
+pub extern "stdcall" fn GetKerningPairs(h: u32, n: u32, p: usize) -> u32 {
     GetKerningPairsA(h, n, p)
 }
 

@@ -660,7 +660,7 @@ fn over(a: &Art, b: &Art) -> Img {
 /// A set's images, by the standard bitmap's number (IDB_STD_*,
 /// IDB_VIEW_*, IDB_HIST_*: small and large alike; the old monochrome
 /// numbers as the colour ones).
-fn set(id: u32) -> Option<Vec<Img>> {
+fn set(id: usize) -> Option<Vec<Img>> {
     Some(match id >> 2 {
         0 => alloc::vec![
             img(&CUT),
@@ -700,13 +700,13 @@ fn set(id: u32) -> Option<Vec<Img>> {
 }
 
 /// The size of a set's images: 24 for the large ones (odd numbers).
-pub fn size(id: u32) -> i32 {
+pub fn size(id: usize) -> i32 {
     if id & 1 != 0 { 24 } else { 16 }
 }
 
 /// A standard set as a strip bitmap and its mask (1: transparent), its
 /// image size and count.
-pub fn load(id: u32) -> Option<(u32, u32, i32, u32)> {
+pub fn load(id: usize) -> Option<(u32, u32, i32, u32)> {
     let imgs = set(id)?;
     let s = size(id);
     let n = imgs.len() as i32;

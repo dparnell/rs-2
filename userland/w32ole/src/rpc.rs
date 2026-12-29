@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 use crate::com::{class_key, guid_string, Guid, IID_IUNKNOWN};
 use crate::invoke::call_stdcall;
 use crate::wire::{Rd, Res, W};
-use crate::{thunk, GetCurrentProcessId, GetCurrentThreadId, Global, Sleep, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, S_OK};
+use crate::{handle, thunk, GetCurrentProcessId, GetCurrentThreadId, Global, Sleep, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const WM_RS2OLE: u32 = 0x7f53;
 const WM_RS2OLE_NUDGE: u32 = 0x7f54;
@@ -65,40 +65,40 @@ pub const MK_E_UNAVAILABLE: u32 = 0x8004_01e3;
 
 #[derive(Clone, Copy)]
 struct User {
-    register_class: u32,
-    create_window: u32,
-    def_proc: u32,
-    send: u32,
-    post: u32,
-    peek: u32,
-    get: u32,
-    dispatch: u32,
-    is_window: u32,
+    register_class: usize,
+    create_window: usize,
+    def_proc: usize,
+    send: usize,
+    post: usize,
+    peek: usize,
+    get: usize,
+    dispatch: usize,
+    is_window: usize,
 }
 
 static USER: Global<Option<User>> = Global::new(None);
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.GetModuleHandleW"]
-    fn GetModuleHandleW(name: *const u16) -> u32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
     #[link_name = "W32KERN.CreateProcessW"]
-    fn CreateProcessW(app: *const u16, cmd: *mut u16, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: *const u16, si: *const u8, pi: *mut u32) -> i32;
+    fn CreateProcessW(app: *const u16, cmd: *mut u16, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: *const u16, si: *const u8, pi: *mut usize) -> i32;
     #[link_name = "W32KERN.WaitForSingleObject"]
     fn WaitForSingleObject(h: u32, ms: u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.CreateThread"]
-    fn CreateThread(sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32;
+    fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, tid: *mut u32) -> u32;
     #[link_name = "W32KERN.CreateEventW"]
-    fn CreateEventW(sa: u32, manual: i32, set: i32, name: *const u16) -> u32;
+    fn CreateEventW(sa: usize, manual: i32, set: i32, name: *const u16) -> u32;
     #[link_name = "W32KERN.SetEvent"]
     fn SetEvent(h: u32) -> i32;
     #[link_name = "W32KERN.CreateSemaphoreW"]
-    fn CreateSemaphoreW(sa: u32, n: i32, max: i32, name: *const u16) -> u32;
+    fn CreateSemaphoreW(sa: usize, n: i32, max: i32, name: *const u16) -> u32;
     #[link_name = "W32KERN.ReleaseSemaphore"]
     fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32;
 }
@@ -127,7 +127,7 @@ fn user() -> Option<User> {
     Some(u)
 }
 
-fn call(f: u32, args: &[u32]) -> u32 {
+fn call(f: usize, args: &[usize]) -> usize {
     if f == 0 {
         return 0;
     }
@@ -135,20 +135,21 @@ fn call(f: u32, args: &[u32]) -> u32 {
 }
 
 /// SendMessage, PostMessage to an apartment's window.
-pub fn send_message(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
-    call(user().map_or(0, |u| u.send), &[h, msg, wp, lp])
+/// (Addresses among the parameters are below 4 GB: all a message carries.)
+pub fn send_message(h: u32, msg: u32, wp: u32, lp: usize) -> u32 {
+    call(user().map_or(0, |u| u.send), &[handle(h), msg as usize, wp as usize, lp]) as u32
 }
 
-pub fn post_message(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
-    call(user().map_or(0, |u| u.post), &[h, msg, wp, lp])
+pub fn post_message(h: u32, msg: u32, wp: u32, lp: usize) -> u32 {
+    call(user().map_or(0, |u| u.post), &[handle(h), msg as usize, wp as usize, lp]) as u32
 }
 
 /// Answer other processes' sends to this thread (while it waits).
 pub fn pump() {
     if let Some(u) = user() {
-        let mut msg = [0u32; 7];
+        let mut msg = [0usize; 7];
         // PM_NOREMOVE: looking answers the messages sent to us.
-        call(u.peek, &[msg.as_mut_ptr() as u32, 0, 0, 0, 0]);
+        call(u.peek, &[msg.as_mut_ptr() as usize, 0, 0, 0, 0]);
     }
 }
 
@@ -181,7 +182,7 @@ pub fn own_window() -> Res<u32> {
     let tid = unsafe { GetCurrentThreadId() };
     let u = user().ok_or(E_FAIL)?;
     if let Some(h) = APTS.with(|a| a.iter().find(|e| e.0 == tid).map(|e| e.1)) {
-        if call(u.is_window, &[h]) != 0 {
+        if call(u.is_window, &[handle(h)]) as u32 != 0 {
             return Ok(h);
         }
         // (An ended thread's, whose number this one has got.)
@@ -191,12 +192,17 @@ pub fn own_window() -> Res<u32> {
     let hinst = unsafe { GetModuleHandleW(core::ptr::null()) };
     if !CLASS.with(|c| core::mem::replace(c, true)) {
         // WNDCLASSW
-        let wc: [u32; 10] = [0, __apt_wndproc as unsafe extern "C" fn() as usize as u32, 0, 0, hinst, 0, 0, 0, 0, name.as_ptr() as u32];
-        call(u.register_class, &[wc.as_ptr() as u32]);
+        // (style; the procedure; two counts; instance, icon, cursor,
+        // brush, menu; the name.)
+        let mut wc = [0usize; 10];
+        wc[1] = __apt_wndproc as unsafe extern "C" fn() as usize;
+        let i = if crate::PTR == 8 { 3 } else { 4 };
+        (wc[i], wc[i + 5]) = (hinst, name.as_ptr() as usize);
+        call(u.register_class, &[wc.as_ptr() as usize]);
     }
     let title: Vec<u16> = "OLEChannelWnd\0".encode_utf16().collect();
     // A message-only window (HWND_MESSAGE).
-    let h = call(u.create_window, &[0, name.as_ptr() as u32, title.as_ptr() as u32, 0x8000_0000, 0, 0, 0, 0, 0xffff_fffd, 0, hinst, 0]);
+    let h = call(u.create_window, &[0, name.as_ptr() as usize, title.as_ptr() as usize, 0x8000_0000, 0, 0, 0, 0, handle(0xffff_fffd), 0, hinst, 0]) as u32;
     if h == 0 {
         return Err(E_FAIL);
     }
@@ -204,7 +210,8 @@ pub fn own_window() -> Res<u32> {
     Ok(h)
 }
 
-unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
+unsafe extern "stdcall" fn apt_wndproc(hwnd: usize, msg: u32, wparam: usize, lparam: usize) -> usize {
+    let (h, wp, lp) = (hwnd as u32, wparam as u32, lparam as u32);
     if msg == WM_RS2OLE_REPLY {
         let waits = REPLIES.with(|r| {
             r.iter_mut().find(|e| e.0 == wp).map(|e| {
@@ -224,11 +231,11 @@ unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u3
         return 1;
     }
     if msg == WM_RS2OLE_HERE || msg == WM_RS2OLE_DROP {
-        unsafe { if msg == WM_RS2OLE_HERE { crate::inproc::serve(lp) } else { crate::inproc::drop_manager(lp) } };
+        unsafe { if msg == WM_RS2OLE_HERE { crate::inproc::serve(lparam) } else { crate::inproc::drop_manager(lparam) } };
         return 1;
     }
     if msg == WM_RS2OLE && MTA_WINDOW.with(|m| *m == h) {
-        return to_worker(wp, lp);
+        return to_worker(wp, lparam) as usize;
     }
     if msg == WM_RS2OLE {
         let r = unsafe { serve(wp, lp) };
@@ -238,16 +245,16 @@ unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u3
         // loop, so one posted follows.
         if wp != OP_RELEASE && !NUDGED.with(|n| n.contains(&h)) {
             NUDGED.with(|n| n.push(h));
-            call(user().map_or(0, |u| u.post), &[h, WM_RS2OLE_NUDGE, 0, 0]);
+            call(user().map_or(0, |u| u.post), &[hwnd, WM_RS2OLE_NUDGE as usize, 0, 0]);
         }
-        return r;
+        return r as usize;
     }
     if msg == WM_RS2OLE_NUDGE {
         NUDGED.with(|n| n.retain(|w| *w != h));
         return 0;
     }
     let def = user().map_or(0, |u| u.def_proc);
-    call(def, &[h, msg, wp, lp])
+    call(def, &[hwnd, msg as usize, wparam, lparam])
 }
 
 thunk!(__apt_wndproc, apt_wndproc, 4);
@@ -260,7 +267,7 @@ static MTA_WINDOW: Global<u32> = Global::new(0);
 /// Requests for its worker threads: (operation, address); how many
 /// workers wait for one, and the semaphore that counts the requests.
 struct Work {
-    queue: VecDeque<(u32, u32)>,
+    queue: VecDeque<(u32, usize)>,
     idle: u32,
     sem: u32,
 }
@@ -277,7 +284,7 @@ fn mta_window() -> Res<u32> {
         let sem = CreateSemaphoreW(0, 0, 0x7fff_ffff, core::ptr::null());
         if WORK.with(|w| w.sem == 0 && core::mem::replace(&mut w.sem, sem) == 0) {
             let ready = CreateEventW(0, 1, 0, core::ptr::null());
-            let t = CreateThread(0, 0, __mta_listen as unsafe extern "C" fn() as usize as u32, ready, 0, core::ptr::null_mut());
+            let t = CreateThread(0, 0, __mta_listen as unsafe extern "C" fn() as usize, ready as usize, 0, core::ptr::null_mut());
             if t != 0 {
                 CloseHandle(t);
                 WaitForSingleObject(ready, INFINITE);
@@ -298,15 +305,15 @@ fn mta_window() -> Res<u32> {
     if h != 0 { Ok(h) } else { Err(E_FAIL) }
 }
 
-unsafe extern "stdcall" fn mta_listen(ready: u32) -> u32 {
+unsafe extern "stdcall" fn mta_listen(ready: usize) -> u32 {
     crate::context::CoInitializeEx(0, 0);
     let h = own_window().unwrap_or(0);
     MTA_WINDOW.with(|m| *m = h);
-    unsafe { SetEvent(ready) };
+    unsafe { SetEvent(ready as u32) };
     let Some(u) = user().filter(|_| h != 0) else { return 1 };
-    let mut msg = [0u32; 7];
-    while call(u.get, &[msg.as_mut_ptr() as u32, 0, 0, 0]) as i32 > 0 {
-        call(u.dispatch, &[msg.as_ptr() as u32]);
+    let mut msg = [0usize; 7];
+    while call(u.get, &[msg.as_mut_ptr() as usize, 0, 0, 0]) as i32 > 0 {
+        call(u.dispatch, &[msg.as_ptr() as usize]);
     }
     0
 }
@@ -315,14 +322,14 @@ thunk!(__mta_listen, mta_listen, 1);
 
 /// Have the MTA serve a call of this process (inproc.rs: WM_RS2OLE_HERE
 /// or WM_RS2OLE_DROP); false if there are no workers.
-pub fn in_process(op: u32, p: u32) -> bool {
+pub fn in_process(op: u32, p: usize) -> bool {
     mta_window().is_ok() && to_worker(op, p) == PENDING
 }
 
 /// Wait for an event, answering calls meanwhile.
 pub fn wait_event(ev: u32) {
     let mut i = 0;
-    while unsafe { crate::context::wait_for_handles(true, 0, INFINITE, 1, &ev, &mut i) } != S_OK {
+    while unsafe { crate::context::wait_for_handles(true, 0, INFINITE, 1, &crate::handle(ev), &mut i) } != S_OK {
         unsafe { Sleep(1) };
     }
 }
@@ -342,7 +349,7 @@ pub fn close_event(ev: u32) {
 
 /// Have a worker thread serve a request: a waiting one or a new one, so
 /// that a call that takes long holds up no other.
-fn to_worker(op: u32, p: u32) -> u32 {
+fn to_worker(op: u32, p: usize) -> u32 {
     let (sem, new) = WORK.with(|w| {
         w.queue.push_back((op, p));
         (w.sem, w.idle < w.queue.len() as u32)
@@ -350,19 +357,19 @@ fn to_worker(op: u32, p: u32) -> u32 {
     unsafe {
         ReleaseSemaphore(sem, 1, core::ptr::null_mut());
         if new {
-            let t = CreateThread(0, 0, __mta_worker as unsafe extern "C" fn() as usize as u32, sem, 0, core::ptr::null_mut());
+            let t = CreateThread(0, 0, __mta_worker as unsafe extern "C" fn() as usize, sem as usize, 0, core::ptr::null_mut());
             CloseHandle(t);
         }
     }
     PENDING
 }
 
-unsafe extern "stdcall" fn mta_worker(sem: u32) -> u32 {
+unsafe extern "stdcall" fn mta_worker(sem: usize) -> u32 {
     crate::context::CoInitializeEx(0, 0);
     loop {
         WORK.with(|w| w.idle += 1);
         // (One that has had nothing to do for a minute ends.)
-        let r = unsafe { WaitForSingleObject(sem, 60_000) };
+        let r = unsafe { WaitForSingleObject(sem as u32, 60_000) };
         let job = WORK.with(|w| {
             w.idle -= 1;
             if r == 0 { w.queue.pop_front() } else { None }
@@ -381,10 +388,10 @@ unsafe extern "stdcall" fn mta_worker(sem: u32) -> u32 {
             unsafe { crate::inproc::drop_manager(p) };
             continue;
         }
-        let (apt, id) = unsafe { origin(p) };
-        let reply = unsafe { serve(op, p) };
+        let (apt, id) = unsafe { origin(p as u32) };
+        let reply = unsafe { serve(op, p as u32) };
         if op != OP_RELEASE {
-            call(user().map_or(0, |u| u.send), &[apt, WM_RS2OLE_REPLY, id, reply]);
+            call(user().map_or(0, |u| u.send), &[handle(apt), WM_RS2OLE_REPLY as usize, id as usize, reply as usize]);
         }
     }
     crate::context::CoUninitialize();
@@ -405,7 +412,7 @@ fn wait_reply(id: u32, ev: u32, to: u32) -> u32 {
             return p;
         }
         let mut i = 0;
-        let r = unsafe { crate::context::wait_for_handles(true, 0, 1000, 1, &ev, &mut i) };
+        let r = unsafe { crate::context::wait_for_handles(true, 0, 1000, 1, &crate::handle(ev), &mut i) };
         if r != S_OK && !alive(to) {
             return 0;
         }
@@ -469,7 +476,7 @@ pub fn request(apt: u32, to: u32, op: u32, body: &[u8]) -> Res<Vec<u8>> {
     // (The worker's reply may be here before the answer that there is one.)
     let ev = unsafe { CreateEventW(0, 1, 0, core::ptr::null()) };
     REPLIES.with(|r| r.push((id, None, ev)));
-    let mut r = call(u.send, &[apt, WM_RS2OLE, op, p]);
+    let mut r = call(u.send, &[handle(apt), WM_RS2OLE as usize, op as usize, p as usize]) as u32;
     if r == PENDING {
         r = wait_reply(id, ev, to);
     }
@@ -493,7 +500,7 @@ pub fn post(apt: u32, to: u32, op: u32, body: &[u8]) {
     w.u32(0);
     w.0.extend_from_slice(body);
     if let Some(p) = give(&w.0, to) {
-        if call(u.post, &[apt, WM_RS2OLE, op, p]) == 0 && to != pid() {
+        if call(u.post, &[handle(apt), WM_RS2OLE as usize, op as usize, p as usize]) as u32 == 0 && to != pid() {
             // Not delivered: the memory is the other process's now; it is
             // gone with it.
         }
@@ -550,7 +557,7 @@ impl ObjRef {
 
 /// A reference to an object for another process (one more reference on
 /// its stub; a proxy's object gets a new reference from its owner).
-pub unsafe fn export(p: u32, iid: &Guid) -> Res<ObjRef> {
+pub unsafe fn export(p: usize, iid: &Guid) -> Res<ObjRef> {
     if let Some(r) = unsafe { crate::proxy::remote_of(p) } {
         // A proxy's object: a new reference from the process that has it.
         return crate::proxy::fresh_ref(&r, iid);
@@ -561,7 +568,7 @@ pub unsafe fn export(p: u32, iid: &Guid) -> Res<ObjRef> {
 }
 
 /// The interface pointer an object reference stands for.
-pub unsafe fn import(o: &ObjRef) -> Res<u32> {
+pub unsafe fn import(o: &ObjRef) -> Res<usize> {
     if o.pid == pid() {
         // Back home: the object itself (the reference that came with it
         // given back).
@@ -597,7 +604,7 @@ struct Entry {
     time: [u32; 2],
 }
 
-static TABLE: Global<(u32, u32)> = Global::new((0, 0));
+static TABLE: Global<(usize, u32)> = Global::new((0, 0));
 
 unsafe extern "C" {
     #[link_name = "DOSCALLS.332"]
@@ -632,7 +639,7 @@ fn table() -> Option<(*mut Entry, u32)> {
     } else if rc != 0 {
         return None;
     }
-    TABLE.with(|x| *x = (p as u32, mtx));
+    TABLE.with(|x| *x = (p as usize, mtx));
     Some((p as *mut Entry, mtx))
 }
 
@@ -709,7 +716,7 @@ fn find_entry(kind: u32, clsid: &Guid) -> Option<Entry> {
 }
 
 /// An object of an entry: (the interface asked for).
-fn entry_object(e: &Entry, iid: &Guid) -> Res<u32> {
+fn entry_object(e: &Entry, iid: &Guid) -> Res<usize> {
     let r = ObjRef { apt: e.apt, oid: e.oid, pid: e.pid, iid: *iid };
     if e.pid == pid() {
         return unsafe { crate::stub::local(e.oid, iid) }.ok_or(crate::E_NOINTERFACE);
@@ -721,18 +728,18 @@ fn entry_object(e: &Entry, iid: &Guid) -> Res<u32> {
 
 /// In-process registrations: (cookie, clsid, class object, context,
 /// flags).
-static LOCAL: Global<Vec<(u32, Guid, u32, u32, u32)>> = Global::new(Vec::new());
+static LOCAL: Global<Vec<(u32, Guid, usize, u32, u32)>> = Global::new(Vec::new());
 
 const CLSCTX_INPROC_SERVER: u32 = 1;
 const CLSCTX_LOCAL_SERVER: u32 = 4;
 
 /// A class object registered in this process for a context.
-pub fn local_class(clsid: &Guid, ctx: u32) -> Option<u32> {
+pub fn local_class(clsid: &Guid, ctx: u32) -> Option<usize> {
     LOCAL.with(|l| l.iter().find(|e| e.1 == *clsid && (e.3 & ctx != 0 || ctx & CLSCTX_LOCAL_SERVER != 0)).map(|e| e.2))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoRegisterClassObject(clsid: *const Guid, unk: u32, ctx: u32, flags: u32, cookie: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoRegisterClassObject(clsid: *const Guid, unk: usize, ctx: u32, flags: u32, cookie: *mut u32) -> u32 {
     if clsid.is_null() || unk == 0 || cookie.is_null() {
         return E_INVALIDARG;
     }
@@ -832,7 +839,7 @@ pub extern "stdcall" fn CoReleaseServerProcess() -> u32 {
 
 /// The class object of a local server (another process): registered, or
 /// its program started.
-pub fn server_class(clsid: &Guid, iid: &Guid) -> Res<u32> {
+pub fn server_class(clsid: &Guid, iid: &Guid) -> Res<usize> {
     if let Some(e) = find_entry(KIND_CLASS, clsid) {
         return entry_object(&e, iid);
     }
@@ -846,13 +853,14 @@ pub fn server_class(clsid: &Guid, iid: &Guid) -> Res<u32> {
     if crate::tracing() {
         crate::trace(format_args!("starting {}", alloc::string::String::from_utf16_lossy(&line)));
     }
-    let mut si = [0u8; 68];
-    si[0] = 68;
-    let mut pi = [0u32; 4];
-    if unsafe { CreateProcessW(core::ptr::null(), line.as_mut_ptr(), 0, 0, 0, 0, 0, core::ptr::null(), si.as_ptr(), pi.as_mut_ptr()) } == 0 {
+    let mut si = [0usize; 17];
+    si[0] = crate::at(68, 104);
+    // The process, the thread, their numbers.
+    let mut pi = [0usize; 4];
+    if unsafe { CreateProcessW(core::ptr::null(), line.as_mut_ptr(), 0, 0, 0, 0, 0, core::ptr::null(), si.as_ptr() as *const u8, pi.as_mut_ptr()) } == 0 {
         return Err(CO_E_SERVER_EXEC_FAILURE);
     }
-    unsafe { CloseHandle(pi[1]) };
+    unsafe { CloseHandle(pi[1] as u32) };
     let mut result = Err(CO_E_SERVER_EXEC_FAILURE);
     // Up to two minutes, as Windows waits.
     for _ in 0..2400 {
@@ -860,20 +868,20 @@ pub fn server_class(clsid: &Guid, iid: &Guid) -> Res<u32> {
             result = entry_object(&e, iid);
             break;
         }
-        if unsafe { WaitForSingleObject(pi[0], 0) } == 0 {
+        if unsafe { WaitForSingleObject(pi[0] as u32, 0) } == 0 {
             break;
         }
         pump();
         unsafe { Sleep(50) };
     }
-    unsafe { CloseHandle(pi[0]) };
+    unsafe { CloseHandle(pi[0] as u32) };
     result
 }
 
 // ---- The running object table (RegisterActiveObject) ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RegisterActiveObject(unk: u32, clsid: *const Guid, flags: u32, cookie: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RegisterActiveObject(unk: usize, clsid: *const Guid, flags: u32, cookie: *mut u32) -> u32 {
     if unk == 0 || clsid.is_null() || cookie.is_null() {
         return E_INVALIDARG;
     }
@@ -894,7 +902,7 @@ pub unsafe extern "stdcall" fn RegisterActiveObject(unk: u32, clsid: *const Guid
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RevokeActiveObject(cookie: u32, _res: u32) -> u32 {
+pub unsafe extern "stdcall" fn RevokeActiveObject(cookie: u32, _res: usize) -> u32 {
     match remove_entry(KIND_RUNNING, cookie) {
         Some(oid) => {
             unsafe { crate::stub::release(oid, 1) };
@@ -905,7 +913,7 @@ pub unsafe extern "stdcall" fn RevokeActiveObject(cookie: u32, _res: u32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetActiveObject(clsid: *const Guid, _res: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetActiveObject(clsid: *const Guid, _res: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -930,7 +938,7 @@ fn words(t: u64) -> [u32; 2] {
 }
 
 /// Let other processes find a running object: the entry's cookie.
-pub fn share_moniker(unk: u32, key: &Guid, time: u64) -> Option<u32> {
+pub fn share_moniker(unk: usize, key: &Guid, time: u64) -> Option<u32> {
     let oid = unsafe { crate::stub::export_as(unk, apartment().ok()?, 1) }.ok()?;
     let r = ObjRef { apt: apartment().ok()?, oid, pid: pid(), iid: IID_IUNKNOWN };
     let c = add_entry(KIND_MONIKER, key, &r, 0);
@@ -962,7 +970,7 @@ pub fn shared_time(key: &Guid) -> Option<u64> {
 }
 
 /// Another process's running object (its IUnknown, a new reference).
-pub fn shared_object(key: &Guid) -> Option<u32> {
+pub fn shared_object(key: &Guid) -> Option<usize> {
     entry_object(&find_entry(KIND_MONIKER, key)?, &IID_IUNKNOWN).ok()
 }
 

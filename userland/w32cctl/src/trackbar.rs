@@ -217,7 +217,7 @@ fn notify_scroll(h: u32, code: u32) {
     }
     let m = if style(h) & TBS_VERT != 0 { WM_VSCROLL } else { WM_HSCROLL };
     let hi = if matches!(code, TB_THUMBTRACK | TB_THUMBPOSITION) { (t.pos as u32) << 16 } else { 0 };
-    unsafe { SendMessageW(parent, m, code | hi, h) };
+    unsafe { SendMessageW(parent, m, (code | hi) as usize, h as usize) };
 }
 
 /// A step the parent hears of.
@@ -342,9 +342,9 @@ fn on_paint(h: u32) {
     let focused = unsafe { GetFocus() } == h;
     let ticks = tics(h, t);
     paint(h, 0, |hdc| {
-        let br = if parent != 0 { unsafe { SendMessageW(parent, WM_CTLCOLORSTATIC, hdc, h) } } else { 0 };
+        let br = if parent != 0 { unsafe { SendMessageW(parent, WM_CTLCOLORSTATIC, hdc as usize, h as usize) } } else { 0 };
         if br != 0 {
-            unsafe { FillRect(hdc, &c, br) };
+            unsafe { FillRect(hdc, &c, br as u32) };
         } else {
             fill(hdc, &c, COLOR_BTNFACE);
         }
@@ -392,7 +392,7 @@ fn on_paint(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(
@@ -461,19 +461,19 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
             unsafe { SetCapture(h) };
             if let Press::Page(d) = t.press {
                 page_toward(h, d);
-                unsafe { SetTimer(h, TIMER_ID, 400, 0) };
+                unsafe { SetTimer(h, crate::handle(TIMER_ID), 400, 0) };
             }
             invalidate(h);
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             match t.press {
                 Press::Page(d) => {
-                    unsafe { SetTimer(h, TIMER_ID, 100, 0) };
+                    unsafe { SetTimer(h, crate::handle(TIMER_ID), 100, 0) };
                     page_toward(h, d);
                 }
                 _ => unsafe {
-                    KillTimer(h, TIMER_ID);
+                    KillTimer(h, crate::handle(TIMER_ID));
                 },
             }
             0
@@ -495,7 +495,7 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
             if press == Press::None {
                 return 0;
             }
-            unsafe { KillTimer(h, TIMER_ID) };
+            unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
             if m == WM_LBUTTONUP {
                 unsafe { ReleaseCapture() };
             }
@@ -526,9 +526,9 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
             notify_scroll(h, TB_ENDTRACK);
             0
         }
-        TBM_GETPOS => t.pos as u32,
-        TBM_GETRANGEMIN => t.min as u32,
-        TBM_GETRANGEMAX => t.max as u32,
+        TBM_GETPOS => crate::handle(t.pos as u32),
+        TBM_GETRANGEMIN => crate::handle(t.min as u32),
+        TBM_GETRANGEMAX => crate::handle(t.max as u32),
         TBM_SETPOS => {
             set_pos(h, l as i32);
             0
@@ -538,24 +538,24 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
             t.max = (l >> 16) as u16 as i16 as i32;
             let p = t.pos;
             set_pos(h, p);
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_SETRANGEMIN => {
             t.min = l as i32;
             let p = t.pos;
             set_pos(h, p);
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_SETRANGEMAX => {
             t.max = l as i32;
             let p = t.pos;
             set_pos(h, p);
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
-        TBM_GETTIC => tics(h, t).get(w as usize).map_or(u32::MAX, |&v| v as u32),
+        TBM_GETTIC => tics(h, t).get(w as usize).map_or(crate::handle(u32::MAX), |&v| crate::handle(v as u32)),
         TBM_SETTIC => {
             let v = l as i32;
             if v < t.min || v > t.max {
@@ -570,46 +570,46 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
         }
         TBM_CLEARTICS => {
             t.tics.clear();
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_GETPTICS => {
             let v: Vec<u32> = tics(h, t).iter().map(|&x| x as u32).collect();
             let Some(t) = st(h) else { return 0 };
             t.ptics = v;
-            if t.ptics.is_empty() { 0 } else { t.ptics.as_ptr() as u32 }
+            if t.ptics.is_empty() { 0 } else { t.ptics.as_ptr() as usize }
         }
         TBM_GETTICPOS => {
-            let Some(&v) = tics(h, t).get(w as usize) else { return u32::MAX };
+            let Some(&v) = tics(h, t).get(w as usize) else { return crate::handle(u32::MAX) };
             let g = geo(h, t);
-            px(&g, t, v) as u32
+            crate::handle(px(&g, t, v) as u32)
         }
         TBM_GETNUMTICS => {
             if style(h) & TBS_NOTICKS != 0 {
                 return 0;
             }
-            tics(h, t).len() as u32 + 2
+            crate::handle(tics(h, t).len() as u32 + 2)
         }
         TBM_SETSEL => {
             t.sel = (l as u16 as i16 as i32, (l >> 16) as u16 as i16 as i32);
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_SETSELSTART => {
             t.sel.0 = l as i32;
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_SETSELEND => {
             t.sel.1 = l as i32;
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
-        TBM_GETSELSTART => t.sel.0 as u32,
-        TBM_GETSELEND => t.sel.1 as u32,
+        TBM_GETSELSTART => crate::handle(t.sel.0 as u32),
+        TBM_GETSELEND => crate::handle(t.sel.1 as u32),
         TBM_CLEARSEL => {
             t.sel = (0, 0);
-            redraw(h, w);
+            redraw(h, w as u32);
             0
         }
         TBM_SETTICFREQ => {
@@ -620,11 +620,11 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
         TBM_SETPAGESIZE => {
             // -1: the default (a fifth of the range).
             let v = if l as i32 == -1 { 20 } else { l as i32 };
-            core::mem::replace(&mut t.page, v) as u32
+            crate::handle(core::mem::replace(&mut t.page, v) as u32)
         }
-        TBM_GETPAGESIZE => t.page as u32,
-        TBM_SETLINESIZE => core::mem::replace(&mut t.line, l as i32) as u32,
-        TBM_GETLINESIZE => t.line as u32,
+        TBM_GETPAGESIZE => crate::handle(t.page as u32),
+        TBM_SETLINESIZE => crate::handle(core::mem::replace(&mut t.line, l as i32) as u32),
+        TBM_GETLINESIZE => crate::handle(t.line as u32),
         TBM_GETTHUMBRECT => {
             let g = geo(h, t);
             thumb_rect(&g, t).write(l);
@@ -643,23 +643,23 @@ pub extern "stdcall" fn Rs2CctlTrackbarProc(h: u32, m: u32, w: u32, l: u32) -> u
             invalidate(h);
             0
         }
-        TBM_GETTHUMBLENGTH => geo(h, t).thumb_len as u32,
+        TBM_GETTHUMBLENGTH => crate::handle(geo(h, t).thumb_len as u32),
         TBM_SETTOOLTIPS => {
-            t.tooltips = w;
+            t.tooltips = w as u32;
             0
         }
-        TBM_GETTOOLTIPS => t.tooltips,
+        TBM_GETTOOLTIPS => crate::handle(t.tooltips),
         TBM_SETTIPSIDE => 0,
         TBM_SETBUDDY => {
-            let old = if w != 0 { core::mem::replace(&mut t.buddies.0, l) } else { core::mem::replace(&mut t.buddies.1, l) };
+            let old = if w != 0 { core::mem::replace(&mut t.buddies.0, l as u32) } else { core::mem::replace(&mut t.buddies.1, l as u32) };
             place_buddies(h);
-            old
+            crate::handle(old)
         }
         TBM_GETBUDDY => {
             if w != 0 {
-                t.buddies.0
+                crate::handle(t.buddies.0)
             } else {
-                t.buddies.1
+                crate::handle(t.buddies.1)
             }
         }
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,

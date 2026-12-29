@@ -8,6 +8,7 @@
 //! to the entry. The stack stays the flat one; it is only kept from
 //! straddling a 64 KB boundary, since the callee pops with a 16-bit SP.
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".section .text.rs2_call16,\"ax\"",
     ".globl rs2_call16",
@@ -59,10 +60,12 @@ core::arch::global_asm!(
     "    .byte 0x66, 0xcb",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_call16(entry: usize, words: *const u16, n: u32) -> u32;
 }
 
+#[cfg(target_arch = "x86")]
 /// Call the 16-bit entry `entry` with `words` pushed left to right; returns AX.
 ///
 /// # Safety
@@ -82,6 +85,57 @@ pub fn far16<T>(p: *const T) -> u32 {
 pub fn ptr_words<T>(p: *const T) -> [u16; 2] {
     let f = far16(p);
     [(f >> 16) as u16, f as u16]
+}
+
+/// An argument of [`call`].
+#[derive(Clone, Copy)]
+pub enum Arg {
+    W(u16),
+    /// A pointer: 16:16 for the 16-bit entry, flat from 64-bit code.
+    P(usize),
+}
+
+/// A pointer argument.
+pub fn ptr<T>(p: *const T) -> Arg {
+    Arg::P(p as usize)
+}
+
+/// Call the VIO or KBD function `entry`; returns AX. 64-bit code calls the
+/// kernel's entry as any other (kernel/src/api/api64.rs, VIO_KBD).
+///
+/// # Safety
+/// As [`call16`].
+pub unsafe fn call(entry: usize, args: &[Arg]) -> u16 {
+    #[cfg(target_arch = "x86")]
+    {
+        let (mut w, mut n) = ([0u16; 32], 0);
+        for a in args {
+            match *a {
+                Arg::W(v) => {
+                    w[n] = v;
+                    n += 1;
+                }
+                Arg::P(p) => {
+                    [w[n], w[n + 1]] = ptr_words(p as *const u8);
+                    n += 2;
+                }
+            }
+        }
+        unsafe { call16(entry, &w[..n]) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut v = [0usize; 10];
+        for (v, a) in v.iter_mut().zip(args) {
+            *v = match *a {
+                Arg::W(w) => w as usize,
+                Arg::P(p) => p,
+            };
+        }
+        type F = unsafe extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) -> u32;
+        let f: F = unsafe { core::mem::transmute(entry) };
+        unsafe { f(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]) as u16 }
+    }
 }
 
 /// VIOMODEINFO. Aligned so it never crosses a 64 KB tile.
@@ -119,8 +173,8 @@ unsafe extern "C" {
 
 pub fn vio_get_mode() -> Result<VioModeInfo, u16> {
     let mut m = Aligned(VioModeInfo { cb: core::mem::size_of::<VioModeInfo>() as u16, ..Default::default() });
-    let p = ptr_words(&mut m.0 as *mut VioModeInfo);
-    let rc = unsafe { call16(VIO16GETMODE as *const () as usize, &[p[0], p[1], 0]) };
+    let p = ptr(&mut m.0 as *mut VioModeInfo);
+    let rc = unsafe { call(VIO16GETMODE as *const () as usize, &[p, Arg::W(0)]) };
     // Written by the API behind the compiler's back.
     let m = unsafe { core::ptr::read_volatile(&m.0) };
     if rc == 0 { Ok(m) } else { Err(rc) }
@@ -128,8 +182,8 @@ pub fn vio_get_mode() -> Result<VioModeInfo, u16> {
 
 pub fn vio_set_mode(m: &VioModeInfo) -> Result<(), u16> {
     let a = Aligned(*m);
-    let p = ptr_words(&a.0);
-    let rc = unsafe { call16(VIO16SETMODE as *const () as usize, &[p[0], p[1], 0]) };
+    let p = ptr(&a.0);
+    let rc = unsafe { call(VIO16SETMODE as *const () as usize, &[p, Arg::W(0)]) };
     if rc == 0 { Ok(()) } else { Err(rc) }
 }
 
@@ -138,8 +192,8 @@ pub fn vio_set_mode(m: &VioModeInfo) -> Result<(), u16> {
 pub fn kbd_char_in() -> (u8, u8, u8) {
     // KBDKEYINFO: character, scan code, status, NLS state, shift state, time.
     let mut k = Aligned([0u8; 10]);
-    let p = ptr_words(&mut k.0 as *mut [u8; 10]);
-    let rc = unsafe { call16(KBD16CHARIN as *const () as usize, &[p[0], p[1], 0, 0]) };
+    let p = ptr(&mut k.0 as *mut [u8; 10]);
+    let rc = unsafe { call(KBD16CHARIN as *const () as usize, &[p, Arg::W(0), Arg::W(0)]) };
     let k = unsafe { core::ptr::read_volatile(&k.0) };
     if rc == 0 { (k[2], k[0], k[1]) } else { (0x40, 0, 0) }
 }

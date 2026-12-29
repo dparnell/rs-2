@@ -28,7 +28,7 @@ fn per(e: Enc, u: Unit) -> i32 {
 }
 
 /// A program's string as UTF-16; None for NULL, Err for a bad length.
-pub fn text(e: Enc, p: u32, len: i32, u: Unit) -> Result<Option<W>, ()> {
+pub fn text(e: Enc, p: usize, len: i32, u: Unit) -> Result<Option<W>, ()> {
     if p == 0 {
         return Ok(None);
     }
@@ -40,7 +40,7 @@ pub fn text(e: Enc, p: u32, len: i32, u: Unit) -> Result<Option<W>, ()> {
         (Enc::A, NTS) => from_a(p as *const u8),
         (Enc::W, NTS) => from_w(p as *const u16),
         (Enc::A, _) => Some(a2w(unsafe { core::slice::from_raw_parts(p as *const u8, n) })),
-        (Enc::W, _) => Some((0..n).map(|i| peek(p + i as u32 * 2)).collect()),
+        (Enc::W, _) => Some((0..n).map(|i| peek(p + i * 2)).collect()),
     })
 }
 
@@ -49,12 +49,12 @@ pub fn text(e: Enc, p: u32, len: i32, u: Unit) -> Result<Option<W>, ()> {
 pub struct In {
     _a: Vec<u8>,
     _w: W,
-    pub p: u32,
+    pub p: usize,
     pub len: i32,
 }
 
 impl In {
-    pub fn new(from: Enc, to: Enc, p: u32, len: i32, u: Unit) -> Result<In, ()> {
+    pub fn new(from: Enc, to: Enc, p: usize, len: i32, u: Unit) -> Result<In, ()> {
         if from == to || p == 0 {
             if p != 0 && len < 0 && len != NTS {
                 return Err(());
@@ -69,11 +69,11 @@ impl In {
         let (mut a, mut w) = (Vec::new(), Vec::new());
         let (p, n) = if to == Enc::W {
             w = z(t);
-            (w.as_ptr() as u32, t.len())
+            (w.as_ptr() as usize, t.len())
         } else {
             a = w2a(t);
             a.push(0);
-            (a.as_ptr() as u32, a.len() - 1)
+            (a.as_ptr() as usize, a.len() - 1)
         };
         In { _a: a, _w: w, p, len: if nts { NTS } else { n as i32 * per(to, u) } }
     }
@@ -85,9 +85,9 @@ pub struct Out {
     prog: Enc,
     drv: Enc,
     unit: Unit,
-    buf: u32,
+    buf: usize,
     cap: i32,
-    len: u32,
+    len: usize,
     /// The length is an SQLINTEGER, not an SQLSMALLINT.
     long: bool,
     tmp: Vec<u16>,
@@ -96,7 +96,7 @@ pub struct Out {
 }
 
 impl Out {
-    pub fn new(prog: Enc, drv: Enc, unit: Unit, buf: u32, cap: i32, len: u32, long: bool) -> Out {
+    pub fn new(prog: Enc, drv: Enc, unit: Unit, buf: usize, cap: i32, len: usize, long: bool) -> Out {
         let mut o = Out { prog, drv, unit, buf, cap, len, long, tmp: Vec::new(), tmp_cap: 0, got: -1 };
         if prog != drv {
             // Room for any text whole, so that its length in the
@@ -109,11 +109,11 @@ impl Out {
     }
 
     /// The buffer, its size and the length's address for the driver.
-    pub fn args(&mut self) -> [u32; 3] {
+    pub fn args(&mut self) -> [usize; 3] {
         if self.prog == self.drv {
-            return [self.buf, self.cap as u32, self.len];
+            return [self.buf, self.cap as usize, self.len];
         }
-        [self.tmp.as_mut_ptr() as u32, self.tmp_cap as u32, &mut self.got as *mut i32 as u32]
+        [self.tmp.as_mut_ptr() as usize, self.tmp_cap as usize, &mut self.got as *mut i32 as usize]
     }
 
     /// After the driver's `r`: the text to the program. A text that did
@@ -130,7 +130,7 @@ impl Out {
 
 /// Write a text to the program's buffer and its length; true if it was
 /// cut.
-pub fn give(e: Enc, u: Unit, t: &[u16], buf: u32, cap: i32, len: u32, long: bool) -> bool {
+pub fn give(e: Enc, u: Unit, t: &[u16], buf: usize, cap: i32, len: usize, long: bool) -> bool {
     let (n, fits) = match e {
         Enc::W => {
             let c = (cap.max(0) / per(e, u)) as usize;

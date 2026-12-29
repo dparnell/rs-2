@@ -19,7 +19,7 @@ const PLACEABLE: u32 = 0x9ac6_cdd7;
 enum Out {
     Nowhere,
     File(Vec<u16>),
-    Stream(u32),
+    Stream(usize),
 }
 
 pub struct Meta {
@@ -61,10 +61,12 @@ impl Meta {
     }
 
     fn of_wmf(d: &[u8], placeable: Option<([i32; 4], u32)>) -> Option<Meta> {
-        // METAFILEPICT: MM_ANISOTROPIC, the size in 1/100 mm.
+        // METAFILEPICT: MM_ANISOTROPIC, the size in 1/100 mm, no handle.
         let size = placeable.map(|(b, inch)| {
             let k = |n: i32| (n.unsigned_abs() as u64 * 2540 / inch.max(1) as u64) as i32;
-            [8, k(b[2] - b[0]), k(b[3] - b[1]), 0]
+            let mut p = [0i32; at(16, 24) / 4];
+            p[..3].copy_from_slice(&[8, k(b[2] - b[0]), k(b[3] - b[1])]);
+            p
         });
         let h = unsafe { SetWinMetaFileBits(d.len() as u32, d.as_ptr(), 0, size.as_ref().map_or(core::ptr::null(), |s| s.as_ptr())) };
         if h == 0 {
@@ -220,18 +222,18 @@ pub struct Header {
     plus: [i32; 3],
 }
 
-fn stream_release(s: u32) {
+fn stream_release(s: usize) {
     unsafe {
-        let f = *(*(s as *const *const u32)).add(2) as usize;
-        let f: extern "stdcall" fn(u32) -> u32 = core::mem::transmute(f);
+        let f = *(*(s as *const *const usize)).add(2);
+        let f: extern "stdcall" fn(usize) -> u32 = core::mem::transmute(f);
         f(s);
     }
 }
 
-fn stream_keep(s: u32) {
+fn stream_keep(s: usize) {
     unsafe {
-        let f = *(*(s as *const *const u32)).add(1) as usize;
-        let f: extern "stdcall" fn(u32) -> u32 = core::mem::transmute(f);
+        let f = *(*(s as *const *const usize)).add(1);
+        let f: extern "stdcall" fn(usize) -> u32 = core::mem::transmute(f);
         f(s);
     }
 }
@@ -304,7 +306,7 @@ pub extern "stdcall" fn GdipCreateMetafileFromWmfFile(name: *const u16, p: *cons
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateMetafileFromStream(s: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipCreateMetafileFromStream(s: usize, o: *mut *mut Image) -> Status {
     if s == 0 {
         return INVALID;
     }
@@ -334,7 +336,7 @@ pub extern "stdcall" fn GdipGetMetafileHeaderFromFile(name: *const u16, o: *mut 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetMetafileHeaderFromStream(s: u32, o: *mut Header) -> Status {
+pub extern "stdcall" fn GdipGetMetafileHeaderFromStream(s: usize, o: *mut Header) -> Status {
     if s == 0 {
         return INVALID;
     }
@@ -347,9 +349,9 @@ pub extern "stdcall" fn GdipGetMetafileHeaderFromMetafile(i: *mut Image, o: *mut
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetHemfFromMetafile(i: *mut Image, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetHemfFromMetafile(i: *mut Image, o: *mut usize) -> Status {
     let Some(m) = meta(i).filter(|m| m.h != 0) else { return INVALID };
-    put(o, unsafe { CopyEnhMetaFileW(m.h, core::ptr::null()) })
+    put(o, handle(unsafe { CopyEnhMetaFileW(m.h, core::ptr::null()) }))
 }
 
 #[unsafe(no_mangle)]
@@ -453,7 +455,7 @@ pub extern "stdcall" fn GdipRecordMetafileFileNameI(name: *const u16, hdc: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipRecordMetafileStream(s: u32, hdc: u32, _ty: u32, r: *const RectF, u: u32, desc: *const u16, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipRecordMetafileStream(s: usize, hdc: u32, _ty: u32, r: *const RectF, u: u32, desc: *const u16, o: *mut *mut Image) -> Status {
     if s == 0 {
         return INVALID;
     }
@@ -461,7 +463,7 @@ pub extern "stdcall" fn GdipRecordMetafileStream(s: u32, hdc: u32, _ty: u32, r: 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipRecordMetafileStreamI(s: u32, hdc: u32, _ty: u32, r: *const RectI, u: u32, desc: *const u16, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipRecordMetafileStreamI(s: usize, hdc: u32, _ty: u32, r: *const RectI, u: u32, desc: *const u16, o: *mut *mut Image) -> Status {
     if s == 0 {
         return INVALID;
     }
@@ -483,17 +485,17 @@ pub extern "stdcall" fn GdipPlayMetafileRecord(i: *mut Image, ty: u32, _flags: u
     OK
 }
 
-type Record = extern "stdcall" fn(u32, u32, u32, *const u8, u32) -> i32;
+type Record = extern "stdcall" fn(u32, u32, u32, *const u8, usize) -> i32;
 
 /// Give a program a metafile's records; the ones it plays (with the one
 /// above) make up the picture that is then drawn.
-fn enumerate(g: *mut Graphics, i: *mut Image, src: Option<R>, to: Option<[P; 3]>, at: P, cb: u32, data: u32, a: *mut Attrs) -> Status {
+fn enumerate(g: *mut Graphics, i: *mut Image, src: Option<R>, to: Option<[P; 3]>, at: P, cb: usize, data: usize, a: *mut Attrs) -> Status {
     let (g, a) = (get!(g), unsafe { a.as_ref() });
     let Some(m) = meta(i) else { return INVALID };
     if cb == 0 {
         return draw_image(g, get!(i), src, to.as_ref(), at, a);
     }
-    let f: Record = unsafe { core::mem::transmute(cb as usize) };
+    let f: Record = unsafe { core::mem::transmute(cb) };
     let (b, kind, wmf) = (m.bytes(), m.kind, m.wmf);
     m.played = Some(Vec::new());
     let u = |at: usize| b.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -559,35 +561,35 @@ macro_rules! enumerations {
     ($($name:ident $pt:ident $rc:ident $kind:ident $src:ident;)*) => {$(enumerations! { @$kind $src $name $pt $rc })*};
     (@point all $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let p = get!(p.cast_mut());
             enumerate(g, i, None, None, (p.x as f64, p.y as f64), cb, data, a)
         }
     };
     (@points all $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, n: i32, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, n: i32, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let Some(to) = three(many(p, n).map(|v| v.iter().map(|p| (p.x as f64, p.y as f64)).collect())) else { return INVALID };
             enumerate(g, i, None, Some(to), (0.0, 0.0), cb, data, a)
         }
     };
     (@rect all $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, r: *const $rc, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, r: *const $rc, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let r = get!(r.cast_mut());
             enumerate(g, i, None, sides(R::new(r.x as f64, r.y as f64, r.w as f64, r.h as f64)), (0.0, 0.0), cb, data, a)
         }
     };
     (@point part $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, s: *const $rc, u: u32, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, s: *const $rc, u: u32, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let (p, s) = (get!(p.cast_mut()), get!(s.cast_mut()));
             enumerate(g, i, source(i, R::new(s.x as f64, s.y as f64, s.w as f64, s.h as f64), u), None, (p.x as f64, p.y as f64), cb, data, a)
         }
     };
     (@points part $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, n: i32, s: *const $rc, u: u32, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, p: *const $pt, n: i32, s: *const $rc, u: u32, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let Some(to) = three(many(p, n).map(|v| v.iter().map(|p| (p.x as f64, p.y as f64)).collect())) else { return INVALID };
             let s = get!(s.cast_mut());
             enumerate(g, i, source(i, R::new(s.x as f64, s.y as f64, s.w as f64, s.h as f64), u), Some(to), (0.0, 0.0), cb, data, a)
@@ -595,7 +597,7 @@ macro_rules! enumerations {
     };
     (@rect part $name:ident $pt:ident $rc:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, r: *const $rc, s: *const $rc, u: u32, cb: u32, data: u32, a: *mut Attrs) -> Status {
+        pub extern "stdcall" fn $name(g: *mut Graphics, i: *mut Image, r: *const $rc, s: *const $rc, u: u32, cb: usize, data: usize, a: *mut Attrs) -> Status {
             let (r, s) = (get!(r.cast_mut()), get!(s.cast_mut()));
             let to = sides(R::new(r.x as f64, r.y as f64, r.w as f64, r.h as f64));
             enumerate(g, i, source(i, R::new(s.x as f64, s.y as f64, s.w as f64, s.h as f64), u), to, (0.0, 0.0), cb, data, a)
@@ -620,7 +622,7 @@ enumerations! {
 
 /// A stream of a file, GENERIC_READ or GENERIC_WRITE.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateStreamOnFile(name: *const u16, access: u32, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipCreateStreamOnFile(name: *const u16, access: u32, o: *mut usize) -> Status {
     if name.is_null() || o.is_null() {
         return INVALID;
     }

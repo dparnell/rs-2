@@ -20,7 +20,7 @@ use crate::reg::{RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, R
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateProcessW"]
-    fn CreateProcessW(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+    fn CreateProcessW(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
     #[link_name = "W32KERN.WaitForSingleObject"]
     fn WaitForSingleObject(h: u32, ms: u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
@@ -60,8 +60,8 @@ fn log(s: &[u16]) {
 
 fn open(root: u32, path: &[u16]) -> Option<u32> {
     let p = z(path);
-    let mut k = 0u32;
-    (unsafe { RegOpenKeyExW(root, p.as_ptr() as u32, 0, KEY_ALL_ACCESS, &mut k as *mut u32 as u32) } == 0).then_some(k)
+    let mut k = 0usize;
+    (unsafe { RegOpenKeyExW(root, p.as_ptr() as usize, 0, KEY_ALL_ACCESS, &raw mut k as usize) } == 0).then_some(k as u32)
 }
 
 /// A string value (REG_SZ or REG_EXPAND_SZ, as written) or a DWORD's
@@ -71,7 +71,7 @@ fn query(k: u32, name: &str) -> Option<(u32, Vec<u16>)> {
     let mut buf = [0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
     let mut ty = 0u32;
-    if unsafe { RegQueryValueExW(k, n.as_ptr() as u32, 0, &mut ty as *mut u32 as u32, buf.as_mut_ptr() as u32, &mut size as *mut u32 as u32) } != 0 {
+    if unsafe { RegQueryValueExW(k, n.as_ptr() as usize, 0, &mut ty as *mut u32 as usize, buf.as_mut_ptr() as usize, &mut size as *mut u32 as usize) } != 0 {
         return None;
     }
     if ty == REG_DWORD {
@@ -93,18 +93,19 @@ fn run(cmd: &[u16], wait: bool) -> bool {
         return false;
     }
     log(&line[..n - 1]);
-    let mut si = [0u32; 17];
-    si[0] = 68;
-    let mut pi = [0u32; 4];
-    if unsafe { CreateProcessW(0, line.as_mut_ptr() as u32, 0, 0, 0, 0, 0, 0, si.as_ptr() as u32, pi.as_mut_ptr() as u32) } == 0 {
+    // STARTUPINFO, PROCESS_INFORMATION.
+    let mut si = [0usize; if size_of::<usize>() == 8 { 13 } else { 17 }];
+    si[0] = size_of_val(&si);
+    let mut pi = [0usize; 4];
+    if unsafe { CreateProcessW(0, line.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, si.as_ptr() as usize, pi.as_mut_ptr() as usize) } == 0 {
         return false;
     }
     unsafe {
         if wait {
-            WaitForSingleObject(pi[0], WAIT_MS);
+            WaitForSingleObject(pi[0] as u32, WAIT_MS);
         }
-        CloseHandle(pi[0]);
-        CloseHandle(pi[1]);
+        CloseHandle(pi[0] as u32);
+        CloseHandle(pi[1] as u32);
     }
     true
 }
@@ -121,7 +122,7 @@ fn run_once(root: u32, wait: bool) -> u32 {
         let mut data = [0u16; 1024];
         let mut dn = (data.len() * 2) as u32;
         let mut ty = 0u32;
-        if unsafe { RegEnumValueW(k, i, name.as_mut_ptr() as u32, &mut nn as *mut u32 as u32, 0, &mut ty as *mut u32 as u32, data.as_mut_ptr() as u32, &mut dn as *mut u32 as u32) } != 0 {
+        if unsafe { RegEnumValueW(k, i, name.as_mut_ptr() as usize, &mut nn as *mut u32 as usize, 0, &mut ty as *mut u32 as usize, data.as_mut_ptr() as usize, &mut dn as *mut u32 as usize) } != 0 {
             break;
         }
         if ty != REG_SZ && ty != REG_EXPAND_SZ {
@@ -136,13 +137,13 @@ fn run_once(root: u32, wait: bool) -> u32 {
         let after = name.first() == Some(&(b'!' as u16));
         let n = z(&name);
         if !after {
-            unsafe { RegDeleteValueW(k, n.as_ptr() as u32) };
+            unsafe { RegDeleteValueW(k, n.as_ptr() as usize) };
         }
         if !cmd.is_empty() && run(&cmd, wait) {
             ran += 1;
         }
         if after {
-            unsafe { RegDeleteValueW(k, n.as_ptr() as u32) };
+            unsafe { RegDeleteValueW(k, n.as_ptr() as usize) };
         }
     }
     unsafe { RegCloseKey(k) };
@@ -163,7 +164,7 @@ fn active_setup() -> u32 {
     for i in 0.. {
         let mut name = [0u16; 260];
         let mut nn = name.len() as u32;
-        if unsafe { RegEnumKeyExW(lm, i, name.as_mut_ptr() as u32, &mut nn as *mut u32 as u32, 0, 0, 0, 0) } != 0 {
+        if unsafe { RegEnumKeyExW(lm, i, name.as_mut_ptr() as usize, &mut nn as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
             break;
         }
         let guid = name[..nn as usize].to_vec();
@@ -192,12 +193,13 @@ fn active_setup() -> u32 {
         // Marked done first, as Windows does: a step that fails is not
         // run again at every logon.
         let p = z(&path);
-        let mut u = 0u32;
-        if unsafe { RegCreateKeyExW(HKCU, p.as_ptr() as u32, 0, 0, 0, KEY_ALL_ACCESS, 0, &mut u as *mut u32 as u32, 0) } == 0 {
+        let mut u = 0usize;
+        if unsafe { RegCreateKeyExW(HKCU, p.as_ptr() as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, &raw mut u as usize, 0) } == 0 {
+            let u = u as u32;
             let set = |name: &str, v: &[u16]| {
                 let n = wz(name);
                 let d = z(v);
-                unsafe { RegSetValueExW(u, n.as_ptr() as u32, 0, REG_SZ, d.as_ptr() as u32, (d.len() * 2) as u32) };
+                unsafe { RegSetValueExW(u, n.as_ptr() as usize, 0, REG_SZ, d.as_ptr() as usize, (d.len() * 2) as u32) };
             };
             set("Version", &ver);
             if let Some(l) = &locale {

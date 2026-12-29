@@ -6,35 +6,41 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.RegisterClassW"]
     pub fn RegisterClassW(wc: *const WndClass) -> u16;
     #[link_name = "W32USER.CallWindowProcW"]
-    pub fn CallWindowProcW(p: u32, h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn CallWindowProcW(p: usize, h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.GetDialogBaseUnits"]
     pub fn GetDialogBaseUnits() -> u32;
     #[link_name = "W32USER.GetClassInfoW"]
-    pub fn GetClassInfoW(hinst: u32, name: *const u16, wc: *mut WndClass) -> i32;
+    pub fn GetClassInfoW(hinst: usize, name: *const u16, wc: *mut WndClass) -> i32;
     #[link_name = "W32USER.LoadCursorW"]
-    pub fn LoadCursorW(hinst: u32, n: u32) -> u32;
+    pub fn LoadCursorW(hinst: usize, n: usize) -> u32;
     #[link_name = "W32USER.SetCursor"]
     pub fn SetCursor(c: u32) -> u32;
     #[link_name = "W32USER.DefWindowProcA"]
-    pub fn DefWindowProcA(h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn DefWindowProcA(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.DefWindowProcW"]
-    pub fn DefWindowProcW(h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn DefWindowProcW(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.SendMessageW"]
-    pub fn SendMessageW(h: u32, m: u32, w: u32, l: u32) -> u32;
+    pub fn SendMessageW(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.GetParent"]
     pub fn GetParent(h: u32) -> u32;
     #[link_name = "W32USER.GetWindowLongW"]
     pub fn GetWindowLongW(h: u32, i: i32) -> u32;
     #[link_name = "W32USER.SetWindowLongW"]
     pub fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.GetWindowLongPtrW"]
+    pub fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.SetWindowLongPtrW"]
+    pub fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
     #[link_name = "W32USER.GetClientRect"]
     pub fn GetClientRect(h: u32, r: *mut Rect) -> i32;
     #[link_name = "W32USER.InvalidateRect"]
     pub fn InvalidateRect(h: u32, r: *const Rect, erase: i32) -> i32;
     #[link_name = "W32USER.BeginPaint"]
-    pub fn BeginPaint(h: u32, ps: *mut [u32; 16]) -> u32;
+    pub fn BeginPaint(h: u32, ps: *mut PaintStruct) -> u32;
     #[link_name = "W32USER.EndPaint"]
-    pub fn EndPaint(h: u32, ps: *const [u32; 16]) -> i32;
+    pub fn EndPaint(h: u32, ps: *const PaintStruct) -> i32;
     #[link_name = "W32USER.GetSysColor"]
     pub fn GetSysColor(i: i32) -> u32;
     #[link_name = "W32USER.FillRect"]
@@ -108,9 +114,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.ShowScrollBar"]
     pub fn ShowScrollBar(h: u32, bar: i32, show: i32) -> i32;
     #[link_name = "W32USER.SetTimer"]
-    pub fn SetTimer(h: u32, id: u32, ms: u32, f: u32) -> u32;
+    pub fn SetTimer(h: u32, id: usize, ms: u32, f: usize) -> usize;
     #[link_name = "W32USER.KillTimer"]
-    pub fn KillTimer(h: u32, id: u32) -> i32;
+    pub fn KillTimer(h: u32, id: usize) -> i32;
     #[link_name = "W32USER.IsWindowEnabled"]
     pub fn IsWindowEnabled(h: u32) -> i32;
     #[link_name = "W32USER.OpenClipboard"]
@@ -120,9 +126,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.EmptyClipboard"]
     pub fn EmptyClipboard() -> i32;
     #[link_name = "W32USER.SetClipboardData"]
-    pub fn SetClipboardData(f: u32, g: u32) -> u32;
+    pub fn SetClipboardData(f: u32, g: usize) -> usize;
     #[link_name = "W32USER.GetClipboardData"]
-    pub fn GetClipboardData(f: u32) -> u32;
+    pub fn GetClipboardData(f: u32) -> usize;
     #[link_name = "W32USER.IsClipboardFormatAvailable"]
     pub fn IsClipboardFormatAvailable(f: u32) -> i32;
     #[link_name = "W32USER.GetCursorPos"]
@@ -130,22 +136,35 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.ClientToScreen"]
     pub fn ClientToScreen(h: u32, p: *mut [i32; 2]) -> i32;
     #[link_name = "W32KERN.LoadLibraryA"]
-    pub fn LoadLibraryA(s: *const u8) -> u32;
+    pub fn LoadLibraryA(s: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    pub fn GetProcAddress(m: u32, s: *const u8) -> u32;
+    pub fn GetProcAddress(m: usize, s: *const u8) -> usize;
     #[link_name = "W32USER.ScreenToClient"]
     pub fn ScreenToClient(h: u32, p: *mut [i32; 2]) -> i32;
     #[link_name = "W32USER.MessageBeep"]
     pub fn MessageBeep(t: u32) -> i32;
     #[link_name = "W32KERN.GlobalAlloc"]
-    pub fn GlobalAlloc(fl: u32, n: u32) -> u32;
+    pub fn GlobalAlloc(fl: u32, n: usize) -> usize;
     #[link_name = "W32KERN.GlobalLock"]
-    pub fn GlobalLock(g: u32) -> u32;
+    pub fn GlobalLock(g: usize) -> usize;
     #[link_name = "W32KERN.GlobalUnlock"]
-    pub fn GlobalUnlock(g: u32) -> i32;
+    pub fn GlobalUnlock(g: usize) -> i32;
     #[link_name = "W32KERN.OutputDebugStringA"]
     pub fn OutputDebugStringA(s: *const u8);
 }
+
+#[cfg(target_arch = "x86")]
+pub unsafe fn GetWindowLongPtrW(h: u32, i: i32) -> usize {
+    unsafe { GetWindowLongW(h, i) as usize }
+}
+
+#[cfg(target_arch = "x86")]
+pub unsafe fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize {
+    unsafe { SetWindowLongW(h, i, v as u32) as usize }
+}
+
+/// A PAINTSTRUCT (64 bytes, in Win64 72).
+pub type PaintStruct = [usize; crate::at(16, 9)];
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -165,38 +184,47 @@ impl Rect {
 #[repr(C)]
 pub struct WndClass {
     pub style: u32,
-    pub proc_: u32,
+    pub proc_: usize,
     pub cls_extra: i32,
     pub wnd_extra: i32,
-    pub hinst: u32,
-    pub icon: u32,
-    pub cursor: u32,
-    pub background: u32,
-    pub menu: u32,
-    pub name: u32,
+    pub hinst: usize,
+    pub icon: usize,
+    pub cursor: usize,
+    pub background: usize,
+    pub menu: usize,
+    pub name: usize,
 }
 
-pub fn rd32(p: u32, o: u32) -> u32 {
+pub fn rd32(p: usize, o: usize) -> u32 {
     unsafe { ((p + o) as *const u32).read_unaligned() }
 }
 
-pub fn wr32(p: u32, o: u32, v: u32) {
+/// A pointer, handle or WPARAM in a structure.
+pub fn rdp(p: usize, o: usize) -> usize {
+    unsafe { ((p + o) as *const usize).read_unaligned() }
+}
+
+pub fn wrp(p: usize, o: usize, v: usize) {
+    unsafe { ((p + o) as *mut usize).write_unaligned(v) }
+}
+
+pub fn wr32(p: usize, o: usize, v: u32) {
     unsafe { ((p + o) as *mut u32).write_unaligned(v) }
 }
 
-pub fn rd16(p: u32, o: u32) -> u16 {
+pub fn rd16(p: usize, o: usize) -> u16 {
     unsafe { ((p + o) as *const u16).read_unaligned() }
 }
 
-pub fn wr16(p: u32, o: u32, v: u16) {
+pub fn wr16(p: usize, o: usize, v: u16) {
     unsafe { ((p + o) as *mut u16).write_unaligned(v) }
 }
 
-pub fn rd8(p: u32, o: u32) -> u8 {
+pub fn rd8(p: usize, o: usize) -> u8 {
     unsafe { *((p + o) as *const u8) }
 }
 
-pub fn wr8(p: u32, o: u32, v: u8) {
+pub fn wr8(p: usize, o: usize, v: u8) {
     unsafe { *((p + o) as *mut u8) = v }
 }
 
@@ -223,7 +251,7 @@ pub fn wide_to_ansi(c: u16) -> u8 {
 }
 
 /// A NUL-terminated string at p: UTF-16 if `wide`, else code page 1252.
-pub fn read_str(p: u32, wide: bool) -> alloc::vec::Vec<u16> {
+pub fn read_str(p: usize, wide: bool) -> alloc::vec::Vec<u16> {
     let mut v = alloc::vec::Vec::new();
     if p == 0 {
         return v;

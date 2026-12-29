@@ -8,10 +8,15 @@
  *     options: /q /qn (no UI), /qb /passive (basic), /qr /qf (full),
  *              /l[*][v] LOGFILE, /norestart, /promptrestart
  *
+ * A package for x64 is MSIEX64.EXE's (this program built for x64): MSIEXEC
+ * gives it the command. MSIEX64 gives MSIEXEC a 32-bit package (with
+ * 32-bit custom action DLLs, which only a 32-bit program can load).
+ *
  * Without /q the package's own dialogs show (full UI, as on Windows).
  * Exits with the install's result (0, 1602 cancelled, 1603 failed...). */
 #include <windows.h>
 #include <msi.h>
+#include <msiquery.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -19,6 +24,45 @@
 static void usage(void)
 {
     printf("usage: MSIEXEC /i|/x|/f PACKAGE [/q[n|b|r|f]] [/l*v LOG] [PROPERTY=VALUE ...]\n");
+}
+
+/* The other width's program with this command line; its exit code. */
+static UINT hand_over(void)
+{
+    static char line[16384];
+    STARTUPINFOA si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    DWORD code = ERROR_INSTALL_PLATFORM_UNSUPPORTED;
+    const char *rest = GetCommandLineA();
+    if (*rest == '"') {
+        rest = strchr(rest + 1, '"');
+        rest = rest ? rest + 1 : "";
+    } else {
+        rest += strcspn(rest, " \t");
+    }
+    snprintf(line, sizeof line, "%s%s", sizeof(void *) == 4 ? "MSIEX64.EXE" : "MSIEXEC.EXE", rest);
+    if (CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return code;
+}
+
+/* Whether a package's Template says a 32-bit platform. */
+static int package32(const char *package)
+{
+    char b[64] = "x64";
+    DWORD n = sizeof b;
+    UINT ty;
+    MSIHANDLE h;
+    if (MsiGetSummaryInformationA(0, package, 0, &h) == ERROR_SUCCESS) {
+        if (MsiSummaryInfoGetPropertyA(h, 7 /* PID_TEMPLATE */, &ty, NULL, NULL, b, &n) != ERROR_SUCCESS)
+            strcpy(b, "x64");
+        MsiCloseHandle(h);
+    }
+    return _strnicmp(b, "x64", 3) && _strnicmp(b, "AMD64", 5);
 }
 
 int main(int argc, char **argv)
@@ -80,6 +124,8 @@ int main(int argc, char **argv)
         FreeLibrary(h);
         return SUCCEEDED(hr) ? 0 : 1603;
     }
+    if (sizeof(void *) == 8 && package[0] != '{' && package32(package))
+        return (int)hand_over();
     MsiSetInternalUI(ui, NULL);
     if (log) MsiEnableLogA(logmode, log, 0);
     UINT r;
@@ -96,6 +142,8 @@ int main(int argc, char **argv)
         }
         r = MsiInstallProductA(package, props);
     }
+    if (r == ERROR_INSTALL_PLATFORM_UNSUPPORTED && sizeof(void *) == 4)
+        return (int)hand_over();
     if (r && (ui & 0x0f) != INSTALLUILEVEL_NONE)
         printf("MSIEXEC: %s %s: error %u\n", mode == 'x' ? "removing" : "installing", package, r);
     return (int)r;

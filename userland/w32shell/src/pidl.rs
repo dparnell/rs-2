@@ -536,7 +536,7 @@ pub unsafe extern "stdcall" fn SHGetKnownFolderPath(id: *const u8, flags: u32, _
         _ => KNOWN.iter().find(|k| k.0 == id).and_then(|k| special_for(k.1 | flags & 0xc000, false)),
     };
     let Some(path) = path else { return E_FILE_NOT_FOUND };
-    let p = unsafe { CoTaskMemAlloc((path.len() as u32 + 1) * 2) } as *mut u16;
+    let p = unsafe { CoTaskMemAlloc((path.len() + 1) * 2) } as *mut u16;
     if p.is_null() {
         return E_OUTOFMEMORY;
     }
@@ -753,7 +753,7 @@ fn create_directory(path: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHCreateDirectoryExA(_hwnd: u32, path: *const u8, _sa: u32) -> i32 {
+pub unsafe extern "stdcall" fn SHCreateDirectoryExA(_hwnd: u32, path: *const u8, _sa: usize) -> i32 {
     if path.is_null() {
         return ERROR_FILE_NOT_FOUND as i32;
     }
@@ -761,7 +761,7 @@ pub unsafe extern "stdcall" fn SHCreateDirectoryExA(_hwnd: u32, path: *const u8,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHCreateDirectoryExW(_hwnd: u32, path: *const u16, _sa: u32) -> i32 {
+pub unsafe extern "stdcall" fn SHCreateDirectoryExW(_hwnd: u32, path: *const u16, _sa: usize) -> i32 {
     if path.is_null() {
         return ERROR_FILE_NOT_FOUND as i32;
     }
@@ -815,8 +815,8 @@ pub unsafe extern "stdcall" fn SHGetFolderPathAndSubDirW(_h: u32, csidl: u32, _t
 
 /// SHParseDisplayName(name, bind context, ppidl, attributes wanted, out).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHParseDisplayName(name: *const u16, bc: u32, out: *mut *mut u8, want: u32, got: *mut u32) -> u32 {
-    let mut desk = 0u32;
+pub unsafe extern "stdcall" fn SHParseDisplayName(name: *const u16, bc: usize, out: *mut *mut u8, want: u32, got: *mut u32) -> u32 {
+    let mut desk = 0usize;
     unsafe { crate::folder::SHGetDesktopFolder(&mut desk) };
     let mut a = want;
     let r = unsafe { crate::folder::Rs2SfParseDisplayName(desk, 0, bc, name, core::ptr::null_mut(), out, &mut a) };
@@ -829,7 +829,7 @@ pub unsafe extern "stdcall" fn SHParseDisplayName(name: *const u16, bc: u32, out
 /// SHBindToParent(pidl, riid, out, last): the folder the item is in, and
 /// the item within it.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHBindToParent(p: *const u8, riid: u32, out: *mut u32, last: *mut *const u8) -> u32 {
+pub unsafe extern "stdcall" fn SHBindToParent(p: *const u8, riid: usize, out: *mut usize, last: *mut *const u8) -> u32 {
     if p.is_null() || out.is_null() {
         return E_INVALIDARG;
     }

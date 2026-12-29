@@ -19,7 +19,7 @@ const SEE_MASK_NOCLOSEPROCESS: u32 = 0x40;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LocalAlloc"]
-    fn LocalAlloc(flags: u32, n: u32) -> *mut u8;
+    fn LocalAlloc(flags: u32, n: usize) -> *mut u8;
 }
 
 fn is_program(path: &[u8]) -> bool {
@@ -32,7 +32,7 @@ unsafe extern "C" {
     #[link_name = "REGISTRY.RegOpenKeyExW"]
     fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegQueryValueExW"]
-    fn RegQueryValueExW(key: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(key: u32, name: *const u16, res: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegCloseKey"]
     fn RegCloseKey(key: u32) -> u32;
 }
@@ -164,18 +164,20 @@ fn run(verb: &[u8], file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result
     }
     cmd.push(0);
     // STARTUPINFOA: cb, ..., dwFlags (STARTF_USESHOWWINDOW), wShowWindow.
-    let mut si = [0u8; 68];
-    si[0..4].copy_from_slice(&68u32.to_le_bytes());
-    si[44..48].copy_from_slice(&1u32.to_le_bytes());
-    si[48..50].copy_from_slice(&(show as u16).to_le_bytes());
-    let mut pi = [0u32; 4];
+    const SIZE: usize = at(68, 104);
+    const FLAGS: usize = at(44, 60);
+    let mut si = [0u8; SIZE];
+    si[0..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    si[FLAGS..FLAGS + 4].copy_from_slice(&1u32.to_le_bytes());
+    si[FLAGS + 4..FLAGS + 6].copy_from_slice(&(show as u16).to_le_bytes());
+    let mut pi = [0usize; at(4, 3)];
     let d = z(dir);
-    let ok = unsafe { CreateProcessA(core::ptr::null(), cmd.as_mut_ptr(), 0, 0, 0, 0, 0, if dir.is_empty() { core::ptr::null() } else { d.as_ptr() }, si.as_ptr(), pi.as_mut_ptr()) };
+    let ok = unsafe { CreateProcessA(core::ptr::null(), cmd.as_mut_ptr(), 0, 0, 0, 0, 0, if dir.is_empty() { core::ptr::null() } else { d.as_ptr() }, si.as_ptr(), pi.as_mut_ptr() as *mut u32) };
     if ok == 0 {
         let e = unsafe { GetLastError() };
         return Err(if e < 32 && e != 0 { e } else { SE_ERR_FNF });
     }
-    Ok((pi[0], pi[1]))
+    Ok((pi[0] as u32, pi[1] as u32))
 }
 
 fn execute(verb: &[u8], file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<u32, u32> {
@@ -187,57 +189,57 @@ fn execute(verb: &[u8], file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Re
 /// ShellExecuteA(hwnd, verb, file, parameters, directory, show): above
 /// 32 when it ran.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, verb: *const u8, file: *const u8, params: *const u8, dir: *const u8, show: u32) -> u32 {
+pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, verb: *const u8, file: *const u8, params: *const u8, dir: *const u8, show: u32) -> usize {
     match execute(unsafe { cstr(verb) }, unsafe { cstr(file) }, unsafe { cstr(params) }, unsafe { cstr(dir) }, show) {
         Ok(p) => {
             unsafe { CloseHandle(p) };
             42
         }
-        Err(e) => e,
+        Err(e) => e as usize,
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteW(_h: u32, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> u32 {
+pub unsafe extern "stdcall" fn ShellExecuteW(_h: u32, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> usize {
     match execute(&narrow(&wstr(verb)), &narrow(&wstr(file)), &narrow(&wstr(params)), &narrow(&wstr(dir)), show) {
         Ok(p) => {
             unsafe { CloseHandle(p) };
             42
         }
-        Err(e) => e,
+        Err(e) => e as usize,
     }
 }
 
 /// SHELLEXECUTEINFO: cbSize, fMask, hwnd, lpVerb, lpFile,
 /// lpParameters, lpDirectory, nShow, hInstApp (out), lpIDList, ...,
-/// hProcess (out, at 56).
-unsafe fn execute_ex(p: u32, wide: bool) -> i32 {
+/// hProcess (out, at 56). Win64: the handles and pointers from 8 on.
+unsafe fn execute_ex(p: usize, wide: bool) -> i32 {
     if p == 0 {
         unsafe { SetLastError(87) };
         return 0;
     }
-    let s = |off: u32| -> Vec<u8> {
-        let q = rd32(p, off);
+    let s = |off: usize| -> Vec<u8> {
+        let q = rdw(p, off);
         if wide { narrow(&wstr(q as *const u16)) } else { unsafe { cstr(q as *const u8) }.to_vec() }
     };
     let mask = rd32(p, 4);
-    let mut file = s(16);
+    let mut file = s(at(16, 24));
     if file.is_empty() && mask & SEE_MASK_IDLIST != 0 {
-        file = items_path(&unsafe { decode(rd32(p, 36) as *const u8) }).unwrap_or_default();
+        file = items_path(&unsafe { decode(rdw(p, at(36, 64)) as *const u8) }).unwrap_or_default();
     }
-    match execute(&s(12), &file, &s(20), &s(24), rd32(p, 28)) {
+    match execute(&s(at(12, 16)), &file, &s(at(20, 32)), &s(at(24, 40)), rd32(p, at(28, 48))) {
         Ok(h) => {
-            wr32(p, 32, 42);
+            wrw(p, at(32, 56), 42);
             if mask & SEE_MASK_NOCLOSEPROCESS != 0 {
-                wr32(p, 56, h);
+                wrw(p, at(56, 104), handle(h));
             } else {
                 unsafe { CloseHandle(h) };
-                wr32(p, 56, 0);
+                wrw(p, at(56, 104), 0);
             }
             1
         }
         Err(e) => {
-            wr32(p, 32, e);
+            wrw(p, at(32, 56), e as usize);
             unsafe { SetLastError(if e == SE_ERR_NOASSOC { 1155 } else { e }) }; // ERROR_NO_ASSOCIATION
             0
         }
@@ -245,19 +247,19 @@ unsafe fn execute_ex(p: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteExA(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn ShellExecuteExA(p: usize) -> i32 {
     unsafe { execute_ex(p, false) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteExW(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn ShellExecuteExW(p: usize) -> i32 {
     unsafe { execute_ex(p, true) }
 }
 
 /// FindExecutable: a program is its own, a document's is its
 /// association's.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindExecutableA(file: *const u8, _dir: *const u8, out: *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn FindExecutableA(file: *const u8, _dir: *const u8, out: *mut u8) -> usize {
     let f = unsafe { cstr(file) };
     if is_program(f) && exists(f) {
         put_a(f, out, 260);
@@ -268,11 +270,11 @@ pub unsafe extern "stdcall" fn FindExecutableA(file: *const u8, _dir: *const u8,
         return 42;
     }
     put_a(b"", out, 1);
-    if exists(f) { SE_ERR_NOASSOC } else { SE_ERR_FNF }
+    if exists(f) { SE_ERR_NOASSOC as usize } else { SE_ERR_FNF as usize }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindExecutableW(file: *const u16, _dir: *const u16, out: *mut u16) -> u32 {
+pub unsafe extern "stdcall" fn FindExecutableW(file: *const u16, _dir: *const u16, out: *mut u16) -> usize {
     let f = narrow(&wstr(file));
     if is_program(&f) && exists(&f) {
         put_w(&f, out, 260);
@@ -283,13 +285,13 @@ pub unsafe extern "stdcall" fn FindExecutableW(file: *const u16, _dir: *const u1
         return 42;
     }
     put_w(b"", out, 1);
-    if exists(&f) { SE_ERR_NOASSOC } else { SE_ERR_FNF }
+    if exists(&f) { SE_ERR_NOASSOC as usize } else { SE_ERR_FNF as usize }
 }
 
 // ---- SHFileOperation ----
 
 /// A double-NUL-terminated list of paths.
-fn path_list(p: u32, wide: bool) -> Vec<Vec<u8>> {
+fn path_list(p: usize, wide: bool) -> Vec<Vec<u8>> {
     let mut v = Vec::new();
     if p == 0 {
         return v;
@@ -300,7 +302,7 @@ fn path_list(p: u32, wide: bool) -> Vec<Vec<u8>> {
         if s.is_empty() {
             return v;
         }
-        at += (s.len() as u32 + 1) * if wide { 2 } else { 1 };
+        at += (s.len() + 1) * if wide { 2 } else { 1 };
         v.push(s);
         if v.len() > 4096 {
             return v;
@@ -368,17 +370,17 @@ fn delete_tree(p: &[u8]) -> bool {
     ok && unsafe { RemoveDirectoryA(z(p).as_ptr()) } != 0
 }
 
-/// SHFILEOPSTRUCT (packed): hwnd, wFunc, pFrom, pTo, fFlags (WORD),
+/// SHFILEOPSTRUCT (packed, but not in Win64): hwnd, wFunc, pFrom, pTo, fFlags (WORD),
 /// fAnyOperationsAborted (at 18).
-unsafe fn file_op(p: u32, wide: bool) -> i32 {
+unsafe fn file_op(p: usize, wide: bool) -> i32 {
     if p == 0 {
         return 87;
     }
-    let func = rd32(p, 4);
-    let from: Vec<Vec<u8>> = path_list(rd32(p, 8), wide).iter().flat_map(|f| expand(f)).collect();
-    let to = path_list(rd32(p, 12), wide);
-    let multi = unsafe { ((p + 16) as *const u16).read_unaligned() } & 0x1 != 0; // FOF_MULTIDESTFILES
-    wr32(p, 18, 0);
+    let func = rd32(p, W);
+    let from: Vec<Vec<u8>> = path_list(rdw(p, 2 * W), wide).iter().flat_map(|f| expand(f)).collect();
+    let to = path_list(rdw(p, 3 * W), wide);
+    let multi = unsafe { ((p + 4 * W) as *const u16).read_unaligned() } & 0x1 != 0; // FOF_MULTIDESTFILES
+    wr32(p, at(18, 36), 0);
     if from.is_empty() {
         return 2;
     }
@@ -413,12 +415,12 @@ unsafe fn file_op(p: u32, wide: bool) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHFileOperationA(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn SHFileOperationA(p: usize) -> i32 {
     unsafe { file_op(p, false) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHFileOperationW(p: u32) -> i32 {
+pub unsafe extern "stdcall" fn SHFileOperationW(p: usize) -> i32 {
     unsafe { file_op(p, true) }
 }
 
@@ -428,7 +430,7 @@ pub unsafe extern "stdcall" fn SHFileOperationW(p: u32) -> i32 {
 /// a quote: n backslashes and a quote's meaning; 2n+1: n and a quote);
 /// one LocalAlloc block the caller LocalFrees.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> u32 {
+pub unsafe extern "stdcall" fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> usize {
     let s = wstr(cmd);
     let mut args: Vec<Vec<u16>> = Vec::new();
     let mut i = 0;
@@ -498,23 +500,23 @@ pub unsafe extern "stdcall" fn CommandLineToArgvW(cmd: *const u16, argc: *mut i3
     if args.is_empty() {
         args.push(Vec::new());
     }
-    let ptrs = 4 * (args.len() + 1);
+    let ptrs = W * (args.len() + 1);
     let size = ptrs + args.iter().map(|a| 2 * (a.len() + 1)).sum::<usize>();
-    let block = unsafe { LocalAlloc(0x40, size as u32) }; // LPTR
+    let block = unsafe { LocalAlloc(0x40, size) }; // LPTR
     if block.is_null() {
         return 0;
     }
-    let base = block as u32;
-    let mut at = base + ptrs as u32;
+    let base = block as usize;
+    let mut at = base + ptrs;
     for (k, a) in args.iter().enumerate() {
-        wr32(base, 4 * k as u32, at);
+        wrw(base, W * k, at);
         for (j, c) in a.iter().enumerate() {
-            unsafe { ((at + 2 * j as u32) as *mut u16).write_unaligned(*c) };
+            unsafe { ((at + 2 * j) as *mut u16).write_unaligned(*c) };
         }
-        unsafe { ((at + 2 * a.len() as u32) as *mut u16).write_unaligned(0) };
-        at += 2 * (a.len() as u32 + 1);
+        unsafe { ((at + 2 * a.len()) as *mut u16).write_unaligned(0) };
+        at += 2 * (a.len() + 1);
     }
-    wr32(base, 4 * args.len() as u32, 0);
+    wrw(base, W * args.len(), 0);
     if !argc.is_null() {
         unsafe { *argc = args.len() as i32 };
     }
@@ -555,34 +557,34 @@ pub extern "stdcall" fn DragFinish(_drop: u32) {}
 
 /// The notification area: there is none; the icon is accepted.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Shell_NotifyIconA(_msg: u32, _data: u32) -> i32 {
+pub extern "stdcall" fn Shell_NotifyIconA(_msg: u32, _data: usize) -> i32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Shell_NotifyIconW(_msg: u32, _data: u32) -> i32 {
+pub extern "stdcall" fn Shell_NotifyIconW(_msg: u32, _data: usize) -> i32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SHChangeNotify(_event: u32, _flags: u32, _a: u32, _b: u32) {}
+pub extern "stdcall" fn SHChangeNotify(_event: u32, _flags: u32, _a: usize, _b: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SHAddToRecentDocs(_flags: u32, _p: u32) {}
+pub extern "stdcall" fn SHAddToRecentDocs(_flags: u32, _p: usize) {}
 
 /// ExtractIcon: no icon (the count is 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconA(_hinst: u32, _file: *const u8, _i: u32) -> u32 {
+pub extern "stdcall" fn ExtractIconA(_hinst: usize, _file: *const u8, _i: u32) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconW(_hinst: u32, _file: *const u16, _i: u32) -> u32 {
+pub extern "stdcall" fn ExtractIconW(_hinst: usize, _file: *const u16, _i: u32) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconExA(_file: *const u8, _i: i32, large: *mut u32, small: *mut u32, _n: u32) -> u32 {
+pub extern "stdcall" fn ExtractIconExA(_file: *const u8, _i: i32, large: *mut usize, small: *mut usize, _n: u32) -> u32 {
     unsafe {
         if !large.is_null() {
             *large = 0;
@@ -595,7 +597,7 @@ pub extern "stdcall" fn ExtractIconExA(_file: *const u8, _i: i32, large: *mut u3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconExW(file: *const u16, i: i32, large: *mut u32, small: *mut u32, n: u32) -> u32 {
+pub extern "stdcall" fn ExtractIconExW(file: *const u16, i: i32, large: *mut usize, small: *mut usize, n: u32) -> u32 {
     ExtractIconExA(file as *const u8, i, large, small, n)
 }
 
@@ -623,21 +625,21 @@ pub unsafe extern "stdcall" fn ShellAboutW(h: u32, app: *const u16, other: *cons
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.LoadIconA"]
-    fn LoadIconA(inst: u32, name: u32) -> u32;
+    fn LoadIconA(inst: usize, name: usize) -> u32;
 }
 
 /// ExtractAssociatedIcon: ExtractIcon finds no icon in a file here, so
 /// Windows' last resort, the standard application icon (index 0).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: u32, _path: *mut u8, index: *mut u16) -> u32 {
+pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: usize, _path: *mut u8, index: *mut u16) -> usize {
     if !index.is_null() {
         unsafe { *index = 0 };
     }
     // IDI_APPLICATION
-    unsafe { LoadIconA(0, 32512) }
+    handle(unsafe { LoadIconA(0, 32512) })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ExtractAssociatedIconW(hinst: u32, path: *mut u16, index: *mut u16) -> u32 {
+pub unsafe extern "stdcall" fn ExtractAssociatedIconW(hinst: usize, path: *mut u16, index: *mut u16) -> usize {
     unsafe { ExtractAssociatedIconA(hinst, path as *mut u8, index) }
 }

@@ -13,7 +13,7 @@ use crate::format;
 use crate::host::*;
 use crate::sys::*;
 use crate::waveout::{new_handle, put_error_text, HDR_DATA, HDR_FLAGS, HDR_LEN, HDR_RECORDED};
-use crate::{err, trace};
+use crate::{at, err, trace};
 
 const MIDI_MAPPER: u32 = u32::MAX;
 const UNPREPARED: u32 = 64;
@@ -29,7 +29,7 @@ const MHDR_PREPARED: u32 = 2;
 const MHDR_INQUEUE: u32 = 4;
 /// MIDIHDR's dwOffset (not in 16-bit programs' shorter one, which have no
 /// streams).
-const HDR_OFFSET: u32 = 28;
+const HDR_OFFSET: usize = at(28, 44);
 
 const RATE: u32 = 32000;
 /// Frames made at a time (5 ms), and how much a stream gets ahead of what
@@ -44,9 +44,9 @@ const LIVE_MS: u32 = 30;
 
 /// A stream buffer: MIDIEVENTs.
 struct Buffer {
-    hdr: u32,
-    token: u32,
-    data: u32,
+    hdr: usize,
+    token: usize,
+    data: usize,
     len: u32,
     off: u32,
     /// Frames written when its last event was done.
@@ -168,9 +168,9 @@ impl Midi {
     }
 
     /// Do the stream's events now due; frames until the next.
-    fn events(&mut self, tell: &mut Vec<(u32, u32, u32)>) -> usize {
+    fn events(&mut self, tell: &mut Vec<(u32, usize, usize)>) -> usize {
         while let Some(i) = self.next_event() {
-            let (hdr, token, p) = (self.bufs[i].hdr, self.bufs[i].token, self.bufs[i].data + self.bufs[i].off);
+            let (hdr, token, p) = (self.bufs[i].hdr, self.bufs[i].token, self.bufs[i].data + self.bufs[i].off as usize);
             let due = match self.due {
                 Some(d) => d,
                 None => {
@@ -214,7 +214,7 @@ impl Midi {
     }
 
     /// Make and write a slice of sound.
-    fn render(&mut self, tell: &mut Vec<(u32, u32, u32)>) {
+    fn render(&mut self, tell: &mut Vec<(u32, usize, usize)>) {
         let mut out = [0i16; SLICE * 2];
         let mut at = 0;
         while at < SLICE {
@@ -268,10 +268,11 @@ impl Midi {
     }
 }
 
-extern "stdcall" fn run(h: u32) -> u32 {
+extern "stdcall" fn run(h: usize) -> u32 {
+    let h = h as u32;
     urgent();
     // (Message, header to give back, what the program is told.)
-    let mut tell: Vec<(u32, u32, u32)> = Vec::new();
+    let mut tell: Vec<(u32, usize, usize)> = Vec::new();
     loop {
         let step = MIDIS.with(|v| {
             let i = v.iter().position(|o| o.id == h)?;
@@ -307,7 +308,7 @@ extern "stdcall" fn run(h: u32) -> u32 {
     }
 }
 
-fn give_back(hdr: u32) {
+fn give_back(hdr: usize) {
     wr(hdr, HDR_FLAGS, rd(hdr, HDR_FLAGS) & !MHDR_INQUEUE | MHDR_DONE);
 }
 
@@ -321,7 +322,7 @@ fn device(id: u32) -> bool {
 }
 
 /// MIDIOUTCAPS (A: 52 bytes, W: 84).
-fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
+fn caps(id: u32, p: usize, cb: u32, wide: bool) -> u32 {
     if !device(id) {
         return err::BADDEVICEID;
     }
@@ -329,7 +330,7 @@ fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
         return err::INVALPARAM;
     }
     let mut c = [0u8; 84];
-    let b = c.as_mut_ptr() as u32;
+    let b = c.as_mut_ptr() as usize;
     let n = if wide { 72 } else { 40 };
     wr16(b, 0, 1);
     wr16(b, 2, 0x66);
@@ -343,21 +344,21 @@ fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
     wr16(b, n + 6, 0xffff);
     // MIDICAPS_VOLUME; MIDICAPS_STREAM is what midiStream can do alone.
     wr(b, n + 8, 1 | 8);
-    put(p, cb.min(n + 12), &c);
+    put(p, cb.min(n as u32 + 12), &c);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutGetDevCapsA(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, false)
+pub extern "stdcall" fn midiOutGetDevCapsA(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutGetDevCapsW(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, true)
+pub extern "stdcall" fn midiOutGetDevCapsW(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, true)
 }
 
-pub fn open(ph: *mut u32, id: u32, cb: Callback, is_stream: bool) -> u32 {
+pub fn open(ph: *mut usize, id: u32, cb: Callback, is_stream: bool) -> u32 {
     if midiOutGetNumDevs() == 0 || id != 0 && id != MIDI_MAPPER {
         // MIDIERR_NODEVICE from the mapper.
         return if midiOutGetNumDevs() == 0 && id == MIDI_MAPPER { 68 } else { err::BADDEVICEID };
@@ -395,19 +396,19 @@ pub fn open(ph: *mut u32, id: u32, cb: Callback, is_stream: bool) -> u32 {
     });
     m.set_volume(VOLUME.load(Ordering::Relaxed));
     MIDIS.with(|v| v.push(m));
-    if !spawn(run, h) {
+    if !spawn(run, h as usize) {
         MIDIS.with(|v| v.retain(|o| o.id != h));
         unsafe { Rs2AudioClose(stream) };
         return err::NOMEM;
     }
     trace!("midiOutOpen -> {h:x}{}", if is_stream { " (stream)" } else { "" });
-    unsafe { ph.write_unaligned(h) };
+    unsafe { ph.write_unaligned(crate::handle(h)) };
     cb.tell(h, MOM_OPEN, 0, 0);
     0
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn midiOutOpen(ph: *mut u32, id: u32, cb: u32, inst: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn midiOutOpen(ph: *mut usize, id: u32, cb: usize, inst: usize, flags: u32) -> u32 {
     open(ph, id, Callback::new(cb, inst, flags & !CALL16), false)
 }
 
@@ -443,7 +444,7 @@ pub extern "stdcall" fn midiOutShortMsg(h: u32, m: u32) -> u32 {
     .map_or(err::INVALHANDLE, |_| 0)
 }
 
-fn prepare(h: u32, p: u32, on: bool) -> u32 {
+fn prepare(h: u32, p: usize, on: bool) -> u32 {
     if with(h, |_| ()).is_none() {
         return err::INVALHANDLE;
     }
@@ -459,16 +460,16 @@ fn prepare(h: u32, p: u32, on: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutPrepareHeader(h: u32, p: u32, _cb: u32) -> u32 {
+pub extern "stdcall" fn midiOutPrepareHeader(h: u32, p: usize, _cb: u32) -> u32 {
     prepare(h, p, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutUnprepareHeader(h: u32, p: u32, _cb: u32) -> u32 {
+pub extern "stdcall" fn midiOutUnprepareHeader(h: u32, p: usize, _cb: u32) -> u32 {
     prepare(h, p, false)
 }
 
-pub fn long_msg(h: u32, p: u32, token: u32, data: u32) -> u32 {
+pub fn long_msg(h: u32, p: usize, token: usize, data: usize) -> u32 {
     let r = with(h, |o| {
         if rd(p, HDR_FLAGS) & MHDR_PREPARED == 0 {
             return Err(UNPREPARED);
@@ -490,8 +491,8 @@ pub fn long_msg(h: u32, p: u32, token: u32, data: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutLongMsg(h: u32, p: u32, _cb: u32) -> u32 {
-    if p == 0 { err::INVALPARAM } else { long_msg(h, p, p, rd(p, HDR_DATA)) }
+pub extern "stdcall" fn midiOutLongMsg(h: u32, p: usize, _cb: u32) -> u32 {
+    if p == 0 { err::INVALPARAM } else { long_msg(h, p, p, rdp(p, HDR_DATA)) }
 }
 
 #[unsafe(no_mangle)]
@@ -558,12 +559,12 @@ pub extern "stdcall" fn midiOutSetVolume(h: u32, v: u32) -> u32 {
 
 /// Every instrument is there already.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutCachePatches(h: u32, _bank: u32, _p: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn midiOutCachePatches(h: u32, _bank: u32, _p: usize, _fl: u32) -> u32 {
     with(h, |_| ()).map_or(err::INVALHANDLE, |_| 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutCacheDrumPatches(h: u32, _patch: u32, _p: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn midiOutCacheDrumPatches(h: u32, _patch: u32, _p: usize, _fl: u32) -> u32 {
     with(h, |_| ()).map_or(err::INVALHANDLE, |_| 0)
 }
 
@@ -576,17 +577,17 @@ pub extern "stdcall" fn midiOutGetID(h: u32, p: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutMessage(_h: u32, _m: u32, _a: u32, _b: u32) -> u32 {
+pub extern "stdcall" fn midiOutMessage(_h: u32, _m: u32, _a: usize, _b: usize) -> u32 {
     err::NOTSUPPORTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutGetErrorTextA(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn midiOutGetErrorTextA(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiOutGetErrorTextW(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn midiOutGetErrorTextW(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, true)
 }
 
@@ -595,7 +596,7 @@ pub extern "stdcall" fn midiOutGetErrorTextW(e: u32, p: u32, cc: u32) -> u32 {
 /// midiStreamOpen(handle, device's number (written too), 1, callback,
 /// instance, flags): paused until midiStreamRestart.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn midiStreamOpen(ph: *mut u32, pid: *mut u32, _n: u32, cb: u32, inst: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn midiStreamOpen(ph: *mut usize, pid: *mut u32, _n: u32, cb: usize, inst: usize, flags: u32) -> u32 {
     if pid.is_null() {
         return err::INVALPARAM;
     }
@@ -613,7 +614,7 @@ pub extern "stdcall" fn midiStreamClose(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiStreamOut(h: u32, p: u32, _cb: u32) -> u32 {
+pub extern "stdcall" fn midiStreamOut(h: u32, p: usize, _cb: u32) -> u32 {
     if p == 0 {
         return err::INVALPARAM;
     }
@@ -627,7 +628,7 @@ pub extern "stdcall" fn midiStreamOut(h: u32, p: u32, _cb: u32) -> u32 {
         }
         wr(p, HDR_FLAGS, f & !MHDR_DONE | MHDR_INQUEUE);
         let len = rd(p, HDR_RECORDED).min(rd(p, HDR_LEN));
-        o.bufs.push_back(Buffer { hdr: p, token: p, data: rd(p, HDR_DATA), len, off: 0, end: None });
+        o.bufs.push_back(Buffer { hdr: p, token: p, data: rdp(p, HDR_DATA), len, off: 0, end: None });
         o.wake.post();
         0
     });
@@ -665,7 +666,7 @@ pub extern "stdcall" fn midiStreamStop(h: u32) -> u32 {
 /// midiStreamProperty: the time division (1) or the tempo (2); get is
 /// 0x40000000, set 0x80000000.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiStreamProperty(h: u32, p: u32, what: u32) -> u32 {
+pub extern "stdcall" fn midiStreamProperty(h: u32, p: usize, what: u32) -> u32 {
     if p == 0 {
         return err::INVALPARAM;
     }
@@ -696,7 +697,7 @@ pub extern "stdcall" fn midiStreamProperty(h: u32, p: u32, what: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiStreamPosition(h: u32, t: u32, _cb: u32) -> u32 {
+pub extern "stdcall" fn midiStreamPosition(h: u32, t: usize, _cb: u32) -> u32 {
     if t == 0 {
         return err::INVALPARAM;
     }
@@ -755,11 +756,11 @@ no_input! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiInGetErrorTextA(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn midiInGetErrorTextA(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn midiInGetErrorTextW(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn midiInGetErrorTextW(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, true)
 }

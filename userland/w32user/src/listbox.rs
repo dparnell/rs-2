@@ -69,11 +69,11 @@ const LBN_SELCANCEL: u16 = 3;
 const LBN_SETFOCUS: u16 = 4;
 const LBN_KILLFOCUS: u16 = 5;
 
-const LB_ERR: u32 = 0xffff_ffff;
+const LB_ERR: usize = usize::MAX;
 
 struct Item {
     text: Vec<u8>,
-    data: u32,
+    data: usize,
     sel: bool,
 }
 
@@ -101,7 +101,7 @@ pub struct ListBox {
 }
 
 /// The window a list box tells (WM_DRAWITEM, notifications), and its ID.
-fn owner_of(h: u16) -> (u16, u32) {
+fn owner_of(h: u16) -> (u16, usize) {
     let (parent, id) = wnd(h).map_or((0, 0), |w| (w.parent, w.id));
     let o = lb(h).map_or(0, |l| l.owner);
     (if o != 0 && wnd(o).is_some() { o } else { parent }, id)
@@ -137,7 +137,7 @@ fn notify_lb(h: u16, code: u16) {
             combo_list_notify(combo, code);
         } else {
             let (owner, id) = owner_of(h);
-            send(owner, W_COMMAND, (code as u32) << 16 | id & 0xffff, h as u32);
+            send(owner, W_COMMAND, ((code as u32) << 16 | (id & 0xffff) as u32) as usize, h as usize);
         }
     }
 }
@@ -205,9 +205,9 @@ fn measure(h: u16) {
         // itemData.
         let (parent, id) = owner_of(h);
         let (cx, _) = client_size(h);
-        let mut mi: [u32; 6] = [2, id, 0, cx as u32, lh as u32, 0];
-        send(parent, W_MEASUREITEM, id, mi.as_mut_ptr() as u32);
-        ih = mi[4] as i32;
+        let mut mi = crate::layout::MeasureItem { ty: 2, id: id as u32, item: 0, cx: cx as u32, cy: lh as u32, data: 0 };
+        send(parent, W_MEASUREITEM, id, &mut mi as *mut _ as usize);
+        ih = mi.cy as i32;
     }
     if let Some(l) = lb(h) {
         l.item_h = ih.max(1);
@@ -238,7 +238,7 @@ fn integral_height(h: u16) {
 /// Insert an item: its index. `None`: in its place when LBS_SORT, else
 /// at the end; `Some`: there, sorted or not (LB_INSERTSTRING; -1 the
 /// end).
-fn insert(h: u16, at: Option<i32>, text: Vec<u8>, data: u32) -> i32 {
+fn insert(h: u16, at: Option<i32>, text: Vec<u8>, data: usize) -> i32 {
     let sort = at.is_none() && style(h) & LBS_SORT != 0 && has_strings(h);
     let at = at.unwrap_or(-1);
     let Some(l) = lb(h) else { return -1 };
@@ -267,10 +267,10 @@ fn insert(h: u16, at: Option<i32>, text: Vec<u8>, data: u32) -> i32 {
         let (parent, id) = owner_of(h);
         let (cx, _) = client_size(h);
         let lh = lb(h).map_or(16, |l| l.item_h);
-        let mut mi: [u32; 6] = [2, id, i as u32, cx as u32, lh as u32, data];
-        send(parent, W_MEASUREITEM, id, mi.as_mut_ptr() as u32);
+        let mut mi = crate::layout::MeasureItem { ty: 2, id: id as u32, item: i as u32, cx: cx as u32, cy: lh as u32, data };
+        send(parent, W_MEASUREITEM, id, &mut mi as *mut _ as usize);
         if let Some(l) = lb(h) {
-            let mh = (mi[4] as i32).max(1);
+            let mh = (mi.cy as i32).max(1);
             l.item_h = if first { mh } else { l.item_h.max(mh) };
         }
     }
@@ -374,8 +374,8 @@ fn paint(h: u16) {
         if owner {
             let state = if sel { 1 } else { 0 } | if focus && i == caret { 0x10 } else { 0 };
             let (owner, id) = owner_of(h);
-            let di: [u32; 12] = [2, id, i as u32, 1, state as u32, h as u32, hdc as u32, r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, data];
-            crate::region::with_clip(hdc, r, || send(owner, W_DRAWITEM, id, di.as_ptr() as u32));
+            let di = crate::layout::DrawItem { ty: 2, id: id as u32, item: i as u32, action: 1, state, hwnd: h as usize, hdc: hdc as usize, rc: r, data };
+            crate::region::with_clip(hdc, r, || send(owner, W_DRAWITEM, id, &di as *const _ as usize));
         } else {
             if sel {
                 gdi::fill(hdc, r, gdi::sys_color(gdi::COLOR_HIGHLIGHT));
@@ -478,7 +478,7 @@ fn key(h: u16, vk: u16) {
     }
 }
 
-pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn proc_(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
@@ -512,8 +512,8 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        W_GETFONT => lb(h).map_or(0, |l| l.font as u32),
-        W_GETDLGCODE => DLGC_WANTARROWS | DLGC_WANTCHARS,
+        W_GETFONT => lb(h).map_or(0, |l| l.font as usize),
+        W_GETDLGCODE => (DLGC_WANTARROWS | DLGC_WANTCHARS) as usize,
         W_SETFOCUS => {
             if let Some(l) = lb(h) {
                 l.focus = true;
@@ -587,7 +587,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if style(h) & LBS_WANTKEYBOARDINPUT != 0 {
                 let parent = wnd(h).map_or(0, |w| w.parent);
                 let caret = lb(h).map_or(0, |l| l.caret);
-                let r = send(parent, W_VKEYTOITEM, wp & 0xffff | (caret as u32) << 16, h as u32) as i32;
+                let r = send(parent, W_VKEYTOITEM, wp & 0xffff | ((caret as u32) << 16) as usize, h as usize) as i32;
                 if r == -2 {
                     return 0;
                 }
@@ -643,7 +643,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         LB_ADDSTRING | LB_INSERTSTRING => {
             let at = (m != LB_ADDSTRING).then_some(wp as i32);
             let (text, data) = if has_strings(h) { (crate::far_str(lp).unwrap_or(b"").to_vec(), 0) } else { (Vec::new(), lp) };
-            insert(h, at, text, data) as u32
+            insert(h, at, text, data) as usize
         }
         LB_DELETESTRING => {
             let i = wp as usize;
@@ -664,7 +664,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let n = l.items.len() as u32;
             update_bar(h);
             invalidate(h, None);
-            n
+            n as usize
         }
         LB_RESETCONTENT => {
             if let Some(l) = lb(h) {
@@ -702,20 +702,20 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             let i = wp as i32;
             select(h, i, false);
-            if i < 0 { LB_ERR } else { i as u32 }
+            if i < 0 { LB_ERR } else { i as usize }
         }
         LB_GETSEL => {
             let Some(l) = lb(h) else { return LB_ERR };
             let i = wp as i32;
             match l.items.get(i as usize) {
-                Some(it) => (if multi(h) { it.sel } else { l.cur == i }) as u32,
+                Some(it) => (if multi(h) { it.sel } else { l.cur == i }) as usize,
                 None => LB_ERR,
             }
         }
         LB_GETCURSEL => {
             let Some(l) = lb(h) else { return LB_ERR };
             let i = if multi(h) { l.caret } else { l.cur };
-            if i < 0 || i as usize >= l.items.len() { LB_ERR } else { i as u32 }
+            if i < 0 || i as usize >= l.items.len() { LB_ERR } else { i as usize }
         }
         LB_GETTEXT => {
             let Some(l) = lb(h) else { return LB_ERR };
@@ -723,7 +723,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let p = lp as *mut u8;
             if !has_strings(h) {
                 if !p.is_null() {
-                    unsafe { (p as *mut u32).write_unaligned(it.data) };
+                    unsafe { (p as *mut usize).write_unaligned(it.data) };
                 }
                 return 4;
             }
@@ -734,10 +734,10 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                     *p.add(t.len()) = 0;
                 }
             }
-            t.len() as u32
+            t.len() as usize
         }
-        LB_GETTEXTLEN => lb(h).and_then(|l| l.items.get(wp as usize)).map_or(LB_ERR, |it| if has_strings(h) { it.text.len() as u32 } else { 4 }),
-        LB_GETCOUNT => lb(h).map_or(0, |l| l.items.len() as u32),
+        LB_GETTEXTLEN => lb(h).and_then(|l| l.items.get(wp as usize)).map_or(LB_ERR, |it| if has_strings(h) { it.text.len() as usize } else { 4 }),
+        LB_GETCOUNT => lb(h).map_or(0, |l| l.items.len() as usize),
         // LB_SETCOUNT(n): a no-data list box (LBS_NODATA, owner-drawn)
         // has n items, nothing stored for them (Delphi's Code Insight
         // list).
@@ -778,18 +778,18 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             } else {
                 select(h, i, false);
             }
-            i as u32
+            i as usize
         }
         LB_FINDSTRING | LB_FINDSTRINGEXACT => {
             let s = crate::far_str(lp).unwrap_or(b"").to_vec();
             let i = find(h, wp as i32, &s, m == LB_FINDSTRINGEXACT);
-            if i < 0 { LB_ERR } else { i as u32 }
+            if i < 0 { LB_ERR } else { i as usize }
         }
         LB_DIR => {
             let spec = crate::far_str(lp).unwrap_or(b"*.*").to_vec();
-            crate::dirlist::fill(wp, &spec, |t| insert(h, None, t[..t.len() - 1].to_vec(), 0) as u32)
+            crate::dirlist::fill(wp as u32, &spec, |t| insert(h, None, t[..t.len() - 1].to_vec(), 0) as u32) as i32 as usize
         }
-        LB_GETTOPINDEX => lb(h).map_or(0, |l| l.top as u32),
+        LB_GETTOPINDEX => lb(h).map_or(0, |l| l.top as usize),
         LB_SETTOPINDEX => {
             if let Some(l) = lb(h) {
                 l.top = wp as i32;
@@ -802,7 +802,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if !multi(h) {
                 return LB_ERR;
             }
-            lb(h).map_or(0, |l| l.items.iter().filter(|i| i.sel).count() as u32)
+            lb(h).map_or(0, |l| l.items.iter().filter(|i| i.sel).count() as usize)
         }
         LB_GETSELITEMS => {
             if !multi(h) {
@@ -819,7 +819,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                     n += 1;
                 }
             }
-            n as u32
+            n as usize
         }
         LB_SETTABSTOPS => {
             let (bx, _) = base_units();
@@ -833,7 +833,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             1
         }
-        LB_GETHORIZONTALEXTENT => lb(h).map_or(0, |l| l.hext as u32),
+        LB_GETHORIZONTALEXTENT => lb(h).map_or(0, |l| l.hext as usize),
         LB_SETHORIZONTALEXTENT => {
             if let Some(l) = lb(h) {
                 l.hext = wp as i32;
@@ -882,7 +882,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             invalidate(h, None);
             0
         }
-        LB_GETCARETINDEX => lb(h).map_or(0, |l| l.caret as u32),
+        LB_GETCARETINDEX => lb(h).map_or(0, |l| l.caret as usize),
         LB_SETITEMHEIGHT => {
             if let Some(l) = lb(h) {
                 l.item_h = (lp as u16 as i32).max(1);
@@ -891,7 +891,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             invalidate(h, None);
             0
         }
-        LB_GETITEMHEIGHT => lb(h).map_or(16, |l| l.item_h as u32),
+        LB_GETITEMHEIGHT => lb(h).map_or(16, |l| l.item_h as usize),
         // LB_SELITEMRANGEEX(first, last)
         0x0183 => {
             if !multi(h) {
@@ -915,7 +915,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        0x019d => lb(h).map_or(0, |l| l.anchor as u32),
+        0x019d => lb(h).map_or(0, |l| l.anchor as usize),
         // LB_INITSTORAGE: the items there is room for.
         0x01a8 => wp,
         // LB_ITEMFROMPOINT(0, x | y << 16): the item | outside << 16.
@@ -925,10 +925,10 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let n = lb(h).map_or(0, |l| l.items.len() as i32);
             let (_, cy) = client_size(h);
             let outside = y < 0 || y >= cy || i < 0 || i >= n;
-            (outside as u32) << 16 | i.clamp(0, (n - 1).max(0)) as u32
+            ((outside as u32) << 16 | i.clamp(0, (n - 1).max(0)) as u32) as usize
         }
         // LB_GETLISTBOXINFO: the items per column.
-        0x01b2 => visible(h) as u32,
+        0x01b2 => visible(h) as usize,
         // (The control's own: it does not show a hidden one.)
         W_SETREDRAW => 0,
         _ => def_window_proc(h, m, wp, lp),
@@ -1009,7 +1009,7 @@ pub struct Combo {
 /// Set the edit control's text: CBN_EDITUPDATE and CBN_EDITCHANGE are for
 /// what the user types only (FrontPage takes one for a new bookmark and
 /// writes its URL box anew, the caret at the start).
-fn set_edit(h: u16, wp: u32, lp: u32) -> u32 {
+fn set_edit(h: u16, wp: usize, lp: usize) -> usize {
     let Some(c) = cb(h) else { return 0 };
     c.setting = true;
     let r = send(c.edit, W_SETTEXT, wp, lp);
@@ -1121,7 +1121,7 @@ fn sync_text(h: u16) {
     let edit = cb(h).map_or(0, |c| c.edit);
     if edit != 0 {
         let z = crate::z(&t);
-        set_edit(h, 0, z.as_ptr() as u32);
+        set_edit(h, 0, z.as_ptr() as usize);
         send(edit, 0x00b1, 0, 0xffff_ffff);
     }
     invalidate(h, None);
@@ -1196,7 +1196,7 @@ fn combo_close(h: u16, ok: bool) {
         notify(h, CBN_SELENDOK);
     } else {
         if cur_sel(h) != before {
-            send(list, LB_SETCURSEL, before as u32, 0);
+            send(list, LB_SETCURSEL, before as usize, 0);
             sync_text(h);
         }
         notify(h, CBN_SELENDCANCEL);
@@ -1210,14 +1210,14 @@ fn combo_close(h: u16, ok: bool) {
 
 /// A list's WM_DRAWITEM, WM_MEASUREITEM, WM_DELETEITEM or WM_COMPAREITEM
 /// to the combo box's parent as the combo box's.
-fn owner_message(h: u16, m: u16, lp: u32) -> u32 {
+fn owner_message(h: u16, m: u16, lp: usize) -> usize {
     let Some((parent, id)) = wnd(h).map(|w| (w.parent, w.id)) else { return 0 };
     crate::wr32(lp, 0, 3); // ODT_COMBOBOX
-    crate::wr32(lp, 4, id);
+    crate::wr32(lp, 4, id as u32);
     match m {
-        W_DRAWITEM => crate::wr32(lp, 20, h as u32),
-        W_DELETEITEM => crate::wr32(lp, 12, h as u32),
-        W_COMPAREITEM => crate::wr32(lp, 8, h as u32),
+        W_DRAWITEM => crate::wrw(lp, crate::at(20, 24), h as usize),
+        W_DELETEITEM => crate::wrw(lp, crate::at(12, 16), h as usize),
+        W_COMPAREITEM => crate::wrw(lp, 8, h as usize),
         _ => {}
     }
     send(parent, m, id, lp)
@@ -1300,7 +1300,7 @@ fn in_list(h: u16, x: i32, y: i32) -> Option<(i32, i32)> {
     Some((sx - lx, sy - ly))
 }
 
-fn combo_mouse(h: u16, m: u16, wp: u32, lp: u32) {
+fn combo_mouse(h: u16, m: u16, wp: usize, lp: usize) {
     let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     let Some(c) = cb(h) else { return };
     let (dropped, kind, list) = (c.dropped, c.kind, c.list);
@@ -1378,12 +1378,12 @@ fn combo_mouse(h: u16, m: u16, wp: u32, lp: u32) {
     }
 }
 
-pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn combo_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
             // CREATESTRUCT's cy: the height with the list.
-            let total = crate::rd32(lp, 16) as i32;
+            let total = crate::rd32(lp, crate::at(16, 32)) as i32;
             combo_create(h, total);
             0
         }
@@ -1413,9 +1413,9 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             invalidate(h, None);
             0
         }
-        W_GETFONT => cb(h).map_or(0, |c| c.font as u32),
+        W_GETFONT => cb(h).map_or(0, |c| c.font as usize),
         // A dropped list takes Enter and Esc.
-        W_GETDLGCODE => DLGC_WANTARROWS | DLGC_WANTCHARS | if cb(h).is_some_and(|c| c.dropped) && (wp == 0x0d || wp == 0x1b) { DLGC_WANTALLKEYS } else { 0 },
+        W_GETDLGCODE => (DLGC_WANTARROWS | DLGC_WANTCHARS | if cb(h).is_some_and(|c| c.dropped) && (wp == 0x0d || wp == 0x1b) { DLGC_WANTALLKEYS } else { 0 }) as usize,
         W_SETFOCUS => {
             let Some(c) = cb(h) else { return 0 };
             if c.edit != 0 {
@@ -1536,9 +1536,9 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             let s = crate::far_str(lp).unwrap_or(b"").to_vec();
             let i = find(list_of(h), -1, &s, true);
-            send(list_of(h), LB_SETCURSEL, i as u32, 0);
+            send(list_of(h), LB_SETCURSEL, i as usize, 0);
             invalidate(h, None);
-            (i >= 0) as u32
+            (i >= 0) as usize
         }
         W_GETTEXT | W_GETTEXTLENGTH => {
             let e = cb(h).map_or(0, |c| c.edit);
@@ -1549,9 +1549,9 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let i = cur_sel(h);
             let t = if i >= 0 { lb(list).and_then(|l| l.items.get(i as usize)).map(|it| it.text.clone()).unwrap_or_default() } else { Vec::new() };
             if m == W_GETTEXTLENGTH {
-                return t.len() as u32;
+                return t.len() as usize;
             }
-            crate::copy_out(&t, lp as *mut u8, wp as i32) as u32
+            crate::copy_out(&t, lp as *mut u8, wp as i32) as usize
         }
         CB_GETEDITSEL => {
             let e = cb(h).map_or(0, |c| c.edit);
@@ -1559,7 +1559,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         CB_SETEDITSEL => {
             let e = cb(h).map_or(0, |c| c.edit);
-            if e == 0 { LB_ERR } else { send(e, 0x00b1, lp as i16 as i32 as u32, (lp >> 16) as i16 as i32 as u32) }
+            if e == 0 { LB_ERR } else { send(e, 0x00b1, lp as i16 as i32 as usize, (lp >> 16) as i16 as i32 as usize) }
         }
         CB_LIMITTEXT => {
             let e = cb(h).map_or(0, |c| c.edit);
@@ -1572,7 +1572,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             send(list_of(h), LB_RESETCONTENT, 0, 0);
             let e = cb(h).map_or(0, |c| c.edit);
             if e != 0 {
-                set_edit(h, 0, b"\0".as_ptr() as u32);
+                set_edit(h, 0, b"\0".as_ptr() as usize);
             }
             invalidate(h, None);
             0
@@ -1613,7 +1613,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         // wParam -1: the selection field's height (as Windows: the item
         // and the field's borders).
-        CB_SETITEMHEIGHT if wp == 0xffff_ffff => {
+        CB_SETITEMHEIGHT if wp as u32 == 0xffff_ffff => {
             if let Some(c) = cb(h) {
                 c.field_h = (lp as i32).max(1) + 6;
             }
@@ -1621,7 +1621,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             invalidate(h, None);
             0
         }
-        CB_GETITEMHEIGHT if wp == 0xffff_ffff => cb(h).map_or(0, |c| (c.field_h - 6).max(0) as u32),
+        CB_GETITEMHEIGHT if wp as u32 == 0xffff_ffff => cb(h).map_or(0, |c| (c.field_h - 6).max(0) as usize),
         CB_SETITEMHEIGHT => send(list_of(h), LB_SETITEMHEIGHT, 0, lp),
         CB_GETITEMHEIGHT => send(list_of(h), LB_GETITEMHEIGHT, 0, 0),
         // The list's owner-draw messages go to the combo box's parent,
@@ -1633,8 +1633,8 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        CB_GETEXTENDEDUI => cb(h).is_some_and(|c| c.ext_ui) as u32,
-        CB_GETDROPPEDSTATE => cb(h).is_some_and(|c| c.dropped) as u32,
+        CB_GETEXTENDEDUI => cb(h).is_some_and(|c| c.ext_ui) as usize,
+        CB_GETDROPPEDSTATE => cb(h).is_some_and(|c| c.dropped) as usize,
         CB_DIR => send(list_of(h), LB_DIR, wp, lp),
         // (The control's own: it does not show a hidden one.)
         W_SETREDRAW => 0,

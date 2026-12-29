@@ -42,11 +42,11 @@ pub static mut __lc_collate_cp: u32 = 0;
 #[unsafe(no_mangle)]
 pub static mut __mb_cur_max: i32 = 1;
 #[unsafe(no_mangle)]
-pub static mut _osver: u32 = 2600;
+pub static mut _osver: u32 = if cfg!(target_arch = "x86_64") { 7601 } else { 2600 };
 #[unsafe(no_mangle)]
-pub static mut _winver: u32 = 0x0501;
+pub static mut _winver: u32 = if cfg!(target_arch = "x86_64") { 0x0601 } else { 0x0501 };
 #[unsafe(no_mangle)]
-pub static mut _winmajor: u32 = 5;
+pub static mut _winmajor: u32 = if cfg!(target_arch = "x86_64") { 6 } else { 5 };
 #[unsafe(no_mangle)]
 pub static mut _winminor: u32 = 1;
 #[unsafe(no_mangle)]
@@ -311,20 +311,20 @@ pub extern "C" fn _set_app_type(t: i32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn __setusermatherr(_f: u32) {}
+pub extern "C" fn __setusermatherr(_f: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _set_invalid_parameter_handler(_f: u32) -> u32 {
+pub extern "C" fn _set_invalid_parameter_handler(_f: usize) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _set_thread_local_invalid_parameter_handler(_f: u32) -> u32 {
+pub extern "C" fn _set_thread_local_invalid_parameter_handler(_f: usize) -> usize {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _set_purecall_handler(_f: u32) -> u32 {
+pub extern "C" fn _set_purecall_handler(_f: usize) -> usize {
     0
 }
 
@@ -339,13 +339,13 @@ pub extern "C" fn _set_error_mode(_m: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn __crtSetUnhandledExceptionFilter(_f: u32) -> u32 {
+pub extern "C" fn __crtSetUnhandledExceptionFilter(_f: usize) -> usize {
     0
 }
 
 /// _initterm(begin, end): each function pointer that is not NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _initterm(begin: *const u32, end: *const u32) {
+pub unsafe extern "C" fn _initterm(begin: *const usize, end: *const usize) {
     let mut p = begin;
     while p < end {
         let f = unsafe { *p };
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn _initterm(begin: *const u32, end: *const u32) {
 
 /// _initterm_e: the first that returns non-zero ends it with that.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _initterm_e(begin: *const u32, end: *const u32) -> i32 {
+pub unsafe extern "C" fn _initterm_e(begin: *const usize, end: *const usize) -> i32 {
     let mut p = begin;
     while p < end {
         let f = unsafe { *p };
@@ -375,43 +375,43 @@ pub unsafe extern "C" fn _initterm_e(begin: *const u32, end: *const u32) -> i32 
 
 // ---- atexit and exit ----
 
-static ATEXIT: Global<Vec<u32>> = Global::new(Vec::new());
+static ATEXIT: Global<Vec<usize>> = Global::new(Vec::new());
 
 #[unsafe(no_mangle)]
-pub extern "C" fn atexit(f: u32) -> i32 {
+pub extern "C" fn atexit(f: usize) -> i32 {
     ATEXIT.with(|v| v.push(f));
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _onexit(f: u32) -> u32 {
+pub extern "C" fn _onexit(f: usize) -> usize {
     ATEXIT.with(|v| v.push(f));
     f
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _crt_atexit(f: u32) -> i32 {
+pub extern "C" fn _crt_atexit(f: usize) -> i32 {
     atexit(f)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _crt_at_quick_exit(_f: u32) -> i32 {
+pub extern "C" fn _crt_at_quick_exit(_f: usize) -> i32 {
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn at_quick_exit(_f: u32) -> i32 {
+pub extern "C" fn at_quick_exit(_f: usize) -> i32 {
     0
 }
 
 /// __dllonexit(f, &begin, &end): a DLL's own atexit table (MSVCRT DLLs).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __dllonexit(f: u32, pbegin: *mut *mut u32, pend: *mut *mut u32) -> u32 {
+pub unsafe extern "C" fn __dllonexit(f: usize, pbegin: *mut *mut usize, pend: *mut *mut usize) -> usize {
     unsafe {
         let begin = *pbegin;
         let end = *pend;
         let n = if begin.is_null() { 0 } else { end.offset_from(begin) as usize };
-        let new = crate::mem::realloc(begin as *mut u8, (n + 1) * 4) as *mut u32;
+        let new = crate::mem::realloc(begin as *mut u8, (n + 1) * size_of::<usize>()) as *mut usize;
         if new.is_null() {
             return 0;
         }
@@ -424,7 +424,7 @@ pub unsafe extern "C" fn __dllonexit(f: u32, pbegin: *mut *mut u32, pend: *mut *
 
 /// _onexit_table_t: first, last, end.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _initialize_onexit_table(t: *mut *mut u32) -> i32 {
+pub unsafe extern "C" fn _initialize_onexit_table(t: *mut *mut usize) -> i32 {
     unsafe {
         *t = null_mut();
         *t.add(1) = null_mut();
@@ -434,7 +434,7 @@ pub unsafe extern "C" fn _initialize_onexit_table(t: *mut *mut u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _register_onexit_function(t: *mut *mut u32, f: u32) -> i32 {
+pub unsafe extern "C" fn _register_onexit_function(t: *mut *mut usize, f: usize) -> i32 {
     unsafe {
         let (mut b, mut e) = (*t, *t.add(1));
         __dllonexit(f, &mut b, &mut e);
@@ -446,7 +446,7 @@ pub unsafe extern "C" fn _register_onexit_function(t: *mut *mut u32, f: u32) -> 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _execute_onexit_table(t: *mut *mut u32) -> i32 {
+pub unsafe extern "C" fn _execute_onexit_table(t: *mut *mut usize) -> i32 {
     unsafe {
         let (b, e) = (*t, *t.add(1));
         if !b.is_null() {
@@ -514,8 +514,27 @@ fn err_write(s: &[u8]) {
     crate::io::write_fd(2, s);
 }
 
+#[cfg(target_arch = "x86_64")]
+fn log_callers(what: &str) {
+    let mut s = alloc::format!("w32crt: {what}, callers");
+    let mut rets = [0usize; 12];
+    let n = unsafe { RtlCaptureStackBackTrace(1, 12, rets.as_mut_ptr(), null_mut()) } as usize;
+    for r in &rets[..n] {
+        s.push_str(&alloc::format!(" {r:x}"));
+    }
+    let z = z(s.as_bytes());
+    unsafe { k::OutputDebugStringA(z.as_ptr()) };
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "stdcall" {
+    #[link_name = "W32NTDLL.RtlCaptureStackBackTrace"]
+    fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut usize, hash: *mut u32) -> u16;
+}
+
 /// The kernel's log gets the callers (EBP chain) of whoever ends the
 /// program abnormally: return addresses to look up in its map.
+#[cfg(target_arch = "x86")]
 fn log_callers(what: &str) {
     let mut ebp: u32;
     unsafe { core::arch::asm!("mov {}, ebp", out(reg) ebp, options(nomem, nostack)) };
@@ -585,18 +604,18 @@ pub const SIGSEGV: i32 = 11;
 pub const SIGTERM: i32 = 15;
 pub const SIGBREAK: i32 = 21;
 pub const SIGABRT: i32 = 22;
-const SIG_DFL: u32 = 0;
-const SIG_IGN: u32 = 1;
-const SIG_ERR: u32 = 0xffff_ffff;
+const SIG_DFL: usize = 0;
+const SIG_IGN: usize = 1;
+const SIG_ERR: usize = usize::MAX;
 
-static SIGNALS: Global<[u32; 23]> = Global::new([0; 23]);
+static SIGNALS: Global<[usize; 23]> = Global::new([0; 23]);
 
-fn handler(sig: i32) -> u32 {
+fn handler(sig: i32) -> usize {
     if (0..23).contains(&sig) { SIGNALS.with(|s| s[sig as usize]) } else { SIG_DFL }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn signal(sig: i32, f: u32) -> u32 {
+pub extern "C" fn signal(sig: i32, f: usize) -> usize {
     if !matches!(sig, SIGINT | SIGILL | SIGFPE | SIGSEGV | SIGTERM | SIGBREAK | SIGABRT | 6) {
         crate::set_errno(crate::EINVAL);
         return SIG_ERR;
@@ -622,15 +641,15 @@ pub extern "C" fn raise(sig: i32) -> i32 {
         f => {
             // The handler is reset to the default before it runs.
             SIGNALS.with(|s| s[sig as usize] = SIG_DFL);
-            call(f, sig as u32, 0, 0, 0);
+            call(f, sig as usize, 0, 0, 0);
             0
         }
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn __pxcptinfoptrs() -> *mut u32 {
-    static mut P: u32 = 0;
+pub extern "C" fn __pxcptinfoptrs() -> *mut usize {
+    static mut P: usize = 0;
     unsafe { &raw mut P }
 }
 
@@ -696,15 +715,15 @@ pub extern "C" fn _configthreadlocale(_t: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _create_locale(_cat: i32, _l: *const u8) -> u32 {
+pub extern "C" fn _create_locale(_cat: i32, _l: *const u8) -> usize {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _free_locale(_l: u32) {}
+pub extern "C" fn _free_locale(_l: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _get_current_locale() -> u32 {
+pub extern "C" fn _get_current_locale() -> usize {
     1
 }
 

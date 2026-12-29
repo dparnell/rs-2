@@ -23,15 +23,15 @@ fn read_file(path: &[u8]) -> Vec<u8> {
     let p = z(path);
     // GENERIC_READ, share read and write, OPEN_EXISTING.
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == crate::handles::INVALID_HANDLE_VALUE {
+    if h as u32 == crate::handles::INVALID_HANDLE_VALUE {
         return Vec::new();
     }
-    let n = unsafe { crate::file::GetFileSize(h, core::ptr::null_mut()) };
+    let n = unsafe { crate::file::GetFileSize(h as u32, core::ptr::null_mut()) };
     let mut b = alloc::vec![0u8; if n == 0xffff_ffff { 0 } else { n as usize }];
     let mut got = 0u32;
-    unsafe { crate::file::ReadFile(h, b.as_mut_ptr(), b.len() as u32, &mut got, 0) };
+    unsafe { crate::file::ReadFile(h as u32, b.as_mut_ptr(), b.len() as u32, &mut got, 0) };
     b.truncate(got as usize);
-    crate::handles::CloseHandle(h);
+    crate::handles::CloseHandle(h as u32);
     b
 }
 
@@ -73,12 +73,12 @@ fn write_file(path: &[u8], data: &[u8]) -> bool {
     let p = z(path);
     // GENERIC_WRITE, CREATE_ALWAYS.
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 2, 0, 0) };
-    if h == crate::handles::INVALID_HANDLE_VALUE {
+    if h as u32 == crate::handles::INVALID_HANDLE_VALUE {
         return false;
     }
     let mut done = 0u32;
-    let ok = unsafe { crate::file::WriteFile(h, data.as_ptr(), data.len() as u32, &mut done, 0) } != 0;
-    crate::handles::CloseHandle(h);
+    let ok = unsafe { crate::file::WriteFile(h as u32, data.as_ptr(), data.len() as u32, &mut done, 0) } != 0;
+    crate::handles::CloseHandle(h as u32);
     ok
 }
 

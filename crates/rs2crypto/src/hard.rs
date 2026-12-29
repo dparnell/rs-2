@@ -6,8 +6,8 @@
 //! Only 64-bit programs have them: the kernel is compiled without SSE (a
 //! program's registers would be lost), and 32-bit OS/2 code keeps the stack
 //! aligned to four bytes, not to the 16 that spilled registers need. The
-//! instructions are SSE's forms, not AVX's, whose registers rs2 does not
-//! save.
+//! instructions are SSE's forms, not AVX's, which not every processor has
+//! (and `noavx` turns off).
 //!
 //! A key made here is proof that the processor has the instructions.
 

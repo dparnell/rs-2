@@ -15,13 +15,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32ADV.RegOpenKeyExW"]
     fn RegOpenKeyExW(k: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
     #[link_name = "W32ADV.RegCreateKeyExA"]
-    fn RegCreateKeyExA(k: u32, sub: *const u8, r: u32, class: u32, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: u32) -> u32;
+    fn RegCreateKeyExA(k: u32, sub: *const u8, r: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut u32, disp: usize) -> u32;
     #[link_name = "W32ADV.RegCreateKeyExW"]
-    fn RegCreateKeyExW(k: u32, sub: *const u16, r: u32, class: u32, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: u32) -> u32;
+    fn RegCreateKeyExW(k: u32, sub: *const u16, r: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut u32, disp: usize) -> u32;
     #[link_name = "W32ADV.RegEnumKeyExA"]
-    fn RegEnumKeyExA(k: u32, i: u32, name: *mut u8, n: *mut u32, r: u32, class: u32, cn: u32, t: u32) -> u32;
+    fn RegEnumKeyExA(k: u32, i: u32, name: *mut u8, n: *mut u32, r: usize, class: usize, cn: usize, t: usize) -> u32;
     #[link_name = "W32ADV.RegEnumKeyExW"]
-    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, r: u32, class: u32, cn: u32, t: u32) -> u32;
+    fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, r: usize, class: usize, cn: usize, t: usize) -> u32;
     #[link_name = "W32ADV.RegDeleteKeyA"]
     fn RegDeleteKeyA(k: u32, sub: *const u8) -> u32;
     #[link_name = "W32ADV.RegDeleteKeyW"]
@@ -31,15 +31,15 @@ unsafe extern "stdcall" {
     #[link_name = "W32ADV.RegDeleteValueW"]
     fn RegDeleteValueW(k: u32, name: *const u16) -> u32;
     #[link_name = "W32ADV.RegQueryValueExA"]
-    fn RegQueryValueExA(k: u32, name: *const u8, r: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExA(k: u32, name: *const u8, r: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "W32ADV.RegQueryValueExW"]
-    fn RegQueryValueExW(k: u32, name: *const u16, r: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(k: u32, name: *const u16, r: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "W32ADV.RegSetValueExA"]
     fn RegSetValueExA(k: u32, name: *const u8, r: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegSetValueExW"]
     fn RegSetValueExW(k: u32, name: *const u16, r: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegQueryInfoKeyA"]
-    fn RegQueryInfoKeyA(k: u32, c: u32, cn: u32, r: u32, subkeys: *mut u32, a: u32, b: u32, values: *mut u32, d: u32, e: u32, f: u32, g: u32) -> u32;
+    fn RegQueryInfoKeyA(k: u32, c: usize, cn: usize, r: usize, subkeys: *mut u32, a: usize, b: usize, values: *mut u32, d: usize, e: usize, f: usize, g: usize) -> u32;
     #[link_name = "W32ADV.RegCloseKey"]
     fn RegCloseKey(k: u32) -> u32;
 }

@@ -336,7 +336,7 @@ static UINT_PTR CALLBACK xp_hook(HWND h, UINT m, WPARAM wp, LPARAM lp)
             SendMessageA(d, CDM_GETFILEPATH, sizeof xp_path, (LPARAM)xp_path);
             if (xp_fileok == 1) {
                 PostMessageA(d, WM_COMMAND, IDOK, 0);
-                SetWindowLongA(h, DWL_MSGRESULT, 1);
+                SetWindowLongPtrA(h, DWLP_MSGRESULT, 1);
                 return TRUE;
             }
         }
@@ -1367,18 +1367,18 @@ static void user_checks(void)
     ClientToScreen(main_wnd, &p);
     ScreenToClient(main_wnd, &p);
     check("ClientToScreen / ScreenToClient", p.x == 5 && p.y == 7);
-    SetWindowLongA(main_wnd, GWL_USERDATA, 0x1234);
-    check("GWL_USERDATA", GetWindowLongA(main_wnd, GWL_USERDATA) == 0x1234);
+    SetWindowLongPtrA(main_wnd, GWLP_USERDATA, 0x1234);
+    check("GWL_USERDATA", GetWindowLongPtrA(main_wnd, GWLP_USERDATA) == 0x1234);
     SetWindowLongA(main_wnd, 4, 0xabcd);
     check("window extra bytes", GetWindowLongA(main_wnd, 4) == 0xabcd);
     check("GetWindowLong GWL_STYLE", (GetWindowLongA(main_wnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION);
 
     /* Subclassing. */
-    old_proc = (WNDPROC)SetWindowLongA(main_wnd, GWL_WNDPROC, (LONG)sub_proc);
+    old_proc = (WNDPROC)SetWindowLongPtrA(main_wnd, GWLP_WNDPROC, (LONG_PTR)sub_proc);
     check("SetWindowLong GWL_WNDPROC gives the old one", old_proc == main_proc);
     SendMessageA(main_wnd, WM_USER + 1, 0, 0);
     check("subclass procedure gets messages", sub_seen == 1);
-    SetWindowLongA(main_wnd, GWL_WNDPROC, (LONG)old_proc);
+    SetWindowLongPtrA(main_wnd, GWLP_WNDPROC, (LONG_PTR)old_proc);
 
     /* Child windows. */
     child = CreateWindowExA(0, "GUI32Child", "child", WS_CHILD | WS_VISIBLE, 10, 150, 100, 40, main_wnd, (HMENU)101, inst, NULL);
@@ -1812,7 +1812,7 @@ static LRESULT CALLBACK going_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m == WM_DESTROY || m == WM_NCDESTROY) {
         char s[2] = { (char)((m == WM_DESTROY ? 'a' : 'A') + GetWindowLongA(h, GWL_ID)), 0 };
-        if (m == WM_DESTROY && GetWindowLongA(h, GWL_ID) && !GetWindowLongA(GetParent(h), GWL_WNDPROC))
+        if (m == WM_DESTROY && GetWindowLongA(h, GWL_ID) && !GetWindowLongPtrA(GetParent(h), GWLP_WNDPROC))
             s[0] = '?';
         lstrcatA(going, s);
         if (m == WM_DESTROY)
@@ -2218,6 +2218,58 @@ static void mfc_sheet_checks(PROPSHEETHEADERA *s, PROPSHEETPAGEA *p)
     DestroyWindow(h);
 }
 
+/* ExtTextOut with the font's own advances draws what one call for each
+ * character does, and other advances are kept. */
+static void dx_checks(void)
+{
+    static const struct { const char *name; int h; } fonts[] = { { "Courier New", -13 }, { "Arial", -13 }, { "Times New Roman", -27 }, { "MS Sans Serif", -11 } };
+    static const char text[] = "Wave 0123, AVAToy fi~{}|";
+    int n = sizeof text - 1;
+    HDC sc = GetDC(0), dc = CreateCompatibleDC(sc);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = 500; bi.bmiHeader.biHeight = -40;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    DWORD *px;
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, 0, 0);
+    HGDIOBJ ob = SelectObject(dc, bm);
+    static DWORD one[500 * 40];
+    for (int k = 0; k < 8; k++) {
+        const char *name = fonts[k / 2].name;
+        HFONT f = CreateFontA(fonts[k / 2].h, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, name);
+        HGDIOBJ of = SelectObject(dc, f);
+        INT ex[64], dx[64];
+        SIZE z;
+        GetTextExtentExPointA(dc, text, n, 0, 0, ex, &z);
+        for (int i = 0; i < n; i++)
+            dx[i] = ex[i] - (i ? ex[i - 1] : 0) + (k & 1 ? i % 3 : 0);
+        SetBkMode(dc, TRANSPARENT);
+        PatBlt(dc, 0, 0, 500, 40, WHITENESS);
+        for (int i = 0, x = 3; i < n; x += dx[i++])
+            ExtTextOutA(dc, x, 2, 0, 0, text + i, 1, 0);
+        GdiFlush();
+        memcpy(one, px, sizeof one);
+        PatBlt(dc, 0, 0, 500, 40, WHITENESS);
+        ExtTextOutA(dc, 3, 2, 0, 0, text, n, dx);
+        GdiFlush();
+        int bad = 0, ink = 0;
+        for (int i = 0; i < 500 * 40; i++) {
+            bad += (px[i] ^ one[i]) << 8 != 0;
+            ink += px[i] << 8 != 0xffffff00;
+        }
+        char what[96];
+        snprintf(what, sizeof what, "ExtTextOut's advances (%s, %s)", name, k & 1 ? "some wider" : "the font's own");
+        checkv(what, !bad && ink > 100, bad ? bad : -ink);
+        SelectObject(dc, of);
+        DeleteObject(f);
+    }
+    SelectObject(dc, ob);
+    DeleteObject(bm);
+    DeleteDC(dc);
+    ReleaseDC(0, sc);
+}
+
 static void propsheet_checks(void)
 {
     PROPSHEETPAGEA p[2];
@@ -2331,6 +2383,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     dialog_checks();
     comdlg_checks();
     propsheet_checks();
+    dx_checks();
     mdi_checks();
     hook_checks();
     print_checks();

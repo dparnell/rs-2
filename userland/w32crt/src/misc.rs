@@ -9,11 +9,12 @@ use crate::{cstr, k, set_dos_errno, set_errno, wstr, z, Global, EINVAL, ENOENT};
 
 // ---- setjmp ----
 //
-// _JUMP_BUFFER (i386): Ebp, Ebx, Edi, Esi, Esp, Eip, Registration (the
+// (x64's are in x64.rs.) _JUMP_BUFFER (i386): Ebp, Ebx, Edi, Esi, Esp, Eip, Registration (the
 // SEH chain head), TryLevel, Cookie, UnwindFunc, UnwindData[6]. longjmp
 // unwinds the SEH frames the jump leaves (their __finally blocks run),
 // then restores the registers.
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl _setjmp3",
     "_setjmp3:",
@@ -58,27 +59,35 @@ core::arch::global_asm!(
     "jmp dword ptr [edx+20]",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "stdcall" {
     #[link_name = "W32NTDLL.RtlUnwind"]
-    fn RtlUnwind(target: u32, ip: u32, rec: u32, ret: u32) -> u32;
+    fn RtlUnwind(target: usize, ip: usize, rec: usize, ret: usize) -> u32;
 }
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 extern "C" fn rs2_crt_longjmp_unwind(reg: u32) {
     let head: u32;
     unsafe { core::arch::asm!("mov {}, fs:[0]", out(reg) head, options(nostack, readonly)) };
     if head != reg && reg != 0 {
-        unsafe { RtlUnwind(reg, 0, 0, 0) };
+        unsafe { RtlUnwind(reg as usize, 0, 0, 0) };
     }
 }
 
 // ---- Threads ----
 
-struct Start {
-    f: u32,
-    arg: u32,
+/// A HANDLE to give a program: 64 bits, of which 32 count.
+fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
 }
 
+struct Start {
+    f: usize,
+    arg: usize,
+}
+
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // The thread's first code (CreateThread calls it stdcall with one
     // argument): realign for Rust.
@@ -92,12 +101,16 @@ core::arch::global_asm!(
     "ud2",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn rs2_crt_thread_entry();
 }
 
+#[cfg(target_arch = "x86_64")]
+use rs2_crt_thread_main as rs2_crt_thread_entry;
+
 #[unsafe(no_mangle)]
-extern "C" fn rs2_crt_thread_main(p: u32) -> ! {
+extern "C" fn rs2_crt_thread_main(p: usize) -> ! {
     let s = unsafe { Box::from_raw(p as *mut Start) };
     crate::call(s.f, s.arg, 0, 0, 0);
     _endthread()
@@ -105,26 +118,26 @@ extern "C" fn rs2_crt_thread_main(p: u32) -> ! {
 
 /// _beginthread(start (cdecl void (void *)), stack, arg).
 #[unsafe(no_mangle)]
-pub extern "C" fn _beginthread(f: u32, stack: u32, arg: u32) -> u32 {
-    let b = Box::into_raw(Box::new(Start { f, arg })) as u32;
-    let h = unsafe { k::CreateThread(0, stack, rs2_crt_thread_entry as *const () as u32, b, 0, core::ptr::null_mut()) };
+pub extern "C" fn _beginthread(f: usize, stack: u32, arg: usize) -> usize {
+    let b = Box::into_raw(Box::new(Start { f, arg })) as usize;
+    let h = unsafe { k::CreateThread(0, stack as usize, rs2_crt_thread_entry as *const () as usize, b, 0, core::ptr::null_mut()) };
     if h == 0 {
         unsafe { drop(Box::from_raw(b as *mut Start)) };
         set_dos_errno(unsafe { k::GetLastError() });
-        return u32::MAX;
+        return usize::MAX;
     }
-    h
+    handle(h)
 }
 
 /// _beginthreadex: CreateThread's arguments, its start a stdcall
 /// function.
 #[unsafe(no_mangle)]
-pub extern "C" fn _beginthreadex(_sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32 {
-    let h = unsafe { k::CreateThread(0, stack, f, arg, flags, tid) };
+pub extern "C" fn _beginthreadex(_sa: usize, stack: u32, f: usize, arg: usize, flags: u32, tid: *mut u32) -> usize {
+    let h = unsafe { k::CreateThread(0, stack as usize, f, arg, flags, tid) };
     if h == 0 {
         set_dos_errno(unsafe { k::GetLastError() });
     }
-    h
+    handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -188,17 +201,19 @@ fn quote_args(args: &[&[u8]]) -> Vec<u8> {
 fn start(path: &[u8], cmdline: &[u8]) -> Option<u32> {
     let p = z(path);
     let mut cl = z(cmdline);
-    let mut si = [0u32; 17];
-    si[0] = 68;
-    let mut pi = [0u32; 4];
+    // STARTUPINFO and PROCESS_INFORMATION: 17 words, or 13 of 8 bytes; two
+    // handles as wide as pointers, two words.
+    let mut si = [0usize; if size_of::<usize>() == 8 { 13 } else { 17 }];
+    si[0] = size_of_val(&si);
+    let mut pi = [0usize; 4];
     crate::stdio::flush_all();
-    let ok = unsafe { k::CreateProcessA(p.as_ptr(), cl.as_mut_ptr(), 0, 0, 1, 0, core::ptr::null(), core::ptr::null(), si.as_ptr(), pi.as_mut_ptr()) };
+    let ok = unsafe { k::CreateProcessA(p.as_ptr(), cl.as_mut_ptr(), 0, 0, 1, 0, core::ptr::null(), core::ptr::null(), si.as_ptr().cast(), pi.as_mut_ptr().cast()) };
     if ok == 0 {
         set_dos_errno(unsafe { k::GetLastError() });
         return None;
     }
-    unsafe { k::CloseHandle(pi[1]) };
-    Some(pi[0])
+    unsafe { k::CloseHandle(pi[1] as u32) };
+    Some(pi[0] as u32)
 }
 
 fn wait_code(h: u32) -> i32 {
@@ -288,69 +303,69 @@ fn find(name: &[u8], search: bool) -> Vec<u8> {
 
 /// _spawnv's modes: _P_WAIT 0, _P_NOWAIT 1, _P_OVERLAY 2, _P_NOWAITO 3,
 /// _P_DETACH 4.
-fn spawn(mode: i32, path: *const u8, argv: *const *const u8, search: bool) -> i32 {
+fn spawn(mode: i32, path: *const u8, argv: *const *const u8, search: bool) -> isize {
     let args = unsafe { argv_list(argv) };
     let prog = find(unsafe { cstr(path) }, search);
     let cl = quote_args(&args);
     let Some(h) = start(&prog, &cl) else { return -1 };
     match mode {
-        0 => wait_code(h),
+        0 => wait_code(h) as isize,
         2 => {
             let c = wait_code(h);
             crate::start::exit(c)
         }
-        _ => h as i32,
+        _ => handle(h) as isize,
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _spawnv(mode: i32, path: *const u8, argv: *const *const u8) -> i32 {
+pub extern "C" fn _spawnv(mode: i32, path: *const u8, argv: *const *const u8) -> isize {
     spawn(mode, path, argv, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _spawnvp(mode: i32, path: *const u8, argv: *const *const u8) -> i32 {
+pub extern "C" fn _spawnvp(mode: i32, path: *const u8, argv: *const *const u8) -> isize {
     spawn(mode, path, argv, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _spawnve(mode: i32, path: *const u8, argv: *const *const u8, _env: u32) -> i32 {
+pub extern "C" fn _spawnve(mode: i32, path: *const u8, argv: *const *const u8, _env: usize) -> isize {
     spawn(mode, path, argv, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _spawnvpe(mode: i32, path: *const u8, argv: *const *const u8, _env: u32) -> i32 {
+pub extern "C" fn _spawnvpe(mode: i32, path: *const u8, argv: *const *const u8, _env: usize) -> isize {
     spawn(mode, path, argv, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _execv(path: *const u8, argv: *const *const u8) -> i32 {
+pub extern "C" fn _execv(path: *const u8, argv: *const *const u8) -> isize {
     spawn(2, path, argv, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _execvp(path: *const u8, argv: *const *const u8) -> i32 {
+pub extern "C" fn _execvp(path: *const u8, argv: *const *const u8) -> isize {
     spawn(2, path, argv, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _execve(path: *const u8, argv: *const *const u8, _env: u32) -> i32 {
+pub extern "C" fn _execve(path: *const u8, argv: *const *const u8, _env: usize) -> isize {
     spawn(2, path, argv, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _execvpe(path: *const u8, argv: *const *const u8, _env: u32) -> i32 {
+pub extern "C" fn _execvpe(path: *const u8, argv: *const *const u8, _env: usize) -> isize {
     spawn(2, path, argv, true)
 }
 
 /// _cwait(&status, process handle, action).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _cwait(status: *mut i32, h: u32, _action: i32) -> i32 {
-    let c = wait_code(h);
+pub unsafe extern "C" fn _cwait(status: *mut i32, h: usize, _action: i32) -> isize {
+    let c = wait_code(h as u32);
     if !status.is_null() {
         unsafe { *status = c };
     }
-    h as i32
+    h as isize
 }
 
 // ---- The environment (the runtime's copy, _environ) ----

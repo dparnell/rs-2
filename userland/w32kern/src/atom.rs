@@ -49,11 +49,11 @@ enum Name {
 
 impl Name {
     unsafe fn a(p: *const u8) -> Name {
-        if (p as u32) < 0x10000 { Name::Int(p as u32) } else { Name::Str(z(unsafe { cstr(p) })) }
+        if (p as usize) < 0x10000 { Name::Int(p as u32) } else { Name::Str(z(unsafe { cstr(p) })) }
     }
 
     unsafe fn w(p: *const u16) -> Name {
-        if (p as u32) < 0x10000 { Name::Int(p as u32) } else { Name::Str(z(&from_wide(unsafe { wstr(p) }))) }
+        if (p as usize) < 0x10000 { Name::Int(p as u32) } else { Name::Str(z(&from_wide(unsafe { wstr(p) }))) }
     }
 
     /// As PM wants it: an integer atom is 0xFFFF0000 + n.

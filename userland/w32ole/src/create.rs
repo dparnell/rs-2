@@ -11,10 +11,10 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{Guid, IID_IDISPATCH, IID_ITYPEINFO, IID_IUNKNOWN, LIBID_STDOLE};
-use crate::typeinfo::{from_itypeinfo, object, Vtbl};
+use crate::typeinfo::{from_itypeinfo, object, Vtbl, ELEMDESC, TYPEDESC};
 use crate::typelib::*;
 use crate::variant::Variant;
-use crate::{thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_POINTER, S_OK};
+use crate::{at, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_POINTER, PTR, S_OK};
 
 pub const IID_ICREATETYPEINFO: Guid = Guid::ole(0x0002_0405);
 pub const IID_ICREATETYPELIB: Guid = Guid::ole(0x0002_0406);
@@ -29,7 +29,7 @@ const MEMBERID_NIL: i32 = -1;
 /// The ICreateTypeLib2 object of a library being made.
 #[repr(C)]
 struct CLib {
-    vtbl: *const u32,
+    vtbl: *const usize,
     lib: *mut TypeLib,
 }
 
@@ -37,7 +37,7 @@ struct CLib {
 /// TInfo has its own, so DeleteTypeInfo can renumber both.)
 #[repr(C)]
 struct CInfo {
-    vtbl: *const u32,
+    vtbl: *const usize,
     lib: *mut TypeLib,
     index: u32,
 }
@@ -64,31 +64,31 @@ fn mutable(lib: &'static TypeLib) -> Option<*mut TypeLib> {
 }
 
 /// ITypeLib::QueryInterface's question for ICreateTypeLib(2).
-pub fn query_lib(lib: &'static TypeLib, iid: &Guid) -> Option<u32> {
+pub fn query_lib(lib: &'static TypeLib, iid: &Guid) -> Option<usize> {
     (*iid == IID_ICREATETYPELIB || *iid == IID_ICREATETYPELIB2).then(|| lib.create.get()).filter(|&c| c != 0)
 }
 
 /// ITypeInfo::QueryInterface's question for ICreateTypeInfo(2).
-pub fn query_info(lib: &'static TypeLib, index: u32, iid: &Guid) -> Option<u32> {
+pub fn query_info(lib: &'static TypeLib, index: u32, iid: &Guid) -> Option<usize> {
     if *iid != IID_ICREATETYPEINFO && *iid != IID_ICREATETYPEINFO2 {
         return None;
     }
     Some(cinfo(mutable(lib)?, index))
 }
 
-fn cinfo(lib: *mut TypeLib, index: u32) -> u32 {
+fn cinfo(lib: *mut TypeLib, index: u32) -> usize {
     let key = 0x8000_0000 | index;
     unsafe { &*lib }.objs.with(|v| {
         if let Some(&(_, o)) = v.iter().find(|e| e.0 == key) {
             return o;
         }
-        let o = Box::leak(Box::new(CInfo { vtbl: CINFO_VTBL.ptr(), lib, index })) as *mut CInfo as u32;
+        let o = Box::leak(Box::new(CInfo { vtbl: CINFO_VTBL.ptr(), lib, index })) as *mut CInfo as usize;
         v.push((key, o));
         o
     })
 }
 
-unsafe fn put(out: *mut u32, v: u32) -> u32 {
+unsafe fn put(out: *mut usize, v: usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -99,7 +99,7 @@ unsafe fn put(out: *mut u32, v: u32) -> u32 {
 /// CreateTypeLib2: a new, empty library that SaveAllChanges writes to
 /// `file`.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateTypeLib2(syskind: u32, file: *const u16, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateTypeLib2(syskind: u32, file: *const u16, out: *mut usize) -> u32 {
     if out.is_null() || file.is_null() {
         return E_INVALIDARG;
     }
@@ -108,7 +108,7 @@ pub unsafe extern "stdcall" fn CreateTypeLib2(syskind: u32, file: *const u16, ou
     lib.path = unsafe { wstr(file) }.to_vec();
     lib.vtbl = crate::typeinfo::typelib_vtbl();
     let lib = Box::leak(Box::new(lib)) as *mut TypeLib;
-    let c = Box::leak(Box::new(CLib { vtbl: CLIB_VTBL.ptr(), lib })) as *mut CLib as u32;
+    let c = Box::leak(Box::new(CLib { vtbl: CLIB_VTBL.ptr(), lib })) as *mut CLib as usize;
     unsafe { (*lib).create.set(c) };
     if crate::tracing() {
         crate::trace(format_args!("CreateTypeLib2 {}", alloc::string::String::from_utf16_lossy(unsafe { &(*lib).path })));
@@ -119,20 +119,20 @@ pub unsafe extern "stdcall" fn CreateTypeLib2(syskind: u32, file: *const u16, ou
 
 /// CreateTypeLib: the same (rs2 writes MSFT files for both).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateTypeLib(syskind: u32, file: *const u16, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateTypeLib(syskind: u32, file: *const u16, out: *mut usize) -> u32 {
     unsafe { CreateTypeLib2(syskind, file, out) }
 }
 
 // ---- ICreateTypeLib2 ----
 
-unsafe extern "stdcall" fn cl_query(this: &CLib, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cl_query(this: &CLib, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
-    let lib = this.lib() as *const TypeLib as u32;
+    let lib = this.lib() as *const TypeLib as usize;
     let o = if *g == IID_IUNKNOWN || *g == IID_ICREATETYPELIB || *g == IID_ICREATETYPELIB2 {
-        this as *const CLib as u32
+        this as *const CLib as usize
     } else if *g == crate::com::IID_ITYPELIB || *g == crate::com::IID_ITYPELIB2 {
         lib
     } else {
@@ -142,15 +142,15 @@ unsafe extern "stdcall" fn cl_query(this: &CLib, iid: *const Guid, out: *mut u32
     unsafe { put(out, o) }
 }
 
-extern "stdcall" fn add_ref(_this: u32) -> u32 {
+extern "stdcall" fn add_ref(_this: usize) -> u32 {
     2
 }
 
-extern "stdcall" fn release(_this: u32) -> u32 {
+extern "stdcall" fn release(_this: usize) -> u32 {
     1
 }
 
-unsafe extern "stdcall" fn cl_create_info(this: &CLib, name: *const u16, kind: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn cl_create_info(this: &CLib, name: *const u16, kind: u32, out: *mut usize) -> u32 {
     if name.is_null() || out.is_null() || kind > TKIND_UNION {
         return E_INVALIDARG;
     }
@@ -162,11 +162,11 @@ unsafe extern "stdcall" fn cl_create_info(this: &CLib, name: *const u16, kind: u
     let mut info = Info::new(kind);
     info.name = n.to_vec();
     if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) {
-        info.size = 4;
+        info.size = PTR as u32;
     }
     if kind == TKIND_DISPATCH {
         // (Dispinterfaces are dispatchable, as Windows' type infos say.)
-        info.vft = 28;
+        info.vft = 7 * PTR as u16;
         info.flags |= TYPEFLAG_FDISPATCHABLE;
     }
     lib.infos.push(info);
@@ -248,19 +248,19 @@ unsafe extern "stdcall" fn cl_delete_info(this: &CLib, name: *const u16) -> u32 
     S_OK
 }
 
-extern "stdcall" fn ok2(_this: u32, _a: u32) -> u32 {
+extern "stdcall" fn ok2(_this: usize, _a: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn ok3(_this: u32, _a: u32, _b: u32) -> u32 {
+extern "stdcall" fn ok3(_this: usize, _a: usize, _b: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn ok4(_this: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+extern "stdcall" fn ok4(_this: usize, _a: u32, _b: usize, _c: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn ok5(_this: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+extern "stdcall" fn ok5(_this: usize, _a: u32, _b: u32, _c: usize, _d: usize) -> u32 {
     S_OK
 }
 
@@ -316,13 +316,13 @@ unsafe fn opt(s: *const u16) -> Vec<u16> {
     if s.is_null() { Vec::new() } else { unsafe { wstr(s) }.to_vec() }
 }
 
-unsafe extern "stdcall" fn ci_query(this: &CInfo, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ci_query(this: &CInfo, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     let o = if *g == IID_IUNKNOWN || *g == IID_ICREATETYPEINFO || *g == IID_ICREATETYPEINFO2 {
-        this as *const CInfo as u32
+        this as *const CInfo as usize
     } else if *g == IID_ITYPEINFO || *g == crate::com::IID_ITYPEINFO2 {
         // A dual interface's: its TKIND_INTERFACE view.
         object(this.lib(), this.index as usize, true)
@@ -378,7 +378,7 @@ extern "stdcall" fn ci_set_version(this: &CInfo, major: u16, minor: u16) -> u32 
 
 /// AddRefTypeInfo: an HREFTYPE for a type (of this library, or of
 /// another, which becomes an import).
-unsafe extern "stdcall" fn ci_add_ref(this: &CInfo, ti: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ci_add_ref(this: &CInfo, ti: usize, out: *mut u32) -> u32 {
     if ti == 0 || out.is_null() {
         return E_INVALIDARG;
     }
@@ -415,26 +415,27 @@ unsafe extern "stdcall" fn ci_add_ref(this: &CInfo, ti: u32, out: *mut u32) -> u
         }
         h | twin << 1
     };
-    unsafe { put(out, href) }
+    unsafe { *out = href };
+    S_OK
 }
 
 /// A TYPEDESC (at `p`) as the model's.
 unsafe fn read_tdesc(p: *const u8, depth: u32) -> TDesc {
     unsafe {
-        let val = (p as *const u32).read_unaligned();
-        let vt = (p.add(4) as *const u16).read_unaligned();
+        let val = (p as *const usize).read_unaligned();
+        let vt = (p.add(PTR) as *const u16).read_unaligned();
         if depth > 16 {
             return TDesc::Vt(vt);
         }
         match vt {
             VT_PTR => TDesc::Ptr(Box::new(read_tdesc(val as *const u8, depth + 1))),
             VT_SAFEARRAY => TDesc::SafeArray(Box::new(read_tdesc(val as *const u8, depth + 1))),
-            VT_USERDEFINED => TDesc::User(val),
+            VT_USERDEFINED => TDesc::User(val as u32),
             VT_CARRAY => {
                 let ad = val as *const u8;
-                let dims = (ad.add(8) as *const u16).read_unaligned() as usize;
+                let dims = (ad.add(TYPEDESC) as *const u16).read_unaligned() as usize;
                 let b = (0..dims)
-                    .map(|k| ((ad.add(12 + 8 * k) as *const u32).read_unaligned(), (ad.add(16 + 8 * k) as *const i32).read_unaligned()))
+                    .map(|k| ((ad.add(TYPEDESC + 4 + 8 * k) as *const u32).read_unaligned(), (ad.add(TYPEDESC + 8 + 8 * k) as *const i32).read_unaligned()))
                     .collect();
                 TDesc::CArray(Box::new(read_tdesc(ad, depth + 1)), b)
             }
@@ -457,7 +458,7 @@ unsafe fn read_value(v: *const Variant) -> Option<Value> {
         4 => Value::Real(f32::from_bits(raw as u32) as f64, 4),
         5 | 7 => Value::Real(f64::from_bits(raw), v.vt),
         8 => {
-            let b = raw as u32 as *const u16;
+            let b = raw as usize as *const u16;
             Value::Str(if b.is_null() { Vec::new() } else { unsafe { crate::bstr::chars(b) }.to_vec() })
         }
         _ => return None,
@@ -468,8 +469,8 @@ unsafe fn read_value(v: *const Variant) -> Option<Value> {
 unsafe fn read_elem(p: *const u8) -> (TDesc, u16, Option<Value>) {
     unsafe {
         let ty = read_tdesc(p, 0);
-        let ex = (p.add(8) as *const u32).read_unaligned();
-        let flags = (p.add(12) as *const u16).read_unaligned();
+        let ex = (p.add(TYPEDESC) as *const usize).read_unaligned();
+        let flags = (p.add(TYPEDESC + PTR) as *const u16).read_unaligned();
         let default = if flags & PARAMFLAG_FHASDEFAULT != 0 && ex != 0 {
             read_value((ex + 8) as *const Variant)
         } else {
@@ -498,28 +499,28 @@ unsafe extern "stdcall" fn ci_add_func(this: &CInfo, index: u32, fd: *const u8) 
     let f = unsafe {
         let r32 = |o: usize| (fd.add(o) as *const u32).read_unaligned();
         let r16 = |o: usize| (fd.add(o) as *const u16).read_unaligned();
-        let nparams = r16(24) as usize;
-        let pe = r32(8) as *const u8;
+        let nparams = r16(at(24, 36)) as usize;
+        let pe = (fd.add(2 * PTR) as *const *const u8).read_unaligned();
         let mut params = Vec::new();
         for k in 0..nparams {
             if pe.is_null() {
                 break;
             }
-            let (ty, flags, default) = read_elem(pe.add(16 * k));
+            let (ty, flags, default) = read_elem(pe.add(ELEMDESC * k));
             params.push(Param { name: Vec::new(), ty, flags, default });
         }
-        let (ret, _, _) = read_elem(fd.add(32));
+        let (ret, _, _) = read_elem(fd.add(at(32, 48)));
         Func {
             name: Vec::new(),
             memid: r32(0) as i32,
-            funckind: r32(12),
-            invkind: r32(16),
-            callconv: r32(20),
-            ovft: r16(28),
-            flags: r16(48),
+            funckind: r32(at(12, 24)),
+            invkind: r32(at(16, 28)),
+            callconv: r32(at(20, 32)),
+            ovft: r16(at(28, 40)),
+            flags: r16(at(48, 80)),
             ret,
             params,
-            nopt: r16(26) as i16,
+            nopt: r16(at(26, 38)) as i16,
             doc: Vec::new(),
             helpctx: 0,
             entry: None,
@@ -573,16 +574,17 @@ unsafe extern "stdcall" fn ci_add_var(this: &CInfo, index: u32, vd: *const u8) -
     }
     let v = unsafe {
         let r32 = |o: usize| (vd.add(o) as *const u32).read_unaligned();
-        let kind = r32(32);
-        let (ty, _, _) = read_elem(vd.add(12));
+        let kind = r32(at(32, 60));
+        let val = (vd.add(2 * PTR) as *const usize).read_unaligned();
+        let (ty, _, _) = read_elem(vd.add(at(12, 24)));
         Var {
             name: Vec::new(),
             memid: r32(0) as i32,
             ty,
-            flags: (vd.add(28) as *const u16).read_unaligned(),
+            flags: (vd.add(at(28, 56)) as *const u16).read_unaligned(),
             kind,
-            value: if kind == VAR_CONST && r32(8) != 0 { read_value(r32(8) as *const Variant) } else { None },
-            oinst: if kind == VAR_CONST { 0 } else { r32(8) },
+            value: if kind == VAR_CONST && val != 0 { read_value(val as *const Variant) } else { None },
+            oinst: if kind == VAR_CONST { 0 } else { val as u32 },
             doc: Vec::new(),
             helpctx: 0,
         }
@@ -741,38 +743,42 @@ unsafe extern "stdcall" fn ci_set_name(this: &CInfo, s: *const u16) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn ci_invalidate(_this: u32) -> u32 {
+extern "stdcall" fn ci_invalidate(_this: usize) -> u32 {
     crate::E_NOTIMPL
 }
 
 // ---- LayOut ----
 
 /// The size and alignment of a value of a type.
-fn size_of(lib: &'static TypeLib, t: &TDesc, depth: u32) -> (u32, u32) {
+fn value_size(lib: &'static TypeLib, t: &TDesc, depth: u32) -> (u32, u32) {
     match t {
         TDesc::Vt(v) => match *v {
             16 | 17 => (1, 1),
             2 | 11 | 18 => (2, 2),
             5 | 6 | 7 | 20 | 21 => (8, 8),
-            12 | 14 => (16, 8),
+            12 => (size_of::<Variant>() as u32, 8),
+            14 => (16, 8),
+            // Pointers: a BSTR, an object, a pointer-sized integer.
+            8 | 9 | 13 | 37 | 38 | 30 | 31 => (PTR as u32, PTR as u32),
             _ => (4, 4),
         },
         TDesc::CArray(e, b) => {
-            let (s, a) = size_of(lib, e, depth + 1);
+            let (s, a) = value_size(lib, e, depth + 1);
             (s * b.iter().map(|&(n, _)| n.max(1)).product::<u32>(), a)
         }
         TDesc::User(h) if depth < 16 => match lib.resolve(*h) {
             Some((l, i, _)) => {
                 let info = &l.infos[i];
                 match info.kind {
-                    TKIND_ALIAS => info.alias.as_ref().map_or((4, 4), |a| size_of(l, a, depth + 1)),
+                    TKIND_ALIAS => info.alias.as_ref().map_or((4, 4), |a| value_size(l, a, depth + 1)),
                     TKIND_RECORD | TKIND_UNION => (info.size, info.align.max(1) as u32),
                     _ => (4, 4),
                 }
             }
             None => (4, 4),
         },
-        _ => (4, 4),
+        // Pointers and arrays.
+        _ => (PTR as u32, PTR as u32),
     }
 }
 
@@ -783,14 +789,65 @@ pub fn vft_of(lib: &'static TypeLib, index: usize, depth: u32) -> u16 {
         return info.vft;
     }
     if info.kind == TKIND_DISPATCH && !info.dual() {
-        return 28;
+        return 7 * PTR as u16;
     }
     let base = match info.impls.first().and_then(|&(h, _)| lib.resolve(h)) {
         Some((l, i, _)) if core::ptr::eq(l, lib) && i == index => 0,
         Some((l, i, _)) => vft_of(l, i, depth + 1),
         None => 0,
     };
-    base + 4 * info.funcs.len() as u16
+    base + (PTR * info.funcs.len()) as u16
+}
+
+/// A library read from a file for the other pointer size (a 32-bit
+/// program's, in a 64-bit one, or the other way round): make its vtable
+/// offsets, structures and sizes this program's.
+pub fn to_native(lib: *mut TypeLib) {
+    let l: &'static mut TypeLib = unsafe { &mut *lib };
+    let from = file_ptr(l.syskind);
+    if from == PTR {
+        return;
+    }
+    let scale = |v: u16| (v as usize / from * PTR) as u16;
+    for i in &mut l.infos {
+        for f in i.funcs.iter_mut().filter(|f| f.funckind != FUNC_DISPATCH) {
+            f.ovft = scale(f.ovft);
+        }
+        i.vft = if i.kind == TKIND_DISPATCH && !i.dual() { 7 * PTR as u16 } else { scale(i.vft) };
+        if matches!(i.kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) {
+            i.size = PTR as u32;
+        }
+        // (The alignment of a structure that isn't packed: its pointers'
+        // is what the layout below finds.)
+        if matches!(i.kind, TKIND_RECORD | TKIND_UNION) && i.align >= 4 {
+            i.align = 8;
+        }
+    }
+    // The structures and typedefs, until those they have in them are
+    // right too.
+    let n = l.infos.len();
+    let packing: Vec<u16> = l.infos.iter().map(|i| i.align).collect();
+    for _ in 0..16 {
+        let mut changed = false;
+        for k in 0..n {
+            let i = unsafe { &mut (&mut *lib).infos[k] };
+            if !matches!(i.kind, TKIND_RECORD | TKIND_UNION | TKIND_ALIAS) {
+                continue;
+            }
+            let before = i.size;
+            i.align = packing[k];
+            layout(lib, k);
+            changed |= unsafe { &*lib }.infos[k].size != before;
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// The size of pointers in a library of this SYSKIND (SYS_WIN64).
+pub fn file_ptr(syskind: u32) -> usize {
+    if syskind == 3 { 8 } else { 4 }
 }
 
 /// What LayOut works out: vtable offsets and member IDs of an interface's
@@ -803,7 +860,7 @@ fn layout(lib: *mut TypeLib, index: usize) {
     match kind {
         TKIND_INTERFACE | TKIND_DISPATCH => {
             let base = if kind == TKIND_DISPATCH && !dual {
-                28
+                7 * PTR as u16
             } else {
                 match lib.infos[index].impls.first().and_then(|&(h, _)| shared.resolve(h)) {
                     Some((l, i, _)) if !(core::ptr::eq(l, shared) && i == index) => vft_of(l, i, 1),
@@ -818,7 +875,7 @@ fn layout(lib: *mut TypeLib, index: usize) {
                     f.ovft = 0;
                 } else {
                     f.ovft = slot;
-                    slot += 4;
+                    slot += PTR as u16;
                 }
                 if f.memid == MEMBERID_NIL {
                     f.memid = first_id + k as i32;
@@ -827,8 +884,8 @@ fn layout(lib: *mut TypeLib, index: usize) {
                     f.nopt = 0;
                 }
             }
-            info.vft = if kind == TKIND_DISPATCH && !dual { 28 } else { slot };
-            info.size = 4;
+            info.vft = if kind == TKIND_DISPATCH && !dual { 7 * PTR as u16 } else { slot };
+            info.size = PTR as u32;
             let first_var = 0x4000_0000;
             for (k, v) in info.vars.iter_mut().enumerate() {
                 if v.memid == MEMBERID_NIL {
@@ -841,7 +898,7 @@ fn layout(lib: *mut TypeLib, index: usize) {
             let mut off = 0u32;
             let mut size = 0u32;
             let mut align = 1u32;
-            let sizes: Vec<(u32, u32)> = lib.infos[index].vars.iter().map(|v| size_of(shared, &v.ty, 0)).collect();
+            let sizes: Vec<(u32, u32)> = lib.infos[index].vars.iter().map(|v| value_size(shared, &v.ty, 0)).collect();
             let info = &mut lib.infos[index];
             for (k, v) in info.vars.iter_mut().enumerate() {
                 let (s, a) = sizes[k];
@@ -873,7 +930,7 @@ fn layout(lib: *mut TypeLib, index: usize) {
             }
         }
         TKIND_ALIAS => {
-            let (s, a) = lib.infos[index].alias.as_ref().map_or((4, 4), |t| size_of(shared, t, 0));
+            let (s, a) = lib.infos[index].alias.as_ref().map_or((4, 4), |t| value_size(shared, t, 0));
             let info = &mut lib.infos[index];
             info.size = s;
             info.align = a as u16;

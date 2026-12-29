@@ -207,6 +207,26 @@ fn root_of(se: &Session, r: i32) -> u32 {
     }
 }
 
+/// Whether a component is a 64-bit one (msidbComponentAttributes64bit).
+fn is64(se: &Session, comp: &str) -> bool {
+    se.components.get(comp).is_some_and(|c| c.attributes & 256 != 0)
+}
+
+/// The registry view a component's keys go to, for a root key (0 when the
+/// installer is a 32-bit one: there is one view).
+fn view(se: &Session, comp: &str) -> u32 {
+    match (se.views, is64(se, comp)) {
+        (false, _) => 0,
+        (true, true) => VIEW64,
+        (true, false) => VIEW32,
+    }
+}
+
+/// HKLM for the Uninstall key: a 32-bit package's is in the 32-bit view.
+fn uninstall_root(se: &Session) -> u32 {
+    if se.views && !se.x64 { HKLM | VIEW32 } else { HKLM }
+}
+
 fn app_search(se: &mut Session, host: &mut dyn Host) -> u32 {
     let rows: Vec<(String, String)> = se.db.rows("AppSearch").map(|r| (r.s("Property").to_string(), r.s("Signature_").to_string())).collect();
     for (prop, sig) in rows {
@@ -366,6 +386,12 @@ fn locate(se: &Session, host: &mut dyn Host, sig: &str, nest: u32) -> Option<Str
     };
     let regs: Vec<(u32, String, String, i32)> = se.db.rows("RegLocator").filter(|r| r.s("Signature_") == sig).map(|r| (root_of(se, r.int("Root").unwrap_or(2)), r.s("Key").to_string(), r.s("Name").to_string(), r.int("Type").unwrap_or(0))).collect();
     for (root, key, name, ty) in regs {
+        // msidbLocatorType64bit.
+        let root = match (se.views, ty & 0x10 != 0) {
+            (false, _) => root,
+            (true, true) => root | VIEW64,
+            (true, false) => root | VIEW32,
+        };
         let key = se.format(Some(&*host), &key);
         let name = se.format(Some(&*host), &name);
         let Some(v) = host.reg_get(root, &key, &name) else { continue };
@@ -1042,7 +1068,7 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
     let rows: Vec<(i32, String, String, Value, String)> = se.db.rows("Registry").map(|r| (r.int("Root").unwrap_or(-1), r.s("Key").to_string(), r.s("Name").to_string(), r.get("Value").clone(), r.s("Component_").to_string())).collect();
     for (root, key, name, value, comp) in rows {
         let a = se.components.get(&comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
-        let root = root_of(se, root);
+        let root = root_of(se, root) | view(se, &comp);
         let key = se.format(Some(&*host), &key);
         if install && a == ST_LOCAL {
             if value.is_null() && (name == "+" || name == "*" || name.is_empty()) {
@@ -1075,6 +1101,7 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
             } else {
                 let n = if name == "+" { String::new() } else { se.format(Some(&*host), &name) };
                 host.reg_delete_value(root, &key, &n);
+                remove_empty_keys(host, root, &key);
             }
         }
     }
@@ -1085,7 +1112,7 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
             if se.components.get(&comp).map(|x| x.action) != Some(ST_LOCAL) {
                 continue;
             }
-            let root = root_of(se, root);
+            let root = root_of(se, root) | view(se, &comp);
             let key = se.format(Some(&*host), &key);
             if name == "-" {
                 host.reg_delete_key(root, &key);
@@ -1095,6 +1122,27 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
         }
     }
     ERROR_SUCCESS
+}
+
+/// A key whose last value was removed goes, and those above it that are
+/// empty then, as with Windows Installer; not the ones Windows has itself.
+fn remove_empty_keys(host: &mut dyn Host, root: u32, key: &str) {
+    const OWN: [&str; 6] = ["classes", "clsid", "interface", "typelib", "appid", "microsoft"];
+    let mut key = key.trim_matches('\\');
+    loop {
+        let parts: Vec<String> = key.split('\\').map(|p| p.to_ascii_lowercase()).collect();
+        let vendors = match parts[0].as_str() {
+            "software" => &parts[1..],
+            _ if root & 0xf == 0 => &parts[..],
+            _ => return,
+        };
+        if vendors.iter().all(|p| OWN.contains(&p.as_str())) || !host.reg_enum(root, key, false).is_empty() || !host.reg_enum(root, key, true).is_empty() {
+            return;
+        }
+        host.reg_delete_key(root, key);
+        let Some(i) = key.rfind('\\') else { return };
+        key = &key[..i];
+    }
 }
 
 fn write_ini(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
@@ -1485,6 +1533,10 @@ fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {
     // Add/Remove Programs.
     if se.prop("ARPSYSTEMCOMPONENT").is_none() {
         let u = format!("{}\\{}", UNINSTALL, pc);
+        let root = uninstall_root(se);
+        let set = |host: &mut dyn Host, k: &str, n: &str, v: &str| {
+            host.reg_set(root, k, n, Some(&s(v)));
+        };
         set(host, &u, "DisplayName", &se.get("ProductName"));
         set(host, &u, "DisplayVersion", &se.get("ProductVersion"));
         set(host, &u, "Publisher", &se.get("Manufacturer"));
@@ -1492,18 +1544,18 @@ fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {
         set(host, &u, "InstallSource", &se.get("SourceDir"));
         set(host, &u, "InstallDate", &today);
         set(host, &u, "UninstallString", &format!("MsiExec.exe /X{}", pc));
-        host.reg_set(HKLM, &u, "WindowsInstaller", Some(&RegVal::Dword(1)));
+        host.reg_set(root, &u, "WindowsInstaller", Some(&RegVal::Dword(1)));
         if let Some(i) = se.prop("ARPPRODUCTICON") {
             set(host, &u, "DisplayIcon", &i);
         }
         if se.prop("ARPNOMODIFY").is_some() {
-            host.reg_set(HKLM, &u, "NoModify", Some(&RegVal::Dword(1)));
+            host.reg_set(root, &u, "NoModify", Some(&RegVal::Dword(1)));
         }
         if se.prop("ARPNOREMOVE").is_some() {
-            host.reg_set(HKLM, &u, "NoRemove", Some(&RegVal::Dword(1)));
+            host.reg_set(root, &u, "NoRemove", Some(&RegVal::Dword(1)));
         }
         if se.prop("ARPNOREPAIR").is_some() {
-            host.reg_set(HKLM, &u, "NoRepair", Some(&RegVal::Dword(1)));
+            host.reg_set(root, &u, "NoRepair", Some(&RegVal::Dword(1)));
         }
     }
     ERROR_SUCCESS
@@ -1560,7 +1612,7 @@ fn unregister_product(se: &mut Session, host: &mut dyn Host) -> u32 {
         return ERROR_SUCCESS;
     }
     host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, pc));
-    host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, pc));
+    host.reg_delete_key(uninstall_root(se), &format!("{}\\{}", UNINSTALL, pc));
     let up = se.get("UpgradeCode");
     if !up.is_empty() {
         host.reg_delete_value(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &pc);
@@ -1581,6 +1633,9 @@ fn remove_existing(se: &mut Session, host: &mut dyn Host) -> u32 {
             host.log(&format!("RemoveExistingProducts: {} (registration only)", p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, p));
+            if se.views {
+                host.reg_delete_key(HKLM | VIEW32, &format!("{}\\{}", UNINSTALL, p));
+            }
         }
     }
     ERROR_SUCCESS
@@ -1658,8 +1713,9 @@ fn class_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
             continue;
         }
         let key = format!("CLSID\\{}", c.clsid);
+        let hkcr = HKCR | view(se, &c.comp);
         if !register {
-            host.reg_delete_key(HKCR, &key);
+            host.reg_delete_key(hkcr, &key);
             continue;
         }
         let Some(file) = comp_key_file(se, &c.comp) else { continue };
@@ -1671,21 +1727,21 @@ fn class_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
         }
         action_data(host, &[&c.clsid, &c.desc]);
         if done.insert(c.clsid.clone()) && !c.desc.is_empty() {
-            host.reg_set(HKCR, &key, "", Some(&s(&c.desc)));
+            host.reg_set(hkcr, &key, "", Some(&s(&c.desc)));
         }
-        host.reg_set(HKCR, &format!("{}\\{}", key, c.context), "", Some(&s(&server)));
+        host.reg_set(hkcr, &format!("{}\\{}", key, c.context), "", Some(&s(&server)));
         if !c.progid.is_empty() {
-            host.reg_set(HKCR, &format!("{}\\ProgID", key), "", Some(&s(&c.progid)));
+            host.reg_set(hkcr, &format!("{}\\ProgID", key), "", Some(&s(&c.progid)));
             // The version-independent ProgID: the one whose child is this.
             if let Some((vi, _)) = se.db.rows("ProgId").find(|r| r.s("ProgId") == c.progid).map(|r| (r.s("ProgId_Parent").to_string(), ())) {
                 if !vi.is_empty() {
-                    host.reg_set(HKCR, &format!("{}\\VersionIndependentProgID", key), "", Some(&s(&vi)));
+                    host.reg_set(hkcr, &format!("{}\\VersionIndependentProgID", key), "", Some(&s(&vi)));
                 }
             }
         }
         if !c.appid.is_empty() {
-            host.reg_set(HKCR, &key, "AppID", Some(&s(&c.appid)));
-            app_id(se, host, &c.appid);
+            host.reg_set(hkcr, &key, "AppID", Some(&s(&c.appid)));
+            app_id(se, host, hkcr, &c.appid);
         }
         if !c.handler.is_empty() {
             let h = match c.handler.as_str() {
@@ -1694,17 +1750,17 @@ fn class_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
                 x => x,
             };
             let sub = if c.context.ends_with("32") { "InprocHandler32" } else { "InprocHandler" };
-            host.reg_set(HKCR, &format!("{}\\{}", key, sub), "", Some(&s(h)));
+            host.reg_set(hkcr, &format!("{}\\{}", key, sub), "", Some(&s(h)));
         }
         if let Some(i) = icon_ref(se, host, &c.icon, c.icon_index) {
-            host.reg_set(HKCR, &format!("{}\\DefaultIcon", key), "", Some(&s(&i)));
+            host.reg_set(hkcr, &format!("{}\\DefaultIcon", key), "", Some(&s(&i)));
         }
     }
     ERROR_SUCCESS
 }
 
 /// The AppId table's entry for a class: HKCR\AppID\{id}.
-fn app_id(se: &mut Session, host: &mut dyn Host, id: &str) {
+fn app_id(se: &mut Session, host: &mut dyn Host, hkcr: u32, id: &str) {
     let Some((rs, lsvc, dllsur, act, sp, rr)) = se.db.rows("AppId").find(|r| r.s("AppId") == id).map(|r| {
         (
             r.s("RemoteServerName").to_string(),
@@ -1718,19 +1774,19 @@ fn app_id(se: &mut Session, host: &mut dyn Host, id: &str) {
         return;
     };
     let key = format!("AppID\\{}", id);
-    host.reg_set(HKCR, &key, "", None);
+    host.reg_set(hkcr, &key, "", None);
     let str_vals = [("RemoteServerName", rs), ("LocalService", lsvc), ("DllSurrogate", dllsur), ("ServiceParameters", sp)];
     for (n, v) in str_vals {
         if !v.is_empty() {
             let v = se.format(Some(&*host), &v);
-            host.reg_set(HKCR, &key, n, Some(&s(&v)));
+            host.reg_set(hkcr, &key, n, Some(&s(&v)));
         }
     }
     if act == Some(1) {
-        host.reg_set(HKCR, &key, "ActivateAtStorage", Some(&s("Y")));
+        host.reg_set(hkcr, &key, "ActivateAtStorage", Some(&s("Y")));
     }
     if rr == Some(1) {
-        host.reg_set(HKCR, &key, "RunAs", Some(&s("Interactive User")));
+        host.reg_set(hkcr, &key, "RunAs", Some(&s("Interactive User")));
     }
 }
 
@@ -1776,27 +1832,28 @@ fn progid_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
         if !comp_acts(se, &comp, register) {
             continue;
         }
+        let hkcr = HKCR | view(se, &comp);
         if !register {
-            host.reg_delete_key(HKCR, &progid);
+            host.reg_delete_key(hkcr, &progid);
             continue;
         }
         action_data(host, &[&progid]);
         if !desc.is_empty() {
-            host.reg_set(HKCR, &progid, "", Some(&s(&desc)));
+            host.reg_set(hkcr, &progid, "", Some(&s(&desc)));
         } else {
-            host.reg_set(HKCR, &progid, "", None);
+            host.reg_set(hkcr, &progid, "", None);
         }
         if let Some(c) = &cls {
-            host.reg_set(HKCR, &format!("{}\\CLSID", progid), "", Some(&s(c)));
+            host.reg_set(hkcr, &format!("{}\\CLSID", progid), "", Some(&s(c)));
         }
         if parent.is_empty() {
             // Version-independent: CurVer is its child (the current one).
             if let Some(child) = se.db.rows("ProgId").find(|r| r.s("ProgId_Parent") == progid).map(|r| r.s("ProgId").to_string()) {
-                host.reg_set(HKCR, &format!("{}\\CurVer", progid), "", Some(&s(&child)));
+                host.reg_set(hkcr, &format!("{}\\CurVer", progid), "", Some(&s(&child)));
             }
         }
         if let Some(i) = icon_ref(se, host, &icon, index) {
-            host.reg_set(HKCR, &format!("{}\\DefaultIcon", progid), "", Some(&s(&i)));
+            host.reg_set(hkcr, &format!("{}\\DefaultIcon", progid), "", Some(&s(&i)));
         }
     }
     ERROR_SUCCESS
@@ -1816,21 +1873,22 @@ fn extension_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 
         if !comp_acts(se, &comp, register) {
             continue;
         }
+        let hkcr = HKCR | view(se, &comp);
         let key = format!(".{}", ext);
         if !register {
-            if !progid.is_empty() && host.reg_get(HKCR, &key, "").map(|v| v.text()) == Some(progid.clone()) {
-                host.reg_delete_key(HKCR, &key);
+            if !progid.is_empty() && host.reg_get(hkcr, &key, "").map(|v| v.text()) == Some(progid.clone()) {
+                host.reg_delete_key(hkcr, &key);
             }
             continue;
         }
         action_data(host, &[&ext]);
         if !progid.is_empty() {
-            host.reg_set(HKCR, &key, "", Some(&s(&progid)));
+            host.reg_set(hkcr, &key, "", Some(&s(&progid)));
         } else {
-            host.reg_set(HKCR, &key, "", None);
+            host.reg_set(hkcr, &key, "", None);
         }
         if !mime.is_empty() {
-            host.reg_set(HKCR, &key, "Content Type", Some(&s(&mime)));
+            host.reg_set(hkcr, &key, "Content Type", Some(&s(&mime)));
         }
         let Some(file) = comp_key_file(se, &comp) else { continue };
         let owner = if progid.is_empty() { key.clone() } else { progid.clone() };
@@ -1844,13 +1902,13 @@ fn extension_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 
         for (i, (_, verb, command, arg)) in verbs.iter().enumerate() {
             let vk = format!("{}\\shell\\{}", owner, verb);
             if !command.is_empty() {
-                host.reg_set(HKCR, &vk, "", Some(&s(command)));
+                host.reg_set(hkcr, &vk, "", Some(&s(command)));
             }
             let arg = se.format(Some(&*host), arg);
             let cmd = if arg.is_empty() { format!("\"{}\"", file) } else { format!("\"{}\" {}", file, arg) };
-            host.reg_set(HKCR, &format!("{}\\command", vk), "", Some(&s(&cmd)));
+            host.reg_set(hkcr, &format!("{}\\command", vk), "", Some(&s(&cmd)));
             if i == 0 {
-                host.reg_set(HKCR, &format!("{}\\shell", owner), "", Some(&s(verb)));
+                host.reg_set(hkcr, &format!("{}\\shell", owner), "", Some(&s(verb)));
             }
         }
     }
@@ -1866,14 +1924,15 @@ fn mime_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
         if !comp_acts(se, &comp, register) {
             continue;
         }
+        let hkcr = HKCR | view(se, &comp);
         let key = format!("MIME\\Database\\Content Type\\{}", ct);
         if !register {
-            host.reg_delete_key(HKCR, &key);
+            host.reg_delete_key(hkcr, &key);
             continue;
         }
-        host.reg_set(HKCR, &key, "Extension", Some(&s(&format!(".{}", ext))));
+        host.reg_set(hkcr, &key, "Extension", Some(&s(&format!(".{}", ext))));
         if !clsid.is_empty() {
-            host.reg_set(HKCR, &key, "CLSID", Some(&s(&clsid)));
+            host.reg_set(hkcr, &key, "CLSID", Some(&s(&clsid)));
         }
     }
     ERROR_SUCCESS
@@ -1893,6 +1952,7 @@ fn type_libraries(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 
         if !comp_acts(se, &comp, register) {
             continue;
         }
+        let hkcr = HKCR | view(se, &comp);
         let Some(file) = comp_key_file(se, &comp) else { continue };
         action_data(host, &[&libid, &file]);
         if host.register_type_lib(&file, register) {
@@ -1902,17 +1962,17 @@ fn type_libraries(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 
         let ver = format!("{}.{:x}", (version >> 8) & 0xffff, version & 0xff);
         let key = format!("TypeLib\\{}\\{}", libid, ver);
         if !register {
-            host.reg_delete_key(HKCR, &key);
+            host.reg_delete_key(hkcr, &key);
             continue;
         }
         if !desc.is_empty() {
-            host.reg_set(HKCR, &key, "", Some(&s(&desc)));
+            host.reg_set(hkcr, &key, "", Some(&s(&desc)));
         }
-        host.reg_set(HKCR, &format!("{}\\{:x}\\win32", key, lang), "", Some(&s(&file)));
-        host.reg_set(HKCR, &format!("{}\\FLAGS", key), "", Some(&s("0")));
+        host.reg_set(hkcr, &format!("{}\\{:x}\\{}", key, lang, if se.views && is64(se, &comp) { "win64" } else { "win32" }), "", Some(&s(&file)));
+        host.reg_set(hkcr, &format!("{}\\FLAGS", key), "", Some(&s("0")));
         let help = if dir.is_empty() { parent_dir(&file).to_string() } else { se.get(&dir) };
         if !help.is_empty() {
-            host.reg_set(HKCR, &format!("{}\\HELPDIR", key), "", Some(&s(help.trim_end_matches('\\'))));
+            host.reg_set(hkcr, &format!("{}\\HELPDIR", key), "", Some(&s(help.trim_end_matches('\\'))));
         }
     }
     ERROR_SUCCESS

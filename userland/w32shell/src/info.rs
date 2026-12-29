@@ -365,13 +365,13 @@ pub fn icon_index(full: &[Item], open: bool) -> i32 {
 
 /// Shell_GetImageLists(large, small).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Shell_GetImageLists(large: *mut u32, small: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn Shell_GetImageLists(large: *mut usize, small: *mut usize) -> i32 {
     unsafe {
         if !large.is_null() {
-            *large = system_list(false);
+            *large = handle(system_list(false));
         }
         if !small.is_null() {
-            *small = system_list(true);
+            *small = handle(system_list(true));
         }
     }
     1
@@ -397,25 +397,25 @@ unsafe fn item_of(path: &[u8], pidl: *const u8, attrs: u32, flags: u32) -> Optio
 
 /// Both forms: `wide` decides the strings' layout (SHFILEINFOA: hIcon,
 /// iIcon, dwAttributes, szDisplayName[260], szTypeName[80]; the W form's
-/// strings are UTF-16).
-unsafe fn file_info(path: &[u8], pidl: *const u8, attrs: u32, out: u32, flags: u32, wide: bool) -> u32 {
+/// strings are UTF-16). In Win64 the icon takes 8 bytes.
+unsafe fn file_info(path: &[u8], pidl: *const u8, attrs: u32, out: usize, flags: u32, wide: bool) -> usize {
     let Some(full) = (unsafe { item_of(path, pidl, attrs, flags) }) else { return 0 };
     let small = flags & (SHGFI_SMALLICON | SHGFI_SHELLICONSIZE) == SHGFI_SMALLICON;
     let idx = icon_index(&full, flags & SHGFI_OPENICON != 0);
-    let put = |at: u32, s: &[u8], cap: usize| {
+    let put = |at: usize, s: &[u8], cap: usize| {
         if wide {
             put_w(s, at as *mut u16, cap);
         } else {
             put_a(s, at as *mut u8, cap);
         }
     };
-    let (name_at, type_at) = if wide { (12, 12 + 520) } else { (12, 12 + 260) };
+    let (name_at, type_at) = (W + 8, W + 8 + if wide { 520 } else { 260 });
     if out != 0 {
         if flags & (SHGFI_ICON | SHGFI_SYSICONINDEX | SHGFI_ICONLOCATION) != 0 {
-            wr32(out, 4, idx as u32);
+            wr32(out, W, idx as u32);
         }
         if flags & SHGFI_ICON != 0 {
-            wr32(out, 0, unsafe { ImageList_GetIcon(system_list(small), idx, 0) });
+            wrw(out, 0, handle(unsafe { ImageList_GetIcon(system_list(small), idx, 0) }));
         }
         if flags & SHGFI_DISPLAYNAME != 0 {
             put(out + name_at, &display_name(&full, 0), 260);
@@ -428,7 +428,7 @@ unsafe fn file_info(path: &[u8], pidl: *const u8, attrs: u32, out: u32, flags: u
             put(out + type_at, &t, 80);
         }
         if flags & SHGFI_ATTRIBUTES != 0 {
-            wr32(out, 8, attributes(&full, u32::MAX));
+            wr32(out, W + 4, attributes(&full, u32::MAX));
         }
     }
     if flags & SHGFI_EXETYPE != 0 {
@@ -437,7 +437,7 @@ unsafe fn file_info(path: &[u8], pidl: *const u8, attrs: u32, out: u32, flags: u
         return if exe { 0x0400_4550 } else { 0 };
     }
     if flags & SHGFI_SYSICONINDEX != 0 {
-        return system_list(small);
+        return handle(system_list(small));
     }
     1
 }
@@ -445,13 +445,13 @@ unsafe fn file_info(path: &[u8], pidl: *const u8, attrs: u32, out: u32, flags: u
 /// SHGetFileInfoA(path (or a PIDL with SHGFI_PIDL), attributes, info,
 /// size, flags).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHGetFileInfoA(path: *const u8, attrs: u32, out: u32, _size: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn SHGetFileInfoA(path: *const u8, attrs: u32, out: usize, _size: u32, flags: u32) -> usize {
     let p = if flags & SHGFI_PIDL != 0 { Vec::new() } else { unsafe { cstr(path) }.to_vec() };
     unsafe { file_info(&p, path, attrs, out, flags, false) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SHGetFileInfoW(path: *const u16, attrs: u32, out: u32, _size: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn SHGetFileInfoW(path: *const u16, attrs: u32, out: usize, _size: u32, flags: u32) -> usize {
     let p = if flags & SHGFI_PIDL != 0 { Vec::new() } else { narrow(&wstr(path)) };
     unsafe { file_info(&p, path as *const u8, attrs, out, flags, true) }
 }

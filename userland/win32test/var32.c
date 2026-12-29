@@ -489,6 +489,16 @@ static void odd(void)
     V_VT(&d) = 0x3456; /* VT_ARRAY of nothing */
     V_I4(&d) = 8;
     ok("VariantClear of no type", (h = VariantClear(&d)) == DISP_E_BADVARTYPE, h);
+    /* The whole pointer is written, whatever was there. */
+    {
+        BSTR t;
+        memset(&t, 0xff, sizeof t);
+        h = VarBstrFromI8(-42, 0, 0, &t);
+        text("VarBstrFromI8", h, t, "-42");
+        memset(&t, 0xff, sizeof t);
+        h = VarBstrFromUI8(43, 0, 0, &t);
+        text("VarBstrFromUI8", h, t, "43");
+    }
     s = vi(VT_I4, 7);
     ok("VariantChangeType onto no type", (h = VariantChangeType(&d, &s, 0, VT_R8)) == DISP_E_BADVARTYPE, h);
 }

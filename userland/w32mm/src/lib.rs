@@ -24,6 +24,8 @@
 #![no_main]
 #![allow(non_snake_case)]
 #![allow(clippy::missing_safety_doc)]
+// (WIN16's part.)
+#![cfg_attr(target_arch = "x86_64", allow(dead_code))]
 
 extern crate alloc;
 extern crate os2;
@@ -36,15 +38,38 @@ mod format;
 mod midi_out;
 mod mixer;
 mod mmio;
+#[cfg(target_arch = "x86")]
 mod mm16;
+#[cfg(target_arch = "x86")]
 mod mmio16;
 mod sound;
 pub mod sys;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod time;
 mod wavein;
+#[cfg(target_arch = "x86")]
 mod wavemix;
 mod waveout;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+#[cfg(target_arch = "x86_64")]
+#[path = "../../../userland-win64/w64build/src/callback.rs"]
+mod callback;
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
+}
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
@@ -67,4 +92,12 @@ pub mod err {
     pub const BADFORMAT: u32 = 32;
     pub const STILLPLAYING: u32 = 33;
     pub const UNPREPARED: u32 = 34;
+}
+
+/// f32's `%` calls it; x64 Windows targets take it from the C library,
+/// which these DLLs do without.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+extern "C" fn fmodf(a: f32, b: f32) -> f32 {
+    libm::fmodf(a, b)
 }

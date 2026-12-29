@@ -13,17 +13,30 @@ use alloc::vec::Vec;
 use crate::stdio::{self, File};
 use crate::{cstr, narrow, widen, wstr};
 
+/// Words an argument takes: on x64 every one has 8 bytes.
+const SLOT: usize = size_of::<usize>() / 4;
+
 /// Reading arguments from a va_list.
 pub struct Args(pub *const u32);
 
 impl Args {
     pub fn u32(&mut self) -> u32 {
         let v = unsafe { self.0.read_unaligned() };
-        self.0 = unsafe { self.0.add(1) };
+        self.0 = unsafe { self.0.add(SLOT) };
         v
     }
 
+    /// A pointer or a size.
+    pub fn ptr(&mut self) -> usize {
+        if SLOT == 2 { self.u64() as usize } else { self.u32() as usize }
+    }
+
     pub fn u64(&mut self) -> u64 {
+        if SLOT == 2 {
+            let v = unsafe { (self.0 as *const u64).read_unaligned() };
+            self.0 = unsafe { self.0.add(SLOT) };
+            return v;
+        }
         let lo = self.u32() as u64;
         let hi = self.u32() as u64;
         lo | hi << 32
@@ -244,13 +257,15 @@ pub fn format(fmt: &[u16], mut args: Args, o: &Opts) -> Vec<u16> {
                 }
                 b'w' => charw = 2,
                 b'L' | b'q' | b'j' => big = true,
-                b'z' | b't' => {}
+                b'z' | b't' => big = SLOT == 2,
                 b'I' => {
                     if at(i + 1) == b'6' as u16 && at(i + 2) == b'4' as u16 {
                         big = true;
                         i += 2;
                     } else if at(i + 1) == b'3' as u16 && at(i + 2) == b'2' as u16 {
                         i += 2;
+                    } else {
+                        big = SLOT == 2;
                     }
                 }
                 _ => break,
@@ -328,7 +343,7 @@ pub fn format(fmt: &[u16], mut args: Args, o: &Opts) -> Vec<u16> {
                 numeric = prec.is_none();
             }
             b'p' => {
-                body = units_a(alloc::format!("{:08X}", args.u32()).as_bytes());
+                body = units_a(alloc::format!("{:0w$X}", args.ptr(), w = 2 * size_of::<usize>()).as_bytes());
             }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => {
                 let x = args.f64();
@@ -361,7 +376,7 @@ pub fn format(fmt: &[u16], mut args: Args, o: &Opts) -> Vec<u16> {
                 };
             }
             b's' | b'S' | b'Z' => {
-                let p = args.u32();
+                let p = args.ptr();
                 let wide_arg = match (conv, charw) {
                     (_, 2) => true,
                     (_, 1) => false,
@@ -383,7 +398,7 @@ pub fn format(fmt: &[u16], mut args: Args, o: &Opts) -> Vec<u16> {
                 body = s;
             }
             b'n' => {
-                let p = args.u32();
+                let p = args.ptr();
                 if p != 0 {
                     unsafe { *(p as *mut i32) = out.len() as i32 };
                 }
@@ -559,25 +574,25 @@ pub unsafe extern "C" fn vwprintf(fmt: *const u16, va: *const u32) -> i32 {
 // ---- The UCRT's printf entry points ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfprintf(options: u64, f: *mut File, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfprintf(options: u64, f: *mut File, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     let out = format_a(fmt, va, &ucrt(options, false));
     stdio::write_all(f, &out)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfprintf_s(options: u64, f: *mut File, fmt: *const u8, locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfprintf_s(options: u64, f: *mut File, fmt: *const u8, locale: usize, va: *const u32) -> i32 {
     unsafe { __stdio_common_vfprintf(options, f, fmt, locale, va) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfprintf_p(options: u64, f: *mut File, fmt: *const u8, locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfprintf_p(options: u64, f: *mut File, fmt: *const u8, locale: usize, va: *const u32) -> i32 {
     unsafe { __stdio_common_vfprintf(options, f, fmt, locale, va) }
 }
 
 /// __stdio_common_vsprintf: with _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_
 /// BEHAVIOR (2), snprintf's rules; else _vsnprintf's.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsprintf(options: u64, buf: *mut u8, n: usize, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsprintf(options: u64, buf: *mut u8, n: usize, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     let out = format_a(fmt, va, &ucrt(options, false));
     if buf.is_null() {
         return out.len() as i32;
@@ -586,7 +601,7 @@ pub unsafe extern "C" fn __stdio_common_vsprintf(options: u64, buf: *mut u8, n: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsprintf_s(options: u64, buf: *mut u8, n: usize, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsprintf_s(options: u64, buf: *mut u8, n: usize, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     let out = format_a(fmt, va, &ucrt(options, false));
     if out.len() >= n {
         if n > 0 {
@@ -599,7 +614,7 @@ pub unsafe extern "C" fn __stdio_common_vsprintf_s(options: u64, buf: *mut u8, n
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsnprintf_s(options: u64, buf: *mut u8, n: usize, max: usize, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsnprintf_s(options: u64, buf: *mut u8, n: usize, max: usize, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     let mut out = format_a(fmt, va, &ucrt(options, false));
     let truncated = out.len() > max || out.len() >= n;
     out.truncate(max.min(n.saturating_sub(1)));
@@ -608,24 +623,24 @@ pub unsafe extern "C" fn __stdio_common_vsnprintf_s(options: u64, buf: *mut u8, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsprintf_p(options: u64, buf: *mut u8, n: usize, fmt: *const u8, locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsprintf_p(options: u64, buf: *mut u8, n: usize, fmt: *const u8, locale: usize, va: *const u32) -> i32 {
     unsafe { __stdio_common_vsprintf(options | 2, buf, n, fmt, locale, va) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfwprintf(options: u64, f: *mut File, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfwprintf(options: u64, f: *mut File, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     let out = format_w(fmt, va, &ucrt(options, true));
     stdio::write_all(f, &narrow(&out));
     out.len() as i32
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfwprintf_s(options: u64, f: *mut File, fmt: *const u16, locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfwprintf_s(options: u64, f: *mut File, fmt: *const u16, locale: usize, va: *const u32) -> i32 {
     unsafe { __stdio_common_vfwprintf(options, f, fmt, locale, va) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vswprintf(options: u64, buf: *mut u16, n: usize, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vswprintf(options: u64, buf: *mut u16, n: usize, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     let out = format_w(fmt, va, &ucrt(options, true));
     if buf.is_null() {
         return out.len() as i32;
@@ -634,7 +649,7 @@ pub unsafe extern "C" fn __stdio_common_vswprintf(options: u64, buf: *mut u16, n
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vswprintf_s(options: u64, buf: *mut u16, n: usize, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vswprintf_s(options: u64, buf: *mut u16, n: usize, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     let out = format_w(fmt, va, &ucrt(options, true));
     if out.len() >= n {
         if n > 0 {
@@ -646,7 +661,7 @@ pub unsafe extern "C" fn __stdio_common_vswprintf_s(options: u64, buf: *mut u16,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsnwprintf_s(options: u64, buf: *mut u16, n: usize, max: usize, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsnwprintf_s(options: u64, buf: *mut u16, n: usize, max: usize, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     let mut out = format_w(fmt, va, &ucrt(options, true));
     let truncated = out.len() > max || out.len() >= n;
     out.truncate(max.min(n.saturating_sub(1)));
@@ -831,12 +846,12 @@ pub unsafe extern "C" fn atof(s: *const u8) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _atof_l(s: *const u8, _l: u32) -> f64 {
+pub unsafe extern "C" fn _atof_l(s: *const u8, _l: usize) -> f64 {
     unsafe { strtod_impl(s, core::ptr::null_mut()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _strtod_l(s: *const u8, end: *mut *const u8, _l: u32) -> f64 {
+pub unsafe extern "C" fn _strtod_l(s: *const u8, end: *mut *const u8, _l: usize) -> f64 {
     unsafe { strtod_impl(s, end) }
 }
 
@@ -957,6 +972,7 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
                 }
                 b'L' | b'q' | b'j' => size = 2,
                 b'w' => charw = 2,
+                b'z' | b't' if SLOT == 2 => size = 2,
                 b'z' | b't' => {}
                 b'I' => {
                     if at(i + 1) == b'6' as u16 && at(i + 2) == b'4' as u16 {
@@ -964,6 +980,8 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
                         i += 2;
                     } else if at(i + 1) == b'3' as u16 && at(i + 2) == b'2' as u16 {
                         i += 2;
+                    } else if SLOT == 2 {
+                        size = 2;
                     }
                 }
                 _ => break,
@@ -972,9 +990,12 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
         }
         let conv = at(i) as u8;
         i += 1;
+        if conv == b'p' && SLOT == 2 {
+            size = 2;
+        }
         if conv == b'n' {
             if !suppress {
-                let p = args.u32();
+                let p = args.ptr();
                 unsafe { *(p as *mut i32) = consumed as i32 };
             }
             continue;
@@ -1025,7 +1046,7 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
                 let mut end: *const u8 = core::ptr::null();
                 let v = unsafe { crate::string::strtoul_impl(text.as_ptr(), &mut end, base as i32, u64::MAX) };
                 if !suppress {
-                    let p = args.u32();
+                    let p = args.ptr();
                     unsafe {
                         match size {
                             -2 => *(p as *mut u8) = v as u8,
@@ -1061,7 +1082,7 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
                 }
                 consumed += n;
                 if !suppress {
-                    let p = args.u32();
+                    let p = args.ptr();
                     unsafe {
                         if size >= 1 {
                             (p as *mut f64).write_unaligned(v);
@@ -1125,7 +1146,7 @@ pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool,
                 }
                 consumed += got.len();
                 if !suppress {
-                    let p = args.u32();
+                    let p = args.ptr();
                     let term = conv != b'c' && conv != b'C';
                     if secure && got.len() + term as usize > args.u32() as usize {
                         if p != 0 && term {
@@ -1188,7 +1209,7 @@ pub unsafe extern "C" fn vfwscanf(file: *mut File, fmt: *const u16, va: *const u
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vsscanf(_options: u64, s: *const u8, n: usize, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vsscanf(_options: u64, s: *const u8, n: usize, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     let b = unsafe { cstr(s) };
     let b = &b[..b.len().min(n)];
     let src = units_a(b);
@@ -1197,18 +1218,18 @@ pub unsafe extern "C" fn __stdio_common_vsscanf(_options: u64, s: *const u8, n: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfscanf(_options: u64, file: *mut File, fmt: *const u8, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfscanf(_options: u64, file: *mut File, fmt: *const u8, _locale: usize, va: *const u32) -> i32 {
     unsafe { vfscanf(file, fmt, va) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vswscanf(_options: u64, s: *const u16, n: usize, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vswscanf(_options: u64, s: *const u16, n: usize, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     let w = unsafe { wstr(s) };
     let w = &w[..w.len().min(n)];
     scan(&mut StrInput { s: w, i: 0 }, unsafe { wstr(fmt) }, Args(va), true)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __stdio_common_vfwscanf(_options: u64, file: *mut File, fmt: *const u16, _locale: u32, va: *const u32) -> i32 {
+pub unsafe extern "C" fn __stdio_common_vfwscanf(_options: u64, file: *mut File, fmt: *const u16, _locale: usize, va: *const u32) -> i32 {
     unsafe { vfwscanf(file, fmt, va) }
 }

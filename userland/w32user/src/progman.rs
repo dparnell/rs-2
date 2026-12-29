@@ -66,22 +66,22 @@ pub fn acks() -> u32 {
 
 /// A WM_DDE_INITIATE nobody answered: answered for service PROGMAN
 /// (topic PROGMAN or any), from a window of the stand-in.
-pub fn initiate(client: u32, lp: u32) {
+pub fn initiate(client: u32, lp: usize) {
     let (app, topic) = (lp as u16, (lp >> 16) as u16);
     if client == 0 || !is_progman(app) || topic != 0 && !is_progman(topic) {
         return;
     }
     let c = crate::z(CLASS);
-    let w = crate::user32::CreateWindowExA(0, c.as_ptr() as u32, crate::z(b"Program Manager").as_ptr() as u32, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0);
+    let w = crate::user32::CreateWindowExA(0, c.as_ptr() as usize, crate::z(b"Program Manager").as_ptr() as usize, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0);
     if w == 0 {
         return;
     }
     // The ACK's atoms are ours (the client deletes them).
     let (a, t) = (add_atom(b"PROGMAN"), add_atom(b"PROGMAN"));
-    crate::user32::SendMessageA(client, WM_DDE_ACK, w, a as u32 | (t as u32) << 16);
+    crate::user32::SendMessageA(client, WM_DDE_ACK, w, (a as u32 | (t as u32) << 16) as usize);
 }
 
-fn block_bytes(g: u32) -> Vec<u8> {
+fn block_bytes(g: usize) -> Vec<u8> {
     let p = crate::kern::global_lock(g);
     if p == 0 {
         return Vec::new();
@@ -92,24 +92,24 @@ fn block_bytes(g: u32) -> Vec<u8> {
 }
 
 /// The stand-in window's procedure.
-pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
-    let post = |m: u32, lp: u32| crate::user32::PostMessageA(wp, m, h as u32, lp) != 0;
+pub fn wnd_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
+    let post = |m: u32, lp: usize| crate::user32::PostMessageA(wp as u32, m, h as usize, lp) != 0;
     match m as u32 {
         WM_DDE_EXECUTE => {
             let b = block_bytes(lp);
             let text = &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())];
             let ok = execute(text);
             // The commands go back with the ACK.
-            post(WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, if ok { DDE_FACK } else { 0 }, lp));
+            post(WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, if ok { DDE_FACK as usize } else { 0 }, lp));
             0
         }
         WM_DDE_REQUEST => {
             let (fmt, item) = (lp & 0xffff, (lp >> 16) as u16);
-            let reply = if fmt == CF_TEXT { request(&atom_name(item)) } else { None };
+            let reply = if fmt == CF_TEXT as usize { request(&atom_name(item)) } else { None };
             match reply {
                 Some(text) => {
                     // DDEDATA: fResponse | fRelease, the format, the text.
-                    let g = crate::kern::global_alloc(0x2042, text.len() as u32 + 5);
+                    let g = crate::kern::global_alloc(0x2042, (text.len() as u32 + 5) as usize);
                     let p = crate::kern::global_lock(g);
                     if p != 0 {
                         unsafe {
@@ -119,12 +119,12 @@ pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                         }
                         crate::kern::global_unlock(g);
                     }
-                    if g == 0 || !post(WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, item as u32)) {
+                    if g == 0 || !post(WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, item as usize)) {
                         crate::kern::global_free(g);
                     }
                 }
                 None => {
-                    post(WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, 0, item as u32));
+                    post(WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, 0, item as usize));
                 }
             }
             0

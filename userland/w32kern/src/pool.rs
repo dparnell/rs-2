@@ -41,12 +41,12 @@ fn release(s: &Waitable) {
 }
 
 /// Run `f(arg)` on a new thread, its handle closed.
-fn thread(f: extern "stdcall" fn(u32) -> u32, arg: u32) -> bool {
-    let h = sync::CreateThread(0, 0, f as *const () as u32, arg, 0, core::ptr::null_mut());
+fn thread(f: extern "stdcall" fn(usize) -> u32, arg: usize) -> bool {
+    let h = sync::CreateThread(0, 0, f as *const () as usize, arg, 0, core::ptr::null_mut());
     if h == 0 {
         return false;
     }
-    handles::CloseHandle(h);
+    handles::CloseHandle(h as u32);
     true
 }
 
@@ -54,8 +54,8 @@ fn thread(f: extern "stdcall" fn(u32) -> u32, arg: u32) -> bool {
 
 /// A call the pool is to make, and what to do after it.
 struct Work {
-    func: u32,
-    args: [u32; 2],
+    func: usize,
+    args: [usize; 2],
     done: Option<Arc<TimerBusy>>,
 }
 
@@ -79,7 +79,7 @@ fn submit(w: Work) -> bool {
     !more || thread(pool_thread, 0) || POOL.with(|p| p.idle > 0)
 }
 
-extern "stdcall" fn pool_thread(_: u32) -> u32 {
+extern "stdcall" fn pool_thread(_: usize) -> u32 {
     let items = POOL.with(|p| {
         p.idle += 1;
         p.items.clone()
@@ -111,7 +111,7 @@ extern "stdcall" fn pool_thread(_: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn QueueUserWorkItem(func: u32, ctx: u32, _flags: u32) -> i32 {
+pub extern "stdcall" fn QueueUserWorkItem(func: usize, ctx: usize, _flags: u32) -> i32 {
     if submit(Work { func, args: [ctx, 0], done: None }) { TRUE } else { fail(err::NOT_ENOUGH_MEMORY, FALSE) }
 }
 
@@ -119,8 +119,8 @@ pub extern "stdcall" fn QueueUserWorkItem(func: u32, ctx: u32, _flags: u32) -> i
 
 struct RegisteredWait {
     object: Arc<Waitable>,
-    func: u32,
-    ctx: u32,
+    func: usize,
+    ctx: usize,
     ms: u32,
     once: bool,
     cancel: Arc<Waitable>,
@@ -132,7 +132,7 @@ struct RegisteredWait {
 static WAITS: Global<Vec<(u32, Arc<RegisteredWait>)>> = Global::new(Vec::new());
 static NEXT: AtomicU32 = AtomicU32::new(0x5741_0000);
 
-extern "stdcall" fn wait_thread(p: u32) -> u32 {
+extern "stdcall" fn wait_thread(p: usize) -> u32 {
     let w = unsafe { Arc::from_raw(p as *const RegisteredWait) };
     w.tid.store(sync::GetCurrentThreadId(), Ordering::Release);
     let objs = [w.cancel.clone(), w.object.clone()];
@@ -155,14 +155,14 @@ extern "stdcall" fn wait_thread(p: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RegisterWaitForSingleObject(out: *mut u32, object: u32, func: u32, ctx: u32, ms: u32, flags: u32) -> i32 {
+pub unsafe extern "stdcall" fn RegisterWaitForSingleObject(out: *mut usize, object: u32, func: usize, ctx: usize, ms: u32, flags: u32) -> i32 {
     let Some(o) = sync::object(object) else { return fail(err::INVALID_HANDLE, FALSE) };
     // WT_EXECUTEONLYONCE 8
     let w = Arc::new(RegisteredWait { object: o, func, ctx, ms, once: flags & 8 != 0, cancel: event(true), ended: event(true), tid: AtomicU32::new(0) });
     let h = NEXT.fetch_add(1, Ordering::Relaxed);
-    unsafe { *out = h };
+    unsafe { *out = h as usize };
     WAITS.with(|v| v.push((h, w.clone())));
-    let p = Arc::into_raw(w) as u32;
+    let p = Arc::into_raw(w) as usize;
     if !thread(wait_thread, p) {
         drop(unsafe { Arc::from_raw(p as *const RegisteredWait) });
         WAITS.with(|v| v.retain(|x| x.0 != h));
@@ -234,8 +234,8 @@ struct Timer {
     due: u32,
     period: u32,
     armed: bool,
-    func: u32,
-    ctx: u32,
+    func: usize,
+    ctx: usize,
     flags: u32,
     busy: Arc<TimerBusy>,
 }
@@ -263,10 +263,11 @@ fn new_queue(id: u32) -> bool {
         qs.push(Queue { id, timers: Vec::new(), changed: event(false), ended: false });
         true
     });
-    !made || thread(timer_thread, id)
+    !made || thread(timer_thread, id as usize)
 }
 
-extern "stdcall" fn timer_thread(id: u32) -> u32 {
+extern "stdcall" fn timer_thread(id: usize) -> u32 {
+    let id = id as u32;
     loop {
         let now = ms();
         // The timers due, and how long until the next.
@@ -312,19 +313,19 @@ extern "stdcall" fn timer_thread(id: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateTimerQueue() -> u32 {
+pub extern "stdcall" fn CreateTimerQueue() -> usize {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    if new_queue(id) { id } else { fail(err::NOT_ENOUGH_MEMORY, 0) }
+    if new_queue(id) { crate::handle(id) } else { fail(err::NOT_ENOUGH_MEMORY, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateTimerQueueTimer(out: *mut u32, queue: u32, func: u32, ctx: u32, due: u32, period: u32, flags: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateTimerQueueTimer(out: *mut usize, queue: u32, func: usize, ctx: usize, due: u32, period: u32, flags: u32) -> i32 {
     if queue == DEFAULT && !new_queue(DEFAULT) {
         return fail(err::NOT_ENOUGH_MEMORY, FALSE);
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     // The handle is there before the first callback can look at it.
-    unsafe { *out = id };
+    unsafe { *out = id as usize };
     let changed = QUEUES.with(|qs| {
         let q = qs.iter_mut().find(|q| q.id == queue && !q.ended)?;
         let busy = Arc::new(TimerBusy { running: AtomicU32::new(0), idle: event(false) });
@@ -407,8 +408,8 @@ pub extern "stdcall" fn DeleteTimerQueue(queue: u32) -> i32 {
 #[derive(Clone, Copy)]
 struct Packet {
     n: u32,
-    key: u32,
-    ov: u32,
+    key: usize,
+    ov: usize,
 }
 
 pub struct Port {
@@ -417,7 +418,7 @@ pub struct Port {
 }
 
 /// Files associated with a port, by OS/2 handle: (port, key).
-static FILES: Global<Vec<(u32, Arc<Port>, u32)>> = Global::new(Vec::new());
+static FILES: Global<Vec<(u32, Arc<Port>, usize)>> = Global::new(Vec::new());
 
 fn port(h: u32) -> Option<Arc<Port>> {
     match handles::get(h) {
@@ -434,7 +435,7 @@ impl Port {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: u32, _threads: u32) -> u32 {
+pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: usize, _threads: u32) -> usize {
     let (p, h) = if existing != 0 {
         match port(existing) {
             Some(p) => (p, existing),
@@ -456,7 +457,7 @@ pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: u3
             v.push((hf, p, key));
         });
     }
-    h
+    crate::handle(h)
 }
 
 /// A file was closed: its association ends.
@@ -466,7 +467,7 @@ pub fn file_closed(hf: u32) {
 
 /// A transfer with an OVERLAPPED on an OS/2 file ended. An hEvent with
 /// its low bit set asks for no packet.
-pub fn transferred(hf: u32, ov: u32, event: u32, n: u32) {
+pub fn transferred(hf: u32, ov: usize, event: usize, n: u32) {
     if event & 1 != 0 {
         return;
     }
@@ -476,7 +477,7 @@ pub fn transferred(hf: u32, ov: u32, event: u32, n: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetQueuedCompletionStatus(h: u32, n: *mut u32, key: *mut u32, ov: *mut u32, ms: u32) -> i32 {
+pub unsafe extern "stdcall" fn GetQueuedCompletionStatus(h: u32, n: *mut u32, key: *mut usize, ov: *mut usize, ms: u32) -> i32 {
     let Some(p) = port(h) else {
         unsafe { *ov = 0 };
         return fail(err::INVALID_HANDLE, FALSE);
@@ -498,7 +499,7 @@ pub unsafe extern "stdcall" fn GetQueuedCompletionStatus(h: u32, n: *mut u32, ke
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PostQueuedCompletionStatus(h: u32, n: u32, key: u32, ov: u32) -> i32 {
+pub extern "stdcall" fn PostQueuedCompletionStatus(h: u32, n: u32, key: usize, ov: usize) -> i32 {
     let Some(p) = port(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     p.push(Packet { n, key, ov });
     TRUE
@@ -507,13 +508,14 @@ pub extern "stdcall" fn PostQueuedCompletionStatus(h: u32, n: u32, key: u32, ov:
 /// The port BindIoCompletionCallback's files share.
 static BOUND: AtomicU32 = AtomicU32::new(0);
 
-extern "stdcall" fn bound_thread(h: u32) -> u32 {
+extern "stdcall" fn bound_thread(h: usize) -> u32 {
+    let h = h as u32;
     loop {
-        let (mut n, mut func, mut ov) = (0u32, 0u32, 0u32);
+        let (mut n, mut func, mut ov) = (0u32, 0usize, 0usize);
         let ok = unsafe { GetQueuedCompletionStatus(h, &mut n, &mut func, &mut ov, INFINITE) };
         if ov != 0 {
             let e = if ok != 0 { 0 } else { crate::misc::GetLastError() };
-            crate::call(func, e, n, ov, 0);
+            crate::call(func, e as usize, n as usize, ov, 0);
         }
     }
 }
@@ -521,16 +523,16 @@ extern "stdcall" fn bound_thread(h: u32) -> u32 {
 /// BindIoCompletionCallback(file, func, flags): its completions call
 /// `func(error, bytes, overlapped)` on a thread of ours.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BindIoCompletionCallback(file: u32, func: u32, _flags: u32) -> i32 {
+pub extern "stdcall" fn BindIoCompletionCallback(file: u32, func: usize, _flags: u32) -> i32 {
     if handles::file(file).is_none() {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     let mut h = BOUND.load(Ordering::Acquire);
     if h == 0 {
-        h = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0);
+        h = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0) as u32;
         match BOUND.compare_exchange(0, h, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
-                thread(bound_thread, h);
+                thread(bound_thread, h as usize);
             }
             Err(other) => {
                 handles::CloseHandle(h);

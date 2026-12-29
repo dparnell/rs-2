@@ -1091,8 +1091,8 @@ pub fn find_module(name: &str) -> Result<(String, Arc<[u8]>), u32> {
 }
 
 /// Find a 64-bit DLL (docs/API64.md): `\RS2\DLL64` of the boot drive
-/// first, then the directories `find_module` searches; only ELF64 files
-/// count (a 32-bit DLL of the same name is passed over).
+/// first, then the directories `find_module` searches; only ELF64 and
+/// PE32+ files count (a 32-bit DLL of the same name is passed over).
 pub fn find_module64(name: &str, beside: Option<&str>) -> Result<(String, Arc<[u8]>), u32> {
     const NOT_FOUND: u32 = 2;
     if name.contains(['\\', '/', ':']) {
@@ -1107,7 +1107,7 @@ pub fn find_module64(name: &str, beside: Option<&str>) -> Result<(String, Arc<[u
     for dir in dirs {
         let full = alloc::format!("{}\\{}", dir.trim_end_matches('\\'), file);
         match load_file(&full) {
-            Ok(d) if crate::loader::is_elf64(&d) => return Ok((full.to_ascii_uppercase(), d)),
+            Ok(d) if crate::loader::is_elf64(&d) || crate::loader::is_pe64(&d) => return Ok((full.to_ascii_uppercase(), d)),
             Ok(_) => {}
             Err(e) if !not_here(e) => return Err(e),
             Err(_) => {}

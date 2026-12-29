@@ -297,6 +297,7 @@ pub unsafe extern "C" fn _fcvt(v: f64, count: i32, dec: *mut i32, sign: *mut i32
 // Visual C++'s shared C++ EH prologue, called with EAX = the function's
 // handler: it builds the frame `[ebp-12] next, [ebp-8] handler,
 // [ebp-4] state = -1`, links it at FS:[0] and sets up EBP, then returns.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl _EH_prolog",
     "_EH_prolog:",

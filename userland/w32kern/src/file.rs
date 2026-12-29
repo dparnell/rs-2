@@ -46,6 +46,15 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     if let Some(l) = admin_share(p) {
         return os2_path(&l);
     }
+    // \\?\C:\DIR and \\?\UNC\HOST\SHARE, Windows' paths of any length.
+    if let Some(rest) = p.strip_prefix(b"\\\\?\\") {
+        if rest.len() >= 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' {
+            return os2_path(rest);
+        }
+        if rest.len() > 4 && rest[..4].eq_ignore_ascii_case(b"UNC\\") {
+            return os2_path(&[b"\\\\", &rest[4..]].concat());
+        }
+    }
     if let Some((d, rest)) = crate::extra::volume_drive(p) {
         let mut l = alloc::vec![d, b':'];
         l.extend_from_slice(rest);
@@ -135,17 +144,17 @@ pub fn file_trace() -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: u32, sa: *const u32, disposition: u32, flags: u32, _template: u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: u32, sa: *const u32, disposition: u32, flags: u32, _template: u32) -> usize {
     let n = unsafe { cstr(name) };
     if n.is_empty() {
-        return fail(err::PATH_NOT_FOUND, INVALID_HANDLE_VALUE);
+        return fail(err::PATH_NOT_FOUND, crate::handle(INVALID_HANDLE_VALUE));
     }
     if let Some(std) = device(n) {
         let mut hf = 0xffff_ffffu32;
         if unsafe { os2::DosDupHandle(std, &mut hf) } != 0 {
-            return fail(err::INVALID_HANDLE, INVALID_HANDLE_VALUE);
+            return fail(err::INVALID_HANDLE, crate::handle(INVALID_HANDLE_VALUE));
         }
-        return handles::add(Obj::File { hf });
+        return crate::handle(handles::add(Obj::File { hf }));
     }
     let open_flags = match disposition {
         CREATE_NEW => 0x10,
@@ -153,7 +162,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         OPEN_EXISTING => 0x01,
         OPEN_ALWAYS => 0x11,
         TRUNCATE_EXISTING => 0x02,
-        _ => return fail(err::INVALID_PARAMETER, INVALID_HANDLE_VALUE),
+        _ => return fail(err::INVALID_PARAMETER, crate::handle(INVALID_HANDLE_VALUE)),
     };
     let rw = access & (GENERIC_READ | GENERIC_ALL) != 0 || access & 1 != 0;
     let ww = access & (GENERIC_WRITE | GENERIC_ALL) != 0 || access & 2 != 0;
@@ -169,8 +178,8 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         _ => 0x40,
     };
     // Windows handles are not inherited unless the security attributes
-    // say so (bInheritHandle, the third word).
-    let inherit = !sa.is_null() && unsafe { *sa.add(2) } != 0;
+    // say so (bInheritHandle, after the size and a pointer).
+    let inherit = !sa.is_null() && unsafe { (sa as *const usize).add(2).read() as u32 } != 0;
     if !inherit {
         mode |= 0x80;
     }
@@ -186,14 +195,14 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     // attributes); OS/2 has no handles of directories.
     if rc != 0 && flags & 0x0200_0000 != 0 && matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) && path_status(n).is_ok_and(|b| u32_at(&b, 20) & FILE_ATTRIBUTE_DIRECTORY != 0) {
         set_error(0);
-        return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
+        return crate::handle(handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1])))));
     }
     // Without any access a file opens whoever has it open and however
     // they share it, for its times, size and index (MSPDBSRV.EXE tells
     // program databases apart by that).
     if rc == 32 && access & 0xf000_0003 == 0 && disposition == OPEN_EXISTING && path_status(n).is_ok() {
         set_error(0);
-        return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
+        return crate::handle(handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1])))));
     }
     if rc != 0 {
         let e = match (rc, disposition) {
@@ -204,7 +213,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         if file_trace() {
             crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) failed: OS/2 {rc}, error {e}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
         }
-        return fail(e, INVALID_HANDLE_VALUE);
+        return fail(e, crate::handle(INVALID_HANDLE_VALUE));
     }
     // OPEN_ALWAYS and CREATE_ALWAYS say whether the file was there.
     let existed = action == 1 || action == 3;
@@ -213,22 +222,22 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     if file_trace() {
         crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) -> {h:#x}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
     }
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const u32, disposition: u32, flags: u32, template: u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const u32, disposition: u32, flags: u32, template: u32) -> usize {
     let n = z(&from_wide(unsafe { wstr(name) }));
     unsafe { CreateFileA(n.as_ptr(), access, share, sa, disposition, flags, template) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
-    let at = unsafe { at_offset(hf, ov) };
+    let at = unsafe { at_offset(hf, ov as u32) };
     let mut got = 0u32;
     let rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     drop(at);
@@ -237,10 +246,10 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     }
     // With an OVERLAPPED the end of a file is an error, not 0 bytes.
     if ov != 0 && rc == 0 && got == 0 && n != 0 && GetFileType(h) == 1 {
-        unsafe { overlapped_done(hf, ov, err::HANDLE_EOF, 0) };
+        unsafe { overlapped_done(hf, ov as u32, err::HANDLE_EOF, 0) };
         return fail(err::HANDLE_EOF, FALSE);
     }
-    unsafe { overlapped_done(hf, ov, rc, got) };
+    unsafe { overlapped_done(hf, ov as u32, rc, got) };
     // A broken pipe is the end of the data (ERROR_BROKEN_PIPE 109).
     if rc == 109 {
         return fail(109, FALSE);
@@ -249,18 +258,24 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32 {
+pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: usize) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let at = unsafe { at_offset(hf, ov) };
+    let at = unsafe { at_offset(hf, ov as u32) };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
     drop(at);
     if !written.is_null() {
         unsafe { *written = done };
     }
-    unsafe { overlapped_done(hf, ov, rc, done) };
+    unsafe { overlapped_done(hf, ov as u32, rc, done) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
+
+/// OVERLAPPED: Internal and InternalHigh are as wide as pointers, then
+/// Offset and OffsetHigh (this word of 32 bits), and hEvent (this word as
+/// wide as a pointer).
+const OV_OFFSET: usize = 2 * size_of::<usize>() / 4;
+const OV_EVENT: usize = 2 + 8 / size_of::<usize>();
 
 /// ReadFileEx and WriteFileEx: the transfer is done now, the completion
 /// routine called in the thread's next alertable wait. Their OVERLAPPED's
@@ -271,26 +286,27 @@ unsafe fn with_completion(ov: *mut u32, done: u32, f: impl FnOnce(*mut u32) -> i
     }
     let mut n = 0;
     unsafe {
-        let ev = ov.add(4).replace(0);
+        let event = (ov as *mut usize).add(OV_EVENT);
+        let ev = event.replace(0);
         let r = f(&mut n);
-        ov.add(4).write(ev);
+        event.write(ev);
         if r == FALSE {
             return r;
         }
     }
-    crate::sync::queue_completion(done, 0, n, ov as u32);
+    crate::sync::queue_completion(done as usize, 0, n, ov as usize);
     crate::set_error(0);
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: u32) -> i32 {
-    unsafe { with_completion(ov, done, |got| ReadFile(h, buf, n, got, ov as u32)) }
+pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: usize) -> i32 {
+    unsafe { with_completion(ov, done as u32, |got| ReadFile(h, buf, n, got, ov as usize)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: u32) -> i32 {
-    unsafe { with_completion(ov, done, |got| WriteFile(h, buf, n, got, ov as u32)) }
+pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: usize) -> i32 {
+    unsafe { with_completion(ov, done as u32, |got| WriteFile(h, buf, n, got, ov as usize)) }
 }
 
 unsafe extern "C" {
@@ -315,7 +331,7 @@ unsafe fn at_offset(hf: u32, ov: u32) -> Option<crate::LockGuard<'static>> {
     }
     let g = POSITIONED.lock();
     let p = ov as *const u32;
-    let off = unsafe { (p.add(3).read() as i64) << 32 | p.add(2).read() as i64 };
+    let off = unsafe { (p.add(OV_OFFSET + 1).read() as i64) << 32 | p.add(OV_OFFSET).read() as i64 };
     let mut new = 0i64;
     let _ = unsafe { DosSetFilePtrL(hf, off, 0, &mut new) };
     Some(g)
@@ -329,35 +345,35 @@ unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
     if ov == 0 {
         return;
     }
-    let p = ov as *mut u32;
+    let p = ov as *mut usize;
     unsafe {
         p.write(match rc {
             0 => 0,
             err::HANDLE_EOF => 0xC000_0011,
             _ => 0xC000_0001,
         });
-        p.add(1).write(n);
-        let ev = p.add(4).read();
+        p.add(1).write(n as usize);
+        let ev = p.add(OV_EVENT).read() as u32;
         if ev & !1 != 0 {
             crate::sync::SetEvent(ev & !1);
         }
         // (One that fails at once has no packet.)
         if rc == 0 {
-            crate::pool::transferred(hf, ov, ev, n);
+            crate::pool::transferred(hf, ov as usize, ev as usize, n);
         }
     }
 }
 
 /// GetOverlappedResult(h, ov, pcb, wait): the transfer (always done).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: u32, n: *mut u32, _wait: i32) -> i32 {
+pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: usize, n: *mut u32, _wait: i32) -> i32 {
     if ov == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let p = ov as *const u32;
+    let p = ov as *const usize;
     unsafe {
         if !n.is_null() {
-            *n = p.add(1).read();
+            *n = p.add(1).read() as u32;
         }
         if p.read() != 0 {
             return fail(err::GEN_FAILURE, FALSE);
@@ -466,7 +482,8 @@ pub extern "stdcall" fn GetFileType(h: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FlushFileBuffers(h: u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    if handle_type(hf) == FILE_TYPE_DISK {
+    // (A pipe's: until the other end has read it all.)
+    if matches!(handle_type(hf), FILE_TYPE_DISK | FILE_TYPE_PIPE) {
         unsafe { DosResetBuffer(hf) };
     }
     TRUE
@@ -687,7 +704,7 @@ pub unsafe extern "stdcall" fn DeleteFileW(name: *const u16) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDirectoryA(name: *const u8, _sa: u32) -> i32 {
+pub extern "stdcall" fn CreateDirectoryA(name: *const u8, _sa: usize) -> i32 {
     let r = path_call_to(name, Some(&z(&os2_path(unsafe { cstr(name) }))), |p| unsafe { os2::DosCreateDir(p, core::ptr::null_mut()) });
     // An existing directory: ERROR_ALREADY_EXISTS (OS/2 says access denied).
     if r == FALSE && crate::last_error() == err::ACCESS_DENIED {
@@ -704,7 +721,7 @@ pub extern "stdcall" fn CreateDirectoryA(name: *const u8, _sa: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateDirectoryW(name: *const u16, sa: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateDirectoryW(name: *const u16, sa: usize) -> i32 {
     let n = z(&from_wide(unsafe { wstr(name) }));
     CreateDirectoryA(n.as_ptr(), sa)
 }
@@ -712,12 +729,12 @@ pub unsafe extern "stdcall" fn CreateDirectoryW(name: *const u16, sa: u32) -> i3
 /// CreateDirectoryExA(template, new, sa): the template directory's
 /// attributes are not copied (OS/2's directories have none that matter).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDirectoryExA(_template: *const u8, name: *const u8, sa: u32) -> i32 {
+pub extern "stdcall" fn CreateDirectoryExA(_template: *const u8, name: *const u8, sa: usize) -> i32 {
     CreateDirectoryA(name, sa)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *const u16, sa: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *const u16, sa: usize) -> i32 {
     unsafe { CreateDirectoryW(name, sa) }
 }
 
@@ -753,7 +770,7 @@ fn dir_is_empty(dir: &[u8]) -> bool {
     // WIN32_FIND_DATAA: the name at 44.
     let mut fd = [0u8; 320];
     let h = unsafe { FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
-    if h == u32::MAX {
+    if h as u32 == u32::MAX {
         return true;
     }
     let mut empty = true;
@@ -763,11 +780,11 @@ fn dir_is_empty(dir: &[u8]) -> bool {
             empty = false;
             break;
         }
-        if unsafe { FindNextFileA(h, fd.as_mut_ptr()) } == FALSE {
+        if unsafe { FindNextFileA(h as u32, fd.as_mut_ptr()) } == FALSE {
             break;
         }
     }
-    FindClose(h);
+    FindClose(h as u32);
     empty
 }
 
@@ -775,6 +792,17 @@ fn dir_is_empty(dir: &[u8]) -> bool {
 pub unsafe extern "stdcall" fn MoveFileA(from: *const u8, to: *const u8) -> i32 {
     let t = z(&os2_path(unsafe { cstr(to) }));
     path_call_to(from, Some(&t), |p| unsafe { os2::DosMove(p, t.as_ptr()) })
+}
+
+/// MoveFileWithProgress: without calls of the progress function.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MoveFileWithProgressA(from: *const u8, to: *const u8, _progress: usize, _data: usize, flags: u32) -> i32 {
+    unsafe { MoveFileExA(from, to, flags) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MoveFileWithProgressW(from: *const u16, to: *const u16, _progress: usize, _data: usize, flags: u32) -> i32 {
+    unsafe { crate::extra::MoveFileExW(from, to, flags) }
 }
 
 #[unsafe(no_mangle)]
@@ -841,13 +869,13 @@ unsafe fn find_data_w(a: *const u8, w: *mut u8) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> usize {
     let s = os2_path(unsafe { cstr(spec) });
     // A name ending in a backslash ("C:\", "DIR\") finds nothing, as on
     // Windows (Delphi's ComServ walks a path up until the root's search
     // fails).
     if s.ends_with(b"\\") || s.is_empty() {
-        return fail(err::FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
+        return fail(err::FILE_NOT_FOUND, crate::handle(INVALID_HANDLE_VALUE));
     }
     let s = z(&s);
     let mut hdir = 0xffff_ffffu32; // HDIR_CREATE
@@ -855,10 +883,10 @@ pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> u
     let mut count = 1u32;
     let rc = unsafe { os2::DosFindFirst(s.as_ptr(), &mut hdir, 0x37, buf.as_mut_ptr(), buf.len() as u32, &mut count, 1) };
     if rc != 0 {
-        return fail(if rc == err::NO_MORE_FILES { err::FILE_NOT_FOUND } else { path_error(&s, rc, false) }, INVALID_HANDLE_VALUE);
+        return fail(if rc == err::NO_MORE_FILES { err::FILE_NOT_FOUND } else { path_error(&s, rc, false) }, crate::handle(INVALID_HANDLE_VALUE));
     }
     unsafe { find_data(&buf, fd) };
-    handles::add(Obj::Find { hdir })
+    crate::handle(handles::add(Obj::Find { hdir }))
 }
 
 #[unsafe(no_mangle)]
@@ -875,11 +903,11 @@ pub unsafe extern "stdcall" fn FindNextFileA(h: u32, fd: *mut u8) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FindFirstFileW(spec: *const u16, fd: *mut u8) -> u32 {
+pub unsafe extern "stdcall" fn FindFirstFileW(spec: *const u16, fd: *mut u8) -> usize {
     let s = z(&from_wide(unsafe { wstr(spec) }));
     let mut a = [0u8; 320];
     let h = unsafe { FindFirstFileA(s.as_ptr(), a.as_mut_ptr()) };
-    if h != INVALID_HANDLE_VALUE {
+    if h != crate::handle(INVALID_HANDLE_VALUE) {
         unsafe { find_data_w(a.as_ptr(), fd) };
     }
     h
@@ -1126,8 +1154,8 @@ pub unsafe extern "stdcall" fn GetTempFileNameA(dir: *const u8, prefix: *const u
             return unique;
         }
         let h = unsafe { CreateFileA(path.as_ptr(), GENERIC_WRITE, 0, core::ptr::null(), CREATE_NEW, 0, 0) };
-        if h != INVALID_HANDLE_VALUE {
-            crate::handles::CloseHandle(h);
+        if h as u32 != INVALID_HANDLE_VALUE {
+            crate::handles::CloseHandle(h as u32);
             unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), out, path.len()) };
             return n & 0xffff;
         }
@@ -1359,7 +1387,7 @@ pub unsafe extern "stdcall" fn LockFileEx(h: u32, flags: u32, _res: u32, len_lo:
     if ov.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let (lo, hi) = unsafe { (*ov.add(2), *ov.add(3)) };
+    let (lo, hi) = unsafe { (*ov.add(OV_OFFSET), *ov.add(OV_OFFSET + 1)) };
     let ms = if flags & 1 != 0 { 0 } else { 0xffff_ffff };
     set_lock(h, range(lo, hi, len_lo, len_hi), false, flags & 2 == 0, ms)
 }
@@ -1369,7 +1397,7 @@ pub unsafe extern "stdcall" fn UnlockFileEx(h: u32, _res: u32, len_lo: u32, len_
     if ov.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let (lo, hi) = unsafe { (*ov.add(2), *ov.add(3)) };
+    let (lo, hi) = unsafe { (*ov.add(OV_OFFSET), *ov.add(OV_OFFSET + 1)) };
     set_lock(h, range(lo, hi, len_lo, len_hi), true, false, 0)
 }
 
@@ -1396,12 +1424,12 @@ fn of_mode(style: u32) -> (u32, u32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn _lopen(path: *const u8, style: u32) -> u32 {
     let (access, share) = of_mode(style);
-    unsafe { CreateFileA(path, access, share, core::ptr::null(), OPEN_EXISTING, 0, 0) }
+    unsafe { (CreateFileA(path, access, share, core::ptr::null(), OPEN_EXISTING, 0, 0)) as u32 }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn _lcreat(path: *const u8, attr: u32) -> u32 {
-    unsafe { CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, core::ptr::null(), CREATE_ALWAYS, attr & 7, 0) }
+    unsafe { (CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, core::ptr::null(), CREATE_ALWAYS, attr & 7, 0)) as u32 }
 }
 
 #[unsafe(no_mangle)]
@@ -1495,15 +1523,15 @@ pub unsafe extern "stdcall" fn OpenFile(name: *const u8, of: *mut OfStruct, styl
     let (access, share) = of_mode(style);
     let disposition = if style & OF_CREATE != 0 { CREATE_ALWAYS } else { OPEN_EXISTING };
     let h = unsafe { CreateFileA(zp.as_ptr(), access, share, core::ptr::null(), disposition, 0, 0) };
-    if h == INVALID_HANDLE_VALUE {
+    if h as u32 == INVALID_HANDLE_VALUE {
         of.err = crate::misc::GetLastError() as u16;
         return HFILE_ERROR;
     }
     if style & OF_EXIST != 0 {
-        crate::handles::CloseHandle(h);
+        crate::handles::CloseHandle(h as u32);
         return 1;
     }
-    h
+    h as u32
 }
 
 #[unsafe(no_mangle)]
@@ -1544,7 +1572,7 @@ pub unsafe extern "stdcall" fn SearchPathW(path: *const u16, file: *const u16, e
 /// GetBinaryType: SCS_32BIT_BINARY 0, SCS_DOS_BINARY 1, SCS_WOW_BINARY 2
 /// (16-bit Windows), SCS_PIF_BINARY 3, SCS_OS216_BINARY 5 (OS/2's NE
 /// and LX programs), SCS_64BIT_BINARY 6.
-fn binary_type(name: &[u8]) -> Result<u32, u32> {
+pub fn binary_type(name: &[u8]) -> Result<u32, u32> {
     let up = name.to_ascii_uppercase();
     if up.ends_with(b".PIF") {
         return Ok(3);

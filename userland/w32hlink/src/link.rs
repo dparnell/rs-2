@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::com::*;
-use crate::com_thunks;
+use crate::{com_thunks, PTR};
 
 const HLINKSETF_TARGET: u32 = 1;
 const HLINKSETF_LOCATION: u32 = 2;
@@ -33,21 +33,21 @@ pub struct Link {
     pub d: Data,
 }
 
-pub fn new(d: Data, site: u32, site_data: u32) -> u32 {
-    Box::into_raw(Box::new(Link { vtbl: LINK_VTBL.0.as_ptr(), persist: PERSIST_VTBL.0.as_ptr(), refs: 1, site: Ref::of(site), site_data, d })) as u32
+pub fn new(d: Data, site: usize, site_data: u32) -> usize {
+    Box::into_raw(Box::new(Link { vtbl: LINK_VTBL.0.as_ptr(), persist: PERSIST_VTBL.0.as_ptr(), refs: 1, site: Ref::of(site), site_data, d })) as usize
 }
 
 /// The data of any IHlink (rs2's or another's).
-pub fn data_of(l: u32) -> Data {
+pub fn data_of(l: usize) -> Data {
     if unsafe { *(l as *const *const Fp) } == LINK_VTBL.0.as_ptr() {
         return unsafe { (*(l as *const Link)).d.clone() };
     }
-    let (mut mk, mut loc, mut name, mut frame) = (0u32, 0u32, 0u32, 0u32);
-    let a = |p: &mut u32| p as *mut u32 as u32;
+    let (mut mk, mut loc, mut name, mut frame) = (0usize, 0usize, 0usize, 0usize);
+    let a = |p: &mut usize| p as *mut usize as usize;
     call(l, 6, &[0, a(&mut mk), a(&mut loc)]);
     call(l, 10, &[0, a(&mut name)]);
     call(l, 12, &[a(&mut frame)]);
-    let s = |p: u32| {
+    let s = |p: usize| {
         let v = wide_some(p);
         task_free(p);
         v
@@ -57,15 +57,15 @@ pub fn data_of(l: u32) -> Data {
 
 // ---- IUnknown ----
 
-unsafe extern "C" fn qi(this: *mut Link, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn qi(this: *mut Link, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { iid.read_unaligned() };
     let v = if g == IID_IUNKNOWN || g == IID_IHLINK {
-        this as u32
+        this as usize
     } else if g == IID_IPERSISTSTREAM || g == IID_IPERSIST {
-        this as u32 + 4
+        this as usize + PTR
     } else {
         if tracing() {
             trace(format_args!("IHlink::QueryInterface {g:02x?}: none"));
@@ -98,19 +98,19 @@ unsafe extern "C" fn unref(this: *mut Link) -> u32 {
 
 // ---- IHlink ----
 
-unsafe extern "C" fn set_site(this: &mut Link, site: u32, data: u32) -> u32 {
+unsafe extern "C" fn set_site(this: &mut Link, site: usize, data: u32) -> u32 {
     this.site = Ref::of(site);
     this.site_data = data;
     S_OK
 }
 
-unsafe extern "C" fn get_site(this: &mut Link, site: *mut u32, data: *mut u32) -> u32 {
+unsafe extern "C" fn get_site(this: &mut Link, site: *mut usize, data: *mut u32) -> u32 {
     put(site, give(&this.site));
     put(data, this.site_data);
     S_OK
 }
 
-unsafe extern "C" fn set_moniker(this: &mut Link, fl: u32, mk: u32, loc: u32) -> u32 {
+unsafe extern "C" fn set_moniker(this: &mut Link, fl: u32, mk: usize, loc: usize) -> u32 {
     if fl & !(HLINKSETF_TARGET | HLINKSETF_LOCATION) != 0 {
         return E_INVALIDARG;
     }
@@ -123,7 +123,7 @@ unsafe extern "C" fn set_moniker(this: &mut Link, fl: u32, mk: u32, loc: u32) ->
     S_OK
 }
 
-unsafe extern "C" fn get_moniker(this: &mut Link, _which: u32, mk: *mut u32, loc: *mut u32) -> u32 {
+unsafe extern "C" fn get_moniker(this: &mut Link, _which: u32, mk: *mut usize, loc: *mut usize) -> u32 {
     put(mk, give(&this.d.target));
     if !loc.is_null() {
         put(loc, task_str(this.d.location.as_deref()));
@@ -131,7 +131,7 @@ unsafe extern "C" fn get_moniker(this: &mut Link, _which: u32, mk: *mut u32, loc
     S_OK
 }
 
-unsafe extern "C" fn set_string(this: &mut Link, fl: u32, target: u32, loc: u32) -> u32 {
+unsafe extern "C" fn set_string(this: &mut Link, fl: u32, target: usize, loc: usize) -> u32 {
     if fl & !(HLINKSETF_TARGET | HLINKSETF_LOCATION) != 0 {
         return E_INVALIDARG;
     }
@@ -144,7 +144,7 @@ unsafe extern "C" fn set_string(this: &mut Link, fl: u32, target: u32, loc: u32)
     S_OK
 }
 
-unsafe extern "C" fn get_string(this: &mut Link, which: u32, target: *mut u32, loc: *mut u32) -> u32 {
+unsafe extern "C" fn get_string(this: &mut Link, which: u32, target: *mut usize, loc: *mut usize) -> u32 {
     // HLINKGETREF_DEFAULT, _ABSOLUTE, _RELATIVE.
     if which > 2 {
         put(target, 0);
@@ -160,7 +160,7 @@ unsafe extern "C" fn get_string(this: &mut Link, which: u32, target: *mut u32, l
     S_OK
 }
 
-unsafe extern "C" fn set_name(this: &mut Link, s: u32) -> u32 {
+unsafe extern "C" fn set_name(this: &mut Link, s: usize) -> u32 {
     this.d.friendly = wide_some(s);
     S_OK
 }
@@ -178,7 +178,7 @@ fn made_name(d: &Data) -> Option<Wide> {
     }
 }
 
-unsafe extern "C" fn get_name(this: &mut Link, how: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn get_name(this: &mut Link, how: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -187,13 +187,13 @@ unsafe extern "C" fn get_name(this: &mut Link, how: u32, o: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn set_frame(this: &mut Link, s: u32) -> u32 {
+unsafe extern "C" fn set_frame(this: &mut Link, s: usize) -> u32 {
     this.d.frame = wide_some(s);
     S_OK
 }
 
 /// A string out; S_FALSE and null when there is none.
-fn put_str(o: *mut u32, s: &Option<Wide>) -> u32 {
+fn put_str(o: *mut usize, s: &Option<Wide>) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -201,11 +201,11 @@ fn put_str(o: *mut u32, s: &Option<Wide>) -> u32 {
     if s.is_some() { S_OK } else { S_FALSE }
 }
 
-unsafe extern "C" fn get_frame(this: &mut Link, o: *mut u32) -> u32 {
+unsafe extern "C" fn get_frame(this: &mut Link, o: *mut usize) -> u32 {
     put_str(o, &this.d.frame)
 }
 
-unsafe extern "C" fn misc_status(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn misc_status(_this: usize, o: *mut u32) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -213,25 +213,25 @@ unsafe extern "C" fn misc_status(_this: u32, o: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn set_params(this: &mut Link, s: u32) -> u32 {
+unsafe extern "C" fn set_params(this: &mut Link, s: usize) -> u32 {
     this.d.params = wide_some(s);
     S_OK
 }
 
-unsafe extern "C" fn get_params(this: &mut Link, o: *mut u32) -> u32 {
+unsafe extern "C" fn get_params(this: &mut Link, o: *mut usize) -> u32 {
     put_str(o, &this.d.params)
 }
 
-unsafe extern "C" fn navigate(this: *mut Link, fl: u32, bc: u32, bscb: u32, hbc: u32) -> u32 {
+unsafe extern "C" fn navigate(this: *mut Link, fl: u32, bc: usize, bscb: usize, hbc: usize) -> u32 {
     // The target may let go of the link meanwhile.
-    let me = Ref::of(this as u32);
+    let me = Ref::of(this as usize);
     let (d, site, data) = unsafe { ((*this).d.clone(), (*this).site.clone(), (*this).site_data) };
     if tracing() {
         trace(format_args!("IHlink::Navigate {fl:#x} {} # {}", show(&d.target.as_ref().and_then(|m| name_of(m.get()))), show(&d.location)));
     }
     if let Some(s) = &site {
         // IHlinkSite::ReadyToNavigate.
-        let r = call(s.get(), 5, &[data, 0]);
+        let r = call(s.get(), 5, &[data as usize, 0]);
         if failed(r) && r != E_NOTIMPL {
             return r;
         }
@@ -239,7 +239,7 @@ unsafe extern "C" fn navigate(this: *mut Link, fl: u32, bc: u32, bscb: u32, hbc:
     let r = go(&d, &site, data, fl, bc, bscb, hbc);
     if let Some(s) = &site {
         // IHlinkSite::OnNavigationComplete.
-        call(s.get(), 6, &[data, 0, r, 0]);
+        call(s.get(), 6, &[data as usize, 0, r as usize, 0]);
     }
     drop(me);
     r
@@ -247,28 +247,28 @@ unsafe extern "C" fn navigate(this: *mut Link, fl: u32, bc: u32, bscb: u32, hbc:
 
 /// Find the link's target and have it navigate to the location; a target
 /// that is no IHlinkTarget is opened as the desktop opens it.
-fn go(d: &Data, site: &Option<Ref>, data: u32, fl: u32, bc: u32, bscb: u32, hbc: u32) -> u32 {
+fn go(d: &Data, site: &Option<Ref>, data: u32, fl: u32, bc: usize, bscb: usize, hbc: usize) -> u32 {
     let loc = d.location.as_ref().map(|l| wz(l));
-    let jump = |t: u32| {
+    let jump = |t: usize| {
         // IHlinkTarget: SetBrowseContext, Navigate.
         call(t, 3, &[hbc]);
-        let r = call(t, 5, &[fl, loc.as_ref().map_or(0, |l| l.as_ptr() as u32)]);
+        let r = call(t, 5, &[fl as usize, loc.as_ref().map_or(0, |l| l.as_ptr() as usize)]);
         release(t);
         r
     };
     let Some(mk) = &d.target else {
         // Within the container: the site knows its target.
-        let mut t = 0u32;
+        let mut t = 0usize;
         if let Some(s) = site {
-            let g = &IID_HLINKTARGET_SERVICE as *const Guid as u32;
-            call(s.get(), 3, &[data, g, g, &mut t as *mut u32 as u32]);
+            let g = &IID_HLINKTARGET_SERVICE as *const Guid as usize;
+            call(s.get(), 3, &[data as usize, g, g, &mut t as *mut usize as usize]);
         }
         return if t != 0 { jump(t) } else { E_FAIL };
     };
-    let mut unk = 0u32;
+    let mut unk = 0usize;
     if hbc != 0 {
         // IHlinkBrowseContext::GetObject: a target already open there.
-        call(hbc, 4, &[mk.get(), 1, &mut unk as *mut u32 as u32]);
+        call(hbc, 4, &[mk.get(), 1, &mut unk as *mut usize as usize]);
     }
     if unk == 0 {
         let ctx = if bc != 0 { Ref::of(bc) } else { bind_ctx() };
@@ -278,11 +278,11 @@ fn go(d: &Data, site: &Option<Ref>, data: u32, fl: u32, bc: u32, bscb: u32, hbc:
         }
         // IMoniker::BindToObject: a document that is running.
         if class_of(mk.get()) != CLSID_URLMONIKER {
-            call(mk.get(), 8, &[ctx, 0, &IID_IUNKNOWN as *const Guid as u32, &mut unk as *mut u32 as u32]);
+            call(mk.get(), 8, &[ctx, 0, &IID_IUNKNOWN as *const Guid as usize, &mut unk as *mut usize as usize]);
         }
         if unk != 0 && hbc != 0 {
             let mut cookie = 0u32;
-            call(hbc, 3, &[0, unk, mk.get(), &mut cookie as *mut u32 as u32]);
+            call(hbc, 3, &[0, unk, mk.get(), &mut cookie as *mut u32 as usize]);
         }
     }
     if let Some(unk) = Ref::take(unk)
@@ -303,15 +303,15 @@ fn go(d: &Data, site: &Option<Ref>, data: u32, fl: u32, bc: u32, bscb: u32, hbc:
         33.. => S_OK,
         // SE_ERR_FNF, _PNF and ERROR_FILE_NOT_FOUND's kin as HRESULTs.
         0 => E_FAIL,
-        e => 0x8007_0000 | e,
+        e => 0x8007_0000 | e as u32,
     }
 }
 
 unsafe extern "stdcall" {
     #[link_name = "W32OLE.RegisterBindStatusCallback"]
-    fn RegisterBindStatusCallback(bc: u32, cb: u32, prev: *mut u32, reserved: u32) -> u32;
+    fn RegisterBindStatusCallback(bc: usize, cb: usize, prev: *mut usize, reserved: usize) -> u32;
     #[link_name = "W32SHELL.ShellExecuteW"]
-    fn ShellExecuteW(h: u32, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> u32;
+    fn ShellExecuteW(h: usize, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> usize;
 }
 
 // ---- IPersistStream: the "Hyperlink Object" of [MS-OSHARED] 2.3.7.1 ----
@@ -325,23 +325,23 @@ const HAS_TIME: u32 = 0x40;
 const HAS_FRAME: u32 = 0x80;
 const AS_STRING: u32 = 0x100;
 
-fn link(p: u32) -> *mut Link {
-    (p - 4) as *mut Link
+fn link(p: usize) -> *mut Link {
+    (p - PTR) as *mut Link
 }
 
-unsafe extern "C" fn p_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn p_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { qi(link(this), iid, o) }
 }
 
-unsafe extern "C" fn p_addref(this: u32) -> u32 {
+unsafe extern "C" fn p_addref(this: usize) -> u32 {
     unsafe { addref(link(this)) }
 }
 
-unsafe extern "C" fn p_release(this: u32) -> u32 {
+unsafe extern "C" fn p_release(this: usize) -> u32 {
     unsafe { unref(link(this)) }
 }
 
-unsafe extern "C" fn p_class(_this: u32, o: *mut Guid) -> u32 {
+unsafe extern "C" fn p_class(_this: usize, o: *mut Guid) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -349,7 +349,7 @@ unsafe extern "C" fn p_class(_this: u32, o: *mut Guid) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn p_dirty(_this: u32) -> u32 {
+unsafe extern "C" fn p_dirty(_this: usize) -> u32 {
     S_OK
 }
 
@@ -378,14 +378,14 @@ fn image(d: &Data) -> Vec<u8> {
     v
 }
 
-unsafe extern "C" fn p_save(this: u32, stm: u32, _clear: u32) -> u32 {
+unsafe extern "C" fn p_save(this: usize, stm: usize, _clear: u32) -> u32 {
     if stm == 0 {
         return E_POINTER;
     }
     write(stm, &image(unsafe { &(*link(this)).d }))
 }
 
-unsafe extern "C" fn p_size(this: u32, o: *mut u64) -> u32 {
+unsafe extern "C" fn p_size(this: usize, o: *mut u64) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -393,7 +393,7 @@ unsafe extern "C" fn p_size(this: u32, o: *mut u64) -> u32 {
     S_OK
 }
 
-fn read_wide(stm: u32, n: u32) -> Option<Wide> {
+fn read_wide(stm: usize, n: u32) -> Option<Wide> {
     if n > 0x1_0000 {
         return None;
     }
@@ -403,13 +403,13 @@ fn read_wide(stm: u32, n: u32) -> Option<Wide> {
     Some(w[..end].to_vec())
 }
 
-fn read_str(stm: u32) -> Option<Wide> {
+fn read_str(stm: usize) -> Option<Wide> {
     let n = read32(stm)?;
     read_wide(stm, n)
 }
 
 /// A moniker saved as an object: a URL's or a file's.
-fn read_moniker(stm: u32) -> Option<Ref> {
+fn read_moniker(stm: usize) -> Option<Ref> {
     let g = read(stm, 16)?;
     if g[..] == CLSID_URLMONIKER {
         // Its bytes: the URL and, in newer ones, a GUID, version and flags.
@@ -441,7 +441,7 @@ fn read_moniker(stm: u32) -> Option<Ref> {
     moniker_of(&s)
 }
 
-fn load(stm: u32) -> Option<Data> {
+fn load(stm: usize) -> Option<Data> {
     if read32(stm)? != 2 {
         return None;
     }
@@ -469,7 +469,7 @@ fn load(stm: u32) -> Option<Data> {
     Some(d)
 }
 
-unsafe extern "C" fn p_load(this: u32, stm: u32) -> u32 {
+unsafe extern "C" fn p_load(this: usize, stm: usize) -> u32 {
     if stm == 0 {
         return E_POINTER;
     }

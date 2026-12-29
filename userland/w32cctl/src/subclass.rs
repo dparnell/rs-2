@@ -13,24 +13,25 @@ const GWL_WNDPROC: i32 = -4;
 const WM_NCDESTROY: u32 = 0x82;
 const PROP: &str = "Rs2Subclass";
 
-type SubclassProc = unsafe extern "stdcall" fn(u32, u32, u32, u32, u32, u32) -> u32;
+type SubclassProc = unsafe extern "stdcall" fn(usize, u32, usize, usize, usize, usize) -> usize;
 
 struct Chain {
     /// The window procedure before the first subclass.
-    old: u32,
+    old: usize,
     /// (procedure, id, reference data), oldest first.
-    subs: Vec<(u32, u32, u32)>,
+    subs: Vec<(usize, usize, usize)>,
     /// The subclass being called, innermost call last (DefSubclassProc
     /// goes on from it).
     at: Vec<usize>,
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CctlSubclassProc")]
     fn __w32t_Rs2CctlSubclassProc();
 }
 
-fn ours() -> u32 {
-    (__w32t_Rs2CctlSubclassProc as unsafe extern "C" fn()) as usize as u32
+fn ours() -> usize {
+    (__w32t_Rs2CctlSubclassProc as unsafe extern "C" fn()) as usize
 }
 
 fn chain(w: u32) -> Option<&'static mut Chain> {
@@ -46,8 +47,8 @@ fn release(w: u32) {
         return;
     }
     unsafe {
-        if GetWindowLongW(w, GWL_WNDPROC) == ours() {
-            SetWindowLongW(w, GWL_WNDPROC, c.old);
+        if GetWindowLongPtrW(w, GWL_WNDPROC) == ours() {
+            SetWindowLongPtrW(w, GWL_WNDPROC, c.old);
         }
         let p = RemovePropW(w, wz(PROP).as_ptr()) as *mut Chain;
         drop(Box::from_raw(p));
@@ -55,16 +56,16 @@ fn release(w: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowSubclass(w: u32, proc_: u32, id: u32, data: u32) -> i32 {
+pub extern "stdcall" fn SetWindowSubclass(w: u32, proc_: usize, id: usize, data: usize) -> i32 {
     if proc_ == 0 || unsafe { IsWindow(w) } == 0 {
         return 0;
     }
     let c = match chain(w) {
         Some(c) => c,
         None => {
-            let old = unsafe { SetWindowLongW(w, GWL_WNDPROC, ours()) };
+            let old = unsafe { SetWindowLongPtrW(w, GWL_WNDPROC, ours()) };
             let p = Box::into_raw(Box::new(Chain { old, subs: Vec::new(), at: Vec::new() }));
-            unsafe { SetPropW(w, wz(PROP).as_ptr(), p as u32) };
+            unsafe { SetPropW(w, wz(PROP).as_ptr(), p as usize) };
             unsafe { &mut *p }
         }
     };
@@ -77,7 +78,7 @@ pub extern "stdcall" fn SetWindowSubclass(w: u32, proc_: u32, id: u32, data: u32
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetWindowSubclass(w: u32, proc_: u32, id: u32, data: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetWindowSubclass(w: u32, proc_: usize, id: usize, data: *mut usize) -> i32 {
     let found = chain(w).and_then(|c| c.subs.iter().find(|s| s.0 == proc_ && s.1 == id).map(|s| s.2));
     if !data.is_null() {
         unsafe { data.write(found.unwrap_or(0)) };
@@ -86,7 +87,7 @@ pub unsafe extern "stdcall" fn GetWindowSubclass(w: u32, proc_: u32, id: u32, da
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RemoveWindowSubclass(w: u32, proc_: u32, id: u32) -> i32 {
+pub extern "stdcall" fn RemoveWindowSubclass(w: u32, proc_: usize, id: usize) -> i32 {
     let Some(c) = chain(w) else { return 0 };
     let Some(i) = c.subs.iter().position(|s| s.0 == proc_ && s.1 == id) else { return 0 };
     c.subs.remove(i);
@@ -102,15 +103,15 @@ pub extern "stdcall" fn RemoveWindowSubclass(w: u32, proc_: u32, id: u32) -> i32
 
 /// Call subclass `i` of the chain, or the window's own procedure when
 /// there is none below.
-fn call(w: u32, i: Option<usize>, m: u32, wp: u32, lp: u32) -> u32 {
+fn call(w: u32, i: Option<usize>, m: u32, wp: usize, lp: usize) -> usize {
     let Some(c) = chain(w) else { return 0 };
     let sub = i.and_then(|i| c.subs.get(i).copied().map(|s| (i, s)));
     let Some((i, (p, id, data))) = sub else {
         return unsafe { CallWindowProcW(c.old, w, m, wp, lp) };
     };
     c.at.push(i);
-    let f: SubclassProc = unsafe { core::mem::transmute(p as usize) };
-    let r = unsafe { f(w, m, wp, lp, id, data) };
+    let f: SubclassProc = unsafe { core::mem::transmute(p) };
+    let r = unsafe { f(crate::handle(w), m, wp, lp, id, data) };
     if let Some(c) = chain(w) {
         c.at.pop();
     }
@@ -118,7 +119,7 @@ fn call(w: u32, i: Option<usize>, m: u32, wp: u32, lp: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefSubclassProc(w: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefSubclassProc(w: u32, m: u32, wp: usize, lp: usize) -> usize {
     let Some(c) = chain(w) else { return unsafe { DefWindowProcW(w, m, wp, lp) } };
     let below = match c.at.last() {
         Some(&i) => i.checked_sub(1),
@@ -128,7 +129,7 @@ pub extern "stdcall" fn DefSubclassProc(w: u32, m: u32, wp: u32, lp: u32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlSubclassProc(w: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlSubclassProc(w: u32, m: u32, wp: usize, lp: usize) -> usize {
     let Some(c) = chain(w) else { return unsafe { DefWindowProcW(w, m, wp, lp) } };
     let top = c.subs.len().checked_sub(1);
     let r = call(w, top, m, wp, lp);

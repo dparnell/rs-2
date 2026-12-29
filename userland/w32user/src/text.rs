@@ -56,8 +56,8 @@ fn wcase(c: u16, up: bool) -> u16 {
 /// CharUpperA: a string in place, or (HIWORD 0) one character.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CharUpperA(s: *mut u8) -> *mut u8 {
-    if (s as u32) < 0x10000 {
-        return upper(s as u32 as u8) as u32 as *mut u8;
+    if (s as usize) < 0x10000 {
+        return upper(s as u32 as u8) as usize as *mut u8;
     }
     let mut p = s;
     unsafe {
@@ -71,8 +71,8 @@ pub unsafe extern "stdcall" fn CharUpperA(s: *mut u8) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CharLowerA(s: *mut u8) -> *mut u8 {
-    if (s as u32) < 0x10000 {
-        return lower(s as u32 as u8) as u32 as *mut u8;
+    if (s as usize) < 0x10000 {
+        return lower(s as u32 as u8) as usize as *mut u8;
     }
     let mut p = s;
     unsafe {
@@ -86,8 +86,8 @@ pub unsafe extern "stdcall" fn CharLowerA(s: *mut u8) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CharUpperW(s: *mut u16) -> *mut u16 {
-    if (s as u32) < 0x10000 {
-        return wcase(s as u32 as u16, true) as u32 as *mut u16;
+    if (s as usize) < 0x10000 {
+        return wcase(s as u32 as u16, true) as usize as *mut u16;
     }
     let mut p = s;
     unsafe {
@@ -101,8 +101,8 @@ pub unsafe extern "stdcall" fn CharUpperW(s: *mut u16) -> *mut u16 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CharLowerW(s: *mut u16) -> *mut u16 {
-    if (s as u32) < 0x10000 {
-        return wcase(s as u32 as u16, false) as u32 as *mut u16;
+    if (s as usize) < 0x10000 {
+        return wcase(s as u32 as u16, false) as usize as *mut u16;
     }
     let mut p = s;
     unsafe {
@@ -217,15 +217,100 @@ pub extern "stdcall" fn IsCharAlphaNumericW(c: u16) -> i32 {
 }
 
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharLowerBuffW(s: *mut u16, n: u32) -> u32 {
+    if s.is_null() {
+        return 0;
+    }
+    for i in 0..n as usize {
+        unsafe { *s.add(i) = wcase(*s.add(i), false) };
+    }
+    n
+}
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharUpperBuffW(s: *mut u16, n: u32) -> u32 {
+    if s.is_null() {
+        return 0;
+    }
+    for i in 0..n as usize {
+        unsafe { *s.add(i) = wcase(*s.add(i), true) };
+    }
+    n
+}
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsCharLowerW(c: u16) -> i32 {
+    char::from_u32(c as u32).is_some_and(|ch| ch.is_lowercase()) as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsCharUpperW(c: u16) -> i32 {
+    char::from_u32(c as u32).is_some_and(|ch| ch.is_uppercase()) as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharNextExA(_cp: u16, s: *const u8, _f: u32) -> *const u8 {
+    unsafe { CharNextA(s) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharPrevExA(_cp: u16, start: *const u8, s: *const u8, _f: u32) -> *const u8 {
+    unsafe { CharPrevA(start, s) }
+}
+
+/// CharToOemBuffW(wide, OEM bytes, n): through the ANSI code page.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharToOemBuffW(s: *const u16, d: *mut u8, n: u32) -> i32 {
+    if s.is_null() || d.is_null() {
+        return 0;
+    }
+    let w = unsafe { core::slice::from_raw_parts(s, n as usize) };
+    let a = narrow(w);
+    unsafe { CharToOemBuffA(a.as_ptr(), d, n) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CharToOemW(s: *const u16, d: *mut u8) -> i32 {
+    if s.is_null() {
+        return 0;
+    }
+    let n = unsafe { wstr(s) }.len() as u32;
+    let r = CharToOemBuffW(s, d, n);
+    unsafe { *d.add(n as usize) = 0 };
+    r
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OemToCharBuffW(s: *const u8, d: *mut u16, n: u32) -> i32 {
+    if s.is_null() || d.is_null() {
+        return 0;
+    }
+    let mut a = alloc::vec![0u8; n as usize];
+    unsafe { OemToCharBuffA(s, a.as_mut_ptr(), n) };
+    for (i, w) in crate::to_wide(&a).iter().enumerate() {
+        unsafe { *d.add(i) = *w };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OemToCharW(s: *const u8, d: *mut u16) -> i32 {
+    if s.is_null() {
+        return 0;
+    }
+    let n = unsafe { cstr(s) }.len() as u32;
+    let r = OemToCharBuffW(s, d, n);
+    unsafe { *d.add(n as usize) = 0 };
+    r
+}
 
 // ---- wsprintf ----
 
 /// wvsprintfA(buf, fmt, args): %[-][0][#][width][.prec][l|h]{s,c,d,i,u,x,X,%}
 /// (Windows' wsprintf has no floating point); at most 1024 characters.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn wvsprintfA(buf: *mut u8, fmt: *const u8, args: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn wvsprintfA(buf: *mut u8, fmt: *const u8, args: *const usize) -> i32 {
     let f = unsafe { cstr(fmt) };
     let out = unsafe { format(f, args, false) };
     let n = out.len().min(1024);
@@ -237,7 +322,7 @@ pub unsafe extern "stdcall" fn wvsprintfA(buf: *mut u8, fmt: *const u8, args: *c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn wvsprintfW(buf: *mut u16, fmt: *const u16, args: *const u32) -> i32 {
+pub unsafe extern "stdcall" fn wvsprintfW(buf: *mut u16, fmt: *const u16, args: *const usize) -> i32 {
     let f: Vec<u8> = narrow(unsafe { wstr(fmt) });
     let out = unsafe { format(&f, args, true) };
     let n = out.len().min(1024);
@@ -249,7 +334,7 @@ pub unsafe extern "stdcall" fn wvsprintfW(buf: *mut u16, fmt: *const u16, args: 
     n as i32
 }
 
-unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
+unsafe fn format(f: &[u8], mut args: *const usize, wide: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut next = || {
@@ -317,10 +402,10 @@ unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
                 v
             }
             b'd' | b'i' => alloc::format!("{}", next() as i32).into_bytes(),
-            b'u' => alloc::format!("{}", next()).into_bytes(),
-            b'x' => alloc::format!("{:x}", next()).into_bytes(),
-            b'X' => alloc::format!("{:X}", next()).into_bytes(),
-            b'p' => alloc::format!("{:08X}", next()).into_bytes(),
+            b'u' => alloc::format!("{}", next() as u32).into_bytes(),
+            b'x' => alloc::format!("{:x}", next() as u32).into_bytes(),
+            b'X' => alloc::format!("{:X}", next() as u32).into_bytes(),
+            b'p' => alloc::format!("{:0w$X}", next(), w = size_of::<usize>() * 2).into_bytes(),
             _ => alloc::vec![c],
         };
         // %#x: "0x" before the digits, which zero padding fills to the
@@ -351,7 +436,9 @@ unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
 }
 
 // wsprintfA(buf, fmt, ...) and wsprintfW are cdecl with variable
-// arguments: they pass the address of the arguments to wvsprintf.
+// arguments: they pass the address of the arguments to wvsprintf. (The
+// 64-bit build makes them from exports64.extra.)
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl wsprintfA",
     "wsprintfA:",

@@ -46,6 +46,7 @@ DSA_DestroyCallback=__w32t_DSA_DestroyCallback @388
 ; Outlook 2000 imports these by ordinal (COMCTL32 4.7x's numbers)
 DrawStatusTextA=__w32t_DrawStatusTextA @5
 CreateStatusWindowA=__w32t_CreateStatusWindowA @6
+CreateToolbarEx=__w32t_CreateToolbarEx @22
 CreateMappedBitmap=__w32t_CreateMappedBitmap @8
 CreateUpDownControl=__w32t_CreateUpDownControl @16
 SendNotify=__w32t_SendNotify @341

@@ -1004,6 +1004,8 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     files.extend(userland);
     files.extend(win16_tests());
     files.extend(win32_tests());
+    let Some(win64) = build_win64() else { return Some(None) };
+    files.extend(win64);
     let Some(four) = four_os2(o.dist) else { return Some(None) };
     files.extend(four);
     // Programs built elsewhere (on rs2) instead of these.
@@ -1536,6 +1538,48 @@ fn program(p: PathBuf) -> PathBuf {
     if !p.exists() && exe.exists() { exe } else { p }
 }
 
+/// What a file is, for `convert`: a small one by its contents (icons are
+/// written anew by each build), a large one by its size and time.
+fn file_state(p: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match std::fs::metadata(p) {
+        Ok(m) if m.len() < 1 << 20 => std::fs::read(p).ok().hash(&mut h),
+        Ok(m) => (m.len(), m.modified().ok()).hash(&mut h),
+        Err(_) => {}
+    }
+    h.finish()
+}
+
+/// elf2lx, built: what it is.
+fn elf2lx_state() -> Option<u64> {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+    let ok = c.current_dir(root()).args(["build", "-q", "--release", "-p", "elf2lx"]).status().ok()?.success();
+    let dir = std::env::var("CARGO_TARGET_DIR").map_or(root().join("target"), |d| root().join(d));
+    ok.then(|| file_state(&program(dir.join("release/elf2lx"))))
+}
+
+/// Run an elf2lx command that writes `out`, unless `out` is there from
+/// the same command with the same files (noted in `out`.stamp).
+fn convert(cmd: &mut Command, out: &Path, tool: u64) -> bool {
+    let mut state = format!("elf2lx {tool:x}\n");
+    for a in cmd.get_args() {
+        let p = Path::new(a);
+        let of = if p != out && p.is_file() { file_state(p) } else { 0 };
+        state.push_str(&format!("{} {of:x}\n", p.display()));
+    }
+    let stamp = PathBuf::from(format!("{}.stamp", out.display()));
+    if out.exists() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
+        return true;
+    }
+    let _ = std::fs::remove_file(&stamp);
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    if ok {
+        let _ = std::fs::write(&stamp, state);
+    }
+    ok
+}
+
 /// The 32-bit programs of userland/ (all, or the packages named) as LX.
 fn build_userland32(only: &[String]) -> Option<image::FileList> {
     let ul = root().join("userland");
@@ -1551,6 +1595,7 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
     }
     let out_dir = root().join("work/userland");
     std::fs::create_dir_all(&out_dir).unwrap();
+    let tool = elf2lx_state()?;
     let mut files = Vec::new();
     for (bin, dest) in USER_PROGRAMS {
         if !only.is_empty() && !only.iter().any(|o| o == bin) {
@@ -1588,11 +1633,7 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
             let defs = ul.join(bin).join("exports.def");
             cmd.arg("--dll").arg("--exports").arg(defs);
         }
-        let ok = cmd
-            .status()
-            .ok()?
-            .success();
-        if !ok {
+        if !convert(&mut cmd, &lx, tool) {
             return None;
         }
         files.push((lx, dest.to_string()));
@@ -2006,6 +2047,7 @@ fn build_userland_std() -> Option<image::FileList> {
         return None;
     }
     let out_dir = root().join("work/userland");
+    let tool = elf2lx_state()?;
     let mut files = Vec::new();
     for (bin, dest, pm) in STD_PROGRAMS {
         let elf = program(dir.join("target/i686-unknown-linux-gnu/release").join(bin));
@@ -2026,7 +2068,7 @@ fn build_userland_std() -> Option<image::FileList> {
             std::fs::write(&path, ico).unwrap();
             cmd.arg("--res").arg("1").arg("1").arg(&path);
         }
-        if !cmd.status().ok()?.success() {
+        if !convert(&mut cmd, &lx, tool) {
             return None;
         }
         files.push((lx, dest.to_string()));
@@ -2150,6 +2192,31 @@ fn win32_tests() -> image::FileList {
         }
     }
     v
+}
+
+/// The 64-bit Win32 DLLs (userland-win64/, docs/WIN64.md): PE32+ files with
+/// their 32-bit builds' names, in C:\\RS2\\DLL64. Without the Rust target for them the image goes without.
+fn build_win64() -> Option<image::FileList> {
+    const TARGET: &str = "x86_64-pc-windows-gnullvm";
+    let libdir = Command::new("rustc").args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;
+    if !Path::new(String::from_utf8_lossy(&libdir.stdout).trim()).is_dir() {
+        eprintln!("no 64-bit Win32 DLLs: rustup target add {TARGET}");
+        return Some(Vec::new());
+    }
+    let dir = root().join("userland-win64");
+    let status = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(&dir)
+        .args(["build", "--release"])
+        .env_remove("CARGO_TARGET_DIR")
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let dll = |n: &str| (dir.join("target").join(TARGET).join("release").join(format!("{n}.dll")), format!("RS2\\DLL64\\{}.DLL", n.to_uppercase()));
+    // The workspace's members but the build helper.
+    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    Some(toml.split('"').filter(|n| n.starts_with("w32")).map(dll).collect())
 }
 
 /// 4OS2 (JP Software's command processor, open source since 2002) as

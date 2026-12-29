@@ -125,7 +125,7 @@ fn changed(h: u32) {
     let parent = unsafe { GetParent(h) };
     if parent != 0 {
         let id = unsafe { GetWindowLongW(h, GWL_ID) } & 0xffff;
-        unsafe { SendMessageW(parent, WM_COMMAND, EN_CHANGE << 16 | id, h) };
+        unsafe { SendMessageW(parent, WM_COMMAND, (EN_CHANGE << 16 | id) as usize, h as usize) };
     }
 }
 
@@ -151,10 +151,10 @@ fn on_paint(h: u32) {
     });
 }
 
-fn key_down(h: u32, vk: u32) {
+fn key_down(h: u32, vk: usize) {
     let Some(t) = st(h) else { return };
     let mods = held_mods();
-    match vk {
+    match vk as u32 {
         VK_SHIFT | VK_CONTROL | VK_MENU => {
             // Modifiers alone: shown while held (a key chosen goes).
             t.vk = 0;
@@ -185,7 +185,7 @@ fn key_down(h: u32, vk: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlHotKeyProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlHotKeyProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, HotKey { vk: 0, mods: 0, invalid: 0, default_mods: 0, held: 0, font: 0 });
@@ -206,13 +206,13 @@ pub extern "stdcall" fn Rs2CctlHotKeyProc(h: u32, m: u32, w: u32, l: u32) -> u32
         }
         WM_ERASEBKGND => 1,
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETFOCUS => {
             let fh = font_height(h, t.font);
             unsafe {
@@ -263,9 +263,9 @@ pub extern "stdcall" fn Rs2CctlHotKeyProc(h: u32, m: u32, w: u32, l: u32) -> u32
             place_caret(h);
             0
         }
-        HKM_GETHOTKEY => t.vk as u32 | (t.mods as u32) << 8,
+        HKM_GETHOTKEY => crate::handle(t.vk as u32 | (t.mods as u32) << 8),
         HKM_SETRULES => {
-            t.invalid = w;
+            t.invalid = w as u32;
             t.default_mods = l as u8;
             0
         }

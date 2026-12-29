@@ -19,9 +19,9 @@ use crate::res::{self, Name};
 use crate::wnd::*;
 use crate::{gdi, read_rect, write_rect};
 
-pub const DLGWINDOWEXTRA: u32 = 30;
+pub const DLGWINDOWEXTRA: u32 = crate::at(30, 48) as u32;
 const DWL_MSGRESULT: i32 = 0;
-const DWL_DLGPROC: i32 = 4;
+const DWL_DLGPROC: i32 = crate::W as i32;
 
 const DS_ABSALIGN: u32 = 0x01;
 const DS_SETFONT: u32 = 0x40;
@@ -50,7 +50,7 @@ const IDCANCEL: u16 = 2;
 pub struct Dlg {
     /// The procedure takes W messages (DialogBoxParamW...).
     pub unicode: bool,
-    pub result: i32,
+    pub result: isize,
     pub ended: bool,
     pub focus: u16,
     pub def_id: u16,
@@ -95,7 +95,7 @@ pub fn focus_control(dlg_h: u16, c: u16) {
     }
     let code = send(c, W_GETDLGCODE, 0, 0);
     set_focus(c);
-    if code & DLGC_HASSETSEL != 0 {
+    if code & DLGC_HASSETSEL as usize != 0 {
         // EM_SETSEL(0, 0..32767)
         send(c, 0x00b1, 0, 0xffff_ffff);
     }
@@ -106,15 +106,15 @@ pub fn focus_control(dlg_h: u16, c: u16) {
 /// the focus is the default one, else the dialog's default button.
 pub fn check_default(dlg_h: u16, focus: u16) {
     let Some(def_id) = dlg(dlg_h).map(|d| d.def_id) else { return };
-    let focus_push = is_child(dlg_h, focus) && send(focus, W_GETDLGCODE, 0, 0) & (DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON) != 0;
+    let focus_push = is_child(dlg_h, focus) && send(focus, W_GETDLGCODE, 0, 0) & ((DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON)) as usize != 0;
     for c in children(dlg_h) {
         let code = send(c, W_GETDLGCODE, 0, 0);
-        if code & (DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON) == 0 {
+        if code & ((DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON)) as usize == 0 {
             continue;
         }
         let id = wnd(c).map_or(0, |w| w.id);
-        let want = if focus_push { c == focus } else { id == def_id as u32 };
-        let is = code & DLGC_DEFPUSHBUTTON != 0;
+        let want = if focus_push { c == focus } else { id == def_id as usize };
+        let is = code & DLGC_DEFPUSHBUTTON as usize != 0;
         if want != is {
             // BM_SETSTYLE
             send(c, 0x00f4, if want { 1 } else { 0 }, 1);
@@ -213,8 +213,8 @@ fn mnemonic(h: u16, c: u8) -> Option<u16> {
             continue;
         }
         let code = send(w, W_GETDLGCODE, 0, 0);
-        if code & DLGC_STATIC != 0 && code & DLGC_BUTTON == 0 {
-            return cs[i + 1..].iter().copied().find(|&n| usable(n) && send(n, W_GETDLGCODE, 0, 0) & DLGC_STATIC == 0);
+        if code & DLGC_STATIC as usize != 0 && code & DLGC_BUTTON as usize == 0 {
+            return cs[i + 1..].iter().copied().find(|&n| usable(n) && send(n, W_GETDLGCODE, 0, 0) & DLGC_STATIC as usize == 0);
         }
         return Some(w);
     }
@@ -229,11 +229,11 @@ fn command(h: u16, id: u16) {
         unsafe { crate::pm::WinAlarm(crate::pm::HWND_DESKTOP, 2) };
         return;
     }
-    send(h, W_COMMAND, id as u32, c as u32);
+    send(h, W_COMMAND, id as usize, c as usize);
 }
 
 pub fn get_item(h: u16, id: u16) -> u16 {
-    children(h).into_iter().find(|&c| wnd(c).is_some_and(|w| w.id & 0xffff == id as u32)).unwrap_or(0)
+    children(h).into_iter().find(|&c| wnd(c).is_some_and(|w| w.id & 0xffff == id as usize)).unwrap_or(0)
 }
 
 /// Is a key (Windows virtual key) down?
@@ -242,13 +242,13 @@ fn send_key_state(vk: u16) -> bool {
 }
 
 /// DefDlgProc: the dialog procedure first.
-pub fn def_dlg_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn def_dlg_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     def_dlg_proc_form(h, m, wp, lp, false)
 }
 
 /// DefDlgProc with the message in the A or W (`wide`) form: the dialog
 /// procedure (DWL_DLGPROC) first, in its own form.
-pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
+pub fn def_dlg_proc_form(h: u16, m: u16, wp: usize, lp: usize, wide: bool) -> usize {
     let proc_ = get_long(h, DWL_DLGPROC);
     if proc_ != 0 {
         set_long(h, DWL_MSGRESULT, 0);
@@ -269,13 +269,13 @@ pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
     // The defaults take the A form.
     if wide {
         let a = crate::user32::thunk(crate::user32::def_dlg_a());
-        return call_conv(a, false, h, m, wp, lp, true);
+        return call_conv(a as usize, false, h, m, wp, lp, true);
     }
     match m {
         W_INITDIALOG => 0,
         W_ERASEBKGND => {
             let hdc = wp as u16;
-            let br = send(h, W_CTLCOLORDLG, hdc as u32, h as u32) as u16;
+            let br = send(h, W_CTLCOLORDLG, hdc as usize, h as usize) as u16;
             let br = if br == 0 { gdi::sys_brush(gdi::COLOR_WINDOW) } else { br };
             let (cx, cy) = client_size(h);
             gdi::fill_rect(hdc, [0, 0, cx, cy], br);
@@ -284,7 +284,7 @@ pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
         W_CLOSE => {
             let c = get_item(h, IDCANCEL);
             if c == 0 || usable(c) {
-                send(h, W_COMMAND, IDCANCEL as u32, c as u32);
+                send(h, W_COMMAND, IDCANCEL as usize, c as usize);
             }
             0
         }
@@ -305,7 +305,7 @@ pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
             }
             0
         }
-        DM_GETDEFID => dlg(h).map_or(0, |d| DC_HASDEFID << 16 | d.def_id as u32),
+        DM_GETDEFID => dlg(h).map_or(0, |d| (DC_HASDEFID << 16 | d.def_id as u32) as usize),
         DM_SETDEFID => {
             if let Some(d) = dlg(h) {
                 d.def_id = wp as u16;
@@ -325,7 +325,7 @@ pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
             }
             0
         }
-        W_GETFONT => dlg(h).map_or(0, |d| d.font as u32),
+        W_GETFONT => dlg(h).map_or(0, |d| d.font as usize),
         W_SHOWWINDOW => def_window_proc(h, m, wp, lp),
         _ => def_window_proc(h, m, wp, lp),
     }
@@ -340,16 +340,16 @@ fn restore_focus(h: u16) {
     }
 }
 
-fn get_long(h: u16, i: i32) -> u32 {
+fn get_long(h: u16, i: i32) -> usize {
     let Some(w) = wnd(h) else { return 0 };
     let i = i as usize;
-    w.extra.get(i..i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    w.extra.get(i..i + crate::W).map_or(0, |b| crate::rdw(b.as_ptr() as usize, 0))
 }
 
-fn set_long(h: u16, i: i32, v: u32) {
+fn set_long(h: u16, i: i32, v: usize) {
     let Some(w) = wnd(h) else { return };
     let i = i as usize;
-    if let Some(b) = w.extra.get_mut(i..i + 4) {
+    if let Some(b) = w.extra.get_mut(i..i + crate::W) {
         b.copy_from_slice(&v.to_le_bytes());
     }
 }
@@ -417,7 +417,7 @@ fn control_class(n: &Name) -> Vec<u8> {
 /// version 1, signature 0xFFFF): its window (hidden until the dialog
 /// procedure has had WM_INITDIALOG), its controls. `unicode`: the
 /// procedure takes W messages.
-pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, unicode: bool) -> u16 {
+pub fn create_dialog(hinst: usize, t: &[u8], owner: u16, proc_: usize, param: usize, unicode: bool) -> u16 {
     let ex = res::w16(t, 0) == 1 && res::w16(t, 2) == 0xffff;
     let (style, exstyle, n, dx, dy, dcx, dcy, mut p) = if ex {
         (res::l32(t, 12), res::l32(t, 8), res::w16(t, 16) as usize, res::w16(t, 18) as i16 as i32, res::w16(t, 20) as i16 as i32, res::w16(t, 22) as i16 as i32, res::w16(t, 24) as i16 as i32, 26)
@@ -508,12 +508,12 @@ pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, u
     }
     if let Some(wd) = wnd(h) {
         wd.data = Some(alloc::boxed::Box::new(Dlg { unicode, result: 0, ended: false, focus: 0, def_id: IDOK, base: (bx, by), font: 0 }));
-        if wd.extra.len() >= 8 {
-            wd.extra[4..8].copy_from_slice(&proc_.to_le_bytes());
+        if wd.extra.len() >= 2 * crate::W {
+            wd.extra[crate::W..2 * crate::W].copy_from_slice(&proc_.to_le_bytes());
         }
     }
     if font != 0 {
-        send(h, W_SETFONT, font as u32, 0);
+        send(h, W_SETFONT, font as usize, 0);
     }
     // The controls, DWORD-aligned.
     let mut def_id = 0;
@@ -548,9 +548,9 @@ pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, u
         let param = if extra == 0 || p + 2 + extra > t.len() {
             0
         } else if crate::kern::host().is_some() && extra == 4 {
-            res::l32(t, p + 2)
+            res::l32(t, p + 2) as usize
         } else {
-            t[p..].as_ptr() as u32
+            t[p..].as_ptr() as usize
         };
         p += 2 + extra;
         let Some(cci) = find_class(&ClassName::Name(cls.clone()), hinst) else {
@@ -562,7 +562,7 @@ pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, u
         }
         let c = create(&Create { exstyle: iex, class: cci, title: text, title_arg: 0, class_arg: 0, wide: false, style: istyle | WS_CHILD, pos: [px(ix), py(iy), px(icx), py(icy)], parent: h, menu: id, hinst, param });
         if c != 0 && font != 0 {
-            send(c, W_SETFONT, font as u32, 0);
+            send(c, W_SETFONT, font as usize, 0);
         }
     }
     if let Some(d) = dlg(h) {
@@ -570,7 +570,7 @@ pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, u
     }
     // WM_INITDIALOG: the focus goes to the first tab stop if it says so.
     let first = next_tab(h, 0, false);
-    if send(h, W_INITDIALOG, first as u32, param) != 0 && first != 0 {
+    if send(h, W_INITDIALOG, first as usize, param) != 0 && first != 0 {
         focus_control(h, first);
     }
     if wnd(h).is_some() && style & WS_VISIBLE != 0 && !dlg(h).is_some_and(|d| d.ended) {
@@ -593,33 +593,33 @@ pub fn is_dialog_message(h: u16, msg: &Msg, wide: bool) -> bool {
     }
     if keyish {
         let mut mm = *msg;
-        let code = send(mh, W_GETDLGCODE, wp, &mut mm as *mut Msg as u32);
-        if code & DLGC_WANTALLKEYS == 0 {
+        let code = send(mh, W_GETDLGCODE, wp, &mut mm as *mut Msg as usize);
+        if code & DLGC_WANTALLKEYS as usize == 0 {
             match m {
                 W_KEYDOWN => match wp {
-                    0x09 if code & DLGC_WANTTAB == 0 => {
+                    0x09 if code & DLGC_WANTTAB as usize == 0 => {
                         let prev = send_key_state(0x10);
                         let n = next_tab(h, ctl, prev);
                         focus_control(h, n);
                         return true;
                     }
-                    0x25..=0x28 if code & DLGC_WANTARROWS == 0 => {
+                    0x25..=0x28 if code & DLGC_WANTARROWS as usize == 0 => {
                         let n = next_group(h, ctl, wp == 0x25 || wp == 0x26);
                         if n != ctl {
                             set_focus(n);
                             check_default(h, n);
-                            if send(n, W_GETDLGCODE, 0, 0) & DLGC_RADIOBUTTON != 0 {
+                            if send(n, W_GETDLGCODE, 0, 0) & DLGC_RADIOBUTTON as usize != 0 {
                                 crate::ctl::radio_arrive(n);
                             }
                         }
                         return true;
                     }
                     0x0d => {
-                        let id = if code & (DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON) != 0 && mh != h {
+                        let id = if code & ((DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON)) as usize != 0 && mh != h {
                             wnd(mh).map_or(IDOK, |w| w.id as u16)
                         } else {
                             let r = send(h, DM_GETDEFID, 0, 0);
-                            if r >> 16 == DC_HASDEFID { r as u16 } else { IDOK }
+                            if r >> 16 == DC_HASDEFID as usize { r as u16 } else { IDOK }
                         };
                         command(h, id);
                         return true;
@@ -630,7 +630,7 @@ pub fn is_dialog_message(h: u16, msg: &Msg, wide: bool) -> bool {
                     }
                     _ => {}
                 },
-                W_CHAR if code & DLGC_WANTCHARS == 0 && wp > 0x20 => {
+                W_CHAR if code & DLGC_WANTCHARS as usize == 0 && wp > 0x20 => {
                     let c = if wide { crate::narrow(&[wp as u16]).first().copied().unwrap_or(0) } else { wp as u8 };
                     if let Some(c) = mnemonic(h, c) {
                         crate::ctl::mnemonic_hit(h, c);
@@ -654,7 +654,7 @@ pub fn is_dialog_message(h: u16, msg: &Msg, wide: bool) -> bool {
 }
 
 /// A modal dialog: runs until EndDialog; the result.
-pub fn dialog_box(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, unicode: bool) -> i32 {
+pub fn dialog_box(hinst: usize, t: &[u8], owner: u16, proc_: usize, param: usize, unicode: bool) -> isize {
     let ot = if owner != 0 { top_level(owner) } else { 0 };
     let h = create_dialog(hinst, t, ot, proc_, param, unicode);
     if h == 0 {
@@ -697,61 +697,61 @@ pub fn dialog_box(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, unic
 }
 
 /// A template in memory: as far as it can be (its length is not given).
-fn template_at(p: u32) -> Option<&'static [u8]> {
+fn template_at(p: usize) -> Option<&'static [u8]> {
     if p == 0 {
         return None;
     }
     Some(unsafe { core::slice::from_raw_parts(p as *const u8, 0x10000) })
 }
 
-fn template(hi: u32, name: u32, wide: bool) -> Option<&'static [u8]> {
+fn template(hi: usize, name: usize, wide: bool) -> Option<&'static [u8]> {
     unsafe { Name::of(name, wide) }.and_then(|n| res::find(hi, res::RT_DIALOG, &n))
 }
 
 // ---- The entry points ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DialogBoxParamA(hi: u32, n: u32, owner: u32, p: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn DialogBoxParamA(hi: usize, n: usize, owner: u32, p: usize, lp: usize) -> isize {
     template(hi, n, false).map_or(-1, |t| dialog_box(hi, t, hw(owner), p, lp, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DialogBoxParamW(hi: u32, n: u32, owner: u32, p: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn DialogBoxParamW(hi: usize, n: usize, owner: u32, p: usize, lp: usize) -> isize {
     template(hi, n, true).map_or(-1, |t| dialog_box(hi, t, hw(owner), p, lp, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DialogBoxIndirectParamA(hi: u32, t: u32, owner: u32, p: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn DialogBoxIndirectParamA(hi: usize, t: usize, owner: u32, p: usize, lp: usize) -> isize {
     template_at(t).map_or(-1, |t| dialog_box(hi, t, hw(owner), p, lp, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DialogBoxIndirectParamW(hi: u32, t: u32, owner: u32, p: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn DialogBoxIndirectParamW(hi: usize, t: usize, owner: u32, p: usize, lp: usize) -> isize {
     template_at(t).map_or(-1, |t| dialog_box(hi, t, hw(owner), p, lp, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDialogParamA(hi: u32, n: u32, owner: u32, p: u32, lp: u32) -> u32 {
-    template(hi, n, false).map_or(0, |t| create_dialog(hi, t, hw(owner), p, lp, false) as u32)
+pub extern "stdcall" fn CreateDialogParamA(hi: usize, n: usize, owner: u32, p: usize, lp: usize) -> usize {
+    template(hi, n, false).map_or(0, |t| crate::handle(create_dialog(hi, t, hw(owner), p, lp, false) as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDialogParamW(hi: u32, n: u32, owner: u32, p: u32, lp: u32) -> u32 {
-    template(hi, n, true).map_or(0, |t| create_dialog(hi, t, hw(owner), p, lp, true) as u32)
+pub extern "stdcall" fn CreateDialogParamW(hi: usize, n: usize, owner: u32, p: usize, lp: usize) -> usize {
+    template(hi, n, true).map_or(0, |t| crate::handle(create_dialog(hi, t, hw(owner), p, lp, true) as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDialogIndirectParamA(hi: u32, t: u32, owner: u32, p: u32, lp: u32) -> u32 {
-    template_at(t).map_or(0, |t| create_dialog(hi, t, hw(owner), p, lp, false) as u32)
+pub extern "stdcall" fn CreateDialogIndirectParamA(hi: usize, t: usize, owner: u32, p: usize, lp: usize) -> usize {
+    template_at(t).map_or(0, |t| crate::handle(create_dialog(hi, t, hw(owner), p, lp, false) as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateDialogIndirectParamW(hi: u32, t: u32, owner: u32, p: u32, lp: u32) -> u32 {
-    template_at(t).map_or(0, |t| create_dialog(hi, t, hw(owner), p, lp, true) as u32)
+pub extern "stdcall" fn CreateDialogIndirectParamW(hi: usize, t: usize, owner: u32, p: usize, lp: usize) -> usize {
+    template_at(t).map_or(0, |t| crate::handle(create_dialog(hi, t, hw(owner), p, lp, true) as u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EndDialog(h: u32, r: i32) -> i32 {
+pub extern "stdcall" fn EndDialog(h: u32, r: isize) -> i32 {
     let h = hw(h);
     let Some(d) = dlg(h) else { return 0 };
     d.ended = true;
@@ -761,36 +761,36 @@ pub extern "stdcall" fn EndDialog(h: u32, r: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsDialogMessageA(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn IsDialogMessageA(h: u32, p: usize) -> i32 {
     Msg::read(p).is_some_and(|m| is_dialog_message(hw(h), &m, false)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn IsDialogMessageW(h: u32, p: u32) -> i32 {
+pub extern "stdcall" fn IsDialogMessageW(h: u32, p: usize) -> i32 {
     Msg::read(p).is_some_and(|m| is_dialog_message(hw(h), &m, true)) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefDlgProcA(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefDlgProcA(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     def_dlg_proc_form(hw(h), m as u16, wp, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefDlgProcW(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn DefDlgProcW(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     def_dlg_proc_form(hw(h), m as u16, wp, lp, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDlgItemTextA(h: u32, id: i32, s: u32) -> i32 {
+pub extern "stdcall" fn SetDlgItemTextA(h: u32, id: i32, s: usize) -> i32 {
     deliver(get_item(hw(h), id as u16), W_SETTEXT, 0, s, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDlgItemTextW(h: u32, id: i32, s: u32) -> i32 {
+pub extern "stdcall" fn SetDlgItemTextW(h: u32, id: i32, s: usize) -> i32 {
     deliver(get_item(hw(h), id as u16), W_SETTEXT, 0, s, true) as i32
 }
 
-fn get_text(h: u32, id: i32, buf: u32, max: i32, wide: bool) -> u32 {
+fn get_text(h: u32, id: i32, buf: usize, max: i32, wide: bool) -> u32 {
     let c = get_item(hw(h), id as u16);
     if c == 0 || max <= 0 {
         if buf != 0 && max > 0 {
@@ -798,16 +798,16 @@ fn get_text(h: u32, id: i32, buf: u32, max: i32, wide: bool) -> u32 {
         }
         return 0;
     }
-    deliver(c, W_GETTEXT, max as u32, buf, wide)
+    (deliver(c, W_GETTEXT, max as usize, buf, wide)) as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDlgItemTextA(h: u32, id: i32, b: u32, m: i32) -> u32 {
+pub extern "stdcall" fn GetDlgItemTextA(h: u32, id: i32, b: usize, m: i32) -> u32 {
     get_text(h, id, b, m, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDlgItemTextW(h: u32, id: i32, b: u32, m: i32) -> u32 {
+pub extern "stdcall" fn GetDlgItemTextW(h: u32, id: i32, b: usize, m: i32) -> u32 {
     get_text(h, id, b, m, true)
 }
 
@@ -815,13 +815,13 @@ pub extern "stdcall" fn GetDlgItemTextW(h: u32, id: i32, b: u32, m: i32) -> u32 
 pub extern "stdcall" fn SetDlgItemInt(h: u32, id: i32, v: u32, signed: i32) -> i32 {
     let s = if signed != 0 { alloc::format!("{}", v as i32) } else { alloc::format!("{}", v) };
     let z = crate::z(s.as_bytes());
-    send(get_item(hw(h), id as u16), W_SETTEXT, 0, z.as_ptr() as u32);
+    send(get_item(hw(h), id as u16), W_SETTEXT, 0, z.as_ptr() as usize);
     1
 }
 
 /// GetDlgItemInt: the text's number (32-bit in Win32).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDlgItemInt(h: u32, id: i32, ok: u32, signed: i32) -> u32 {
+pub extern "stdcall" fn GetDlgItemInt(h: u32, id: i32, ok: usize, signed: i32) -> u32 {
     let t = crate::ctl::text_of(get_item(hw(h), id as u16));
     let t: Vec<u8> = t.iter().copied().skip_while(|c| *c == b' ').collect();
     let (neg, digits) = match t.first() {
@@ -850,13 +850,13 @@ pub extern "stdcall" fn GetDlgItemInt(h: u32, id: i32, ok: u32, signed: i32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CheckDlgButton(h: u32, id: i32, check: u32) -> i32 {
-    send(get_item(hw(h), id as u16), 0x00f1, check, 0);
+    send(get_item(hw(h), id as u16), 0x00f1, check as usize, 0);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsDlgButtonChecked(h: u32, id: i32) -> u32 {
-    send(get_item(hw(h), id as u16), 0x00f0, 0, 0)
+    (send(get_item(hw(h), id as u16), 0x00f0, 0, 0)) as u32
 }
 
 #[unsafe(no_mangle)]
@@ -864,24 +864,24 @@ pub extern "stdcall" fn CheckRadioButton(h: u32, first: i32, last: i32, check: i
     for c in children(hw(h)) {
         let id = wnd(c).map_or(0, |w| w.id as i32);
         if (first..=last).contains(&id) {
-            send(c, 0x00f1, (id == check) as u32, 0);
+            send(c, 0x00f1, (id == check) as usize, 0);
         }
     }
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendDlgItemMessageA(h: u32, id: i32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn SendDlgItemMessageA(h: u32, id: i32, m: u32, wp: usize, lp: usize) -> usize {
     deliver(get_item(hw(h), id as u16), m as u16, wp, lp, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SendDlgItemMessageW(h: u32, id: i32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn SendDlgItemMessageW(h: u32, id: i32, m: u32, wp: usize, lp: usize) -> usize {
     deliver(get_item(hw(h), id as u16), m as u16, wp, lp, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MapDialogRect(h: u32, r: u32) -> i32 {
+pub extern "stdcall" fn MapDialogRect(h: u32, r: usize) -> i32 {
     let (bx, by) = base_units_of(hw(h));
     if let Some(rc) = read_rect(r) {
         write_rect(r, [rc[0] * bx / 4, rc[1] * by / 8, rc[2] * bx / 4, rc[3] * by / 8]);
@@ -890,13 +890,13 @@ pub extern "stdcall" fn MapDialogRect(h: u32, r: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetNextDlgGroupItem(h: u32, c: u32, prev: i32) -> u32 {
-    next_group(hw(h), hw(c), prev != 0) as u32
+pub extern "stdcall" fn GetNextDlgGroupItem(h: u32, c: u32, prev: i32) -> usize {
+    crate::handle(next_group(hw(h), hw(c), prev != 0) as u32)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetNextDlgTabItem(h: u32, c: u32, prev: i32) -> u32 {
-    next_tab(hw(h), hw(c), prev != 0) as u32
+pub extern "stdcall" fn GetNextDlgTabItem(h: u32, c: u32, prev: i32) -> usize {
+    crate::handle(next_tab(hw(h), hw(c), prev != 0) as u32)
 }
 
 /// GetDialogBaseUnits: the system font's (MS Sans Serif 8 here).

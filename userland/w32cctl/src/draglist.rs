@@ -48,7 +48,7 @@ const IDC_ARROW: u32 = 32512;
 const IDC_NO: u32 = 32648;
 
 /// The id the subclass is set with, and its scrolling timer's.
-const DRAG_ID: u32 = 0x4472_6167;
+const DRAG_ID: usize = 0x4472_6167;
 const TIMER_ID: u32 = 666;
 /// How often a list dragged past scrolls, in milliseconds.
 const SCROLL_MS: u32 = 200;
@@ -64,7 +64,7 @@ struct Drag {
 #[repr(C)]
 struct Info {
     notification: u32,
-    hwnd: u32,
+    hwnd: usize,
     pt: [i32; 2],
 }
 
@@ -83,24 +83,25 @@ fn drag_message() -> u32 {
 
 /// Tell the list's parent `what`, with the cursor where it is now.
 fn notify(w: u32, what: u32) -> u32 {
-    let mut info = Info { notification: what, hwnd: w, pt: [0; 2] };
+    let mut info = Info { notification: what, hwnd: crate::handle(w), pt: [0; 2] };
     unsafe {
         GetCursorPos(&mut info.pt);
-        SendMessageW(GetParent(w), drag_message(), GetWindowLongW(w, GWL_ID), &mut info as *mut Info as u32)
+        (SendMessageW(GetParent(w), drag_message(), GetWindowLongW(w, GWL_ID) as usize, &mut info as *mut Info as usize)) as u32
     }
 }
 
 fn end(w: u32, d: &mut Drag, what: u32) {
     d.dragging = false;
     unsafe {
-        KillTimer(w, TIMER_ID);
+        KillTimer(w, TIMER_ID as usize);
         ReleaseCapture();
     }
     notify(w, what);
 }
 
 /// The list box's subclass while it is a drag list.
-unsafe extern "stdcall" fn drag_proc(w: u32, m: u32, wp: u32, lp: u32, _id: u32, data: u32) -> u32 {
+unsafe extern "stdcall" fn drag_proc(w: usize, m: u32, wp: usize, lp: usize, _id: usize, data: usize) -> usize {
+    let w = w as u32;
     let d = unsafe { &mut *(data as *mut Drag) };
     match m {
         WM_LBUTTONDOWN if !d.dragging => {
@@ -110,19 +111,19 @@ unsafe extern "stdcall" fn drag_proc(w: u32, m: u32, wp: u32, lp: u32, _id: u32,
                 d.cursor = 0;
                 unsafe {
                     SetCapture(w);
-                    SetTimer(w, TIMER_ID, SCROLL_MS, 0);
+                    SetTimer(w, TIMER_ID as usize, SCROLL_MS, 0);
                 }
                 return 0;
             }
         }
-        WM_MOUSEMOVE | WM_TIMER if d.dragging && (m == WM_MOUSEMOVE || wp == TIMER_ID) => {
+        WM_MOUSEMOVE | WM_TIMER if d.dragging && (m == WM_MOUSEMOVE || wp == TIMER_ID as usize) => {
             d.cursor = notify(w, DL_DRAGGING);
             let c = match d.cursor {
                 DL_STOPCURSOR => IDC_NO,
                 DL_COPYCURSOR | 0 => IDC_ARROW,
                 _ => IDC_ARROW,
             };
-            unsafe { SetCursor(LoadCursorW(0, c)) };
+            unsafe { SetCursor(LoadCursorW(0, c as usize)) };
             return 0;
         }
         WM_LBUTTONUP if d.dragging => {
@@ -136,13 +137,13 @@ unsafe extern "stdcall" fn drag_proc(w: u32, m: u32, wp: u32, lp: u32, _id: u32,
         WM_CAPTURECHANGED if d.dragging => {
             // Capture taken elsewhere (another window, a menu): cancelled.
             d.dragging = false;
-            unsafe { KillTimer(w, TIMER_ID) };
+            unsafe { KillTimer(w, TIMER_ID as usize) };
             notify(w, DL_CANCELDRAG);
             return 0;
         }
         WM_SETCURSOR if d.dragging => return 1,
         WM_NCDESTROY => {
-            RemoveWindowSubclass(w, drag_proc as *const () as u32, DRAG_ID);
+            RemoveWindowSubclass(w, (drag_proc as *const () as u32) as usize, DRAG_ID);
             drop(unsafe { Box::from_raw(data as *mut Drag) });
         }
         _ => {}
@@ -155,7 +156,7 @@ unsafe extern "stdcall" fn drag_proc(w: u32, m: u32, wp: u32, lp: u32, _id: u32,
 pub extern "stdcall" fn MakeDragList(lb: u32) -> i32 {
     drag_message();
     let d = Box::into_raw(Box::new(Drag { dragging: false, cursor: 0 }));
-    if SetWindowSubclass(lb, drag_proc as *const () as u32, DRAG_ID, d as u32) == 0 {
+    if SetWindowSubclass(lb, (drag_proc as *const () as u32) as usize, DRAG_ID, (d as u32) as usize) == 0 {
         drop(unsafe { Box::from_raw(d) });
         return 0;
     }
@@ -165,7 +166,7 @@ pub extern "stdcall" fn MakeDragList(lb: u32) -> i32 {
 /// LBItemFromPt (ordinal 14): the list box's item at the screen point, or
 /// -1; with `scroll`, a point above or below the list scrolls it a line
 /// (no more often than every 200 ms).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
 pub extern "stdcall" fn LBItemFromPt(lb: u32, x: i32, y: i32, scroll: i32) -> i32 {
     static LAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
     let mut p = [x, y];
@@ -183,7 +184,7 @@ pub extern "stdcall" fn LBItemFromPt(lb: u32, x: i32, y: i32, scroll: i32) -> i3
                 LAST.store(now, core::sync::atomic::Ordering::Relaxed);
                 let to = if p[1] < rc.t { top - 1 } else { top + 1 };
                 if to >= 0 {
-                    unsafe { SendMessageW(lb, LB_SETTOPINDEX, to as u32, 0) };
+                    unsafe { SendMessageW(lb, LB_SETTOPINDEX, (to as u32) as usize, 0) };
                 }
             }
         }
@@ -192,7 +193,7 @@ pub extern "stdcall" fn LBItemFromPt(lb: u32, x: i32, y: i32, scroll: i32) -> i3
     let count = unsafe { SendMessageW(lb, LB_GETCOUNT, 0, 0) } as i32;
     for i in top.max(0)..count {
         let mut r = Rect::default();
-        if unsafe { SendMessageW(lb, LB_GETITEMRECT, i as u32, &mut r as *mut Rect as u32) } as i32 == -1 {
+        if unsafe { SendMessageW(lb, LB_GETITEMRECT, (i as u32) as usize, &mut r as *mut Rect as usize) } as i32 == -1 {
             break;
         }
         if r.t > rc.b {
@@ -227,7 +228,7 @@ fn set_arrow(a: Option<(u32, Rect)>) {
 pub extern "stdcall" fn DrawInsert(parent: u32, lb: u32, item: i32) {
     const W: i32 = 8;
     let mut r = Rect::default();
-    let at = if item >= 0 && unsafe { SendMessageW(lb, LB_GETITEMRECT, item as u32, &mut r as *mut Rect as u32) } as i32 != -1 {
+    let at = if item >= 0 && unsafe { SendMessageW(lb, LB_GETITEMRECT, (item as u32) as usize, &mut r as *mut Rect as usize) } as i32 != -1 {
         let mut l = Rect::default();
         unsafe {
             GetWindowRect(lb, &mut l);

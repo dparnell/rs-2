@@ -165,8 +165,13 @@ pub fn user_exception(f: &mut TrapFrame) {
                 Fault::NoMemory => no_memory(&p, addr),
                 Fault::Guard if f.cs as u16 == crate::arch::gdt::USER_CS64 => {
                     // 64-bit code: the stack grows without asking its
-                    // exception handlers first (docs/API64.md).
+                    // exception handlers first (docs/API64.md). A Win64
+                    // stack at its last pages: STACK_OVERFLOW.
+                    if crate::api::win64::stack_overflow(f, &p, &t, addr as u32, write) {
+                        return;
+                    }
                     if guard_default(&p, addr as u32, write) {
+                        crate::api::win64::stack_grew(&p, &t, addr as u32);
                         return;
                     }
                 }
@@ -190,6 +195,8 @@ pub fn user_exception(f: &mut TrapFrame) {
                     let ok = guard_default(&p, addr as u32, write);
                     if ok {
                         crate::api::win32::stack_grew(&p, &t, addr as u32);
+                        // (PM, called from a Win64 program.)
+                        crate::api::win64::stack_grew(&p, &t, addr as u32);
                     }
                     if crate::api::tracing() {
                         crate::trace!("    guard page {addr:x} at {:x}: the stack grows ({ok})", f.rip);
@@ -204,6 +211,10 @@ pub fn user_exception(f: &mut TrapFrame) {
     }
     // 64-bit code: its own handlers (api/exceptions64.rs).
     if f.cs as u16 == crate::arch::gdt::USER_CS64 {
+        // A Win64 program's breakpoints and single steps under a debugger.
+        if p.w64.load(core::sync::atomic::Ordering::Relaxed) != 0 && crate::api::debug::trap(f, &p, &t) {
+            return;
+        }
         crate::api::exceptions::deliver(f, &p, &t);
         return;
     }

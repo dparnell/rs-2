@@ -169,17 +169,17 @@ fn share(k: &Kind, owner: u32) -> Option<usize> {
 
 unsafe extern "C" {
     #[link_name = "RS2API.436"]
-    fn Rs2W32ProcessMemory(pid: u32, addr: u32, buf: u32, cb: u32, write: u32, done: *mut u32) -> u32;
+    fn Rs2W32ProcessMemory(pid: u32, addr: usize, buf: usize, cb: u32, write: u32, done: *mut u32) -> u32;
     #[link_name = "RS2API.447"]
     fn Rs2W32PostSem(pid: u32, hev: u32) -> u32;
 }
 
 /// A value in process `pid`'s memory, to look at only.
-fn peek<T>(pid: u32, addr: u32) -> Option<ManuallyDrop<T>> {
+fn peek<T>(pid: u32, addr: usize) -> Option<ManuallyDrop<T>> {
     let mut v = MaybeUninit::<T>::uninit();
     let mut n = 0;
     let size = core::mem::size_of::<T>() as u32;
-    (unsafe { Rs2W32ProcessMemory(pid, addr, v.as_mut_ptr() as u32, size, 0, &mut n) } == 0).then(|| ManuallyDrop::new(unsafe { v.assume_init() }))
+    (unsafe { Rs2W32ProcessMemory(pid, addr, v.as_mut_ptr() as usize, size, 0, &mut n) } == 0).then(|| ManuallyDrop::new(unsafe { v.assume_init() }))
 }
 
 /// What process `pid`'s handle `h` is, as an object of this process.
@@ -193,17 +193,17 @@ pub fn from_other(pid: u32, h: u32) -> Option<Obj> {
     }
     let o: ManuallyDrop<Obj> = if h >= BASE {
         let v = peek::<Vec<(u32, Obj)>>(pid, crate::handles::GIVEN.addr())?;
-        (0..v.len()).find_map(|i| peek::<(u32, Obj)>(pid, unsafe { v.as_ptr().add(i) } as u32).filter(|e| e.0 == h)).map(|e| ManuallyDrop::new(ManuallyDrop::into_inner(e).1))?
+        (0..v.len()).find_map(|i| peek::<(u32, Obj)>(pid, unsafe { v.as_ptr().add(i) } as usize).filter(|e| e.0 == h)).map(|e| ManuallyDrop::new(ManuallyDrop::into_inner(e).1))?
     } else {
         let v = peek::<Vec<Option<Obj>>>(pid, crate::handles::TABLE.addr())?;
         let i = (h / 4 - 1) as usize;
         if i >= v.len() {
             return None;
         }
-        ManuallyDrop::new(ManuallyDrop::into_inner(peek::<Option<Obj>>(pid, unsafe { v.as_ptr().add(i) } as u32)?)?)
+        ManuallyDrop::new(ManuallyDrop::into_inner(peek::<Option<Obj>>(pid, unsafe { v.as_ptr().add(i) } as usize)?)?)
     };
     let Obj::Wait(w) = &*o else { return None };
-    let at = Arc::as_ptr(w) as u32;
+    let at = Arc::as_ptr(w) as usize;
     // Not while one of its threads changes an object.
     for _ in 0..100 {
         if peek::<u8>(pid, crate::sync::SYNC.addr()).is_some_and(|b| *b == 0) {
@@ -222,15 +222,15 @@ pub fn from_other(pid: u32, h: u32) -> Option<Obj> {
             let new = ManuallyDrop::new(Kind::Shared(shared::held(slot)));
             let mut n = 0;
             // (The offset of `kind`, an UnsafeCell, in the Waitable.)
-            let field = at + core::mem::offset_of!(Waitable, kind) as u32;
+            let field = at + core::mem::offset_of!(Waitable, kind);
             let size = core::mem::size_of::<Kind>() as u32;
-            if unsafe { Rs2W32ProcessMemory(pid, field, &new as *const _ as u32, size, 1, &mut n) } != 0 {
+            if unsafe { Rs2W32ProcessMemory(pid, field, &new as *const _ as usize, size, 1, &mut n) } != 0 {
                 return None;
             }
             // Its waiters look again.
             let v = unsafe { &*w.waiters.get() };
             for i in 0..v.len() {
-                if let Some(ev) = peek::<u32>(pid, unsafe { v.as_ptr().add(i) } as u32) {
+                if let Some(ev) = peek::<u32>(pid, unsafe { v.as_ptr().add(i) } as usize) {
                     unsafe { Rs2W32PostSem(pid, *ev) };
                 }
             }

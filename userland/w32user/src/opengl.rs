@@ -24,12 +24,12 @@ fn wgl(name: &[u8]) -> usize {
 macro_rules! forward {
     ($($name:ident($($a:ident),*) => $to:literal;)*) => {$(
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $name($($a: u32),*) -> i32 {
+        pub extern "stdcall" fn $name($($a: usize),*) -> i32 {
             let f = wgl($to);
             if f == 0 {
                 return 0;
             }
-            let f: extern "stdcall" fn($($a: u32),*) -> i32 = unsafe { core::mem::transmute(f) };
+            let f: extern "stdcall" fn($($a: usize),*) -> i32 = unsafe { core::mem::transmute(f) };
             f($($a),*)
         }
     )*};

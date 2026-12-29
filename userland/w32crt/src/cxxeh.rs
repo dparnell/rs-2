@@ -32,7 +32,7 @@ const CONTINUE_SEARCH: u32 = 1;
 
 unsafe extern "stdcall" {
     #[link_name = "W32NTDLL.RtlUnwind"]
-    fn RtlUnwind(target: u32, ip: u32, rec: u32, ret: u32) -> u32;
+    fn RtlUnwind(target: usize, ip: usize, rec: usize, ret: usize) -> u32;
     #[link_name = "W32KERN.RaiseException"]
     fn RaiseException(code: u32, flags: u32, n: u32, args: *const u32);
 }
@@ -245,7 +245,7 @@ extern "C" fn rs2_cxx_frame_handler(rec: u32, rn: u32, _ctx: u32, _dc: u32, fi: 
                 // inside the try; the catch block runs, then the object
                 // goes and the function goes on.
                 let ebp = rn + 0xc;
-                RtlUnwind(rn, 0, rec, 0);
+                RtlUnwind(rn as usize, 0, rec as usize, 0);
                 if let Some(ct) = ct {
                     copy_catch_object(handler, ct, obj, ebp);
                 }
@@ -336,30 +336,3 @@ core::arch::global_asm!(
     ".asciz \"Unknown exception\"",
     ".text",
 );
-
-/// _swab(src, dst, n): swap the bytes of each pair.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _swab(src: *const u8, dst: *mut u8, n: i32) {
-    let mut i = 0;
-    while i + 1 < n {
-        unsafe {
-            let (a, b) = (*src.add(i as usize), *src.add(i as usize + 1));
-            *dst.add(i as usize) = b;
-            *dst.add(i as usize + 1) = a;
-        }
-        i += 2;
-    }
-}
-
-/// _popen(command, mode): pipes to other programs are not here yet (NULL,
-/// errno ENOSYS); programs that offer a shell command (ISQL) go on.
-#[unsafe(no_mangle)]
-pub extern "C" fn _popen(_cmd: *const u8, _mode: *const u8) -> *mut u8 {
-    crate::set_errno(40);
-    core::ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn _pclose(_f: *mut u8) -> i32 {
-    -1
-}

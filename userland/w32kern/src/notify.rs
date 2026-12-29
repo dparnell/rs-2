@@ -32,7 +32,7 @@ fn look(dir: &str, subtree: bool, filter: u32, depth: u32, h: &mut u64) {
     let mut fd = [0u8; 320];
     let spec = crate::z(alloc::format!("{}\\*", dir.trim_end_matches('\\')).as_bytes());
     let f = unsafe { crate::file::FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
-    if f == INVALID_HANDLE_VALUE {
+    if f as u32 == INVALID_HANDLE_VALUE {
         return;
     }
     let mut mix = |b: &[u8]| {
@@ -68,11 +68,11 @@ fn look(dir: &str, subtree: bool, filter: u32, depth: u32, h: &mut u64) {
                 subdirs.push(alloc::format!("{}\\{}", dir.trim_end_matches('\\'), String::from_utf8_lossy(name)));
             }
         }
-        if unsafe { crate::file::FindNextFileA(f, fd.as_mut_ptr()) } == 0 {
+        if unsafe { crate::file::FindNextFileA(f as u32, fd.as_mut_ptr()) } == 0 {
             break;
         }
     }
-    crate::file::FindClose(f);
+    crate::file::FindClose(f as u32);
     for d in subdirs {
         look(&d, true, filter, depth + 1, h);
     }
@@ -128,29 +128,29 @@ fn first(dir: String, subtree: bool, filter: u32) -> u32 {
     if crate::file::file_trace() {
         crate::trace(alloc::format!("w32: change notification on {dir} (subtree {subtree}, filter {filter:#x})").as_bytes());
     }
-    WATCHES.with(|w| w.push(Watch { handle, dir, subtree, filter, seen }));
+    WATCHES.with(|w| w.push(Watch { handle: handle as u32, dir, subtree, filter, seen }));
     start_watcher();
-    handle
+    handle as u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindFirstChangeNotificationA(dir: *const u8, subtree: i32, filter: u32) -> u32 {
+pub extern "stdcall" fn FindFirstChangeNotificationA(dir: *const u8, subtree: i32, filter: u32) -> usize {
     if dir.is_null() {
         crate::misc::SetLastError(87);
-        return INVALID_HANDLE_VALUE;
+        return crate::handle(INVALID_HANDLE_VALUE);
     }
     let d = String::from_utf8_lossy(unsafe { crate::cstr(dir) }).into_owned();
-    first(d, subtree != 0, filter)
+    crate::handle(first(d, subtree != 0, filter))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindFirstChangeNotificationW(dir: *const u16, subtree: i32, filter: u32) -> u32 {
+pub extern "stdcall" fn FindFirstChangeNotificationW(dir: *const u16, subtree: i32, filter: u32) -> usize {
     if dir.is_null() {
         crate::misc::SetLastError(87);
-        return INVALID_HANDLE_VALUE;
+        return crate::handle(INVALID_HANDLE_VALUE);
     }
     let d = String::from_utf8_lossy(&crate::text::from_wide(unsafe { crate::wstr(dir) })).into_owned();
-    first(d, subtree != 0, filter)
+    crate::handle(first(d, subtree != 0, filter))
 }
 
 /// The next change: the event is reset; one that came since the last look

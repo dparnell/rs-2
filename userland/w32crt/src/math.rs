@@ -710,6 +710,6 @@ pub extern "C" fn __fpecode() -> *mut i32 {
 
 /// _matherr: the default handler (no change).
 #[unsafe(no_mangle)]
-pub extern "C" fn _matherr(_e: u32) -> i32 {
+pub extern "C" fn _matherr(_e: usize) -> i32 {
     0
 }

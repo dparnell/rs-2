@@ -48,12 +48,12 @@ unsafe extern "C" {
     fn WinQueryAtomName(t: u32, a: u32, buf: *mut u8, cch: u32) -> u32;
 }
 
-fn rd(p: u32, o: u32) -> u32 {
-    crate::rd32(p, o)
+fn rd(p: usize, o: u32) -> u32 {
+    crate::rd32(p, o as usize)
 }
 
-fn wr(p: u32, o: u32, v: u32) {
-    crate::wr32(p, o, v)
+fn wr(p: usize, o: u32, v: u32) {
+    crate::wr32(p, o as usize, v)
 }
 
 const XTYPF_NODATA: u32 = 0x0004;
@@ -106,7 +106,7 @@ const APPCMD_FILTERINITS: u32 = 0x20;
 /// A DDEML instance.
 struct Inst {
     id: u32,
-    callback: u32,
+    callback: usize,
     flags: u32,
     wide: bool,
     services: Vec<u32>,
@@ -130,7 +130,7 @@ struct Conv {
     topic: u32,
     client: bool,
     connected: bool,
-    user: u32,
+    user: usize,
     list: u32,
     /// A client's advise links: (item, format, flags); a server's in a
     /// conversation with another process (its items' handles kept).
@@ -148,7 +148,7 @@ struct Conv {
 /// Something a conversation's callback is to see once enabled.
 enum Held {
     /// A WM_DDE_* message (message, lParam).
-    Msg(u32, u32),
+    Msg(u32, usize),
     /// A transaction of this process's client conversation `client` (the
     /// server's side is held): item, format, type, data, its ID (0:
     /// synchronous, its caller waiting).
@@ -261,25 +261,25 @@ fn slot<T>(v: &mut Vec<Option<T>>, x: T) -> usize {
 }
 
 /// The 8-argument DDE callback.
-fn callback(i: u32, ty: u32, fmt: u32, hconv: u32, a: u32, b: u32, data: u32, d1: u32, d2: u32) -> u32 {
+fn callback(i: u32, ty: u32, fmt: u32, hconv: u32, a: u32, b: u32, data: u32, d1: usize, d2: usize) -> u32 {
     let Some(x) = inst(i) else { return 0 };
     if x.callback == 0 {
         return 0;
     }
     let fl = x.flags;
-    let r = crate::call_n(x.callback, &[ty, fmt, hconv, a, b, data, d1, d2]);
+    let r = crate::call_n(x.callback as usize, &[ty as usize, fmt as usize, hconv as usize, a as usize, b as usize, data as usize, d1, d2]);
     // (Registrations are told once, by the instance that registers.)
     if !is_monitor(fl) && ty != XTYP_REGISTER && ty != XTYP_UNREGISTER {
         monitor_callback(ty, fmt, hconv, a, b, data, d1, d2, r);
     }
-    r
+    r as u32
 }
 
 // ---- Instances ----
 
 /// DdeInitialize(A/W)(&idInst, callback, afCmd, 0): a new instance (or
 /// the flags of one, when idInst is set).
-fn initialize(p: u32, f: u32, cmd: u32, wide: bool) -> u32 {
+fn initialize(p: usize, f: usize, cmd: u32, wide: bool) -> u32 {
     if p == 0 {
         return DMLERR_INVALIDPARAMETER;
     }
@@ -305,12 +305,12 @@ fn initialize(p: u32, f: u32, cmd: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeInitializeA(p: u32, f: u32, cmd: u32, _r: u32) -> u32 {
+pub extern "stdcall" fn DdeInitializeA(p: usize, f: usize, cmd: u32, _r: u32) -> u32 {
     initialize(p, f, cmd, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeInitializeW(p: u32, f: u32, cmd: u32, _r: u32) -> u32 {
+pub extern "stdcall" fn DdeInitializeW(p: usize, f: usize, cmd: u32, _r: u32) -> u32 {
     initialize(p, f, cmd, true)
 }
 
@@ -377,23 +377,23 @@ fn make_str(name: Vec<u8>) -> u32 {
 
 /// DdeCreateStringHandle(A/W)(inst, string, codepage).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeCreateStringHandleA(id: u32, s: u32, _cp: i32) -> u32 {
+pub extern "stdcall" fn DdeCreateStringHandleA(id: u32, s: usize, _cp: i32) -> usize {
     if inst(id).is_none() || s == 0 {
         return 0;
     }
     let h = make_str(unsafe { crate::cstr(s as *const u8) }.to_vec());
     monitor_hsz(MH_CREATE, h);
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeCreateStringHandleW(id: u32, s: u32, _cp: i32) -> u32 {
+pub extern "stdcall" fn DdeCreateStringHandleW(id: u32, s: usize, _cp: i32) -> usize {
     if inst(id).is_none() || s == 0 {
         return 0;
     }
     let h = make_str(crate::narrow(unsafe { crate::wstr(s as *const u16) }));
     monitor_hsz(MH_CREATE, h);
-    h
+    crate::handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -426,7 +426,7 @@ pub extern "stdcall" fn DdeKeepStringHandle(id: u32, h: u32) -> i32 {
 
 /// DdeQueryString(A/W)(inst, hsz, buffer, max, codepage): the length
 /// (without the NUL); with no buffer, just the length.
-fn query_string(h: u32, buf: u32, max: u32, wide: bool) -> u32 {
+fn query_string(h: u32, buf: usize, max: u32, wide: bool) -> u32 {
     let Some(s) = str_of(h) else { return 0 };
     let n = s.name.len() as u32;
     if buf == 0 {
@@ -440,12 +440,12 @@ fn query_string(h: u32, buf: u32, max: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeQueryStringA(_id: u32, h: u32, buf: u32, max: u32, _cp: i32) -> u32 {
+pub extern "stdcall" fn DdeQueryStringA(_id: u32, h: u32, buf: usize, max: u32, _cp: i32) -> u32 {
     query_string(h, buf, max, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeQueryStringW(_id: u32, h: u32, buf: u32, max: u32, _cp: i32) -> u32 {
+pub extern "stdcall" fn DdeQueryStringW(_id: u32, h: u32, buf: usize, max: u32, _cp: i32) -> u32 {
     query_string(h, buf, max, true)
 }
 
@@ -491,7 +491,7 @@ fn take_data(h: u32) -> Option<(Vec<u8>, u32, u32)> {
 
 /// DdeCreateDataHandle(inst, src, n, offset, item, format, flags).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeCreateDataHandle(id: u32, src: *const u8, n: u32, off: u32, item: u32, fmt: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn DdeCreateDataHandle(id: u32, src: *const u8, n: u32, off: u32, item: u32, fmt: u32, fl: u32) -> usize {
     if inst(id).is_none() {
         return 0;
     }
@@ -499,12 +499,12 @@ pub extern "stdcall" fn DdeCreateDataHandle(id: u32, src: *const u8, n: u32, off
     if !src.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(src, b.as_mut_ptr().add(off as usize), n as usize) };
     }
-    new_data(b, item, fmt, fl & HDATA_APPOWNED != 0)
+    crate::handle(new_data(b, item, fmt, fl & HDATA_APPOWNED != 0))
 }
 
 /// DdeAddData(h, src, n, offset): into the block (grown as needed).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeAddData(h: u32, src: *const u8, n: u32, off: u32) -> u32 {
+pub extern "stdcall" fn DdeAddData(h: u32, src: *const u8, n: u32, off: u32) -> usize {
     let Some(d) = data(h) else { return 0 };
     let end = (off + n) as usize;
     if d.bytes.len() < end {
@@ -513,7 +513,7 @@ pub extern "stdcall" fn DdeAddData(h: u32, src: *const u8, n: u32, off: u32) -> 
     if !src.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(src, d.bytes.as_mut_ptr().add(off as usize), n as usize) };
     }
-    h
+    crate::handle(h)
 }
 
 /// DdeGetData(h, dst, max, offset): bytes copied (with no buffer, the
@@ -531,12 +531,12 @@ pub extern "stdcall" fn DdeGetData(h: u32, dst: *mut u8, max: u32, off: u32) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeAccessData(h: u32, size: u32) -> u32 {
+pub extern "stdcall" fn DdeAccessData(h: u32, size: usize) -> usize {
     let Some(d) = data(h) else { return 0 };
     if size != 0 {
         wr(size, 0, d.bytes.len() as u32);
     }
-    d.bytes.as_ptr() as u32
+    d.bytes.as_ptr() as usize
 }
 
 #[unsafe(no_mangle)]
@@ -575,7 +575,7 @@ fn announce(from: u32, ty: u32, svc: u32) {
         }
         let (a, s) = (atom_of(svc), atom_of(spec));
         let b = [a.to_le_bytes(), s.to_le_bytes()].concat();
-        if !give_post(pm, WM_DDEML_REGISTER, (ty == XTYP_REGISTER) as u32, &b) {
+        if !give_post(pm, WM_DDEML_REGISTER, (ty == XTYP_REGISTER) as usize, &b) {
             delete_atom(a);
             delete_atom(s);
         }
@@ -586,7 +586,7 @@ fn announce(from: u32, ty: u32, svc: u32) {
 /// DdeNameService(inst, service, 0, DNS_REGISTER 1 / DNS_UNREGISTER 2
 /// / DNS_FILTERON 4 / DNS_FILTEROFF 8).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeNameService(id: u32, svc: u32, _r: u32, cmd: u32) -> u32 {
+pub extern "stdcall" fn DdeNameService(id: u32, svc: u32, _r: u32, cmd: u32) -> usize {
     let Some(i) = inst(id) else { return 0 };
     if i.flags & APPCMD_CLIENTONLY != 0 {
         i.last_error = DMLERR_INVALIDPARAMETER;
@@ -633,7 +633,7 @@ fn servers(client: u32, svc: u32) -> Vec<u32> {
 
 /// A conversation between `client` and `server` on (svc, topic): the
 /// client's handle.
-fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: u32, list: u32) -> u32 {
+fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: usize, list: u32) -> u32 {
     let mut ctx = [0u8; CC];
     if cc != 0 {
         let n = (rd(cc, 0) as usize).clamp(4, CC);
@@ -655,7 +655,7 @@ fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: u32, list: u32) -> u
     }
     monitor_conv(c, true);
     if inst(server).is_some_and(|i| i.flags & CBF_SKIP_CONNECT_CONFIRMS == 0) {
-        callback(server, XTYP_CONNECT_CONFIRM, 0, s, topic, svc, 0, 0, (server == client) as u32);
+        callback(server, XTYP_CONNECT_CONFIRM, 0, s, topic, svc, 0, 0, (server == client) as usize);
     }
     c
 }
@@ -663,8 +663,8 @@ fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: u32, list: u32) -> u
 /// A server's services for a wildcard connect: its answer to
 /// XTYP_WILDCONNECT (HSZPAIRs), else its registered services with the
 /// topic asked for.
-fn wild_pairs(server: u32, svc: u32, topic: u32, cc: u32, same: bool) -> Vec<(u32, u32)> {
-    let h = callback(server, XTYP_WILDCONNECT, 0, 0, topic, svc, 0, cc, same as u32);
+fn wild_pairs(server: u32, svc: u32, topic: u32, cc: usize, same: bool) -> Vec<(u32, u32)> {
+    let h = callback(server, XTYP_WILDCONNECT, 0, 0, topic, svc, 0, cc, same as usize);
     if h != 0 && h != CBR_BLOCK {
         if let Some((b, _, _)) = take_data(h) {
             return b.chunks_exact(8).map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]), u32::from_le_bytes([c[4], c[5], c[6], c[7]]))).take_while(|p| p.0 != 0 || p.1 != 0).collect();
@@ -675,7 +675,7 @@ fn wild_pairs(server: u32, svc: u32, topic: u32, cc: u32, same: bool) -> Vec<(u3
 
 /// Connect `client` to the servers of (svc, topic): one (DdeConnect) or
 /// all (DdeConnectList).
-fn connect(client: u32, svc: u32, topic: u32, cc: u32, all: bool, list: u32) -> Vec<u32> {
+fn connect(client: u32, svc: u32, topic: u32, cc: usize, all: bool, list: u32) -> Vec<u32> {
     let mut out = Vec::new();
     for server in servers(client, svc) {
         let same = server == client;
@@ -688,7 +688,7 @@ fn connect(client: u32, svc: u32, topic: u32, cc: u32, all: bool, list: u32) -> 
             }
             continue;
         }
-        let r = callback(server, XTYP_CONNECT, 0, 0, topic, svc, 0, cc, same as u32);
+        let r = callback(server, XTYP_CONNECT, 0, 0, topic, svc, 0, cc, same as usize);
         if r != 0 && r != CBR_BLOCK {
             out.push(pair(client, server, svc, topic, cc, list));
             if !all {
@@ -703,12 +703,12 @@ fn connect(client: u32, svc: u32, topic: u32, cc: u32, all: bool, list: u32) -> 
 
 /// DdeConnect(inst, service, topic, CONVCONTEXT).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeConnect(id: u32, svc: u32, topic: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn DdeConnect(id: u32, svc: u32, topic: u32, cc: usize) -> usize {
     if inst(id).is_none() {
         return 0;
     }
     match connect(id, svc, topic, cc, false, 0).first() {
-        Some(&c) => c,
+        Some(&c) => crate::handle(c),
         None => {
             set_error(id, DMLERR_NO_CONV_ESTABLISHED);
             0
@@ -718,7 +718,7 @@ pub extern "stdcall" fn DdeConnect(id: u32, svc: u32, topic: u32, cc: u32) -> u3
 
 /// DdeConnectList(inst, service, topic, list to add to, CONVCONTEXT).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeConnectList(id: u32, svc: u32, topic: u32, old: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn DdeConnectList(id: u32, svc: u32, topic: u32, old: u32, cc: usize) -> usize {
     if inst(id).is_none() {
         return 0;
     }
@@ -732,7 +732,7 @@ pub extern "stdcall" fn DdeConnectList(id: u32, svc: u32, topic: u32, old: u32, 
         DdeDisconnectList(lh);
         return 0;
     }
-    lh
+    crate::handle(lh)
 }
 
 fn list(h: u32) -> Option<&'static mut Vec<u32>> {
@@ -741,13 +741,13 @@ fn list(h: u32) -> Option<&'static mut Vec<u32>> {
 
 /// DdeQueryNextServer(list, previous): the conversation after it.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeQueryNextServer(l: u32, prev: u32) -> u32 {
+pub extern "stdcall" fn DdeQueryNextServer(l: u32, prev: u32) -> usize {
     let Some(v) = list(l) else { return 0 };
     let live: Vec<u32> = v.iter().copied().filter(|&c| conv(c).is_some()).collect();
     if prev == 0 {
-        return live.first().copied().unwrap_or(0);
+        return crate::handle(live.first().copied().unwrap_or(0));
     }
-    live.iter().position(|&c| c == prev).and_then(|i| live.get(i + 1).copied()).unwrap_or(0)
+    crate::handle(live.iter().position(|&c| c == prev).and_then(|i| live.get(i + 1).copied()).unwrap_or(0))
 }
 
 #[unsafe(no_mangle)]
@@ -794,10 +794,10 @@ pub extern "stdcall" fn DdeDisconnect(h: u32) -> i32 {
 
 /// DdeReconnect: a client conversation that ended, connected again.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeReconnect(h: u32) -> u32 {
+pub extern "stdcall" fn DdeReconnect(h: u32) -> usize {
     let Some(c) = conv(h) else { return 0 };
     if c.connected {
-        return h;
+        return crate::handle(h);
     }
     if !c.client {
         return 0;
@@ -826,7 +826,7 @@ pub extern "stdcall" fn DdeReconnect(h: u32) -> u32 {
             }
         }
     }
-    h
+    crate::handle(h)
 }
 
 /// DdeQueryConvInfo(hconv, transaction, CONVINFO): cb, hUser, the
@@ -836,12 +836,12 @@ pub extern "stdcall" fn DdeReconnect(h: u32) -> u32 {
 /// CONVCONTEXT, the windows (a conversation in messages'). Its cb
 /// comes back.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeQueryConvInfo(h: u32, x: u32, p: u32) -> u32 {
+pub extern "stdcall" fn DdeQueryConvInfo(h: u32, x: u32, p: usize) -> u32 {
     let Some(c) = conv(h) else { return 0 };
     if p == 0 {
         return 0;
     }
-    let cb = rd(p, 0).min(96);
+    let cb = rd(p, 0).min(crate::at(96, 152) as u32);
     // An asynchronous transaction (not QID_SYNC): its item, format and
     // type, and XST_ADVACKRCVD... as XST_CONNECTED; none such: 0.
     let (mut item, mut fmt, mut ty) = (0, 0, 0);
@@ -864,22 +864,27 @@ pub extern "stdcall" fn DdeQueryConvInfo(h: u32, x: u32, p: u32) -> u32 {
     let Some(c) = conv(h) else { return 0 };
     let self_ = conv(c.partner).is_some_and(|q| q.inst == c.inst);
     let status = (c.connected as u32) | if c.client { 0x10 } else { 0 } | if self_ { 0x100 } else { 0 } | if c.blocked == 1 { 8 } else { 0 };
-    let v = [cb, c.user, c.partner, c.service, c.service, c.topic, item, fmt, ty, status, if c.connected { 2 } else { 0 }, 0, c.list];
-    let mut b = Vec::with_capacity(96);
-    for x in v {
+    let mut b = Vec::with_capacity(152);
+    for x in [cb as usize, c.user, c.partner as usize, c.service as usize, c.service as usize, c.topic as usize, item as usize] {
         b.extend_from_slice(&x.to_le_bytes());
     }
+    for x in [fmt, ty, status, if c.connected { 2 } else { 0 }, 0] {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    b.resize(b.len().next_multiple_of(crate::W), 0);
+    b.extend_from_slice(&(c.list as usize).to_le_bytes());
     b.extend_from_slice(&c.ctx);
+    b.resize(b.len().next_multiple_of(crate::W), 0);
     let (w, pw) = c.remote.as_ref().map_or((0, 0), |r| (r.wnd as u32, r.partner));
-    b.extend_from_slice(&w.to_le_bytes());
-    b.extend_from_slice(&pw.to_le_bytes());
+    b.extend_from_slice(&(w as usize).to_le_bytes());
+    b.extend_from_slice(&(pw as usize).to_le_bytes());
     let n = (cb as usize).min(b.len());
     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n) };
     cb
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeSetUserHandle(h: u32, _x: u32, u: u32) -> i32 {
+pub extern "stdcall" fn DdeSetUserHandle(h: u32, _x: u32, u: usize) -> i32 {
     match conv(h) {
         Some(c) => {
             c.user = u;
@@ -967,7 +972,7 @@ fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> Option<u32>
 /// DdeClientTransaction(data, n, hconv, item, format, type, timeout,
 /// &result): n -1 means `data` is a data handle.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item: u32, fmt: u32, ty: u32, timeout: u32, res: u32) -> u32 {
+pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item: u32, fmt: u32, ty: u32, timeout: u32, res: usize) -> usize {
     let bytes = if n == 0xffff_ffff {
         take_data(p as u32).map(|d| d.0).unwrap_or_default()
     } else if p.is_null() {
@@ -979,7 +984,7 @@ pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item:
         return 0;
     }
     if conv(h).is_some_and(|c| c.remote.is_some()) {
-        return client_transaction(h, item, fmt, ty, bytes, timeout, res);
+        return crate::handle(client_transaction(h, item, fmt, ty, bytes, timeout, res));
     }
     let sh = conv(h).map_or(0, |c| c.partner);
     if timeout == TIMEOUT_ASYNC {
@@ -1016,7 +1021,7 @@ pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item:
             if res != 0 {
                 wr(res, 0, if r != 0 { DDE_FACK } else { 0 });
             }
-            return r;
+            return crate::handle(r);
         }
         // CBR_BLOCK: held until the server enables its callbacks.
         if let Some(c) = conv(sh) {
@@ -1073,7 +1078,7 @@ fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32, left: u32) {
     }
     let (id, topic, ch, remote) = (c.inst, c.topic, c.partner, c.remote.is_some());
     // dwData1: the XTYP_ADVREQs of this DdePostAdvise still to come.
-    let d = callback(id, XTYP_ADVREQ, fmt, sh, topic, it, 0, left, 0);
+    let d = callback(id, XTYP_ADVREQ, fmt, sh, topic, it, 0, left as usize, 0);
     if d == CBR_BLOCK {
         hold(sh, Held::AdvReq(it, fmt, fl), true);
         return;
@@ -1085,7 +1090,7 @@ fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32, left: u32) {
     if remote {
         let ack = if fl & XTYPF_ACKREQ != 0 { dde::F_ACKREQ } else { 0 };
         let g = if fl & XTYPF_NODATA != 0 { 0 } else { new_block(&head(dde::F_RELEASE | ack, fmt), &b) };
-        if !post(sh, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, atom_of(it) as u32)) && g != 0 {
+        if !post(sh, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, atom_of(it) as usize)) && g != 0 {
             crate::kern::global_free(g);
         }
         return;
@@ -1140,7 +1145,7 @@ pub extern "stdcall" fn DdeEnableCallback(id: u32, h: u32, cmd: u32) -> i32 {
         c.blocked = state;
         // The held ones run from the message loop, after this returns.
         if state != 1 && !c.queue.is_empty() {
-            crate::user32::PostMessageA(w as u32, WM_DDEML_REPLAY, 0, t);
+            crate::user32::PostMessageA(w as u32, WM_DDEML_REPLAY, 0, t as usize);
         }
     }
     1
@@ -1154,7 +1159,7 @@ pub extern "stdcall" fn DdeImpersonateClient(h: u32) -> i32 {
 /// DdeSetQualityOfService(hwnd, new, previous): kept as the default
 /// (SECURITY_IMPERSONATION_LEVEL 2, dynamic tracking, effective only).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeSetQualityOfService(_h: u32, _new: u32, prev: u32) -> i32 {
+pub extern "stdcall" fn DdeSetQualityOfService(_h: u32, _new: usize, prev: usize) -> i32 {
     if prev != 0 {
         wr(prev, 0, 12);
         wr(prev, 4, 2);
@@ -1164,7 +1169,7 @@ pub extern "stdcall" fn DdeSetQualityOfService(_h: u32, _new: u32, prev: u32) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeGetQualityOfService(_c: u32, _s: u32, q: u32) -> i32 {
+pub extern "stdcall" fn DdeGetQualityOfService(_c: u32, _s: u32, q: usize) -> i32 {
     if q != 0 {
         wr(q, 0, 12);
         wr(q, 4, 2);
@@ -1180,7 +1185,7 @@ pub const CLASS: &[u8] = b"RS2DDEML";
 
 fn make_window() -> u16 {
     let c = crate::z(CLASS);
-    let w = crate::user32::CreateWindowExA(0, c.as_ptr() as u32, 0, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0) as u16;
+    let w = crate::user32::CreateWindowExA(0, c.as_ptr() as usize, 0, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0) as u16;
     mark_window(w);
     w
 }
@@ -1224,8 +1229,8 @@ fn free_hsz(h: u32) {
 }
 
 /// A GMEM_DDESHARE block: a head (flags, format) and data.
-fn new_block(head: &[u8], data: &[u8]) -> u32 {
-    let g = crate::kern::global_alloc(0x2002, (head.len() + data.len()).max(1) as u32);
+fn new_block(head: &[u8], data: &[u8]) -> usize {
+    let g = crate::kern::global_alloc(0x2002, (head.len() + data.len()).max(1) as usize);
     let p = crate::kern::global_lock(g);
     if p != 0 {
         unsafe {
@@ -1237,7 +1242,7 @@ fn new_block(head: &[u8], data: &[u8]) -> u32 {
     g
 }
 
-fn block_bytes(g: u32) -> Vec<u8> {
+fn block_bytes(g: usize) -> Vec<u8> {
     let p = crate::kern::global_lock(g);
     if p == 0 {
         return Vec::new();
@@ -1248,7 +1253,7 @@ fn block_bytes(g: u32) -> Vec<u8> {
 }
 
 /// A block's flags, format and data (DDEDATA, DDEPOKE, DDEADVISE).
-fn block_parts(g: u32) -> (u16, u32, Vec<u8>) {
+fn block_parts(g: usize) -> (u16, u32, Vec<u8>) {
     let b = block_bytes(g);
     if b.len() < 4 {
         return (0, 0, Vec::new());
@@ -1262,9 +1267,9 @@ fn head(flags: u16, fmt: u32) -> [u8; 4] {
 }
 
 /// Post a message to a conversation's partner (from its window).
-fn post(hc: u32, m: u32, lp: u32) -> bool {
+fn post(hc: u32, m: u32, lp: usize) -> bool {
     let Some(r) = conv(hc).and_then(|c| c.remote.as_ref()) else { return false };
-    crate::user32::PostMessageA(r.partner, m, r.wnd as u32, lp) != 0
+    crate::user32::PostMessageA(r.partner, m, r.wnd as usize, lp) != 0
 }
 
 /// The conversation of window `w` with `partner` (a live one first).
@@ -1275,7 +1280,7 @@ fn conv_at(w: u16, partner: u32) -> Option<u32> {
 }
 
 /// The procedure of DDEML's windows (RS2DDEML).
-pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn wnd_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let m32 = m as u32;
     match m32 {
         WM_DDEML_MONITOR => {
@@ -1288,23 +1293,23 @@ pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         WM_DDE_INITIATE => {
             if let Some(id) = inst_of_window(h) {
-                server_initiate(id, h, wp, lp);
+                server_initiate(id, h, wp as u32, lp);
             }
             0
         }
         WM_DDE_ACK if st().connecting.as_ref().is_some_and(|c| c.1 == h) => {
-            initiate_ack(h, wp, lp);
+            initiate_ack(h, wp as u32, lp);
             0
         }
         WM_DDE_TERMINATE..=WM_DDE_EXECUTE => {
-            match conv_at(h, wp) {
+            match conv_at(h, wp as u32) {
                 Some(hc) => conv_message(hc, m32, lp),
                 None => stray(h, m32, wp, lp),
             }
             0
         }
         WM_DDEML_REPLAY => {
-            replay(lp);
+            replay(lp as u32);
             0
         }
         m if m == crate::wnd::W_CLOSE as u32 => {
@@ -1317,7 +1322,7 @@ pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
 
 /// A message for no conversation: what it carries is let go (a late
 /// answer, a partner that does not know the conversation ended).
-fn stray(h: u16, m: u32, wp: u32, lp: u32) {
+fn stray(h: u16, m: u32, wp: usize, lp: usize) {
     match m {
         WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE | WM_DDE_ACK => {
             let (lo, hi) = crate::user2::unpack_dde(m, lp);
@@ -1342,7 +1347,7 @@ fn stray(h: u16, m: u32, wp: u32, lp: u32) {
 /// WM_DDE_INITIATE at an instance's window: a conversation for each
 /// (service, topic) it takes, each answered with a WM_DDE_ACK from a
 /// window of its own.
-fn server_initiate(id: u32, _h: u16, client: u32, lp: u32) {
+fn server_initiate(id: u32, _h: u16, client: u32, lp: usize) {
     // Our own instances' broadcasts (this process's servers were asked
     // directly).
     if client <= 0xffff && c_is_inst_window(client as u16) {
@@ -1378,7 +1383,7 @@ fn server_initiate(id: u32, _h: u16, client: u32, lp: u32) {
             }
         }
         let ack = (atom_of(s) as u32) | (atom_of(t) as u32) << 16;
-        crate::user32::SendMessageA(client, WM_DDE_ACK, w as u32, ack);
+        crate::user32::SendMessageA(client, WM_DDE_ACK, w as usize, ack as usize);
         monitor_conv(hc, true);
         if inst(id).is_some_and(|i| i.flags & CBF_SKIP_CONNECT_CONFIRMS == 0) {
             callback(id, XTYP_CONNECT_CONFIRM, 0, hc, t, s, 0, 0, 0);
@@ -1396,7 +1401,7 @@ fn status_of(r: u32) -> u32 {
 
 /// A client's message at a server conversation: false if the callback
 /// blocked it (CBR_BLOCK: the message is left as it came, to be held).
-fn server_message(hc: u32, m: u32, lp: u32) -> bool {
+fn server_message(hc: u32, m: u32, lp: usize) -> bool {
     let Some(c) = conv(hc) else { return true };
     let (id, topic, connected) = (c.inst, c.topic, c.connected);
     let flags = inst(id).map_or(0, |i| i.flags);
@@ -1412,18 +1417,18 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
         WM_DDE_REQUEST => {
             let (fmt, a) = (lp & 0xffff, (lp >> 16) as u16);
             let item = hsz_of_atom(a);
-            let d = if flags & CBF_FAIL_REQUESTS == 0 { callback(id, XTYP_REQUEST, fmt, hc, topic, item, 0, 0, 0) } else { 0 };
+            let d = if flags & CBF_FAIL_REQUESTS == 0 { callback(id, XTYP_REQUEST, fmt as u32, hc, topic, item, 0, 0, 0) } else { 0 };
             if d == CBR_BLOCK {
                 free_hsz(item);
                 return false;
             }
             match (d != 0).then(|| take_data(d)).flatten() {
                 Some((b, _, f)) => {
-                    let g = new_block(&head(dde::F_RELEASE | dde::F_RESPONSE, if f != 0 { f } else { fmt }), &b);
-                    post(hc, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, a as u32));
+                    let g = new_block(&head(dde::F_RELEASE | dde::F_RESPONSE, if f != 0 { f } else { fmt as u32 }), &b);
+                    post(hc, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, a as usize));
                 }
                 None => {
-                    post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, 0, a as u32));
+                    post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, 0, a as usize));
                 }
             }
             free_hsz(item);
@@ -1448,7 +1453,7 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
             if st_ & DDE_FACK != 0 && fl & dde::F_RELEASE != 0 {
                 crate::kern::global_free(g);
             }
-            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, st_, a));
+            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, st_ as usize, a));
             free_hsz(item);
         }
         WM_DDE_EXECUTE => {
@@ -1468,7 +1473,7 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
                 0
             };
             // The commands go back with the ACK (their owner frees them).
-            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, st_, lp));
+            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, st_ as usize, lp));
         }
         WM_DDE_ADVISE => {
             let (g, a) = crate::user2::unpack_dde(m, lp);
@@ -1495,12 +1500,12 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
             } else {
                 free_hsz(item);
             }
-            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, if ok { DDE_FACK } else { 0 }, a));
+            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, if ok { DDE_FACK as usize } else { 0 }, a));
         }
         WM_DDE_UNADVISE => {
             let (fmt, a) = (lp & 0xffff, (lp >> 16) as u16);
             let item = hsz_of_atom(a);
-            let gone: Vec<(u32, u32, u32)> = conv(hc).map(|c| c.links.iter().copied().filter(|l| (item == 0 || l.0 == item) && (fmt == 0 || l.1 == fmt)).collect()).unwrap_or_default();
+            let gone: Vec<(u32, u32, u32)> = conv(hc).map(|c| c.links.iter().copied().filter(|l| (item == 0 || l.0 == item) && (fmt == 0 || l.1 == fmt as u32)).collect()).unwrap_or_default();
             if let Some(c) = conv(hc) {
                 c.links.retain(|l| !gone.contains(l));
             }
@@ -1510,7 +1515,7 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
                 free_hsz(it);
             }
             free_hsz(item);
-            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, DDE_FACK, a as u32));
+            post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, DDE_FACK as usize, a as usize));
         }
         WM_DDE_ACK => {
             // The client's acknowledgement of advise data.
@@ -1532,7 +1537,7 @@ fn connect_remote(id: u32, svc: u32, topic: u32, all: bool, list: u32) -> Vec<u3
     let saved = st().connecting.take();
     st().connecting = Some((id, w, list, all, Vec::new()));
     let (a, t) = (atom_of(svc), atom_of(topic));
-    crate::user32::SendMessageA(0xffff, WM_DDE_INITIATE, w as u32, a as u32 | (t as u32) << 16);
+    crate::user32::SendMessageA(0xffff, WM_DDE_INITIATE, w as usize, (a as u32 | (t as u32) << 16) as usize);
     delete_atom(a);
     delete_atom(t);
     let found = st().connecting.take().map(|c| c.4).unwrap_or_default();
@@ -1542,14 +1547,14 @@ fn connect_remote(id: u32, svc: u32, topic: u32, all: bool, list: u32) -> Vec<u3
 
 /// A server's WM_DDE_ACK to our WM_DDE_INITIATE: a conversation (one
 /// server only for DdeConnect: the others are told it is over).
-fn initiate_ack(h: u16, server: u32, lp: u32) {
+fn initiate_ack(h: u16, server: u32, lp: usize) {
     let (a, t) = (lp as u16, (lp >> 16) as u16);
     let (svc, topic) = (hsz_of_atom(a), hsz_of_atom(t));
     delete_atom(a);
     delete_atom(t);
     let Some((id, _, list, all, found)) = st().connecting.as_ref().map(|c| (c.0, c.1, c.2, c.3, c.4.len())) else { return };
     if !all && found > 0 {
-        crate::user32::PostMessageA(server, WM_DDE_TERMINATE, h as u32, 0);
+        crate::user32::PostMessageA(server, WM_DDE_TERMINATE, h as usize, 0);
         free_hsz(svc);
         free_hsz(topic);
         return;
@@ -1567,7 +1572,7 @@ fn initiate_ack(h: u16, server: u32, lp: u32) {
 
 /// A client transaction with a server in messages: posted, then waited
 /// for (or left to complete with XTYP_XACT_COMPLETE).
-fn client_transaction(hc: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, timeout: u32, res: u32) -> u32 {
+fn client_transaction(hc: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, timeout: u32, res: usize) -> u32 {
     let id = conv(hc).map_or(0, |c| c.inst);
     if timeout == TIMEOUT_ASYNC {
         let Some(x) = start(hc, item, fmt, ty, bytes, true) else { return 0 };
@@ -1629,10 +1634,10 @@ fn start(hc: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, asynchronous: bo
     let a = if base == XTYP_EXECUTE { 0 } else { atom_of(item) } as u32;
     let mut mem = 0;
     let (m, lp) = match base {
-        XTYP_REQUEST => (WM_DDE_REQUEST, fmt & 0xffff | a << 16),
+        XTYP_REQUEST => (WM_DDE_REQUEST, (fmt & 0xffff | a << 16) as usize),
         XTYP_POKE => {
             mem = new_block(&head(dde::F_RELEASE, fmt), &bytes);
-            (WM_DDE_POKE, PackDDElParam(WM_DDE_POKE, mem, a))
+            (WM_DDE_POKE, PackDDElParam(WM_DDE_POKE, mem, a as usize))
         }
         XTYP_EXECUTE => {
             let mut b = bytes;
@@ -1645,9 +1650,9 @@ fn start(hc: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, asynchronous: bo
         XTYP_ADVSTART => {
             let fl = if ty & XTYPF_NODATA != 0 { dde::F_DEFERUPD } else { 0 } | if ty & XTYPF_ACKREQ != 0 { dde::F_ACKREQ } else { 0 };
             mem = new_block(&head(fl, fmt), &[]);
-            (WM_DDE_ADVISE, PackDDElParam(WM_DDE_ADVISE, mem, a))
+            (WM_DDE_ADVISE, PackDDElParam(WM_DDE_ADVISE, mem, a as usize))
         }
-        XTYP_ADVSTOP => (WM_DDE_UNADVISE, fmt & 0xffff | a << 16),
+        XTYP_ADVSTOP => (WM_DDE_UNADVISE, (fmt & 0xffff | a << 16) as usize),
         _ => {
             delete_atom(a as u16);
             set_error(id, DMLERR_INVALIDPARAMETER);
@@ -1660,7 +1665,7 @@ fn start(hc: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, asynchronous: bo
         s.next_xact += 1;
         x
     };
-    let t = Xact { ty, item, fmt, id: x, asynchronous, mem, done: false, result: 0, status: 0, abandoned: false };
+    let t = Xact { ty, item, fmt, id: x, asynchronous, mem: mem as u32, done: false, result: 0, status: 0, abandoned: false };
     if let Some(r) = conv(hc).and_then(|c| c.remote.as_mut()) {
         r.xacts.push(t);
     }
@@ -1759,7 +1764,7 @@ fn waiting(hc: u32) -> Option<(u32, u32)> {
 
 /// A server's message at a client conversation: false if the callback
 /// blocked it (CBR_BLOCK on advise data).
-fn client_message(hc: u32, m: u32, lp: u32) -> bool {
+fn client_message(hc: u32, m: u32, lp: usize) -> bool {
     let Some(c) = conv(hc) else { return true };
     let (id, topic, connected) = (c.inst, c.topic, c.connected);
     if m == WM_DDE_TERMINATE {
@@ -1806,7 +1811,7 @@ fn client_message(hc: u32, m: u32, lp: u32) -> bool {
                 crate::kern::global_free(g);
             }
             if ack_req {
-                post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, status, a as u32));
+                post(hc, WM_DDE_ACK, PackDDElParam(WM_DDE_ACK, status as usize, a as usize));
             } else {
                 delete_atom(a);
             }
@@ -1823,16 +1828,16 @@ fn client_message(hc: u32, m: u32, lp: u32) -> bool {
             };
             match kind {
                 // The commands, back.
-                XTYP_EXECUTE => crate::kern::global_free(if hi != 0 { hi } else { mem }),
+                XTYP_EXECUTE => crate::kern::global_free(if hi != 0 { hi } else { mem as usize }),
                 _ => {
                     // A refused block stays ours.
-                    if st_ & DDE_FACK == 0 && matches!(kind, XTYP_POKE | XTYP_ADVSTART) {
-                        crate::kern::global_free(mem);
+                    if st_ & DDE_FACK as usize == 0 && matches!(kind, XTYP_POKE | XTYP_ADVSTART) {
+                        crate::kern::global_free(mem as usize);
                     }
                     delete_atom(hi as u16);
                 }
             }
-            finish(hc, (st_ & DDE_FACK != 0) as u32, st_ & 0xffff);
+            finish(hc, (st_ & DDE_FACK as usize != 0) as u32, (st_ & 0xffff) as u32);
         }
         // Not for a client: let go.
         _ => stray(0, m, 0, lp),
@@ -2023,7 +2028,7 @@ fn monitoring(mf: u32) -> bool {
 
 /// Post one of DDEML's messages to an instance window of any process,
 /// with `bytes` in a giveable block (lParam) the receiver frees.
-fn give_post(pm: u32, m: u32, wp: u32, bytes: &[u8]) -> bool {
+fn give_post(pm: u32, m: u32, wp: usize, bytes: &[u8]) -> bool {
     let mut p: *mut u8 = core::ptr::null_mut();
     let fl = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT | os2::OBJ_GIVEABLE;
     if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), bytes.len().max(1) as u32, fl) } != 0 {
@@ -2035,7 +2040,7 @@ fn give_post(pm: u32, m: u32, wp: u32, bytes: &[u8]) -> bool {
         unsafe { os2::DosFreeMem(p) };
         return false;
     }
-    let ok = unsafe { crate::pm::WinPostMsg(pm, dde::W16X | m, wp, p as u32) } != 0;
+    let ok = unsafe { crate::pm::WinPostMsg(pm, dde::W16X | m, wp as u32, p as u32) } != 0;
     if them != me || !ok {
         unsafe { os2::DosFreeMem(p) };
     }
@@ -2057,7 +2062,7 @@ impl Mon {
         self.b.extend_from_slice(&x.to_le_bytes());
         self
     }
-    fn l(&mut self, x: u32) -> &mut Mon {
+    fn l(&mut self, x: usize) -> &mut Mon {
         self.b.extend_from_slice(&x.to_le_bytes());
         self
     }
@@ -2067,7 +2072,7 @@ impl Mon {
         if a != 0 {
             self.atoms.push(a);
         }
-        self.l(a as u32)
+        self.l(a as usize)
     }
 }
 
@@ -2121,7 +2126,7 @@ fn monitor_with(mf: u32, pms: Option<(u32, u32)>, make: impl FnOnce() -> Mon) {
         // A message: which of lParam's words are atoms the monitor holds.
         bytes.extend_from_slice(&0u32.to_le_bytes());
     }
-    let fields = hsz_fields(mf);
+    let fields = hsz_fields((mf as usize) as u32);
     let lp_words = if pms.is_some() { lparam_atoms(mf, &bytes) } else { 0 };
     for (pm, fl) in instances() {
         if !is_monitor(fl) || fl & mf == 0 {
@@ -2148,7 +2153,7 @@ fn monitor_with(mf: u32, pms: Option<(u32, u32)>, make: impl FnOnce() -> Mon) {
         if pms.is_some() {
             bytes[cb + 12..cb + 16].copy_from_slice(&lp_held.to_le_bytes());
         }
-        if !give_post(pm, WM_DDEML_MONITOR, mf >> 24, &bytes) {
+        if !give_post(pm, WM_DDEML_MONITOR, (mf >> 24) as usize, &bytes) {
             release(&bytes, fields, held);
             release(&bytes, &[14, 16], lp_held);
         }
@@ -2178,7 +2183,7 @@ fn monitor_hsz(action: u16, h: u32) {
         let name = str_of(h).map(|s| s.name.clone()).unwrap_or_default();
         // MONHSZSTRUCT: cb, fsAction, dwTime, hsz, hTask, wReserved, str.
         let mut m = Mon::new(0);
-        m.w(action).l(now()).l(h).w(0).w(0);
+        m.w(action).l(now() as usize).l(h as usize).w(0).w(0);
         m.b.extend_from_slice(&name);
         m.b.push(0);
         m
@@ -2186,13 +2191,13 @@ fn monitor_hsz(action: u16, h: u32) {
 }
 
 /// MF_SENDMSGS, MF_POSTMSGS: a DDE message sent or posted (user32.rs).
-pub fn monitor_msg(posted: bool, to: u32, m: u32, wp: u32, lp: u32) {
+pub fn monitor_msg(posted: bool, to: u32, m: u32, wp: usize, lp: usize) {
     let m = m & 0xffff;
     if !(WM_DDE_INITIATE..=WM_DDE_EXECUTE).contains(&m) {
         return;
     }
     let broadcast = to == 0xffff || to == 0xffff_ffff;
-    let pms = (if broadcast { 0xffff } else { dde::pm_of(to) }, dde::pm_of(wp));
+    let pms = (if broadcast { 0xffff } else { dde::pm_of(to) }, dde::pm_of(wp as u32));
     monitor_with(if posted { MF_POSTMSGS } else { MF_SENDMSGS }, Some(pms), || {
         // A packed lParam as its two words.
         let lp = if posted && matches!(m, WM_DDE_ACK | WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE) {
@@ -2203,7 +2208,7 @@ pub fn monitor_msg(posted: bool, to: u32, m: u32, wp: u32, lp: u32) {
         };
         // MONMSGSTRUCT: cb, hwndTo, dwTime, hTask, wMsg, wParam, lParam.
         let mut b = Mon::new(0);
-        b.w(if broadcast { 0xffff } else { to as u16 }).l(now()).w(0).w(m as u16).w(wp as u16).l(lp);
+        b.w(if broadcast { 0xffff } else { to as u16 }).l(now() as usize).w(0).w(m as u16).w(wp as u16).l(lp);
         b
     });
 }
@@ -2213,19 +2218,19 @@ fn monitor_error(e: u32) {
     monitor_with(MF_ERRORS, None, || {
         // MONERRSTRUCT: cb, wLastError, dwTime, hTask.
         let mut b = Mon::new(0);
-        b.w(e as u16).l(now()).w(0);
+        b.w(e as u16).l(now() as usize).w(0);
         b
     });
 }
 
 /// MF_CALLBACKS: an instance's callback ran.
 #[allow(clippy::too_many_arguments)]
-fn monitor_callback(ty: u32, fmt: u32, hconv: u32, hsz1: u32, hsz2: u32, data: u32, d1: u32, d2: u32, ret: u32) {
+fn monitor_callback(ty: u32, fmt: u32, hconv: u32, hsz1: u32, hsz2: u32, data: u32, d1: usize, d2: usize, ret: usize) {
     monitor_with(MF_CALLBACKS, None, || {
         // MONCBSTRUCT: cb, wReserved, dwTime, hTask, dwRet, wType, wFmt,
         // hConv, hsz1, hsz2, hData, dwData1, dwData2.
         let mut b = Mon::new(0);
-        b.w(0).l(now()).w(0).l(ret).w(ty as u16).w(fmt as u16).l(hconv).s(hsz1).s(hsz2).l(data).l(d1).l(d2);
+        b.w(0).l(now() as usize).w(0).l(ret).w(ty as u16).w(fmt as u16).l(hconv as usize).s(hsz1).s(hsz2).l(data as usize).l(d1).l(d2);
         b
     });
 }
@@ -2263,7 +2268,7 @@ fn monitor_conv(hc: u32, connect: bool) {
         // MONCONVSTRUCT: cb, fConnect, dwTime, hTask, hszSvc, hszTopic,
         // hConvClient, hConvServer.
         let mut b = Mon::new(0);
-        b.w(connect as u16).l(now()).w(0).s(svc).s(topic).l(client).l(server);
+        b.w(connect as u16).l(now() as usize).w(0).s(svc).s(topic).l(client as usize).l(server as usize);
         b
     });
 }
@@ -2279,25 +2284,25 @@ fn monitor_link(hc: u32, item: u32, fmt: u32, nodata: bool, established: bool) {
         // MONLINKSTRUCT: cb, dwTime, hTask, fEstablished, fNoData, hszSvc,
         // hszTopic, hszItem, wFmt, fServer, hConvServer, hConvClient.
         let mut b = Mon::new(0);
-        b.l(now()).w(0).w(established as u16).w(nodata as u16).s(svc).s(topic).s(item).w(fmt as u16).w(server as u16).l(server_h).l(client_h);
+        b.l(now() as usize).w(0).w(established as u16).w(nodata as u16).s(svc).s(topic).s(item).w(fmt as u16).w(server as u16).l(server_h as usize).l(client_h as usize);
         b
     });
 }
 
 /// A WM_DDEML_MONITOR at a monitor's window: Win32's MON*STRUCT for
 /// XTYP_MONITOR.
-fn monitor_event(h: u16, mf: u32, p: *mut u8) {
+fn monitor_event(h: u16, mf: usize, p: *mut u8) {
     if p.is_null() {
         return;
     }
     let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
     let b = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
     let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
-    let msg = (mf << 24) & (MF_SENDMSGS | MF_POSTMSGS) != 0;
+    let msg = ((mf as u32) << 24) & (((MF_SENDMSGS | MF_POSTMSGS)) as usize) as u32 != 0;
     let (from, to, wpm, t3) = (tail(0), tail(1), tail(2), if msg { tail(3) } else { 0 });
     unsafe { os2::DosFreeMem(p) };
-    let mf = mf << 24;
-    let fields = hsz_fields(mf);
+    let mf = (mf as u32) << 24;
+    let fields = hsz_fields(mf as u32);
     let held = if fields.is_empty() { 0 } else { to };
     // A message's lParam atoms held for us.
     let lp_held = t3;
@@ -2336,7 +2341,7 @@ fn monitor_event(h: u16, mf: u32, p: *mut u8) {
         _ => {}
     }
     let mut bytes: Vec<u8> = o.iter().flat_map(|v| v.to_le_bytes()).collect();
-    if mf == MF_HSZ_INFO {
+    if mf == (MF_HSZ_INFO as usize) as u32 {
         bytes.extend_from_slice(unsafe { crate::cstr(b.as_ptr().add(16.min(b.len()))) });
         bytes.push(0);
     }
@@ -2344,7 +2349,7 @@ fn monitor_event(h: u16, mf: u32, p: *mut u8) {
     bytes[0..4].copy_from_slice(&n.to_le_bytes());
     if let Some(id) = st().insts.iter().find(|i| i.wnd == h && is_monitor(i.flags)).map(|i| i.id) {
         let d = new_data(bytes, 0, 0, false);
-        callback(id, XTYP_MONITOR, 0, 0, 0, 0, d, 0, mf);
+        callback(id, XTYP_MONITOR, 0, 0, 0, 0, d, 0, mf as usize);
         free_data(d);
     }
     for h in made {
@@ -2428,7 +2433,7 @@ fn deliver_held(hc: u32, h: Held) {
 
 /// Does another process's message at this conversation call its
 /// callback (so that it waits while they are held)?
-fn holds(c: &Conv, m: u32, lp: u32) -> bool {
+fn holds(c: &Conv, m: u32, lp: usize) -> bool {
     match (c.client, m) {
         (_, WM_DDE_TERMINATE) | (false, WM_DDE_ACK) | (true, WM_DDE_ACK) => false,
         // A client's: advise data (answers complete as Held::Complete).
@@ -2442,7 +2447,7 @@ fn holds(c: &Conv, m: u32, lp: u32) -> bool {
 }
 
 /// A WM_DDE_* message at one of our conversations.
-fn conv_message(hc: u32, m: u32, lp: u32) {
+fn conv_message(hc: u32, m: u32, lp: usize) {
     let Some(c) = conv(hc) else { return };
     if holds(c, m, lp) {
         deliver_held(hc, Held::Msg(m, lp));
@@ -2451,7 +2456,7 @@ fn conv_message(hc: u32, m: u32, lp: u32) {
     }
 }
 
-fn run_message(hc: u32, m: u32, lp: u32) -> bool {
+fn run_message(hc: u32, m: u32, lp: usize) -> bool {
     if conv(hc).is_some_and(|c| c.client) { client_message(hc, m, lp) } else { server_message(hc, m, lp) }
 }
 
@@ -2461,7 +2466,7 @@ fn run_held(hc: u32, h: Held) -> bool {
     let one = conv(hc).is_some_and(|c| c.blocked == 2);
     let ok = match h {
         Held::Msg(m, lp) => {
-            let ok = run_message(hc, m, lp);
+            let ok = run_message(hc, m, lp as usize);
             if !ok {
                 hold(hc, Held::Msg(m, lp), true);
             }
@@ -2502,7 +2507,7 @@ fn run_held(hc: u32, h: Held) -> bool {
         Held::Complete(fmt, item, data, xid, status) => {
             let Some(c) = conv(hc) else { return true };
             let (id, topic) = (c.inst, c.topic);
-            callback(id, XTYP_XACT_COMPLETE, fmt, hc, topic, item, data, xid, status);
+            callback(id, XTYP_XACT_COMPLETE, fmt, hc, topic, item, data, xid as usize, status as usize);
             if data > 1 {
                 free_data(data);
             }

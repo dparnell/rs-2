@@ -8,7 +8,7 @@ use crate::wr32;
 /// Rs2W32Queue(phab, phmq): the thread's PM queue (made now if it has
 /// none): 1, or 0 if PM refused one.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32Queue(phab: u32, phmq: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32Queue(phab: usize, phmq: usize) -> u32 {
     let q = crate::queue();
     if phab != 0 {
         wr32(phab, 0, q.hab);
@@ -78,11 +78,11 @@ pub extern "stdcall" fn Rs2W32Builtin(h: u32) -> u32 {
 /// Rs2W32Windows(buf, max, top): the windows (top-level ones only if
 /// `top`), oldest first: how many there are (up to `max` are stored).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32Windows(buf: u32, max: u32, top: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32Windows(buf: usize, max: u32, top: u32) -> u32 {
     let v = if top != 0 { wnd::top_levels() } else { wnd::all() };
     for (i, h) in v.iter().take(max as usize).enumerate() {
         if buf != 0 {
-            wr32(buf, 4 * i as u32, *h as u32);
+            wr32(buf, (4 * i as u32) as usize, *h as u32);
         }
     }
     v.len() as u32
@@ -91,11 +91,11 @@ pub extern "stdcall" fn Rs2W32Windows(buf: u32, max: u32, top: u32) -> u32 {
 /// Rs2W32ClassInfo(i, name, max, phinst): the i-th class's name (upper
 /// case) and module: 1, or 0 past the last.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32ClassInfo(i: u32, name: u32, max: u32, phinst: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32ClassInfo(i: u32, name: usize, max: u32, phinst: usize) -> u32 {
     let Some(c) = wnd::class(i as usize) else { return 0 };
     crate::copy_out(&c.name, name as *mut u8, max as i32);
     if phinst != 0 {
-        wr32(phinst, 0, c.hinst);
+        crate::wrw(phinst, 0, c.hinst);
     }
     1
 }
@@ -109,7 +109,7 @@ pub extern "stdcall" fn Rs2W32PmBitmap(h: u32) -> u32 {
 /// Rs2W32BitmapFromDib(dib, n): a bitmap made from a packed DIB
 /// (BITMAPINFO, then the bits).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32BitmapFromDib(p: u32, n: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32BitmapFromDib(p: usize, n: u32) -> u32 {
     if p == 0 {
         return 0;
     }
@@ -143,7 +143,7 @@ pub extern "stdcall" fn Rs2W32IsDialog(h: u32) -> u32 {
 /// A Windows 3.x task's ANSI text (`n` bytes, in place) in PM's code page
 /// (`to_pm`) or back: AnsiToOem, OemToAnsi, CF_TEXT on PM's clipboard.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32AnsiPm(p: u32, n: u32, to_pm: u32) -> u32 {
+pub extern "stdcall" fn Rs2W32AnsiPm(p: usize, n: u32, to_pm: u32) -> u32 {
     if p == 0 {
         return 0;
     }

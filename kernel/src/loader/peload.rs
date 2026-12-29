@@ -27,7 +27,7 @@ use os2_exe::pe;
 use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
 use crate::vm::{self, pag, AddressSpace, SegKind, PAGE, TILE};
 
-fn s(b: &[u8]) -> String {
+pub(super) fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
@@ -83,23 +83,28 @@ fn load_name(path: &str, dll: &str) -> String {
     // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
     // NEWPROF's current one, before Office 2000's in SYSTEM32.)
     if installed || !crate::fs::on_libpath(&file) {
-        let p = crate::task::sched::current_opt().and_then(|t| t.process());
-        let var = |n: &str| match super::exec_env_var(n) {
-            Some(v) => v,
-            None => p.as_ref().and_then(|p| p.env_var(n)),
-        };
-        let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
-        let path = var("PATH");
-        let sysdir = alloc::format!("{}\\SYSTEM32", windir.trim_end_matches('\\'));
-        let dirs = [sysdir.as_str(), windir.as_str()].into_iter().chain(path.as_deref().unwrap_or("").split(';'));
-        for d in dirs.filter(|d| !d.is_empty()) {
-            let f = alloc::format!("{}\\{file}", d.trim_end_matches('\\'));
+        for d in windows_dirs("SYSTEM32") {
+            let f = alloc::format!("{d}\\{file}");
             if crate::fs::exists(&f) {
                 return f.to_ascii_uppercase();
             }
         }
     }
     fallback.map_or(mapped, String::from)
+}
+
+/// The directories Windows looks for a DLL in: the system directory
+/// (`system` in the Windows directory), the Windows directory, the PATH's.
+pub fn windows_dirs(system: &str) -> Vec<String> {
+    let p = crate::task::sched::current_opt().and_then(|t| t.process());
+    let var = |n: &str| match super::exec_env_var(n) {
+        Some(v) => v,
+        None => p.as_ref().and_then(|p| p.env_var(n)),
+    };
+    let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
+    let sysdir = alloc::format!("{}\\{system}", windir.trim_end_matches('\\'));
+    let path = var("PATH").unwrap_or_default();
+    [sysdir.as_str(), windir.as_str()].into_iter().chain(path.split(';')).map(|d| d.trim_end_matches('\\')).filter(|d| !d.is_empty()).map(String::from).collect()
 }
 
 pub fn load(
@@ -142,7 +147,7 @@ pub fn load(
     let movable = (!h.relocs_stripped() && !relocs.is_empty()) || codeless;
 
     // The base.
-    let preferred = h.image_base;
+    let preferred = h.image_base as u32;
     let base = if dll {
         // A DLL that can move, asking for a base in the window kept for
         // those that cannot (vm::DLL_WINDOW), goes elsewhere: InstallShield
@@ -195,7 +200,7 @@ pub fn load(
         }
     };
     if base != preferred {
-        pe::relocate(&mut img, &relocs, base.wrapping_sub(preferred));
+        pe::relocate(&mut img, &relocs, base.wrapping_sub(preferred) as u64);
         // The image's own header says where it is (GetModuleHandle(NULL)
         // and the PE readers in C runtimes look).
         let at = header + 4 + 20 + 28;
@@ -268,7 +273,7 @@ pub fn load(
             continue;
         }
         if super::load_global(&module).and_then(|m| m.resolve_name(name, 0)).is_err() {
-            if let Ok(t) = stub(&mut imports, dll, name) {
+            if let Ok(t) = stub(&mut imports, dll, name, super::load_global) {
                 crate::trace!("loader: {path}: {f}, forwarded to, is a stub");
                 exports[ord - 1] = Export::At(t);
             }
@@ -291,7 +296,7 @@ pub fn load(
             if let (Err(_), pe::ImportBy::Ordinal(o)) = (&t, by) {
                 let dll = s(imp.dll);
                 if let Some(name) = oleaut32_name(&dll, *o as u32) {
-                    t = stub(&mut imports, &dll, name);
+                    t = stub(&mut imports, &dll, name, super::load_global);
                     if t.is_ok() {
                         crate::trace!("loader: {path}: import {dll}.#{o} ({name}) is a stub");
                     }
@@ -301,14 +306,14 @@ pub fn load(
             // are W32CRT's.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 if super::module_name(&s(imp.dll)) == "NTDLL" {
-                    t = crt(&mut imports, &s(name));
+                    t = crt(&mut imports, &s(name), super::load_global);
                 }
             }
             // A function a system DLL lacks: W32STUB's polite stub.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 let dll = s(imp.dll);
                 if super::win32_system(&dll) {
-                    t = stub(&mut imports, &dll, &s(name));
+                    t = stub(&mut imports, &dll, &s(name), super::load_global);
                     // (Every import of a DLL rs2 lacks is a stub: only
                     // those of the DLLs it has are worth a line.)
                     if t.is_ok() && !load_names[mi].eq_ignore_ascii_case(super::STUB_DLL) {
@@ -453,7 +458,7 @@ fn place_above(
 /// W32STUB's stub for function `name` of system DLL `dll`, loading
 /// W32STUB if it is not among the imports yet.
 /// OLEAUT32's functions by ordinal (those programs import by number).
-fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
+pub(super) fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
     let base = dll.rsplit(['\\', '/']).next().unwrap_or(dll);
     let base = base.split('.').next().unwrap_or(base);
     if !base.eq_ignore_ascii_case("OLEAUT32") {
@@ -500,23 +505,26 @@ fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
     })
 }
 
-fn stub(imports: &mut Imports, dll: &str, name: &str) -> Result<Target, u32> {
+pub(super) fn stub(imports: &mut Imports, dll: &str, name: &str, load: Load) -> Result<Target, u32> {
     let i = match imports.index(super::STUB_DLL) {
         Some(i) => i,
         None => {
-            imports.push(super::load_global(super::STUB_DLL)?);
+            imports.push(load(super::STUB_DLL)?);
             imports.index(super::STUB_DLL).ok_or(err::PROC_NOT_FOUND)?
         }
     };
     imports.target(i, ImportBy::Name(&alloc::format!("{}.{name}", super::module_name(dll))))
 }
 
+/// How W32STUB or W32CRT is loaded: the 32- or the 64-bit one.
+pub(super) type Load = fn(&str) -> Result<Arc<Module>, u32>;
+
 /// `name` in W32CRT, loaded as one more import if it is not one.
-fn crt(imports: &mut Imports, name: &str) -> Result<Target, u32> {
+pub(super) fn crt(imports: &mut Imports, name: &str, load: Load) -> Result<Target, u32> {
     let i = match imports.index("W32CRT") {
         Some(i) => i,
         None => {
-            imports.push(super::load_global("W32CRT")?);
+            imports.push(load("W32CRT")?);
             imports.index("W32CRT").ok_or(err::PROC_NOT_FOUND)?
         }
     };
@@ -524,7 +532,7 @@ fn crt(imports: &mut Imports, name: &str) -> Result<Target, u32> {
 }
 
 /// A forwarder, "DLL.Name" or "DLL.#12", to a module of Win32's names.
-fn forwarder(f: &[u8]) -> Export {
+pub(super) fn forwarder(f: &[u8]) -> Export {
     let f = s(f);
     let Some((dll, what)) = f.rsplit_once('.') else { return Export::None };
     let module = super::win32_import(dll);
@@ -538,5 +546,6 @@ fn forwarder(f: &[u8]) -> Export {
 pub fn stack_sizes(data: &[u8]) -> Option<(u32, u32)> {
     let Ok(os2_exe::Format::Pe { header }) = os2_exe::detect(data) else { return None };
     let m = pe::Module::parse(data, header).ok()?;
-    Some((m.header.stack_reserve, m.header.stack_commit))
+    let size = |v: u64| v.min(u32::MAX as u64) as u32;
+    Some((size(m.header.stack_reserve), size(m.header.stack_commit)))
 }

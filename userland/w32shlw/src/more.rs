@@ -18,14 +18,14 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetDriveTypeW"]
     fn GetDriveTypeW(root: *const u16) -> u32;
     #[link_name = "W32OLE.CoTaskMemFree"]
-    fn CoTaskMemFree(p: u32);
+    fn CoTaskMemFree(p: usize);
 }
 
 unsafe extern "C" {
     #[link_name = "W32CRT._vsnwprintf"]
-    fn vsnwprintf(buf: *mut u16, n: u32, f: *const u16, args: u32) -> i32;
+    fn vsnwprintf(buf: *mut u16, n: usize, f: *const u16, args: usize) -> i32;
     #[link_name = "W32CRT._vsnprintf"]
-    fn vsnprintf(buf: *mut u8, n: u32, f: *const u8, args: u32) -> i32;
+    fn vsnprintf(buf: *mut u8, n: usize, f: *const u8, args: usize) -> i32;
 }
 
 const E_INVALIDARG: u32 = 0x8007_0057;
@@ -202,11 +202,11 @@ pub unsafe extern "stdcall" fn StrRStrIW(s: *const u16, end: *const u16, what: *
 /// wvnsprintf(buffer, its size, format, arguments): always ended; -1
 /// when the text did not fit.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn wvnsprintfW(buf: *mut u16, n: i32, f: *const u16, args: u32) -> i32 {
+pub unsafe extern "stdcall" fn wvnsprintfW(buf: *mut u16, n: i32, f: *const u16, args: usize) -> i32 {
     if n <= 0 {
         return -1;
     }
-    let r = unsafe { vsnwprintf(buf, n as u32, f, args) };
+    let r = unsafe { vsnwprintf(buf, n as usize, f, args) };
     if r < 0 || r >= n {
         unsafe { *buf.add(n as usize - 1) = 0 };
         return -1;
@@ -215,11 +215,11 @@ pub unsafe extern "stdcall" fn wvnsprintfW(buf: *mut u16, n: i32, f: *const u16,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn wvnsprintfA(buf: *mut u8, n: i32, f: *const u8, args: u32) -> i32 {
+pub unsafe extern "stdcall" fn wvnsprintfA(buf: *mut u8, n: i32, f: *const u8, args: usize) -> i32 {
     if n <= 0 {
         return -1;
     }
-    let r = unsafe { vsnprintf(buf, n as u32, f, args) };
+    let r = unsafe { vsnprintf(buf, n as usize, f, args) };
     if r < 0 || r >= n {
         unsafe { *buf.add(n as usize - 1) = 0 };
         return -1;
@@ -229,12 +229,12 @@ pub unsafe extern "stdcall" fn wvnsprintfA(buf: *mut u8, n: i32, f: *const u8, a
 
 /// wnsprintf's (exports.extra makes it of this).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Rs2WnsprintfW(buf: *mut u16, n: i32, f: *const u16, args: u32) -> i32 {
+pub unsafe extern "C" fn Rs2WnsprintfW(buf: *mut u16, n: i32, f: *const u16, args: usize) -> i32 {
     unsafe { wvnsprintfW(buf, n, f, args) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Rs2WnsprintfA(buf: *mut u8, n: i32, f: *const u8, args: u32) -> i32 {
+pub unsafe extern "C" fn Rs2WnsprintfA(buf: *mut u8, n: i32, f: *const u8, args: usize) -> i32 {
     unsafe { wvnsprintfA(buf, n, f, args) }
 }
 
@@ -249,13 +249,13 @@ pub unsafe extern "stdcall" fn StrRetToBufW(sr: *const u32, item: *const u8, buf
     let s = unsafe {
         match *sr {
             0 => {
-                let p = *sr.add(1);
+                let p = (sr as *const usize).add(1).read_unaligned();
                 let v = slice(p as *const u16).to_vec();
                 CoTaskMemFree(p);
                 v
             }
-            1 => wide(item.add(*sr.add(1) as usize)),
-            2 => wide(sr.add(1) as *const u8),
+            1 => wide(item.add(*sr.add(crate::W / 4) as usize)),
+            2 => wide(sr.add(crate::W / 4) as *const u8),
             _ => return E_INVALIDARG,
         }
     };

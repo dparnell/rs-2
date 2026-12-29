@@ -426,9 +426,9 @@ pub extern "C" fn _setmode(fd: i32, mode: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _get_osfhandle(fd: i32) -> u32 {
+pub extern "C" fn _get_osfhandle(fd: i32) -> usize {
     match get(fd) {
-        Some(f) => f.h,
+        Some(f) => f.h as usize,
         None => {
             set_errno(EBADF);
             0xffff_ffff
@@ -437,15 +437,15 @@ pub extern "C" fn _get_osfhandle(fd: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _open_osfhandle(h: u32, flags: i32) -> i32 {
-    let dev = unsafe { k::GetFileType(h) } == 2;
-    alloc_fd(Fd { h, text: flags & O_TEXT != 0, append: flags & O_APPEND != 0, eof: false, pending_cr: false, dev })
+pub extern "C" fn _open_osfhandle(h: usize, flags: i32) -> i32 {
+    let dev = unsafe { k::GetFileType(h as u32) } == 2;
+    alloc_fd(Fd { h: h as u32, text: flags & O_TEXT != 0, append: flags & O_APPEND != 0, eof: false, pending_cr: false, dev })
 }
 
 fn dup_handle(h: u32) -> Option<u32> {
-    let mut new = 0u32;
+    let mut new = 0usize;
     let p = unsafe { k::GetCurrentProcess() };
-    (unsafe { k::DuplicateHandle(p, h, p, &mut new, 0, 1, 2) } != 0).then_some(new)
+    (unsafe { k::DuplicateHandle(p, h, p, &mut new, 0, 1, 2) } != 0).then_some(new as u32)
 }
 
 #[unsafe(no_mangle)]

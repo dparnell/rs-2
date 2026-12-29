@@ -27,6 +27,7 @@ aligned! {
     __a_RegCloseKey => crate::RegCloseKey, 1;
     __a_RegFlushKey => crate::RegFlushKey, 1;
     __a_RegDeleteKeyA => crate::RegDeleteKeyA, 2;
+    __a_RegDeleteKeyExA => crate::RegDeleteKeyExA, 4;
     __a_RegDeleteValueA => crate::RegDeleteValueA, 2;
     __a_RegEnumKeyExA => crate::RegEnumKeyExA, 8;
     __a_RegEnumKeyA => crate::RegEnumKeyA, 4;
@@ -44,6 +45,7 @@ aligned! {
     __a_RegCreateKeyExW => crate::wide::RegCreateKeyExW, 9;
     __a_RegCreateKeyW => crate::wide::RegCreateKeyW, 3;
     __a_RegDeleteKeyW => crate::wide::RegDeleteKeyW, 2;
+    __a_RegDeleteKeyExW => crate::wide::RegDeleteKeyExW, 4;
     __a_RegDeleteValueW => crate::wide::RegDeleteValueW, 2;
     __a_RegEnumKeyExW => crate::wide::RegEnumKeyExW, 8;
     __a_RegEnumKeyW => crate::wide::RegEnumKeyW, 4;

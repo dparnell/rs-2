@@ -1,0 +1,18 @@
+# The 64-bit builds of rs2's Win32 DLLs (docs/WIN64.md): PE32+ files for a
+# Windows target, of which only the calling convention, the object format
+# and the unwind tables are used. The sources are userland's.
+[workspace]
+resolver = "3"
+members = ["w64build", "w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32cctl", "w32shell", "w32shlw", "w32sock", "w32ole", "w32xml", "w32hlink", "w32wic", "w32gdip", "w32cab", "w32msi", "w32rich", "w32mm", "w32odbcp", "w32odbc", "w32ie", "w32gl"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2

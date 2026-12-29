@@ -214,37 +214,37 @@ fn adjust(h: u32, r: &mut Rect, larger: bool) {
     }
 }
 
-fn read_item(p: u32, wide: bool, extra: usize, tab: &mut Tab) {
+fn read_item(p: usize, wide: bool, extra: usize, tab: &mut Tab) {
     let mask = rd32(p, 0);
     if mask & TCIF_STATE != 0 {
         let (st, m) = (rd32(p, 4), rd32(p, 8));
         tab.state = (tab.state & !m) | (st & m);
     }
     if mask & TCIF_TEXT != 0 {
-        tab.text = text_arg(rd32(p, 12), wide).unwrap_or_default();
+        tab.text = text_arg(rdw(p, at(12, 16)), wide).unwrap_or_default();
     }
     if mask & TCIF_IMAGE != 0 {
-        tab.image = rd32(p, 20) as i32;
+        tab.image = rd32(p, at(20, 28)) as i32;
     }
     if mask & TCIF_PARAM != 0 {
-        tab.extra = (0..extra).map(|k| unsafe { *((p + 24 + k as u32) as *const u8) }).collect();
+        tab.extra = (0..extra).map(|k| unsafe { *((p + at(24, 32) + k) as *const u8) }).collect();
     }
 }
 
-fn write_item(p: u32, wide: bool, tab: &Tab) {
+fn write_item(p: usize, wide: bool, tab: &Tab) {
     let mask = rd32(p, 0);
     if mask & TCIF_STATE != 0 {
         wr32(p, 4, tab.state & rd32(p, 8));
     }
     if mask & TCIF_TEXT != 0 {
-        put_text(&tab.text, rd32(p, 12), rd32(p, 16) as i32, wide);
+        put_text(&tab.text, rdw(p, at(12, 16)), rd32(p, at(16, 24)) as i32, wide);
     }
     if mask & TCIF_IMAGE != 0 {
-        wr32(p, 20, tab.image as u32);
+        wr32(p, at(20, 28), tab.image as u32);
     }
     if mask & TCIF_PARAM != 0 {
         for (k, &b) in tab.extra.iter().enumerate() {
-            unsafe { *((p + 24 + k as u32) as *mut u8) = b };
+            unsafe { *((p + at(24, 32) + k) as *mut u8) = b };
         }
     }
 }
@@ -335,22 +335,14 @@ fn draw_tab(hdc: u32, h: u32, t: &TabCtl, i: usize, s: u32) {
         }
     }
     if s & TCS_OWNERDRAWFIXED != 0 {
-        let mut dis = [0u32; 12];
-        dis[0] = ODT_TAB;
-        dis[1] = unsafe { GetWindowLongW(h, GWL_ID) };
-        dis[2] = i as u32;
-        dis[3] = 1; // ODA_DRAWENTIRE
-        dis[4] = sel as u32; // ODS_SELECTED
-        dis[5] = h;
-        dis[6] = hdc;
-        let inner = tab.rect;
-        dis[7] = inner.l as u32;
-        dis[8] = inner.t as u32;
-        dis[9] = inner.r as u32;
-        dis[10] = inner.b as u32;
-        dis[11] = tab.extra.get(0..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+        let id = unsafe { GetWindowLongW(h, GWL_ID) };
+        let mut data = [0u8; W];
+        for (d, x) in data.iter_mut().zip(&tab.extra) {
+            *d = *x;
+        }
+        let dis = draw_item(ODT_TAB, id, i as u32, sel as u32, h, hdc, &tab.rect, usize::from_le_bytes(data));
         let parent = unsafe { GetParent(h) };
-        unsafe { SendMessageW(parent, WM_DRAWITEM, dis[1], dis.as_ptr() as u32) };
+        unsafe { SendMessageW(parent, WM_DRAWITEM, id as usize, dis.ptr()) };
         return;
     }
     // The image and the text, centred.
@@ -414,7 +406,7 @@ fn on_paint(h: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, TabCtl {
@@ -455,14 +447,14 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             layout(h);
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETFOCUS | WM_KILLFOCUS => {
             invalidate(h);
             notify(h, if m == WM_SETFOCUS { NM_SETFOCUS } else { NM_KILLFOCUS });
@@ -516,17 +508,17 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             0
         }
-        TCM_GETIMAGELIST => t.himl,
+        TCM_GETIMAGELIST => crate::handle(t.himl),
         TCM_SETIMAGELIST => {
-            let old = core::mem::replace(&mut t.himl, l);
+            let old = core::mem::replace(&mut t.himl, l as u32);
             layout(h);
             invalidate(h);
-            old
+            crate::handle(old)
         }
-        TCM_GETITEMCOUNT => t.tabs.len() as u32,
+        TCM_GETITEMCOUNT => crate::handle(t.tabs.len() as u32),
         TCM_INSERTITEMA | TCM_INSERTITEMW => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let mut tab = Tab { text: Vec::new(), image: -1, extra: alloc::vec![0; t.extra], state: 0, rect: Rect::default() };
             read_item(l, m == TCM_INSERTITEMW, t.extra, &mut tab);
@@ -539,7 +531,7 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             layout(h);
             invalidate(h);
-            i as u32
+            crate::handle(i as u32)
         }
         TCM_SETITEMA | TCM_SETITEMW => {
             let extra = t.extra;
@@ -583,7 +575,7 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             tab.rect.write(l);
             1
         }
-        TCM_GETCURSEL => t.cur as u32,
+        TCM_GETCURSEL => crate::handle(t.cur as u32),
         TCM_SETCURSEL => {
             let old = t.cur;
             if (w as usize) < t.tabs.len() {
@@ -595,23 +587,23 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 layout(h);
                 invalidate(h);
             } else {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
-            old as u32
+            crate::handle(old as u32)
         }
-        TCM_GETCURFOCUS => t.focus as u32,
+        TCM_GETCURFOCUS => crate::handle(t.focus as u32),
         TCM_SETCURFOCUS => {
             select_by_user(h, w as i32);
             0
         }
         TCM_HITTEST => {
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let (x, y) = (rd32(l, 0) as i32, rd32(l, 4) as i32);
             let i = hit(h, x, y);
             wr32(l, 8, if i < 0 { 1 } else { 6 });
-            i as u32
+            crate::handle(i as u32)
         }
         TCM_SETITEMEXTRA => {
             if !t.tabs.is_empty() {
@@ -631,7 +623,7 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             let old = core::mem::replace(&mut t.size, (lo(l), hi(l)));
             layout(h);
             invalidate(h);
-            (old.0 as u32 & 0xffff) | (old.1 as u32) << 16
+            crate::handle((old.0 as u32 & 0xffff) | (old.1 as u32) << 16)
         }
         TCM_REMOVEIMAGE => {
             for tab in t.tabs.iter_mut() {
@@ -650,13 +642,13 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             invalidate(h);
             0
         }
-        TCM_GETROWCOUNT => t.rows as u32,
+        TCM_GETROWCOUNT => crate::handle(t.rows as u32),
         TCM_GETTOOLTIPS | TCM_SETTOOLTIPS => 0,
         TCM_SETMINTABWIDTH => {
             let old = t.min_w;
             t.min_w = if (w as i32) < 0 { 0 } else { w as i32 };
             layout(h);
-            old as u32
+            crate::handle(old as u32)
         }
         TCM_DESELECTALL => {
             for (i, tab) in t.tabs.iter_mut().enumerate() {
@@ -679,12 +671,12 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         TCM_SETEXTENDEDSTYLE => {
             let old = t.ext;
-            t.ext = if w == 0 { l } else { (t.ext & !w) | (l & w) };
-            old
+            t.ext = if w == 0 { l as u32 } else { (t.ext & (!w) as u32) | ((l & w)) as u32 };
+            crate::handle(old)
         }
-        TCM_GETEXTENDEDSTYLE => t.ext,
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        TCM_GETEXTENDEDSTYLE => crate::handle(t.ext),
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

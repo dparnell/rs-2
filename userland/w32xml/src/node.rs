@@ -20,7 +20,7 @@ fn me<'a>(this: This) -> (&'a mut Doc, usize, *mut Doc) {
 
 /// A node argument, made part of this document (copied from another
 /// document, out of where it was there).
-pub fn arg_node(p: u32, d: *mut Doc) -> Result<usize, u32> {
+pub fn arg_node(p: usize, d: *mut Doc) -> Result<usize, u32> {
     let Some((od, oi)) = node_of(p) else { return Err(err(E_INVALIDARG, "The parameter is not a node of this implementation.")) };
     if od == d {
         return Ok(oi);
@@ -31,13 +31,13 @@ pub fn arg_node(p: u32, d: *mut Doc) -> Result<usize, u32> {
     Ok(n)
 }
 
-pub fn ret_node(out: *mut u32, d: *mut Doc, n: usize) -> u32 {
+pub fn ret_node(out: *mut usize, d: *mut Doc, n: usize) -> u32 {
     put_obj(out, node_obj(d, n))
 }
 
 // ---- IXMLDOMNode ----
 
-unsafe extern "C" fn get_node_name(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_node_name(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &d.node_name(n))
 }
@@ -105,39 +105,39 @@ unsafe extern "C" fn get_node_type(this: This, out: *mut i32) -> u32 {
     put_i32(out, d.kind(n) as i32)
 }
 
-unsafe extern "C" fn get_parent(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_parent(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     ret_node(out, dp, d.parent(n))
 }
 
-unsafe extern "C" fn get_child_nodes(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_child_nodes(this: This, out: *mut usize) -> u32 {
     let (_, n, dp) = me(this);
     put_obj(out, lists::new_live(dp, n))
 }
 
-unsafe extern "C" fn get_first_child(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_first_child(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     ret_node(out, dp, d.nodes[n].children.first().copied().unwrap_or(NONE))
 }
 
-unsafe extern "C" fn get_last_child(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_last_child(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     ret_node(out, dp, d.nodes[n].children.last().copied().unwrap_or(NONE))
 }
 
-unsafe extern "C" fn get_previous(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_previous(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let s = d.sibling(n, false);
     ret_node(out, dp, s)
 }
 
-unsafe extern "C" fn get_next(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_next(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let s = d.sibling(n, true);
     ret_node(out, dp, s)
 }
 
-unsafe extern "C" fn get_attributes(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_attributes(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     if d.kind(n) != ELEMENT {
         return put_obj(out, 0);
@@ -167,7 +167,7 @@ fn insert_child(d: &mut Doc, n: usize, child: usize, before: usize) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn insert_before(this: This, new: u32, refc: Variant, out: *mut u32) -> u32 {
+unsafe extern "C" fn insert_before(this: This, new: usize, refc: Variant, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let before = if refc.is_null_or_empty() {
         NONE
@@ -189,7 +189,7 @@ unsafe extern "C" fn insert_before(this: This, new: u32, refc: Variant, out: *mu
     ret_node(out, dp, c)
 }
 
-unsafe extern "C" fn replace_child(this: This, new: u32, old: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn replace_child(this: This, new: usize, old: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let old_i = match node_of(old) {
         Some((od, oi)) if od == dp && d.nodes[oi].parent == n && d.kind(oi) != ATTRIBUTE => oi,
@@ -214,7 +214,7 @@ unsafe extern "C" fn replace_child(this: This, new: u32, old: u32, out: *mut u32
     ret_node(out, dp, old_i)
 }
 
-unsafe extern "C" fn remove_child(this: This, child: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn remove_child(this: This, child: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     match node_of(child) {
         Some((cd, ci)) if cd == dp && d.nodes[ci].parent == n && d.kind(ci) != ATTRIBUTE => {
@@ -228,7 +228,7 @@ unsafe extern "C" fn remove_child(this: This, child: u32, out: *mut u32) -> u32 
     }
 }
 
-unsafe extern "C" fn append_child(this: This, new: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn append_child(this: This, new: usize, out: *mut usize) -> u32 {
     let (_, n, dp) = me(this);
     let c = match arg_node(new, dp) {
         Ok(c) => c,
@@ -249,7 +249,7 @@ unsafe extern "C" fn has_child_nodes(this: This, out: *mut i16) -> u32 {
     put_bool(out, !d.nodes[n].children.is_empty())
 }
 
-unsafe extern "C" fn get_owner_document(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_owner_document(this: This, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     if d.kind(n) == DOCUMENT {
         return put_obj(out, 0);
@@ -257,7 +257,7 @@ unsafe extern "C" fn get_owner_document(this: This, out: *mut u32) -> u32 {
     ret_node(out, dp, 0)
 }
 
-unsafe extern "C" fn clone_node(this: This, deep: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn clone_node(this: This, deep: i32, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let deep = deep as i16 != 0;
     if d.kind(n) == DOCUMENT {
@@ -304,7 +304,7 @@ pub fn type_string(k: u8) -> &'static str {
     }
 }
 
-unsafe extern "C" fn get_type_string(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_type_string(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, type_string(d.kind(n)))
 }
@@ -317,7 +317,7 @@ pub fn node_text(d: &Doc, n: usize) -> String {
     t
 }
 
-unsafe extern "C" fn get_text(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_text(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &node_text(d, n))
 }
@@ -342,7 +342,7 @@ pub fn set_text(d: &mut Doc, n: usize, s: &str) -> u32 {
     }
 }
 
-unsafe extern "C" fn put_text(this: This, s: u32) -> u32 {
+unsafe extern "C" fn put_text(this: This, s: usize) -> u32 {
     let (d, n, _) = me(this);
     set_text(d, n, &from_bstr(s))
 }
@@ -358,7 +358,7 @@ unsafe extern "C" fn get_specified(this: This, out: *mut i16) -> u32 {
 }
 
 /// Its XDR declaration (ElementType, AttributeType).
-unsafe extern "C" fn get_definition(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_definition(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     match crate::dt::definition(d, n) {
         Some((sd, sn)) => put_obj(out, node_obj(sd, sn)),
@@ -405,7 +405,7 @@ unsafe extern "C" fn get_data_type(this: This, out: *mut Variant) -> u32 {
     }
 }
 
-unsafe extern "C" fn put_data_type(this: This, s: u32) -> u32 {
+unsafe extern "C" fn put_data_type(this: This, s: usize) -> u32 {
     let (d, n, _) = me(this);
     match crate::dt::set_type(d, n, &from_bstr(s)) {
         Ok(()) => S_OK,
@@ -413,12 +413,12 @@ unsafe extern "C" fn put_data_type(this: This, s: u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn get_xml(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_xml(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &crate::ser::xml(d, n, false))
 }
 
-fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
+fn run_xslt(this: This, style: usize) -> Result<crate::xslt::Output, u32> {
     let (d, n, _) = me(this);
     let Some((sd, si)) = node_of(style) else { return Err(err(E_INVALIDARG, "The stylesheet is not a node of this implementation.")) };
     // Modules (xsl:import, xsl:include): files, file: and http: URLs.
@@ -435,7 +435,7 @@ fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
     })
 }
 
-unsafe extern "C" fn transform_node(this: This, style: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn transform_node(this: This, style: usize, out: *mut usize) -> u32 {
     match run_xslt(this, style) {
         Ok(o) => put_bstr(out, &o.string()),
         Err(e) => e,
@@ -444,7 +444,7 @@ unsafe extern "C" fn transform_node(this: This, style: u32, out: *mut u32) -> u3
 
 /// transformNodeToObject: into a document (loaded from the result) or a
 /// stream (the result's bytes in xsl:output's encoding).
-unsafe extern "C" fn transform_to_object(this: This, style: u32, outv: Variant) -> u32 {
+unsafe extern "C" fn transform_to_object(this: This, style: usize, outv: Variant) -> u32 {
     let o = match run_xslt(this, style) {
         Ok(o) => o,
         Err(e) => return e,
@@ -464,7 +464,7 @@ pub fn bad_query(expr: &str) -> u32 {
     err(E_FAIL, &alloc::format!("Invalid query or unknown method.\r\n-->{expr}<--"))
 }
 
-unsafe extern "C" fn select_nodes(this: This, q: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn select_nodes(this: This, q: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let expr = from_bstr(q);
     match crate::xpath::select(d, n, &expr) {
@@ -473,7 +473,7 @@ unsafe extern "C" fn select_nodes(this: This, q: u32, out: *mut u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn select_single(this: This, q: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn select_single(this: This, q: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let expr = from_bstr(q);
     match crate::xpath::select(d, n, &expr) {
@@ -482,31 +482,31 @@ unsafe extern "C" fn select_single(this: This, q: u32, out: *mut u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn get_ns_uri(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_ns_uri(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &d.nodes[n].ns)
 }
 
-unsafe extern "C" fn get_prefix(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_prefix(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     let p = String::from(d.prefix(n));
     put_bstr(out, &p)
 }
 
-unsafe extern "C" fn get_base_name(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_base_name(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &d.base_name(n))
 }
 
 // ---- IXMLDOMElement ----
 
-unsafe extern "C" fn get_attribute(this: This, name: u32, out: *mut Variant) -> u32 {
+unsafe extern "C" fn get_attribute(this: This, name: usize, out: *mut Variant) -> u32 {
     let (d, n, _) = me(this);
     let a = d.attr(n, &from_bstr(name));
     if a == NONE { put_var(out, Variant::null()) } else { put_var(out, Variant::str(&d.nodes[a].value)) }
 }
 
-unsafe extern "C" fn set_attribute(this: This, name: u32, v: Variant) -> u32 {
+unsafe extern "C" fn set_attribute(this: This, name: usize, v: Variant) -> u32 {
     let (d, n, _) = me(this);
     let name = from_bstr(name);
     if let Some(e) = crate::docm::name_err(&name) {
@@ -517,7 +517,7 @@ unsafe extern "C" fn set_attribute(this: This, name: u32, v: Variant) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn remove_attribute(this: This, name: u32) -> u32 {
+unsafe extern "C" fn remove_attribute(this: This, name: usize) -> u32 {
     let (d, n, _) = me(this);
     let a = d.attr(n, &from_bstr(name));
     if a != NONE {
@@ -526,14 +526,14 @@ unsafe extern "C" fn remove_attribute(this: This, name: u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn get_attribute_node(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_attribute_node(this: This, name: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let a = d.attr(n, &from_bstr(name));
     ret_node(out, dp, a)
 }
 
 /// setAttributeNode and setNamedItem: the attribute it replaced, if any.
-pub fn set_attr_node(dp: *mut Doc, e: usize, attr: u32) -> Result<usize, u32> {
+pub fn set_attr_node(dp: *mut Doc, e: usize, attr: usize) -> Result<usize, u32> {
     let Some((ad, ai)) = node_of(attr) else { return Err(E_INVALIDARG) };
     let a_doc = unsafe { &*ad };
     if a_doc.kind(ai) != ATTRIBUTE {
@@ -571,7 +571,7 @@ impl AttrPos for usize {
     }
 }
 
-unsafe extern "C" fn set_attribute_node(this: This, attr: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn set_attribute_node(this: This, attr: usize, out: *mut usize) -> u32 {
     let (_, n, dp) = me(this);
     match set_attr_node(dp, n, attr) {
         Ok(old) => ret_node(out, dp, old),
@@ -579,7 +579,7 @@ unsafe extern "C" fn set_attribute_node(this: This, attr: u32, out: *mut u32) ->
     }
 }
 
-unsafe extern "C" fn remove_attribute_node(this: This, attr: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn remove_attribute_node(this: This, attr: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     match node_of(attr) {
         Some((ad, ai)) if ad == dp && d.kind(ai) == ATTRIBUTE && d.nodes[ai].parent == n => {
@@ -590,7 +590,7 @@ unsafe extern "C" fn remove_attribute_node(this: This, attr: u32, out: *mut u32)
     }
 }
 
-unsafe extern "C" fn get_elements_by_tag(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_elements_by_tag(this: This, name: usize, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let v = d.elements_by_name(n, &from_bstr(name));
     put_obj(out, lists::new_static(dp, v))
@@ -634,12 +634,12 @@ unsafe extern "C" fn get_value_var(this: This, out: *mut Variant) -> u32 {
     put_var(out, Variant::str(&d.nodes[n].value))
 }
 
-unsafe extern "C" fn get_value_bstr(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_value_bstr(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &d.nodes[n].value)
 }
 
-unsafe extern "C" fn put_value_bstr(this: This, s: u32) -> u32 {
+unsafe extern "C" fn put_value_bstr(this: This, s: usize) -> u32 {
     let (d, n, _) = me(this);
     d.nodes[n].value = from_bstr(s);
     S_OK
@@ -656,7 +656,7 @@ unsafe extern "C" fn char_length(this: This, out: *mut i32) -> u32 {
     put_i32(out, units(d, n).len() as i32)
 }
 
-unsafe extern "C" fn substring_data(this: This, off: i32, count: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn substring_data(this: This, off: i32, count: i32, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     let u = units(d, n);
     if let Some(e) = range_err(off, count, u.len()) {
@@ -666,7 +666,7 @@ unsafe extern "C" fn substring_data(this: This, off: i32, count: i32, out: *mut 
     put_bstr(out, &from_wide(&u[off as usize..end]))
 }
 
-unsafe extern "C" fn append_data(this: This, s: u32) -> u32 {
+unsafe extern "C" fn append_data(this: This, s: usize) -> u32 {
     let (d, n, _) = me(this);
     let s = from_bstr(s);
     d.nodes[n].value.push_str(&s);
@@ -695,7 +695,7 @@ fn splice(d: &mut Doc, n: usize, off: i32, count: i32, with: &str) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn insert_data(this: This, off: i32, s: u32) -> u32 {
+unsafe extern "C" fn insert_data(this: This, off: i32, s: usize) -> u32 {
     let (d, n, _) = me(this);
     splice(d, n, off, 0, &from_bstr(s))
 }
@@ -705,12 +705,12 @@ unsafe extern "C" fn delete_data(this: This, off: i32, count: i32) -> u32 {
     splice(d, n, off, count, "")
 }
 
-unsafe extern "C" fn replace_data(this: This, off: i32, count: i32, s: u32) -> u32 {
+unsafe extern "C" fn replace_data(this: This, off: i32, count: i32, s: usize) -> u32 {
     let (d, n, _) = me(this);
     splice(d, n, off, count, &from_bstr(s))
 }
 
-unsafe extern "C" fn split_text(this: This, off: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn split_text(this: This, off: i32, out: *mut usize) -> u32 {
     let (d, n, dp) = me(this);
     let u = units(d, n);
     if let Some(e) = range_err(off, 0, u.len()) {
@@ -730,12 +730,12 @@ unsafe extern "C" fn split_text(this: This, off: i32, out: *mut u32) -> u32 {
 
 // ---- IXMLDOMDocumentType, entity, notation ----
 
-unsafe extern "C" fn get_name(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_name(this: This, out: *mut usize) -> u32 {
     let (d, n, _) = me(this);
     put_bstr(out, &d.nodes[n].name)
 }
 
-unsafe extern "C" fn get_empty_map(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_empty_map(this: This, out: *mut usize) -> u32 {
     let (_, _, dp) = me(this);
     put_obj(out, lists::new_static(dp, Vec::new()))
 }
@@ -744,7 +744,7 @@ unsafe extern "C" fn get_null_var(_this: This, out: *mut Variant) -> u32 {
     put_var(out, Variant::null())
 }
 
-unsafe extern "C" fn get_empty_bstr(_this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_empty_bstr(_this: This, out: *mut usize) -> u32 {
     put_bstr(out, "")
 }
 

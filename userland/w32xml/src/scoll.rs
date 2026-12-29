@@ -16,15 +16,15 @@ pub struct SColl {
     pub items: Vec<(String, Rc<Schema>)>,
 }
 
-pub fn new(items: Vec<(String, Rc<Schema>)>) -> u32 {
-    Box::into_raw(Box::new(SColl { h: Hdr { vtbl: SCOLL_VTBL.0.as_ptr(), refs: 1, tag: T_SCOLL }, items })) as u32
+pub fn new(items: Vec<(String, Rc<Schema>)>) -> usize {
+    Box::into_raw(Box::new(SColl { h: Hdr { vtbl: SCOLL_VTBL.0.as_ptr(), refs: 1, tag: T_SCOLL }, items })) as usize
 }
 
 pub unsafe fn free(p: *mut Hdr) {
     drop(unsafe { Box::from_raw(p as *mut SColl) });
 }
 
-fn of<'a>(p: u32) -> Option<&'a mut SColl> {
+fn of<'a>(p: usize) -> Option<&'a mut SColl> {
     if p == 0 || unsafe { (*(p as *const Hdr)).vtbl } != SCOLL_VTBL.0.as_ptr() {
         return None;
     }
@@ -32,12 +32,12 @@ fn of<'a>(p: u32) -> Option<&'a mut SColl> {
 }
 
 /// A collection's schemas (none when `p` is not one).
-pub fn items(p: u32) -> Vec<(String, Rc<Schema>)> {
+pub fn items(p: usize) -> Vec<(String, Rc<Schema>)> {
     of(p).map(|c| c.items.clone()).unwrap_or_default()
 }
 
 /// Is `p` a schema collection of ours?
-pub fn is(p: u32) -> bool {
+pub fn is(p: usize) -> bool {
     of(p).is_some()
 }
 
@@ -48,7 +48,7 @@ fn put(c: &mut SColl, ns: String, s: Rc<Schema>) {
     }
 }
 
-unsafe extern "C" fn add(this: *mut SColl, ns: u32, v: Variant) -> u32 {
+unsafe extern "C" fn add(this: *mut SColl, ns: usize, v: Variant) -> u32 {
     let c = unsafe { &mut *this };
     let ns = from_bstr(ns);
     if v.is_null_or_empty() {
@@ -89,7 +89,7 @@ unsafe extern "C" fn add(this: *mut SColl, ns: u32, v: Variant) -> u32 {
     }
 }
 
-unsafe extern "C" fn get(this: *mut SColl, ns: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get(this: *mut SColl, ns: usize, out: *mut usize) -> u32 {
     let ns = from_bstr(ns);
     match unsafe { &*this }.items.iter().find(|(n, _)| *n == ns) {
         Some((_, s)) if !s.doc.is_null() => put_obj(out, node_obj(s.doc, 0)),
@@ -97,7 +97,7 @@ unsafe extern "C" fn get(this: *mut SColl, ns: u32, out: *mut u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn remove(this: *mut SColl, ns: u32) -> u32 {
+unsafe extern "C" fn remove(this: *mut SColl, ns: usize) -> u32 {
     let ns = from_bstr(ns);
     unsafe { &mut *this }.items.retain(|(n, _)| *n != ns);
     S_OK
@@ -107,14 +107,14 @@ unsafe extern "C" fn length(this: *mut SColl, out: *mut i32) -> u32 {
     put_i32(out, unsafe { &*this }.items.len() as i32)
 }
 
-unsafe extern "C" fn ns_uri(this: *mut SColl, i: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn ns_uri(this: *mut SColl, i: i32, out: *mut usize) -> u32 {
     match unsafe { &*this }.items.get(i as usize) {
         Some((n, _)) if i >= 0 => put_bstr(out, n),
         _ => err(E_FAIL, "The index is out of range."),
     }
 }
 
-unsafe extern "C" fn add_collection(this: *mut SColl, other: u32) -> u32 {
+unsafe extern "C" fn add_collection(this: *mut SColl, other: usize) -> u32 {
     let Some(o) = of(other) else { return err(E_INVALIDARG, "The parameter is not a schema collection.") };
     let more = o.items.clone();
     let c = unsafe { &mut *this };
@@ -124,7 +124,7 @@ unsafe extern "C" fn add_collection(this: *mut SColl, other: u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn new_enum(this: *mut SColl, out: *mut u32) -> u32 {
+unsafe extern "C" fn new_enum(this: *mut SColl, out: *mut usize) -> u32 {
     let v = unsafe { &*this }.items.iter().map(|(n, _)| n.clone()).collect();
     put_obj(out, crate::lists::new_str_enum(v))
 }

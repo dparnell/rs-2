@@ -22,6 +22,7 @@ unsafe impl<const N: usize> Sync for Vtbl<N> {}
 /// `thunks! { thunk_name => rust_fn, argument_bytes; ... }`: each thunk
 /// realigns the stack, copies `argument_bytes` of arguments (`this`
 /// included), calls `rust_fn` (an `extern "C" fn`) and returns as stdcall.
+#[cfg(target_arch = "x86")]
 #[macro_export]
 macro_rules! com_thunks {
     ($($t:ident => $f:path, $n:expr;)*) => {
@@ -49,6 +50,26 @@ macro_rules! com_thunks {
                 f = sym $f,
                 n = const $n,
                 w = const ($n / 4),
+            );
+        )*
+        unsafe extern "C" {
+            $( pub fn $t(); )*
+        }
+    };
+}
+
+/// In Win64 a function can be called as it is; the thunk is its other name.
+/// (`$n` counts the 32-bit stack's bytes.)
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! com_thunks {
+    ($($t:ident => $f:path, $n:expr;)*) => {
+        $(
+            core::arch::global_asm!(
+                concat!(".globl ", stringify!($t)),
+                concat!(stringify!($t), ":"),
+                "jmp {f}",
+                f = sym $f,
             );
         )*
         unsafe extern "C" {
@@ -126,9 +147,9 @@ pub fn guid_eq(p: *const Guid, g: &Guid) -> bool {
 
 unsafe extern "stdcall" {
     #[link_name = "W32OLE.SysAllocStringLen"]
-    fn SysAllocStringLen(s: *const u16, n: u32) -> u32;
+    fn SysAllocStringLen(s: *const u16, n: u32) -> usize;
     #[link_name = "W32OLE.SysFreeString"]
-    pub fn SysFreeString(b: u32);
+    pub fn SysFreeString(b: usize);
     #[link_name = "W32OLE.VariantClear"]
     pub fn VariantClear(v: *mut Variant) -> u32;
     #[link_name = "W32OLE.VariantChangeType"]
@@ -136,13 +157,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32OLE.VariantCopy"]
     pub fn VariantCopy(dst: *mut Variant, src: *const Variant) -> u32;
     #[link_name = "W32OLE.SafeArrayCreateVector"]
-    pub fn SafeArrayCreateVector(vt: u16, lbound: i32, n: u32) -> u32;
+    pub fn SafeArrayCreateVector(vt: u16, lbound: i32, n: u32) -> usize;
     #[link_name = "W32OLE.CreateErrorInfo"]
-    fn CreateErrorInfo(out: *mut u32) -> u32;
+    fn CreateErrorInfo(out: *mut usize) -> u32;
     #[link_name = "W32OLE.SetErrorInfo"]
-    fn SetErrorInfo(res: u32, info: u32) -> u32;
+    fn SetErrorInfo(res: u32, info: usize) -> u32;
     #[link_name = "W32OLE.GetErrorInfo"]
-    fn GetErrorInfo(res: u32, out: *mut u32) -> u32;
+    fn GetErrorInfo(res: u32, out: *mut usize) -> u32;
     #[link_name = "W32KERN.OutputDebugStringA"]
     fn OutputDebugStringA(s: *const u8);
 }
@@ -155,12 +176,12 @@ pub fn log(s: &str) {
 
 // ---- BSTRs ----
 
-pub fn bstr(s: &str) -> u32 {
+pub fn bstr(s: &str) -> usize {
     let w: Vec<u16> = s.encode_utf16().collect();
     unsafe { SysAllocStringLen(w.as_ptr(), w.len() as u32) }
 }
 
-pub fn wide(p: u32) -> Vec<u16> {
+pub fn wide(p: usize) -> Vec<u16> {
     if p == 0 {
         return Vec::new();
     }
@@ -173,7 +194,7 @@ pub fn wide(p: u32) -> Vec<u16> {
     unsafe { core::slice::from_raw_parts(p as *const u16, n) }.to_vec()
 }
 
-pub fn from_bstr(p: u32) -> String {
+pub fn from_bstr(p: usize) -> String {
     char::decode_utf16(wide(p)).map(|r| r.unwrap_or('\u{fffd}')).collect()
 }
 
@@ -182,7 +203,7 @@ pub fn from_wide(w: &[u16]) -> String {
 }
 
 /// Writes a BSTR result.
-pub fn put_bstr(out: *mut u32, s: &str) -> u32 {
+pub fn put_bstr(out: *mut usize, s: &str) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -207,7 +228,7 @@ pub fn put_i32(out: *mut i32, v: i32) -> u32 {
 }
 
 /// Writes an interface result: S_FALSE and NULL for none.
-pub fn put_obj(out: *mut u32, p: u32) -> u32 {
+pub fn put_obj(out: *mut usize, p: usize) -> u32 {
     if out.is_null() {
         if p != 0 {
             release(p);
@@ -239,8 +260,10 @@ pub struct Variant {
     pub r1: u16,
     pub r2: u16,
     pub r3: u16,
-    pub lo: u32,
-    pub hi: u32,
+    /// The value; `hi` is the upper half of an 8-byte one of the 32-bit
+    /// VARIANT (Win64: `val64`).
+    pub lo: usize,
+    pub hi: usize,
 }
 
 impl Variant {
@@ -249,6 +272,13 @@ impl Variant {
     }
     pub fn str(s: &str) -> Variant {
         Variant { vt: VT_BSTR, lo: bstr(s), ..Default::default() }
+    }
+    /// An 8-byte value.
+    pub fn long(vt: u16, v: u64) -> Variant {
+        Variant { vt, lo: v as usize, hi: if crate::PTR == 4 { (v >> 32) as usize } else { 0 }, ..Default::default() }
+    }
+    pub fn val64(&self) -> u64 {
+        self.lo as u64 | if crate::PTR == 4 { (self.hi as u64) << 32 } else { 0 }
     }
     /// Through VT_BYREF and VT_VARIANT|VT_BYREF.
     pub fn deref(&self) -> Variant {
@@ -264,9 +294,13 @@ impl Variant {
                     return Variant::default();
                 }
                 let base = v.vt & !VT_BYREF;
-                let p = v.lo as *const u32;
-                let (lo, hi) = unsafe { (*p, if matches!(base, 5 | 6 | 7 | 20 | 21) { *p.add(1) } else { 0 }) };
-                v = Variant { vt: base, lo, hi, ..Default::default() };
+                v = if matches!(base, 5 | 6 | 7 | 20 | 21) {
+                    Variant::long(base, unsafe { (v.lo as *const u64).read_unaligned() })
+                } else if base & VT_ARRAY != 0 || matches!(base, VT_BSTR | VT_DISPATCH | VT_UNKNOWN) {
+                    Variant { vt: base, lo: unsafe { *(v.lo as *const usize) }, ..Default::default() }
+                } else {
+                    Variant { vt: base, lo: unsafe { *(v.lo as *const u32) } as usize, ..Default::default() }
+                };
             } else {
                 break;
             }
@@ -278,7 +312,7 @@ impl Variant {
         v.vt == VT_EMPTY || v.vt == VT_NULL || v.vt == 10
     }
     /// The interface it holds, if it is one.
-    pub fn unk(&self) -> u32 {
+    pub fn unk(&self) -> usize {
         let v = self.deref();
         if v.vt == VT_DISPATCH || v.vt == VT_UNKNOWN { v.lo } else { 0 }
     }
@@ -334,31 +368,53 @@ pub fn put_var(out: *mut Variant, v: Variant) -> u32 {
     if v.vt == VT_NULL { S_FALSE } else { S_OK }
 }
 
+// ---- SAFEARRAYs of bytes: cDims, fFeatures, cbElements, cLocks, pvData,
+// the bounds (cElements first) ----
+
+pub unsafe fn array_data(sa: usize) -> *mut u8 {
+    unsafe { *((sa + crate::at(12, 16)) as *const *mut u8) }
+}
+
+pub unsafe fn array_bytes<'a>(sa: usize) -> &'a [u8] {
+    unsafe { core::slice::from_raw_parts(array_data(sa), *((sa + crate::at(16, 24)) as *const u32) as usize) }
+}
+
 // ---- Calling other objects ----
 
-pub unsafe fn vfn(obj: u32, slot: usize) -> usize {
+/// Calls a method: function `f` with these arguments (the object first).
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn call_words(f: usize, args: &[usize]) -> u32 {
+    // The caller takes the arguments off the stack: more of them than the
+    // function has do no harm.
+    let a: [usize; 8] = core::array::from_fn(|i| args.get(i).copied().unwrap_or(0));
+    debug_assert!(args.len() <= 8);
+    let f: unsafe extern "stdcall" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> u32 = unsafe { core::mem::transmute(f) };
+    unsafe { f(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]) }
+}
+
+pub unsafe fn vfn(obj: usize, slot: usize) -> usize {
     unsafe { *((*(obj as *const *const usize)).add(slot)) }
 }
 
-pub fn query(obj: u32, iid: &Guid) -> u32 {
+pub fn query(obj: usize, iid: &Guid) -> usize {
     if obj == 0 {
         return 0;
     }
-    let mut out = 0u32;
-    let f: unsafe extern "stdcall" fn(u32, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(obj, 0)) };
+    let mut out = 0usize;
+    let f: unsafe extern "stdcall" fn(usize, *const Guid, *mut usize) -> u32 = unsafe { core::mem::transmute(vfn(obj, 0)) };
     if unsafe { f(obj, iid, &mut out) } != 0 { 0 } else { out }
 }
 
-pub fn add_ref(obj: u32) {
+pub fn add_ref(obj: usize) {
     if obj != 0 {
-        let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(vfn(obj, 1)) };
+        let f: unsafe extern "stdcall" fn(usize) -> u32 = unsafe { core::mem::transmute(vfn(obj, 1)) };
         unsafe { f(obj) };
     }
 }
 
-pub fn release(obj: u32) {
+pub fn release(obj: usize) {
     if obj != 0 {
-        let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(vfn(obj, 2)) };
+        let f: unsafe extern "stdcall" fn(usize) -> u32 = unsafe { core::mem::transmute(vfn(obj, 2)) };
         unsafe { f(obj) };
     }
 }
@@ -370,15 +426,15 @@ pub fn release(obj: u32) {
 pub fn err(hr: u32, msg: &str) -> u32 {
     log(&alloc::format!("w32xml: {msg}"));
     unsafe {
-        let mut cei = 0u32;
+        let mut cei = 0usize;
         if CreateErrorInfo(&mut cei) != S_OK || cei == 0 {
             return hr;
         }
-        let set: unsafe extern "stdcall" fn(u32, u32) -> u32 = core::mem::transmute(vfn(cei, 4));
+        let set: unsafe extern "stdcall" fn(usize, usize) -> u32 = core::mem::transmute(vfn(cei, 4));
         let src = bstr("msxml3.dll");
         set(cei, src);
         SysFreeString(src);
-        let set: unsafe extern "stdcall" fn(u32, u32) -> u32 = core::mem::transmute(vfn(cei, 5));
+        let set: unsafe extern "stdcall" fn(usize, usize) -> u32 = core::mem::transmute(vfn(cei, 5));
         let mut text = String::from(msg);
         text.push_str("\r\n");
         let desc = bstr(&text);
@@ -399,13 +455,13 @@ pub fn clear_err() {
 
 /// Takes the thread's error info: (source, description).
 pub fn take_err() -> Option<(String, String)> {
-    let mut ei = 0u32;
+    let mut ei = 0usize;
     if unsafe { GetErrorInfo(0, &mut ei) } != S_OK || ei == 0 {
         return None;
     }
     let get = |slot: usize| -> String {
-        let mut b = 0u32;
-        let f: unsafe extern "stdcall" fn(u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(ei, slot)) };
+        let mut b = 0usize;
+        let f: unsafe extern "stdcall" fn(usize, *mut usize) -> u32 = unsafe { core::mem::transmute(vfn(ei, slot)) };
         unsafe { f(ei, &mut b) };
         let s = from_bstr(b);
         unsafe { SysFreeString(b) };
@@ -421,19 +477,19 @@ pub fn take_err() -> Option<(String, String)> {
 struct Sei {
     vtbl: *const Fp,
     refs: u32,
-    outer: u32,
+    outer: usize,
 }
 
-unsafe extern "C" fn sei_qi(this: *mut Sei, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "C" fn sei_qi(this: *mut Sei, iid: *const Guid, out: *mut usize) -> u32 {
     if !iid.is_null() && !out.is_null() && unsafe { *iid } == IID_SUPPORTERRORINFO {
         unsafe {
             (*this).refs += 1;
-            *out = this as u32;
+            *out = this as usize;
         }
         return S_OK;
     }
     let outer = unsafe { (*this).outer };
-    let f: unsafe extern "stdcall" fn(u32, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(outer, 0)) };
+    let f: unsafe extern "stdcall" fn(usize, *const Guid, *mut usize) -> u32 = unsafe { core::mem::transmute(vfn(outer, 0)) };
     unsafe { f(outer, iid, out) }
 }
 
@@ -469,9 +525,9 @@ com_thunks! {
 
 static SEI_VTBL: Vtbl<4> = Vtbl([__sei_qi, __sei_addref, __sei_release, __sei_supports]);
 
-fn new_sei(outer: u32) -> u32 {
+fn new_sei(outer: usize) -> usize {
     add_ref(outer);
-    Box::into_raw(Box::new(Sei { vtbl: SEI_VTBL.0.as_ptr(), refs: 1, outer })) as u32
+    Box::into_raw(Box::new(Sei { vtbl: SEI_VTBL.0.as_ptr(), refs: 1, outer })) as usize
 }
 
 // ---- Our objects ----
@@ -497,7 +553,7 @@ pub struct Hdr {
     pub tag: u32,
 }
 
-pub fn is_ours(p: u32) -> bool {
+pub fn is_ours(p: usize) -> bool {
     p != 0 && crate::node::is_node_vtbl(unsafe { (*(p as *const Hdr)).vtbl })
 }
 
@@ -531,7 +587,7 @@ pub fn doc_release(d: *mut Doc) {
 }
 
 /// The node's object, referenced once more (made when it has none).
-pub fn node_obj(d: *mut Doc, idx: usize) -> u32 {
+pub fn node_obj(d: *mut Doc, idx: usize) -> usize {
     if idx == crate::dom::NONE {
         return 0;
     }
@@ -542,14 +598,14 @@ pub fn node_obj(d: *mut Doc, idx: usize) -> u32 {
         return c;
     }
     let vtbl = crate::node::vtbl_for(doc.nodes[idx].kind);
-    let o = Box::into_raw(Box::new(NodeObj { h: Hdr { vtbl, refs: 1, tag: T_NODE }, doc: d, idx })) as u32;
+    let o = Box::into_raw(Box::new(NodeObj { h: Hdr { vtbl, refs: 1, tag: T_NODE }, doc: d, idx })) as usize;
     doc.nodes[idx].com = o;
     doc_hold(d);
     o
 }
 
 /// The (doc, node) of one of our node objects.
-pub fn node_of(p: u32) -> Option<(*mut Doc, usize)> {
+pub fn node_of(p: usize) -> Option<(*mut Doc, usize)> {
     if !is_ours(p) {
         return None;
     }
@@ -559,7 +615,7 @@ pub fn node_of(p: u32) -> Option<(*mut Doc, usize)> {
 
 // IUnknown for every object of ours.
 
-pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *mut u32) -> u32 {
+pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -570,7 +626,7 @@ pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *m
     let g = unsafe { *iid };
     let h = unsafe { &*this };
     if g == IID_SUPPORTERRORINFO && h.tag != T_FACTORY && h.tag != T_ENUM {
-        unsafe { *out = new_sei(this as u32) };
+        unsafe { *out = new_sei(this as usize) };
         return S_OK;
     }
     let ok = g == IID_IUNKNOWN
@@ -601,7 +657,7 @@ pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *m
         if h.tag != T_FACTORY {
             (*this).refs += 1;
         }
-        *out = this as u32;
+        *out = this as usize;
     }
     S_OK
 }
@@ -648,21 +704,21 @@ pub(crate) unsafe extern "C" fn unk_release(this: *mut Hdr) -> u32 {
 
 // IDispatch's first two for everything: no type information.
 
-pub(crate) unsafe extern "C" fn disp_count(_this: u32, n: *mut u32) -> u32 {
+pub(crate) unsafe extern "C" fn disp_count(_this: usize, n: *mut u32) -> u32 {
     if !n.is_null() {
         unsafe { *n = 0 };
     }
     S_OK
 }
 
-pub(crate) unsafe extern "C" fn disp_typeinfo(_this: u32, _i: u32, _lcid: u32, out: *mut u32) -> u32 {
+pub(crate) unsafe extern "C" fn disp_typeinfo(_this: usize, _i: u32, _lcid: u32, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
     E_NOTIMPL
 }
 
-pub(crate) unsafe extern "C" fn not_impl(_this: u32) -> u32 {
+pub(crate) unsafe extern "C" fn not_impl(_this: usize) -> u32 {
     E_NOTIMPL
 }
 

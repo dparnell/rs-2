@@ -2,13 +2,32 @@
    Prints a line per failed check and ends with "w32test done: N
    failure(s)"; the exit code is the number of failures. "W32TEST GROUP..."
    runs only the named groups: BASIC FILE MEM THREAD SEH PROC STR TIME
-   CON DLL. */
+   CON DLL RTTI. W32TST64 is its x64 build (build.sh). */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <excpt.h>
 #include <stdarg.h>
+
+#ifdef _WIN64
+#define PROGRAM "W32TST64"
+#define DLLNAME "W32DLL64.DLL"
+/* Clang's; it guards calls only, so what faults is in functions. */
+#define _try __try
+#define _except __except
+#define _finally __finally
+#define DLLADD "W32DllAdd"
+extern IMAGE_DOS_HEADER __ImageBase;
+#define IMAGE_BASE ((HMODULE)&__ImageBase)
+#define OUTLINE __attribute__((noinline))
+#else
+#define PROGRAM "W32TEST"
+#define DLLNAME "W32DLL.DLL"
+#define DLLADD "_W32DllAdd@8"
+#define IMAGE_BASE ((HMODULE)0x400000)
+#define OUTLINE
+#endif
 
 /* W32DLL.DLL's exports (bound at load time). */
 __declspec(dllimport) extern LONG W32DllAttaches;
@@ -33,6 +52,7 @@ static void check(int ok, const char *what)
 
 static void t_basic(void)
 {
+    static char cmdline[1024];
     DWORD v = GetVersion();
     OSVERSIONINFOA vi;
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -58,8 +78,8 @@ static void t_basic(void)
     check(GetLastError() == 1234, "SetLastError/GetLastError");
     check(GetCurrentProcessId() != 0, "GetCurrentProcessId");
     check(GetCurrentThreadId() != 0, "GetCurrentThreadId");
-    check(GetCommandLineA() != NULL && strstr(GetCommandLineA(), "W32TEST") != NULL || strstr(GetCommandLineA(), "w32test") != NULL, "GetCommandLineA has the program");
-    check(GetModuleHandleA(NULL) == (HMODULE)0x400000, "GetModuleHandle(NULL) is the image base");
+    check(GetCommandLineA() != NULL && strstr(_strupr(strcpy(cmdline, GetCommandLineA())), PROGRAM) != NULL, "GetCommandLineA has the program");
+    check(GetModuleHandleA(NULL) == IMAGE_BASE, "GetModuleHandle(NULL) is the image base");
     check(GetModuleHandleA("KERNEL32.DLL") != NULL, "GetModuleHandle(KERNEL32)");
     check(GetProcAddress(GetModuleHandleA("KERNEL32"), "GetTickCount") == (FARPROC)GetTickCount, "GetProcAddress(GetTickCount)");
     check(GetProcAddress(GetModuleHandleA("KERNEL32"), "NoSuchFunction") == NULL, "GetProcAddress of a missing name");
@@ -153,7 +173,7 @@ static void t_mem(void)
     HGLOBAL g;
 
     p = VirtualAlloc(NULL, 0x20000, MEM_RESERVE, PAGE_NOACCESS);
-    check(p != NULL && ((DWORD)p & 0xffff) == 0, "VirtualAlloc MEM_RESERVE (64 KB aligned)");
+    check(p != NULL && ((ULONG_PTR)p & 0xffff) == 0, "VirtualAlloc MEM_RESERVE (64 KB aligned)");
     check(VirtualAlloc(p, 0x1000, MEM_COMMIT, PAGE_READWRITE) == p, "VirtualAlloc MEM_COMMIT of a page");
     p[0] = 1;
     p[0xfff] = 2;
@@ -213,7 +233,7 @@ static DWORD WINAPI worker(LPVOID arg)
         shared_total++;
         LeaveCriticalSection(&cs);
     }
-    return TlsGetValue(tls_index) == arg ? (DWORD)arg : 0;
+    return TlsGetValue(tls_index) == arg ? (DWORD)(ULONG_PTR)arg : 0;
 }
 
 static DWORD WINAPI deep(LPVOID arg)
@@ -323,10 +343,44 @@ static volatile int *null_ptr = NULL;
 static char *fix_target;
 static char fix_page[16];
 
+#ifdef _WIN64
+#define AX Rax
+/* Writes through a null pointer in RAX; what RAX is then. */
+OUTLINE static ULONG_PTR write_ax(void)
+{
+    ULONG_PTR r;
+    __asm__ volatile("xorl %%eax, %%eax\n\tmovb $7, (%%rax)" : "=a"(r) : : "memory");
+    return r;
+}
+#else
+#define AX Eax
+static ULONG_PTR write_ax(void)
+{
+    ULONG_PTR r;
+    _asm {
+        xor eax, eax
+        mov byte ptr [eax], 7
+        mov r, eax
+    }
+    return r;
+}
+#endif
+
+OUTLINE static void write_null(void)
+{
+    *null_ptr = 1;
+}
+
+OUTLINE static int divide(void)
+{
+    volatile int r = 10 / zero;
+    return r;
+}
+
 static LONG fixer(EXCEPTION_POINTERS *ep)
 {
-    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ep->ContextRecord->Eax == 0) {
-        ep->ContextRecord->Eax = (DWORD)fix_page;
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ep->ContextRecord->AX == 0) {
+        ep->ContextRecord->AX = (ULONG_PTR)fix_page;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -334,13 +388,14 @@ static LONG fixer(EXCEPTION_POINTERS *ep)
 
 static void t_seh(void)
 {
-    int caught = 0, r = 0;
+    volatile int caught = 0;
+    ULONG_PTR r = 0;
     ULONG_PTR args[2] = { 11, 22 };
     LONG info0 = 0, info1 = 0;
     DWORD nparams = 0;
 
     _try {
-        *null_ptr = 1;
+        write_null();
     } _except (filter(GetExceptionCode())) {
         caught = 1;
     }
@@ -348,7 +403,7 @@ static void t_seh(void)
 
     caught = 0;
     _try {
-        r = 10 / zero;
+        r = divide();
     } _except (filter(GetExceptionCode())) {
         caught = 1;
     }
@@ -387,15 +442,11 @@ static void t_seh(void)
     /* EXCEPTION_CONTINUE_EXECUTION with a context the filter fixed. */
     r = 0;
     _try {
-        _asm {
-            xor eax, eax
-            mov byte ptr [eax], 7
-            mov r, eax
-        }
+        r = write_ax();
     } _except (fixer(GetExceptionInformation())) {
-        r = -1;
+        r = 1;
     }
-    check(r == (int)fix_page && fix_page[0] == 7, "EXCEPTION_CONTINUE_EXECUTION with a changed context");
+    check(r == (ULONG_PTR)fix_page && fix_page[0] == 7, "EXCEPTION_CONTINUE_EXECUTION with a changed context");
 
     check(SetUnhandledExceptionFilter(top_filter) != top_filter, "SetUnhandledExceptionFilter");
 }
@@ -410,7 +461,7 @@ static void t_proc(void)
     DWORD code = 0;
     SYSTEM_INFO sys;
 
-    check(GetModuleFileNameA(NULL, buf, sizeof buf) > 0 && strstr(buf, "W32TEST.EXE") != NULL, "GetModuleFileNameA(NULL)");
+    check(GetModuleFileNameA(NULL, buf, sizeof buf) > 0 && strstr(buf, PROGRAM ".EXE") != NULL, "GetModuleFileNameA(NULL)");
     GetSystemInfo(&sys);
     check(sys.dwPageSize == 4096 && sys.dwAllocationGranularity == 65536 && sys.dwNumberOfProcessors >= 1, "GetSystemInfo");
     check(SetEnvironmentVariableA("W32TESTVAR", "value1"), "SetEnvironmentVariableA");
@@ -448,7 +499,11 @@ static void t_proc(void)
         typedef LONG(WINAPI * GETVER)(OSVERSIONINFOW *);
         GETVER get = (GETVER)(void *)GetProcAddress(GetModuleHandleA("ntdll"), "RtlGetVersion");
         OSVERSIONINFOW v = {sizeof v};
+#ifdef _WIN64
+        check(get && get(&v) == 0 && v.dwMajorVersion == 6 && v.dwMinorVersion == 1, "RtlGetVersion: 6.1");
+#else
         check(get && get(&v) == 0 && v.dwMajorVersion == 5 && v.dwMinorVersion == 1, "RtlGetVersion: 5.1");
+#endif
     }
     SetEnvironmentVariableA("__COMPAT_LAYER", "WIN7RTM");
     GetModuleFileNameA(NULL, buf, sizeof buf);
@@ -684,13 +739,13 @@ static void t_dll(void)
 
     check(W32DllAttaches == 1, "W32DLL's DllMain ran once (DLL_PROCESS_ATTACH)");
     check(W32DllAdd(2, 3) == 5, "a call into W32DLL");
-    h = GetModuleHandleA("W32DLL.DLL");
+    h = GetModuleHandleA(DLLNAME);
     check(h != NULL && h == W32DllSelf(), "GetModuleHandle(W32DLL) is its base");
-    h = LoadLibraryA("W32DLL.DLL");
+    h = LoadLibraryA(DLLNAME);
     check(h != NULL && h == W32DllSelf(), "LoadLibrary of a loaded DLL");
     /* Open Watcom exports stdcall names decorated, as Windows' own
        GetProcAddress needs them. */
-    add = (int (WINAPI *)(int, int))GetProcAddress(h, "_W32DllAdd@8");
+    add = (int (WINAPI *)(int, int))GetProcAddress(h, DLLADD);
     check(add != NULL && add(4, 5) == 9, "GetProcAddress in W32DLL");
     check(W32DllAttaches == 1, "no second DLL_PROCESS_ATTACH");
     check(FreeLibrary(h), "FreeLibrary");
@@ -705,26 +760,66 @@ struct group {
 /* MSVC's RTTI as its compiler lays it out, made by hand (Open Watcom's C++
  * has its own): class D : public B1, public B2, private B3. */
 typedef struct { void *vft; void *spare; char name[16]; } TypeDesc;
-typedef struct { void *td; DWORD contained; int mdisp, pdisp, vdisp; DWORD attr; } BaseDesc;
-typedef struct { DWORD sig, attr, count; BaseDesc **bases; } Hierarchy;
-typedef struct { DWORD sig; int offset, cd; TypeDesc *td; Hierarchy *h; } Locator;
 static TypeDesc td_d = { NULL, NULL, ".?AVD@@" }, td_b1 = { NULL, NULL, ".?AVB1@@" },
     td_b2 = { NULL, NULL, ".?AVB2@@" }, td_b2_other = { NULL, NULL, ".?AVB2@@" },
     td_b3 = { NULL, NULL, ".?AVB3@@" }, td_x = { NULL, NULL, ".?AVX@ns@@" };
+#ifdef _WIN64
+/* On x64 the tables hold offsets in the image: filled in by rtti_init. */
+#define TI_NAME "?name@type_info@@QEBAPEBDXZ"
+#define TI_EQ "??8type_info@@QEBAHAEBV0@@Z"
+#define TI_NE "??9type_info@@QEBAHAEBV0@@Z"
+typedef struct { DWORD td, contained; int mdisp, pdisp, vdisp; DWORD attr, h; } BaseDesc;
+typedef struct { DWORD sig, attr, count, bases; } Hierarchy;
+typedef struct { DWORD sig; int offset, cd; DWORD td, h, self; } Locator;
+static BaseDesc bd[4] = { { 0, 3, 0, -1, 0, 0 }, { 0, 0, 0, -1, 0, 0 }, { 0, 0, 16, -1, 0, 0 }, { 0, 0, 32, -1, 0, 1 } };
+static DWORD bases_d[4];
+static Hierarchy h_d = { 0, 1, 4 };
+static Locator col_d0 = { 1, 0 }, col_d8 = { 1, 16 }, col_d16 = { 1, 32 };
+static DWORD rva(void *p) { return (DWORD)((char *)p - (char *)GetModuleHandleA(NULL)); }
+static void rtti_init(void)
+{
+    TypeDesc *td[4] = { &td_d, &td_b1, &td_b2, &td_b3 };
+    Locator *col[3] = { &col_d0, &col_d8, &col_d16 };
+    int i;
+    for (i = 0; i < 4; i++) {
+        bd[i].td = rva(td[i]);
+        bases_d[i] = rva(&bd[i]);
+    }
+    h_d.bases = rva(bases_d);
+    for (i = 0; i < 3; i++) {
+        col[i]->td = rva(&td_d);
+        col[i]->h = rva(&h_d);
+        col[i]->self = rva(col[i]);
+    }
+}
+#else
+#define TI_NAME "?name@type_info@@QBEPBDXZ"
+#define TI_EQ "??8type_info@@QBEHABV0@@Z"
+#define TI_NE "??9type_info@@QBEHABV0@@Z"
+#define rtti_init()
+typedef struct { void *td; DWORD contained; int mdisp, pdisp, vdisp; DWORD attr; } BaseDesc;
+typedef struct { DWORD sig, attr, count; BaseDesc **bases; } Hierarchy;
+typedef struct { DWORD sig; int offset, cd; TypeDesc *td; Hierarchy *h; } Locator;
 static BaseDesc bd_d = { &td_d, 3, 0, -1, 0, 0 }, bd_b1 = { &td_b1, 0, 0, -1, 0, 0 },
     bd_b2 = { &td_b2, 0, 8, -1, 0, 0 }, bd_b3 = { &td_b3, 0, 16, -1, 0, 1 };
 static BaseDesc *bases_d[] = { &bd_d, &bd_b1, &bd_b2, &bd_b3 };
 static Hierarchy h_d = { 0, 1, 4, bases_d };
 static Locator col_d0 = { 0, 0, 0, &td_d, &h_d }, col_d8 = { 0, 8, 0, &td_d, &h_d }, col_d16 = { 0, 16, 0, &td_d, &h_d };
+#endif
 static void *vt_d0[] = { &col_d0, NULL }, *vt_d8[] = { &col_d8, NULL }, *vt_d16[] = { &col_d16, NULL };
 typedef void *(__cdecl *dyncast_t)(void *, LONG, void *, void *, int);
 typedef void *(__cdecl *typeid_t)(void *);
-/* thiscall: the object in ECX, the rest on the stack, popped by the callee */
 static FARPROC ti_name, ti_eq, ti_ne;
+#ifdef _WIN64
+#define this0(f, obj) (((const char *(*)(void *))(f))(obj))
+#define this1(f, obj, arg) (((int (*)(void *, void *))(f))(obj, arg))
+#else
+/* thiscall: the object in ECX, the rest on the stack, popped by the callee */
 static const char *this0(FARPROC f, void *obj);
 #pragma aux this0 = "call eax" parm [eax] [ecx] value [eax] modify [eax ecx edx];
 static int this1(FARPROC f, void *obj, void *arg);
 #pragma aux this1 = "push ebx" "call eax" parm [eax] [ecx] [ebx] value [eax] modify [eax ecx edx];
+#endif
 
 static void t_rtti(void)
 {
@@ -733,9 +828,10 @@ static void t_rtti(void)
     dyncast_t dc = (dyncast_t)GetProcAddress(crt, "__RTDynamicCast");
     typeid_t tid = (typeid_t)GetProcAddress(crt, "__RTtypeid");
     typeid_t tovoid = (typeid_t)GetProcAddress(crt, "__RTCastToVoid");
-    ti_name = GetProcAddress(crt, "?name@type_info@@QBEPBDXZ");
-    ti_eq = GetProcAddress(crt, "??8type_info@@QBEHABV0@@Z");
-    ti_ne = GetProcAddress(crt, "??9type_info@@QBEHABV0@@Z");
+    rtti_init();
+    ti_name = GetProcAddress(crt, TI_NAME);
+    ti_eq = GetProcAddress(crt, TI_EQ);
+    ti_ne = GetProcAddress(crt, TI_NE);
     check(dc && tid && tovoid && ti_name && ti_eq && ti_ne, "the RTTI functions are exported");
     if (!(dc && tid && tovoid && ti_name && ti_eq && ti_ne))
         return;

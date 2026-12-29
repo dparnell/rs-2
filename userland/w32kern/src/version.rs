@@ -336,14 +336,14 @@ pub fn program_string(name: &str) -> Option<Vec<u8>> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VerQueryValueW(block: *const u8, sub: *const u16, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn VerQueryValueW(block: *const u8, sub: *const u16, out: *mut usize, len: *mut u32) -> i32 {
     if block.is_null() || sub.is_null() {
         return FALSE;
     }
     let Some((v, vlen, _)) = find(block, unsafe { wstr(sub) }) else { return FALSE };
     unsafe {
         if !out.is_null() {
-            *out = block.add(v) as u32;
+            *out = block.add(v) as usize;
         }
         if !len.is_null() {
             *len = vlen as u32;
@@ -353,12 +353,12 @@ pub unsafe extern "stdcall" fn VerQueryValueW(block: *const u8, sub: *const u16,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VerQueryValueA(block: *const u8, sub: *const u8, out: *mut u32, len: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn VerQueryValueA(block: *const u8, sub: *const u8, out: *mut usize, len: *mut u32) -> i32 {
     if block.is_null() || sub.is_null() {
         return FALSE;
     }
     let Some((v, vlen, text)) = find(block, &to_wide(unsafe { cstr(sub) })) else { return FALSE };
-    let mut p = unsafe { block.add(v) } as u32;
+    let mut p = unsafe { block.add(v) } as usize;
     if text && vlen > 0 {
         // An ANSI copy after the resource (see `info`).
         let total = unsafe { (block as *const u16).read_unaligned() } as usize;
@@ -373,7 +373,7 @@ pub unsafe extern "stdcall" fn VerQueryValueA(block: *const u8, sub: *const u8, 
                 *d.add(a.len()) = 0;
                 (block.add(at) as *mut u32).write_unaligned((cursor + a.len() + 1) as u32);
             }
-            p = unsafe { block.add(cursor) } as u32;
+            p = (unsafe { block.add(cursor) } as u32) as usize;
         }
     }
     unsafe {
@@ -514,12 +514,12 @@ pub unsafe extern "stdcall" fn VerInstallFileA(flags: u32, src: *const u8, dest:
     }
     let zp = crate::z(&to);
     let h = unsafe { crate::file::CreateFileA(zp.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 2, 0x80, 0) };
-    if h == u32::MAX {
+    if h as u32 == u32::MAX {
         return VIF_CANNOTCREATE;
     }
     let mut put = 0u32;
-    let ok = unsafe { crate::file::WriteFile(h, data.as_ptr(), data.len() as u32, &mut put, 0) } != 0 && put as usize == data.len();
-    crate::handles::CloseHandle(h);
+    let ok = unsafe { crate::file::WriteFile(h as u32, data.as_ptr(), data.len() as u32, &mut put, 0) } != 0 && put as usize == data.len();
+    crate::handles::CloseHandle(h as u32);
     if !ok {
         return VIF_OUTOFMEMORY;
     }

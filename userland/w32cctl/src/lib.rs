@@ -46,8 +46,27 @@ mod tooltip;
 mod trackbar;
 mod tree;
 mod updown;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod win;
+#[cfg(target_arch = "x86_64")]
+mod x64;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const W: usize = size_of::<usize>();
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if W == 8 { o64 } else { o32 }
+}
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
@@ -68,7 +87,7 @@ pub extern "stdcall" fn InitCommonControls() {
 
 /// InitCommonControlsEx(INITCOMMONCONTROLSEX): TRUE.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitCommonControlsEx(_p: u32) -> i32 {
+pub extern "stdcall" fn InitCommonControlsEx(_p: usize) -> i32 {
     classes::register();
     1
 }
@@ -90,6 +109,6 @@ pub unsafe extern "stdcall" fn DllGetVersion(p: *mut u32) -> u32 {
 
 /// _TrackMouseEvent: USER32's TrackMouseEvent.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn _TrackMouseEvent(p: u32) -> i32 {
+pub extern "stdcall" fn _TrackMouseEvent(p: usize) -> i32 {
     unsafe { win::TrackMouseEvent(p) }
 }

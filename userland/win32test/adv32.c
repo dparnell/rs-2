@@ -34,6 +34,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN64
+#define EIP Rip
+#define SELF "ADV64.EXE"
+#else
+#define EIP Eip
+#define SELF "ADV32.EXE"
+#endif
+
 static int failures, checks;
 
 static void say(const char *s)
@@ -587,6 +595,7 @@ static void file_locks(void)
  * __finally block's __try inside an __except block's __try; the filter
  * takes the access violation, the __finally runs, the __except block
  * returns 1. */
+#ifndef _WIN64
 void *eh3;
 int seh_finally_ran;
 int msvc_seh(void);
@@ -641,6 +650,7 @@ __asm__(
     ".long 0, 0, _seh_finally\n"
     ".text\n"
     ".att_syntax\n");
+#endif
 
 /* A thread created suspended runs only when resumed. */
 static volatile LONG susp_ran;
@@ -670,6 +680,7 @@ static void msvcrt_more(void)
     double (*ftol_in)(void);
     char t[32] = "AB_XXXXXX";
     char *(*mktemp_)(char *);
+#ifndef _WIN64
     eh3 = crt ? (void *)GetProcAddress(crt, "_except_handler3") : NULL;
     check("MSVCRT _except_handler3", eh3 != NULL);
     if (eh3) {
@@ -679,6 +690,7 @@ static void msvcrt_more(void)
     }
     check("MSVCRT _ftol, _adjust_fdiv, _sys_errlist", crt && GetProcAddress(crt, "_ftol") && GetProcAddress(crt, "_adjust_fdiv")
         && GetProcAddress(crt, "_sys_errlist") && GetProcAddress(crt, "_sys_nerr"));
+#endif
     mktemp_ = crt ? (void *)GetProcAddress(crt, "_mktemp") : NULL;
     check("_mktemp", mktemp_ && mktemp_(t) == t && t[3] == 'a' && strchr(t, 'X') == NULL);
     (void)ftol_in;
@@ -825,11 +837,12 @@ static void winsock(HWND wnd)
 
     {
         /* Indy's WSADATA is a packed 398-byte record: nothing past
-           iMaxUdpDg (394 bytes) is written. */
-        unsigned char raw[400];
+           iMaxUdpDg (394 bytes) is written. (x64's has other offsets.) */
+        const int end = sizeof(void *) == 8 ? 402 : 394;
+        unsigned char raw[408];
         memset(raw, 0xaa, sizeof raw);
         WSAStartup(MAKEWORD(2, 2), (WSADATA *)raw);
-        check("WSAStartup writes no more than 394 bytes", raw[394] == 0xaa && raw[397] == 0xaa && raw[399] == 0xaa && raw[0] == 2);
+        check("WSAStartup writes no more than 394 bytes", raw[end] == 0xaa && raw[end + 3] == 0xaa && raw[end + 5] == 0xaa && raw[0] == 2);
         WSACleanup();
     }
     r = WSAStartup(MAKEWORD(1, 1), &wsa);
@@ -1687,7 +1700,7 @@ static void shell(void)
         memset(&sr, 0, sizeof sr);
         IShellFolder_GetDisplayNameOf(sf, child, SHGDN_INFOLDER, &sr);
         strret(&sr, child, buf, sizeof buf);
-        if (lstrcmpiA(buf, "ADV32.EXE") == 0) {
+        if (lstrcmpiA(buf, SELF) == 0) {
             attrs = 0xffffffff;
             found = IShellFolder_GetAttributesOf(sf, 1, (LPCITEMIDLIST *)&child, &attrs) == S_OK && !(attrs & SFGAO_FOLDER) && (attrs & SFGAO_FILESYSTEM);
             if (IShellFolder_QueryInterface(sf, &IID_IShellFolder2, (void **)&sf2) == S_OK) {
@@ -1926,10 +1939,11 @@ static void kernel_more(void)
 
 /* KERNEL32's image in a debuggee, as a debugger reads it: the address
  * of an export found through its export table. */
-static DWORD remote_export(HANDLE process, DWORD base, const char *want)
+
+static UINT_PTR remote_export(HANDLE process, UINT_PTR base, const char *want)
 {
     IMAGE_DOS_HEADER dos;
-    IMAGE_NT_HEADERS32 nt;
+    IMAGE_NT_HEADERS nt;
     IMAGE_EXPORT_DIRECTORY dir;
     SIZE_T got;
     DWORD i, rva, fn;
@@ -2031,7 +2045,7 @@ static void debugging_threads(void)
             for (i = 0; i < nthreads; i++) {
                 CONTEXT ctx;
                 ctx.ContextFlags = CONTEXT_FULL;
-                if ((DWORD)(UINT_PTR)threads[i][0] == ev.dwThreadId && GetThreadContext(threads[i][1], &ctx) && ctx.Eip)
+                if ((DWORD)(UINT_PTR)threads[i][0] == ev.dwThreadId && GetThreadContext(threads[i][1], &ctx) && ctx.EIP)
                     ctx_ok++;
             }
         } else if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
@@ -2086,14 +2100,14 @@ static void debugging(void)
                 CloseHandle(ev.u.LoadDll.hFile);
             {
                 /* KERNEL32, with its exports where ours are. */
-                DWORD at = 0;
+                UINT_PTR at = 0;
                 char path[MAX_PATH] = "";
                 SIZE_T got;
-                if (ev.u.LoadDll.lpImageName && ReadProcessMemory(process, ev.u.LoadDll.lpImageName, &at, 4, &got) && at)
+                if (ev.u.LoadDll.lpImageName && ReadProcessMemory(process, ev.u.LoadDll.lpImageName, &at, sizeof at, &got) && at)
                     ReadProcessMemory(process, (LPCVOID)(UINT_PTR)at, path, sizeof path - 1, &got);
                 if (strstr(path, "KERNEL32.DLL") && !breaks)
-                    k32 = remote_export(process, (DWORD)(UINT_PTR)ev.u.LoadDll.lpBaseOfDll, "VirtualAlloc")
-                          == (DWORD)(UINT_PTR)GetProcAddress(GetModuleHandleA("kernel32"), "VirtualAlloc");
+                    k32 = remote_export(process, (UINT_PTR)ev.u.LoadDll.lpBaseOfDll, "VirtualAlloc")
+                          == (UINT_PTR)GetProcAddress(GetModuleHandleA("kernel32"), "VirtualAlloc");
             }
             break;
         case EXCEPTION_DEBUG_EVENT:
@@ -2102,7 +2116,7 @@ static void debugging(void)
                 if (breaks == 2) {
                     ctx.ContextFlags = CONTEXT_CONTROL;
                     eip_ok = GetThreadContext(thread, &ctx)
-                             && ctx.Eip == (DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
+                             && ctx.EIP == (UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
                 }
             } else {
                 status = DBG_EXCEPTION_NOT_HANDLED;
@@ -2120,7 +2134,7 @@ static void debugging(void)
             /* Its thread is there for the debugger still (Delphi clears
              * its data breakpoints so). */
             ctx.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
-            exit_ctx = GetThreadContext(thread, &ctx) && ctx.Eip != 0;
+            exit_ctx = GetThreadContext(thread, &ctx) && ctx.EIP != 0;
             ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
             ctx.Dr7 = 0;
             exit_ctx = exit_ctx && SetThreadContext(thread, &ctx);
@@ -2176,7 +2190,8 @@ static void hw_breakpoints(void)
     HANDLE thread = NULL, process = NULL;
     int breaks = 0, writes = 0, execs = 0, set_ok = 0, eip_ok = 1, broke = 0, exited = 0, code = -1, n = 0, asked = 0;
     int stage = 0, av = 0, prot_ok = 0;
-    DWORD old = 0, page = (DWORD)(UINT_PTR)&hwchild & ~0xfffu;
+    DWORD old = 0;
+    UINT_PTR page = (UINT_PTR)&hwchild & ~(UINT_PTR)0xfff;
 
     GetModuleFileNameA(NULL, self, sizeof self);
     snprintf(cmd, sizeof cmd, "\"%s\" hwchild", self);
@@ -2223,13 +2238,13 @@ static void hw_breakpoints(void)
                      * instruction breakpoint on hw_target. */
                     memset(&ctx, 0, sizeof ctx);
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
-                    ctx.Dr0 = (DWORD)(UINT_PTR)&watched;
-                    ctx.Dr1 = (DWORD)(UINT_PTR)&hw_target;
+                    ctx.Dr0 = (UINT_PTR)&watched;
+                    ctx.Dr1 = (UINT_PTR)&hw_target;
                     ctx.Dr7 = 0x1 | 0x4 | (0x1 << 16) | (0x3 << 18);
                     set_ok = SetThreadContext(thread, &ctx);
                     memset(&ctx, 0, sizeof ctx);
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
-                    set_ok = set_ok && GetThreadContext(thread, &ctx) && ctx.Dr0 == (DWORD)(UINT_PTR)&watched && (ctx.Dr7 & 0xf) == 5;
+                    set_ok = set_ok && GetThreadContext(thread, &ctx) && ctx.Dr0 == (UINT_PTR)&watched && (ctx.Dr7 & 0xf) == 5;
                 } else if (asked) {
                     broke++;
                     TerminateProcess(process, 9);
@@ -2243,7 +2258,7 @@ static void hw_breakpoints(void)
                         writes++;
                     if (ctx.Dr6 & 2) {
                         execs++;
-                        eip_ok = eip_ok && ctx.Eip == (DWORD)(UINT_PTR)&hw_target;
+                        eip_ok = eip_ok && ctx.EIP == (UINT_PTR)&hw_target;
                     }
                     /* The debugger clears DR6, as on Windows. */
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
@@ -2252,7 +2267,7 @@ static void hw_breakpoints(void)
                 }
                 break;
             case EXCEPTION_ACCESS_VIOLATION:
-                if (stage == 1 && !av && ((DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress & ~0xfffu) == page) {
+                if (stage == 1 && !av && ((UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress & ~(UINT_PTR)0xfff) == page) {
                     /* Its access back: it goes on at the instruction. */
                     DWORD was;
                     av = VirtualProtectEx(process, (LPVOID)(UINT_PTR)page, 0x1000, old, &was) && was == PAGE_NOACCESS;
@@ -2332,7 +2347,7 @@ static void toolhelp(DWORD child)
     pe.dwSize = sizeof pe;
     for (BOOL ok = Process32First(s, &pe); ok; ok = Process32Next(s, &pe)) {
         if (pe.th32ProcessID == child)
-            found = pe.cntThreads == 2 && pe.th32ParentProcessID == self && lstrcmpiA(pe.szExeFile, "ADV32.EXE") == 0;
+            found = pe.cntThreads == 2 && pe.th32ParentProcessID == self && lstrcmpiA(pe.szExeFile, SELF) == 0;
         if (pe.th32ProcessID == self)
             me_found = 1;
     }
@@ -2348,7 +2363,7 @@ static void toolhelp(DWORD child)
     me.dwSize = sizeof me;
     for (BOOL ok = Module32First(s, &me); ok; ok = Module32Next(s, &me)) {
         if (mods++ == 0)
-            first_ok = lstrcmpiA(me.szModule, "ADV32.EXE") == 0 && me.hModule == GetModuleHandleA(NULL) && me.modBaseSize > 0;
+            first_ok = lstrcmpiA(me.szModule, SELF) == 0 && me.hModule == GetModuleHandleA(NULL) && me.modBaseSize > 0;
     }
     check("Module32First: the program, its base and size", first_ok);
     checkv("Module32Next: the DLLs it uses", mods > 3, mods);
@@ -2372,7 +2387,7 @@ static void toolhelp(DWORD child)
         h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, child);
         if (base_name)
             base_name(h, NULL, name, sizeof name);
-        check("GetModuleBaseNameA of the child's program", lstrcmpiA(name, "ADV32.EXE") == 0);
+        check("GetModuleBaseNameA of the child's program", lstrcmpiA(name, SELF) == 0);
         CloseHandle(h);
     }
 }
@@ -2549,12 +2564,18 @@ static void named_objects(void)
 
 /* The rich edit control (W32RICH.DLL as RICHED32 and RICHED20). */
 static int re_changes, re_selchanges;
+static SELCHANGE re_sel;
+static MSGFILTER re_msg;
 static LRESULT CALLBACK re_parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_COMMAND && HIWORD(w) == EN_CHANGE)
         re_changes++;
-    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_SELCHANGE)
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_SELCHANGE) {
         re_selchanges++;
+        re_sel = *(SELCHANGE *)l;
+    }
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_MSGFILTER)
+        re_msg = *(MSGFILTER *)l;
     return DefWindowProcA(h, m, w, l);
 }
 
@@ -2643,7 +2664,7 @@ static void text_objects(HWND h)
     CHARRANGE cr;
     CHARFORMAT2W cf;
     float fl = 0;
-    long n = 0;
+    long n = 0, lead = 0;
     int k;
 
     SetWindowTextW(h, L"One two. Three\rfour five\rsix");
@@ -2735,6 +2756,12 @@ static void text_objects(HWND h)
     ITextFont_Release(f);
     ITextRange_SetRange(r, 16, 16);
     check("GetPara", ITextRange_GetPara(r, &p) == S_OK && ITextPara_SetAlignment(p, tomAlignCenter) == S_OK && ITextPara_GetAlignment(p, &n) == S_OK && n == tomAlignCenter);
+    ITextPara_SetIndents(p, 5, 10, 20);
+    check("SetIndents", ITextPara_GetFirstLineIndent(p, &fl) == S_OK && fl == 5 && ITextPara_GetLeftIndent(p, &fl) == S_OK && fl == 10
+        && ITextPara_GetRightIndent(p, &fl) == S_OK && fl == 20);
+    ITextPara_AddTab(p, 72, tomAlignRight, tomDots);
+    fl = 0;
+    check("AddTab, GetTab", ITextPara_GetTab(p, 0, &fl, &n, &lead) == S_OK && fl == 72 && n == tomAlignRight && lead == tomDots);
     ITextPara_Release(p);
 
     /* The selection, and many edits undone as one. */
@@ -2836,6 +2863,11 @@ static void richedit(void)
     re_selchanges = 0;
     SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
     check("EN_SELCHANGE", re_selchanges > 0);
+    check("its SELCHANGE", re_sel.nmhdr.hwndFrom == re && re_sel.nmhdr.idFrom == 7 && re_sel.chrg.cpMin == 5 && re_sel.chrg.cpMax == 8 && re_sel.seltyp == (SEL_TEXT | SEL_MULTICHAR));
+    SendMessageA(re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE | ENM_KEYEVENTS);
+    SendMessageA(re, WM_KEYUP, VK_SHIFT, 0x12345);
+    check("EN_MSGFILTER", re_msg.nmhdr.hwndFrom == re && re_msg.msg == WM_KEYUP && re_msg.wParam == VK_SHIFT && re_msg.lParam == 0x12345);
+    SendMessageA(re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE);
     n = (LONG)SendMessageA(re, EM_GETSELTEXT, 0, (LPARAM)buf);
     check("EM_GETSELTEXT", n == 3 && !strcmp(buf, "two"));
     re_changes = 0;
@@ -2867,6 +2899,7 @@ static void richedit(void)
     ft.lpstrText = "CATS";
     n = (LONG)SendMessageA(re, EM_FINDTEXT, FR_MATCHCASE, (LPARAM)&ft);
     checkv("EM_FINDTEXT FR_MATCHCASE", n == -1, n);
+    check("its result is -1 as an LRESULT", SendMessageA(re, EM_FINDTEXT, FR_MATCHCASE, (LPARAM)&ft) == -1);
     n = (LONG)SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft);
     checkv("EM_FINDTEXT without case", n == 39, n);
     fx.chrg.cpMin = 0;
@@ -3156,9 +3189,15 @@ static void stack_overflow(void)
 /* GetModuleHandle is per process: with W32DLL loaded here, "ADV32
    modchild" must not find it (OS/2's DosQueryModuleHandle finds a module
    any process loaded; the BDE's IDAPI32 then used IDSQL32 uninitialised). */
+#ifdef _WIN64
+#define SCOPE_DLL "W32DLL64.DLL"
+#else
+#define SCOPE_DLL "W32DLL.DLL"
+#endif
+
 static int modchild(void)
 {
-    HMODULE a = GetModuleHandleA("W32DLL.DLL"), b = GetModuleHandleA("W32DLL");
+    HMODULE a = GetModuleHandleA(SCOPE_DLL), b = GetModuleHandleA("W32DLL");
     char m[80];
     snprintf(m, sizeof m, "modchild: %p %p", (void *)a, (void *)b);
     OutputDebugStringA(m);
@@ -3175,9 +3214,13 @@ static void module_scope(void)
     GetModuleFileNameA(NULL, self, sizeof self);
     lstrcpyA(dll, self);
     slash = strrchr(dll, '\\');
+#ifdef _WIN64
     lstrcpyA(slash ? slash + 1 : dll, "W32DLL.DLL");
+    check("LoadLibrary of a 32-bit DLL: ERROR_BAD_EXE_FORMAT", LoadLibraryA(dll) == NULL && GetLastError() == ERROR_BAD_EXE_FORMAT);
+#endif
+    lstrcpyA(slash ? slash + 1 : dll, SCOPE_DLL);
     h = LoadLibraryA(dll);
-    check("LoadLibrary(W32DLL)", h != NULL && GetModuleHandleA("W32DLL.DLL") == h);
+    check("LoadLibrary(W32DLL)", h != NULL && GetModuleHandleA(SCOPE_DLL) == h);
     snprintf(cmd, sizeof cmd, "\"%s\" modchild", self);
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
@@ -3571,7 +3614,7 @@ static int xwndchild(const char *ppid, const char *phwnd)
     }
     {
         COPYDATASTRUCT cd;
-        HWND raw = (HWND)strtoul(phwnd, NULL, 16);
+        HWND raw = (HWND)(UINT_PTR)strtoul(phwnd, NULL, 16);
         cd.dwData = 0x1234;
         cd.cbData = 6;
         cd.lpData = "hello";
@@ -5340,6 +5383,161 @@ static void cabinets(void)
     DeleteFileA("C:\\ADV32CAB.TXT");
 }
 
+/* The registry as 64- and 32-bit programs see it (REGISTRY's view.rs). */
+#define VIEW_KEY "SOFTWARE\\rs2views"
+#define VIEW_CLASS "CLSID\\{5D0B8A11-1C6E-4B0C-9E7A-7A2B6C1D9E01}"
+
+static LONG view_put(HKEY root, const char *key, REGSAM sam, const char *text)
+{
+    HKEY k;
+    LONG e = RegCreateKeyExA(root, key, 0, NULL, 0, KEY_ALL_ACCESS | sam, NULL, &k, NULL);
+    if (e == ERROR_SUCCESS) {
+        e = RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)text, (DWORD)strlen(text) + 1);
+        RegCloseKey(k);
+    }
+    return e;
+}
+
+/* The key's text; "-" if there is no such key. */
+static const char *view_get(HKEY root, const char *key, REGSAM sam)
+{
+    static char b[4][260];
+    static int at;
+    char *r = b[at++ & 3];
+    DWORD n = 260;
+    HKEY k;
+    strcpy(r, "-");
+    if (RegOpenKeyExA(root, key, 0, KEY_READ | sam, &k) == ERROR_SUCCESS) {
+        *r = 0;
+        if (RegQueryValueExA(k, NULL, NULL, NULL, (BYTE *)r, &n) != ERROR_SUCCESS)
+            strcpy(r, "?");
+        RegCloseKey(k);
+    }
+    return r;
+}
+
+static void view_is(const char *what, const char *want, const char *got)
+{
+    char m[400];
+    snprintf(m, sizeof m, "%s: %s, not %s", what, got, want);
+    check(m, strcmp(want, got) == 0);
+}
+
+/* The other width's program, asked by registry_views: a bit for each key
+ * that is not as it must be. */
+static int view_child(void)
+{
+    const char *mine = sizeof(void *) == 8 ? "wide" : "narrow";
+    int bad = 0;
+    if (strcmp(view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0), mine)) bad |= 1;
+    if (strcmp(view_get(HKEY_CLASSES_ROOT, VIEW_CLASS, 0), mine)) bad |= 2;
+    if (strcmp(view_get(HKEY_CLASSES_ROOT, "rs2views.Test", 0), "both")) bad |= 4;
+    return bad;
+}
+
+static void registry_views(void)
+{
+    char dir[MAX_PATH] = "";
+    UINT n;
+#ifdef _WIN64
+    HKEY k, k2;
+    char name[260];
+    DWORD i, size, code = 99;
+    int classes = 0, own = 0, other = 0;
+    STARTUPINFOA si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    char line[] = "ADV32.EXE viewchild";
+    LONG e;
+
+    checkv("a key of 64-bit programs", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, 0, "wide") == 0, GetLastError());
+    view_is("which 32-bit ones have not", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    checkv("one of 32-bit programs", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY, "narrow") == 0, GetLastError());
+    view_is("no flag", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    view_is("KEY_WOW64_64KEY", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY));
+    view_is("KEY_WOW64_32KEY", "narrow", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    view_is("Wow6432Node", "narrow", view_get(HKEY_LOCAL_MACHINE, "Software\\Wow6432Node\\RS2VIEWS", 0));
+    view_put(HKEY_LOCAL_MACHINE, "SOFTWARE\\rs2narrow", KEY_WOW64_32KEY, "narrow");
+
+    /* From an open key. */
+    e = RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE", 0, KEY_READ, &k);
+    checkv("HKLM\\SOFTWARE", e == 0, e);
+    view_is("below HKLM\\SOFTWARE", "wide", view_get(k, "rs2views", 0));
+    view_is("below HKLM\\SOFTWARE, Wow6432Node", "narrow", view_get(k, "Wow6432Node\\rs2views", 0));
+    for (i = 0; size = sizeof name, RegEnumKeyExA(k, i, name, &size, NULL, NULL, NULL, NULL) == 0; i++) {
+        classes |= !_stricmp(name, "Classes");
+        own |= !_stricmp(name, "rs2views");
+        other |= !_stricmp(name, "rs2narrow");
+    }
+    check("HKLM\\SOFTWARE lists its own keys and the shared ones", classes && own && !other);
+    RegCloseKey(k);
+    e = RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE", 0, KEY_READ | KEY_WOW64_32KEY, &k);
+    checkv("HKLM\\SOFTWARE of 32-bit programs", e == 0, e);
+    view_is("below it", "narrow", view_get(k, "rs2views", 0));
+    RegCloseKey(k);
+
+    /* Classes: CLSID and Interface for each, the others for all. */
+    view_put(HKEY_CLASSES_ROOT, VIEW_CLASS, 0, "wide");
+    view_put(HKEY_CLASSES_ROOT, VIEW_CLASS, KEY_WOW64_32KEY, "narrow");
+    view_put(HKEY_CLASSES_ROOT, "rs2views.Test", 0, "both");
+    view_is("a class", "wide", view_get(HKEY_CLASSES_ROOT, VIEW_CLASS, 0));
+    view_is("the class by HKLM", "wide", view_get(HKEY_LOCAL_MACHINE, "SOFTWARE\\Classes\\" VIEW_CLASS, 0));
+    view_is("the class of 32-bit programs", "narrow", view_get(HKEY_CLASSES_ROOT, "Wow6432Node\\" VIEW_CLASS, 0));
+    view_is("a program's name", "both", view_get(HKEY_CLASSES_ROOT, "rs2views.Test", KEY_WOW64_32KEY));
+    e = RegOpenKeyExA(HKEY_CLASSES_ROOT, "CLSID", 0, KEY_ALL_ACCESS, &k);
+    e = e ? e : RegOpenKeyExA(k, strchr(VIEW_CLASS, '{'), 0, KEY_READ, &k2);
+    checkv("a class below CLSID", e == 0, e);
+    RegCloseKey(k2);
+    RegCloseKey(k);
+    view_is("MSXML's class", "msxml3.dll", view_get(HKEY_CLASSES_ROOT, "CLSID\\{2933BF90-7B36-11D2-B20E-00C04F983E60}\\InprocServer32", 0));
+
+    /* Windows' own settings. */
+    size = sizeof name;
+    e = RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion", "ProgramFilesDir", RRF_RT_REG_SZ, NULL, name, &size);
+    checkv("ProgramFilesDir", e == 0, e);
+    size = sizeof name;
+    e = RegGetValueA(HKEY_LOCAL_MACHINE, VIEW_KEY, NULL, RRF_RT_REG_SZ | 0x20000, NULL, name, &size);
+    view_is("RegGetValue with RRF_SUBKEY_WOW6432KEY", "narrow", e == 0 ? name : "-");
+
+    /* What a 32-bit program finds. */
+    if (CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 30000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    checkv("the 32-bit program finds its own keys", code == 0, code);
+
+    /* Deleting. */
+    e = RegDeleteKeyExA(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY, 0);
+    checkv("RegDeleteKeyExA with KEY_WOW64_32KEY", e == 0, e);
+    view_is("the 32-bit programs' is gone", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    view_is("the 64-bit programs' is there", "wide", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    e = RegDeleteKeyA(HKEY_LOCAL_MACHINE, VIEW_KEY);
+    checkv("RegDeleteKeyA", e == 0, e);
+    e = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\rs2narrow", KEY_WOW64_32KEY, 0);
+    checkv("RegDeleteKeyExW with KEY_WOW64_32KEY", e == 0, e);
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, VIEW_CLASS);
+    RegDeleteKeyExA(HKEY_CLASSES_ROOT, VIEW_CLASS, KEY_WOW64_32KEY, 0);
+    view_is("the class is gone", "-", view_get(HKEY_CLASSES_ROOT, "Wow6432Node\\" VIEW_CLASS, 0));
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2views.Test");
+
+    n = GetSystemDirectoryA(dir, sizeof dir);
+    check("GetSystemDirectory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM64"));
+    n = GetSystemWow64DirectoryA(dir, sizeof dir);
+    check("GetSystemWow64Directory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM32"));
+#else
+    /* A 32-bit Windows, for 32-bit programs: the flags say nothing. */
+    checkv("KEY_WOW64_64KEY", view_put(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY, "x") == 0, GetLastError());
+    view_is("no flag", "x", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    view_is("KEY_WOW64_32KEY", "x", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_32KEY));
+    checkv("RegDeleteKeyExA", RegDeleteKeyExA(HKEY_LOCAL_MACHINE, VIEW_KEY, KEY_WOW64_64KEY, 0) == 0, GetLastError());
+    view_is("deleted", "-", view_get(HKEY_LOCAL_MACHINE, VIEW_KEY, 0));
+    n = GetSystemDirectoryA(dir, sizeof dir);
+    check("GetSystemDirectory", n > 9 && !_stricmp(dir + n - 9, "\\SYSTEM32"));
+    check("no GetSystemWow64Directory", GetSystemWow64DirectoryA(dir, sizeof dir) == 0);
+#endif
+}
+
 /* The 16-bit file calls (OpenFile, _lopen...) and wsprintf's %#x, as
    InstallShield's setup.exe uses them (Delphi 7's CD). */
 static void old_files(void)
@@ -6248,7 +6446,7 @@ static void sqlstr_functions(void)
         check("QueryDosDevice C:", QueryDosDeviceA("C:", dev, sizeof dev) && strncmp(dev, "\\Device\\", 8) == 0);
         check("QueryDosDevice: the list has C:", QueryDosDeviceA(NULL, dev, sizeof dev) > 0);
         GetModuleFileNameA(NULL, path, sizeof path);
-        check("GetBinaryType: this program is SCS_32BIT_BINARY", GetBinaryTypeA(path, &ty) && ty == SCS_32BIT_BINARY);
+        check("GetBinaryType: this program", GetBinaryTypeA(path, &ty) && ty == (sizeof(void *) == 8 ? SCS_64BIT_BINARY : SCS_32BIT_BINARY));
         MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH);
         check("GetCompressedFileSizeW: the size", GetCompressedFileSizeW(w, NULL) > 1000);
         check("IsBadStringPtrW", !IsBadStringPtrW(L"abc", 10) && IsBadStringPtrW((LPCWSTR)8, 10));
@@ -6405,6 +6603,7 @@ static void oracle_needs(void)
  * that pops too few or too many arguments moves it). */
 static __attribute__((noinline)) void run(void (*f)(void), const char *name)
 {
+#ifndef _WIN64
     static char *before, *after;
 
     __asm__ volatile("movl %%esp, %0" : "=m"(before));
@@ -6416,14 +6615,31 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
         checkv("the stack after these checks", 0, after - before);
         __asm__ volatile("movl %0, %%esp" : : "m"(before));
     }
+#else
+    (void)name;
+    f();
+#endif
 }
 #define RUN(f) run(f, #f)
+
+/* The tests; `ADV32 only NAME...` runs some of them. */
+#define TESTS(X) \
+    X(registry); X(registry_views); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
+    X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(com_other_width); X(stubs); \
+    X(controls); X(richedit); X(key_state_flatsb); X(shell); X(kernel_more); \
+    X(debugging); X(debugging_threads); X(hw_breakpoints); X(attaching); \
+    X(named_objects); X(file_locks); X(msvcrt_more); X(suspended_thread); X(stack_overflow); \
+    X(module_scope); X(cross_process_windows); X(activate_app); X(beyond_code_page); \
+    X(ext_clip); X(queue_status); X(polygon_fill); X(icon_sizes); X(services); X(logon); \
+    X(msxml); X(msxml_late); X(msxml_xslt); X(msxml_errors); X(msxml_valid); X(oracle_needs);
 
 int main(int argc, char **argv)
 {
     char b[80];
     if (argc > 1 && strcmp(argv[1], "comserver") == 0)
         return comserver();
+    if (argc > 1 && strcmp(argv[1], "viewchild") == 0)
+        return view_child();
     if (argc > 1 && strcmp(argv[1], "service") == 0)
         return service_child();
     if (argc > 2 && strcmp(argv[1], "logon") == 0)
@@ -6436,11 +6652,7 @@ int main(int argc, char **argv)
         int i;
 #define ONLY(f) if (strcmp(argv[i], #f) == 0) RUN(f)
         for (i = 2; i < argc; i++) {
-            ONLY(debugging);
-            ONLY(debugging_threads);
-            ONLY(hw_breakpoints);
-            ONLY(attaching);
-            ONLY(suspended_thread);
+            TESTS(ONLY)
         }
         snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
         say(b);
@@ -6466,48 +6678,7 @@ int main(int argc, char **argv)
         oracle_needs();
         return failures;
     }
-    RUN(registry);
-    RUN(old_files);
-    RUN(cabinets);
-    RUN(installers);
-    RUN(security);
-    RUN(crypto);
-    RUN(ole);
-    RUN(urlmon);
-    RUN(sqlstr_functions);
-    RUN(mstask_imports);
-    RUN(com_out_of_process);
-    RUN(stubs);
-    RUN(controls);
-    RUN(richedit);
-    RUN(key_state_flatsb);
-    RUN(shell);
-    RUN(kernel_more);
-    RUN(debugging);
-    RUN(debugging_threads);
-    RUN(hw_breakpoints);
-    RUN(attaching);
-    RUN(named_objects);
-    RUN(file_locks);
-    RUN(msvcrt_more);
-    RUN(suspended_thread);
-    RUN(stack_overflow);
-    RUN(module_scope);
-    RUN(cross_process_windows);
-    RUN(activate_app);
-    RUN(beyond_code_page);
-    RUN(ext_clip);
-    RUN(queue_status);
-    RUN(polygon_fill);
-    RUN(icon_sizes);
-    RUN(services);
-    RUN(logon);
-    RUN(msxml);
-    RUN(msxml_late);
-    RUN(msxml_xslt);
-    RUN(msxml_errors);
-    RUN(msxml_valid);
-    RUN(oracle_needs);
+    TESTS(RUN)
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

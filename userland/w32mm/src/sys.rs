@@ -47,9 +47,9 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.Rs2W32AnsiPm"]
     pub fn Rs2W32AnsiPm(p: *mut u8, n: u32, to_pm: u32) -> u32;
     #[link_name = "W32USER.PostMessageA"]
-    pub fn PostMessageA(h: u32, m: u32, wp: u32, lp: u32) -> u32;
+    pub fn PostMessageA(h: u32, m: u32, wp: usize, lp: usize) -> u32;
     #[link_name = "W32USER.PostThreadMessageA"]
-    pub fn PostThreadMessageA(tid: u32, m: u32, wp: u32, lp: u32) -> u32;
+    pub fn PostThreadMessageA(tid: u32, m: u32, wp: usize, lp: usize) -> u32;
     #[link_name = "W32USER.MessageBeep"]
     pub fn MessageBeep(t: u32) -> u32;
     #[link_name = "W32USER.IsWindow"]
@@ -147,6 +147,7 @@ impl Event {
 
 // A Win32 thread's stack is 4-byte aligned, as Windows'; Rust's code
 // needs 16.
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2_mm_thread",
     "rs2_mm_thread:",
@@ -162,13 +163,21 @@ core::arch::global_asm!(
     "ret 4",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "stdcall" {
     #[link_name = "rs2_mm_thread"]
-    safe fn rs2_mm_thread(p: u32) -> u32;
+    safe fn rs2_mm_thread(p: usize) -> u32;
 }
 
+#[cfg(target_arch = "x86_64")]
+extern "stdcall" fn rs2_mm_thread(p: usize) -> u32 {
+    rs2_mm_start(p as *mut _)
+}
+
+type Thread = extern "stdcall" fn(usize) -> u32;
+
 #[unsafe(no_mangle)]
-extern "C" fn rs2_mm_start(p: *mut (extern "stdcall" fn(u32) -> u32, u32)) -> u32 {
+extern "C" fn rs2_mm_start(p: *mut (Thread, usize)) -> u32 {
     let b = unsafe { alloc::boxed::Box::from_raw(p) };
     let (f, param) = *b;
     f(param)
@@ -177,22 +186,35 @@ extern "C" fn rs2_mm_start(p: *mut (extern "stdcall" fn(u32) -> u32, u32)) -> u3
 /// Start a thread of the DLL's: a Win32 thread in a Win32 program, as
 /// the program's functions may run on it. The DLL stays loaded from then
 /// on.
-pub fn spawn(f: extern "stdcall" fn(u32) -> u32, param: u32) -> bool {
+pub fn spawn(f: Thread, param: usize) -> bool {
     static KEPT: AtomicU32 = AtomicU32::new(0);
     if KEPT.swap(1, Ordering::Relaxed) == 0 {
-        let (mut h, mut b) = (0, [0u8; 64]);
-        unsafe { DosLoadModule(b.as_mut_ptr(), 64, c"W32MM".as_ptr() as *const u8, &mut h) };
+        #[cfg(target_arch = "x86")]
+        unsafe {
+            let (mut h, mut b) = (0, [0u8; 64]);
+            DosLoadModule(b.as_mut_ptr(), 64, c"W32MM".as_ptr() as *const u8, &mut h)
+        };
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            LoadLibraryA(c"WINMM.DLL".as_ptr() as *const u8)
+        };
     }
     let p = alloc::boxed::Box::into_raw(alloc::boxed::Box::new((f, param)));
-    let ok = if crate::host::win16() {
+    #[cfg(target_arch = "x86")]
+    let task = || {
         extern "C" fn start(p: u32) {
             rs2_mm_start(p as *mut _);
         }
         let mut tid = 0;
         // CREATE_READY, STACK_COMMITTED.
         unsafe { DosCreateThread(&mut tid, start, p as u32, 2, 0x2_0000) == 0 }
+    };
+    #[cfg(target_arch = "x86_64")]
+    let task = || false;
+    let ok = if crate::host::win16() {
+        task()
     } else {
-        let h = unsafe { CreateThread(0, 0, rs2_mm_thread, p as u32, 0, core::ptr::null_mut()) };
+        let h = unsafe { CreateThread(0, 0, rs2_mm_thread, p as usize, 0, core::ptr::null_mut()) };
         h != 0 && unsafe { CloseHandle(h) } != 0
     };
     if !ok {
@@ -207,28 +229,37 @@ pub fn urgent() {
     unsafe { DosSetPriority(2, 4, 0, 0) };
 }
 
-pub fn rd(p: u32, off: u32) -> u32 {
+pub fn rd(p: usize, off: usize) -> u32 {
     unsafe { ((p + off) as *const u32).read_unaligned() }
 }
 
-pub fn rd16(p: u32, off: u32) -> u32 {
+pub fn rd16(p: usize, off: usize) -> u32 {
     unsafe { ((p + off) as *const u16).read_unaligned() as u32 }
 }
 
-pub fn wr(p: u32, off: u32, v: u32) {
+pub fn wr(p: usize, off: usize, v: u32) {
     unsafe { ((p + off) as *mut u32).write_unaligned(v) }
 }
 
-pub fn wr16(p: u32, off: u32, v: u32) {
+pub fn wr16(p: usize, off: usize, v: u32) {
     unsafe { ((p + off) as *mut u16).write_unaligned(v as u16) }
 }
 
-pub fn bytes<'a>(p: u32, n: u32) -> &'a [u8] {
+/// An address, handle or DWORD_PTR.
+pub fn rdp(p: usize, off: usize) -> usize {
+    unsafe { ((p + off) as *const usize).read_unaligned() }
+}
+
+pub fn wrp(p: usize, off: usize, v: usize) {
+    unsafe { ((p + off) as *mut usize).write_unaligned(v) }
+}
+
+pub fn bytes<'a>(p: usize, n: u32) -> &'a [u8] {
     if p == 0 || n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) } }
 }
 
 /// Copy `v` to `p`, at most `cb` bytes.
-pub fn put(p: u32, cb: u32, v: &[u8]) {
+pub fn put(p: usize, cb: u32, v: &[u8]) {
     let n = v.len().min(cb as usize);
     unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), p as *mut u8, n) };
 }
@@ -237,7 +268,7 @@ pub fn put(p: u32, cb: u32, v: &[u8]) {
 // character each. The file system's is another (`file_name`).
 
 /// The string at `p`, in the ANSI code page.
-pub fn text_a(p: u32) -> String {
+pub fn text_a(p: usize) -> String {
     let mut s = String::new();
     let mut i = p;
     while p != 0 {
@@ -252,7 +283,7 @@ pub fn text_a(p: u32) -> String {
 }
 
 /// The UTF-16 string at `p`.
-pub fn text_w(p: u32) -> String {
+pub fn text_w(p: usize) -> String {
     if p == 0 {
         return String::new();
     }
@@ -262,7 +293,7 @@ pub fn text_w(p: u32) -> String {
     v.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect()
 }
 
-pub fn text(p: u32, wide: bool) -> String {
+pub fn text(p: usize, wide: bool) -> String {
     if wide { text_w(p) } else { text_a(p) }
 }
 
@@ -273,7 +304,7 @@ pub fn z(s: &str) -> Vec<u8> {
 
 /// Put a text in a buffer of `cc` characters, cut short to fit, with the
 /// 0 at the end; false if it was cut.
-pub fn give(p: u32, cc: u32, s: &str, wide: bool) -> bool {
+pub fn give(p: usize, cc: u32, s: &str, wide: bool) -> bool {
     if p == 0 || cc == 0 {
         return false;
     }
@@ -281,7 +312,7 @@ pub fn give(p: u32, cc: u32, s: &str, wide: bool) -> bool {
     if !wide {
         let n = b.len().min(cc as usize);
         put(p, n as u32, &b);
-        unsafe { *((p as usize + n - 1) as *mut u8) = 0 };
+        unsafe { *((p + n - 1) as *mut u8) = 0 };
         return n == b.len();
     }
     let mut w = alloc::vec![0u16; b.len()];

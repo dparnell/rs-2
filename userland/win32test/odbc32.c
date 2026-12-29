@@ -9,7 +9,9 @@
  *                                environment's ODBCPWD)
  *   ODBC32 LOGIN DSN USER        asks for the password (not shown), then
  *                                checks an Oracle database, reading only
- *   ODBC32 MANAGE | PICK         the dialogs */
+ *   ODBC32 MANAGE | PICK         the dialogs
+ * (ODBC64: the same for x64, with ODBDR643.DLL, ODBDR64A.DLL and
+ * ODBDR642.DLL.) */
 #define SQL_NOUNICODEMAP
 #include <windows.h>
 #include <sql.h>
@@ -19,6 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN64
+#define DRV "ODBDR64"
+#else
+#define DRV "ODBCDRV"
+#endif
 
 static int failures, checks;
 static const char *part = "";
@@ -94,7 +102,7 @@ static const char dir[] = "C:\\RS2";
 
 static void installer(void)
 {
-    static const char spec[] = "rs2 Test\0Driver=ODBCDRV3.DLL\0Setup=ODBCDRV3.DLL\0APILevel=1\0";
+    static const char spec[] = "rs2 Test\0Driver=" DRV "3.DLL\0Setup=" DRV "3.DLL\0APILevel=1\0";
     char b[600], list[2000], *p;
     WCHAR wb[100];
     WORD n;
@@ -107,8 +115,8 @@ static void installer(void)
     checkv("inquiry's directory", !strcmp(b, dir) && n == strlen(dir) && use == 0, use);
     check("SQLInstallDriverEx", SQLInstallDriverEx(spec, dir, b, sizeof b, &n, ODBC_INSTALL_COMPLETE, &use));
     checkv("usage count", use == 1, use);
-    check("SQLInstallDriverEx ANSI", SQLInstallDriverEx("rs2 Test ANSI\0Driver=ODBCDRVA.DLL\0Setup=ODBCDRVA.DLL\0", dir, b, sizeof b, &n, ODBC_INSTALL_COMPLETE, &use));
-    check("SQLInstallDriverExW", SQLInstallDriverExW(L"rs2 Test 2\0Driver=ODBCDRV2.DLL\0Setup=ODBCDRV2.DLL\0", L"C:\\RS2", wb, 100, &n, ODBC_INSTALL_COMPLETE, &use));
+    check("SQLInstallDriverEx ANSI", SQLInstallDriverEx("rs2 Test ANSI\0Driver=" DRV "A.DLL\0Setup=" DRV "A.DLL\0", dir, b, sizeof b, &n, ODBC_INSTALL_COMPLETE, &use));
+    check("SQLInstallDriverExW", SQLInstallDriverExW(L"rs2 Test 2\0Driver=" DRV "2.DLL\0Setup=" DRV "2.DLL\0", L"C:\\RS2", wb, 100, &n, ODBC_INSTALL_COMPLETE, &use));
     check("SQLInstallDriverEx without a Driver", !SQLInstallDriverEx("rs2 Bad\0Setup=x.dll\0", dir, b, sizeof b, &n, ODBC_INSTALL_COMPLETE, &use));
     checkv("its error", SQLInstallerError(1, &code, b, sizeof b, &n) == SQL_SUCCESS && code == ODBC_ERROR_INVALID_KEYWORD_VALUE, code);
     check("one error only", SQLInstallerError(2, &code, b, sizeof b, &n) == SQL_NO_DATA);
@@ -117,7 +125,7 @@ static void installer(void)
         seen += !strncmp(p, "rs2 Test", 8);
     checkv("the three drivers", seen == 3 && n == p - list, seen);
     i = SQLGetPrivateProfileString("rs2 Test", "Driver", "", b, sizeof b, "ODBCINST.INI");
-    check("ODBCINST.INI's Driver", !strcmp(b, "C:\\RS2\\ODBCDRV3.DLL") && i == (int)strlen(b));
+    check("ODBCINST.INI's Driver", !strcmp(b, "C:\\RS2\\" DRV "3.DLL") && i == (int)strlen(b));
 
     check("SQLValidDSN", SQLValidDSN("rs2 a_b-c") && !SQLValidDSN("a;b") && !SQLValidDSN("") && !SQLValidDSN("123456789012345678901234567890123"));
     check("SQLConfigDataSource add", SQLConfigDataSource(NULL, ODBC_ADD_DSN, "rs2 Test", "DSN=rs2user\0Server=one\0"));
@@ -202,7 +210,7 @@ static void manager(void)
         if (!strcmp(a, "rs2 Test")) {
             char *q;
             for (q = b; *q; q += strlen(q) + 1)
-                seen += !strcmp(q, "APILevel=1") || !strcmp(q, "Driver=C:\\RS2\\ODBCDRV3.DLL");
+                seen += !strcmp(q, "APILevel=1") || !strcmp(q, "Driver=C:\\RS2\\" DRV "3.DLL");
         }
     checkv("SQLDrivers", seen == 2, seen);
 
@@ -260,7 +268,7 @@ static void through(const char *dsn, const char *desc, int ver, int drv, int wid
     snprintf(name, sizeof name, "%s (program %d)", dsn, ver);
     part = name;
     SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &e);
-    SQLSetEnvAttr(e, SQL_ATTR_ODBC_VERSION, (void *)ver, 0);
+    SQLSetEnvAttr(e, SQL_ATTR_ODBC_VERSION, (void *)(INT_PTR)ver, 0);
     SQLAllocHandle(SQL_HANDLE_DBC, e, &d);
 
     /* Refused: both of the driver's records, its native error. */

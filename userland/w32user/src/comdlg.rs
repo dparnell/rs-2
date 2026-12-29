@@ -216,8 +216,8 @@ enum Kind {
 struct Cd {
     kind: Kind,
     /// The program's structure.
-    st: u32,
-    hook: u32,
+    st: usize,
+    hook: usize,
     /// The call was the W one (its strings and hook are W).
     wide: bool,
 }
@@ -235,22 +235,22 @@ fn wide(h: u16) -> bool {
 
 // ---- Reading and writing the program's structures ----
 
-fn rd16(st: u32, off: usize) -> u16 {
-    crate::rd16(st, off as u32)
+fn rd16(st: usize, off: usize) -> u16 {
+    crate::rd16(st, off)
 }
-fn rd32(st: u32, off: usize) -> u32 {
-    crate::rd32(st, off as u32)
+fn rd32(st: usize, off: usize) -> u32 {
+    crate::rd32(st, off)
 }
-fn wr16(st: u32, off: usize, v: u16) {
-    unsafe { ((st + off as u32) as *mut u16).write_unaligned(v) }
+fn wr16(st: usize, off: usize, v: u16) {
+    unsafe { ((st + off) as *mut u16).write_unaligned(v) }
 }
-fn wr32(st: u32, off: usize, v: u32) {
-    crate::wr32(st, off as u32, v)
+fn wr32(st: usize, off: usize, v: u32) {
+    crate::wr32(st, off, v)
 }
 
 /// The string at a pointer (A or W) in the process code page; None for
 /// a null pointer.
-fn get_str(p: u32, wide: bool) -> Option<Vec<u8>> {
+fn get_str(p: usize, wide: bool) -> Option<Vec<u8>> {
     if p == 0 {
         return None;
     }
@@ -258,7 +258,7 @@ fn get_str(p: u32, wide: bool) -> Option<Vec<u8>> {
 }
 
 /// A string into a buffer of `max` characters (A or W).
-fn put_str(p: u32, max: u32, s: &[u8], wide: bool) {
+fn put_str(p: usize, max: u32, s: &[u8], wide: bool) {
     if p == 0 {
         return;
     }
@@ -276,17 +276,17 @@ fn units(s: &[u8], wide: bool) -> usize {
 }
 
 /// A list of strings ending with an empty one (the filters).
-fn str_list(mut p: u32, wide: bool) -> Vec<Vec<u8>> {
+fn str_list(mut p: usize, wide: bool) -> Vec<Vec<u8>> {
     let mut v = Vec::new();
     if p == 0 {
         return v;
     }
     for _ in 0..256 {
-        let Some(s) = get_str(p, wide) else { break };
+        let Some(s) = get_str(p as usize, wide) else { break };
         if s.is_empty() {
             break;
         }
-        p += (units(&s, wide) as u32 + 1) * if wide { 2 } else { 1 };
+        p += ((units(&s, wide) as u32 + 1) * if wide { 2 } else { 1 }) as usize;
         v.push(s);
     }
     v
@@ -298,7 +298,7 @@ fn set_text(h: u16, id: u16, t: &[u8]) {
     let c = get_item(h, id);
     if c != 0 {
         let z = crate::z(t);
-        send(c, W_SETTEXT, 0, z.as_ptr() as u32);
+        send(c, W_SETTEXT, 0, z.as_ptr() as usize);
     }
 }
 
@@ -307,16 +307,16 @@ fn text(h: u16, id: u16) -> Vec<u8> {
 }
 
 /// Send a message with a string as lParam.
-fn send_str(c: u16, m: u16, wp: u32, s: &[u8]) -> u32 {
+fn send_str(c: u16, m: u16, wp: usize, s: &[u8]) -> usize {
     let z = crate::z(s);
-    send(c, m, wp, z.as_ptr() as u32)
+    send(c, m, wp, z.as_ptr() as usize)
 }
 
 /// The text of a list box's (LB_GETTEXT) or combo box's (CB_GETLBTEXT)
 /// item.
-fn item_text(c: u16, m: u16, i: u32) -> Vec<u8> {
+fn item_text(c: u16, m: u16, i: usize) -> Vec<u8> {
     let mut b = vec![0u8; 512];
-    if send(c, m, i, b.as_mut_ptr() as u32) as i32 == -1 {
+    if send(c, m, i, b.as_mut_ptr() as usize) as i32 == -1 {
         return Vec::new();
     }
     let n = b.iter().position(|&x| x == 0).unwrap_or(0);
@@ -329,7 +329,7 @@ fn checked(h: u16, id: u16) -> bool {
 }
 
 fn check(h: u16, id: u16, on: bool) {
-    send(get_item(h, id), BM_SETCHECK, on as u32, 0);
+    send(get_item(h, id), BM_SETCHECK, on as usize, 0);
 }
 
 fn show(h: u16, id: u16, on: bool) {
@@ -354,7 +354,7 @@ fn message(h: u16, t: &[u8], style: u32) -> u32 {
 
 /// The program's template (from its resources or memory) when
 /// `use_res`/`use_handle`, else ours.
-fn template(use_res: bool, use_handle: bool, hinst: u32, name: u32, wide: bool, ours: Vec<u8>) -> Option<Vec<u8>> {
+fn template(use_res: bool, use_handle: bool, hinst: usize, name: usize, wide: bool, ours: Vec<u8>) -> Option<Vec<u8>> {
     if use_handle {
         if hinst == 0 {
             *ERROR.get() = CDERR_NOTEMPLATE;
@@ -373,30 +373,31 @@ fn template(use_res: bool, use_handle: bool, hinst: u32, name: u32, wide: bool, 
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CommDlgProc")]
     fn __w32t_Rs2CommDlgProc();
 }
 
 /// The address of the dialog procedure here.
-pub fn proc_addr() -> u32 {
+pub fn proc_addr() -> usize {
     crate::user32::thunk(__w32t_Rs2CommDlgProc)
 }
 
 /// The common dialogs' dialog procedure (built in).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CommDlgProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2CommDlgProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     dlg_proc(hw(h), m as u16, wp, lp)
 }
 
 /// Run a modal common dialog: its EndDialog result.
-fn run(t: &[u8], owner: u32, hinst: u32, cd: Cd) -> i32 {
+fn run(t: &[u8], owner: u32, hinst: usize, cd: Cd) -> i32 {
     *PENDING.get() = Some(cd);
     let r = crate::dialog::dialog_box(hinst, t, hw(owner), proc_addr(), 0, false);
     *PENDING.get() = None;
-    r
+    r as i32
 }
 
 /// The program's hook procedure, in the form of its call.
-fn call_hook(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn call_hook(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let Some((hook, wide)) = state(h).map(|s| (s.hook, s.wide)) else { return 0 };
     if hook == 0 {
         return 0;
@@ -407,12 +408,12 @@ fn call_hook(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
 }
 
 fn end(h: u16, r: i32) {
-    crate::dialog::EndDialog(h as u32, r);
+    crate::dialog::EndDialog(h as u32, r as isize);
 }
 
 // ---- The dialog procedure ----
 
-pub fn dlg_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn dlg_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     if m == W_INITDIALOG {
         let Some(cd) = PENDING.get().take() else { return 1 };
         let st = cd.st;
@@ -429,7 +430,7 @@ pub fn dlg_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
     }
     if (CDM_GETSPEC..=CDM_SETDEFEXT).contains(&m) && file(h).is_some() {
         let r = cdm(h, m, wp, lp);
-        crate::user32::SetWindowLongA(h as u32, 0, r);
+        crate::wnd::window_value(h, 0, Some(r), crate::W, false);
         return 1;
     }
     if call_hook(h, m, wp, lp) != 0 {
@@ -486,29 +487,29 @@ struct File {
     start: Vec<u8>,
     /// An Explorer-style dialog's hook, its child dialog's template and
     /// module, and the child dialog.
-    xhook: u32,
+    xhook: usize,
     xtemplate: Vec<u8>,
-    xhinst: u32,
+    xhinst: usize,
     child: u16,
 }
 
 // OPENFILENAME offsets.
-const OFN_HWNDOWNER: usize = 4;
-const OFN_HINSTANCE: usize = 8;
-const OFN_FILTER: usize = 12;
-const OFN_FILTERINDEX: usize = 24;
-const OFN_FILE: usize = 28;
-const OFN_MAXFILE: usize = 32;
-const OFN_FILETITLE: usize = 36;
-const OFN_MAXFILETITLE: usize = 40;
-const OFN_INITIALDIR: usize = 44;
-const OFN_TITLE: usize = 48;
-const OFN_FLAGS: usize = 52;
-const OFN_FILEOFFSET: usize = 56;
-const OFN_FILEEXTENSION: usize = 58;
-const OFN_DEFEXT: usize = 60;
-const OFN_HOOK: usize = 68;
-const OFN_TEMPLATENAME: usize = 72;
+const OFN_HWNDOWNER: usize = crate::at(4, 8);
+const OFN_HINSTANCE: usize = crate::at(8, 16);
+const OFN_FILTER: usize = crate::at(12, 24);
+const OFN_FILTERINDEX: usize = crate::at(24, 44);
+const OFN_FILE: usize = crate::at(28, 48);
+const OFN_MAXFILE: usize = crate::at(32, 56);
+const OFN_FILETITLE: usize = crate::at(36, 64);
+const OFN_MAXFILETITLE: usize = crate::at(40, 72);
+const OFN_INITIALDIR: usize = crate::at(44, 80);
+const OFN_TITLE: usize = crate::at(48, 88);
+const OFN_FLAGS: usize = crate::at(52, 96);
+const OFN_FILEOFFSET: usize = crate::at(56, 100);
+const OFN_FILEEXTENSION: usize = crate::at(58, 102);
+const OFN_DEFEXT: usize = crate::at(60, 104);
+const OFN_HOOK: usize = crate::at(68, 120);
+const OFN_TEMPLATENAME: usize = crate::at(72, 128);
 
 const OFN_ALLOWMULTISELECT: u32 = 0x200;
 const OFN_EXPLORER: u32 = 0x80000;
@@ -546,9 +547,9 @@ fn file_template(save: bool) -> Vec<u8> {
 }
 
 /// GetOpenFileName, GetSaveFileName.
-fn get_file_name(st: u32, save: bool, wide: bool) -> bool {
+fn get_file_name(st: usize, save: bool, wide: bool) -> bool {
     *ERROR.get() = 0;
-    if st == 0 || rd32(st, 0) < 76 {
+    if st == 0 || rd32(st, 0) < crate::at(76, 136) as u32 {
         *ERROR.get() = CDERR_STRUCTSIZE;
         return false;
     }
@@ -556,14 +557,14 @@ fn get_file_name(st: u32, save: bool, wide: bool) -> bool {
     // An Explorer-style dialog's template and hook are for a child
     // dialog of the Explorer one: not used.
     let explorer = fl & OFN_EXPLORER != 0;
-    let hinst = rd32(st, OFN_HINSTANCE);
-    let Some(t) = template(fl & OFN_ENABLETEMPLATE != 0 && !explorer, fl & OFN_ENABLETEMPLATEHANDLE != 0 && !explorer, hinst, rd32(st, OFN_TEMPLATENAME), wide, file_template(save)) else { return false };
-    let hook = if fl & OFN_ENABLEHOOK != 0 && !explorer { rd32(st, OFN_HOOK) } else { 0 };
-    let xhook = if fl & OFN_ENABLEHOOK != 0 && explorer { rd32(st, OFN_HOOK) } else { 0 };
+    let hinst = crate::rdw(st, OFN_HINSTANCE);
+    let Some(t) = template(fl & OFN_ENABLETEMPLATE != 0 && !explorer, fl & OFN_ENABLETEMPLATEHANDLE != 0 && !explorer, hinst, crate::rdw(st, OFN_TEMPLATENAME), wide, file_template(save)) else { return false };
+    let hook = if fl & OFN_ENABLEHOOK != 0 && !explorer { crate::rdw(st, OFN_HOOK) } else { 0 };
+    let xhook = if fl & OFN_ENABLEHOOK != 0 && explorer { crate::rdw(st, OFN_HOOK) } else { 0 };
     let xtemplate = if xhook == 0 {
         Vec::new()
     } else if fl & (OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE) != 0 {
-        match template(fl & OFN_ENABLETEMPLATE != 0, fl & OFN_ENABLETEMPLATEHANDLE != 0, hinst, rd32(st, OFN_TEMPLATENAME), wide, Vec::new()) {
+        match template(fl & OFN_ENABLETEMPLATE != 0, fl & OFN_ENABLETEMPLATEHANDLE != 0, hinst, crate::rdw(st, OFN_TEMPLATENAME), wide, Vec::new()) {
             Some(t) => t,
             None => return false,
         }
@@ -684,7 +685,7 @@ fn file_init(h: u16) {
     let Some(st) = state(h).map(|s| s.st) else { return };
     let w = wide(h);
     let fl = rd32(st, OFN_FLAGS);
-    if let Some(t) = get_str(rd32(st, OFN_TITLE), w).filter(|t| !t.is_empty()) {
+    if let Some(t) = get_str(crate::rdw(st, OFN_TITLE), w).filter(|t| !t.is_empty()) {
         send_str(h, W_SETTEXT, 0, &t);
     }
     if fl & OFN_HIDEREADONLY != 0 {
@@ -698,14 +699,14 @@ fn file_init(h: u16) {
     // The filters: pairs of strings, the list ending with an empty one.
     let mut filters = Vec::new();
     let cmb = get_item(h, CMB1);
-    let list = str_list(rd32(st, OFN_FILTER), w);
+    let list = str_list(crate::rdw(st, OFN_FILTER), w);
     for pair in list.chunks(2) {
         send_str(cmb, CB_ADDSTRING, 0, &pair[0]);
         filters.push(pair.get(1).cloned().unwrap_or_else(|| b"*.*".to_vec()));
     }
     let idx = (rd32(st, OFN_FILTERINDEX).max(1) - 1) as usize;
     let idx = if idx < filters.len() { idx } else { 0 };
-    send(cmb, CB_SETCURSEL, idx as u32, 0);
+    send(cmb, CB_SETCURSEL, idx as usize, 0);
     let pattern = filters.get(idx).cloned().unwrap_or_else(|| b"*.*".to_vec());
     // The drives.
     let (mut d, mut map) = (0u32, 0u32);
@@ -724,8 +725,8 @@ fn file_init(h: u16) {
             send_str(drives, CB_ADDSTRING, 0, &s);
         }
     }
-    let initial = get_str(rd32(st, OFN_INITIALDIR), w).filter(|d| !d.is_empty()).map(|d| d.to_ascii_lowercase());
-    let file_given = get_str(rd32(st, OFN_FILE), w).unwrap_or_default();
+    let initial = get_str(crate::rdw(st, OFN_INITIALDIR), w).filter(|d| !d.is_empty()).map(|d| d.to_ascii_lowercase());
+    let file_given = get_str(crate::rdw(st, OFN_FILE), w).unwrap_or_default();
     let dir = match initial {
         Some(d) if is_dir(&d) => d,
         _ => file(h).map_or_else(cur_dir, |f| f.start.clone()),
@@ -798,7 +799,7 @@ fn change_dir(h: u16, dir: &[u8]) -> bool {
         dirs.push(join(&d, &sub));
         labels.push(s);
     }
-    send(lst, LB_SETCURSEL, cur as u32, 0);
+    send(lst, LB_SETCURSEL, cur as usize, 0);
     if let Some(f) = file(h) {
         f.dirs = dirs;
         f.labels = labels;
@@ -806,12 +807,12 @@ fn change_dir(h: u16, dir: &[u8]) -> bool {
     // The drive.
     let drives = get_item(h, CMB2);
     for i in 0..26u32 {
-        let t = item_text(drives, CB_GETLBTEXT, i);
+        let t = item_text(drives, CB_GETLBTEXT, i as usize);
         if t.is_empty() {
             break;
         }
         if t[0] == d[0] {
-            send(drives, CB_SETCURSEL, i, 0);
+            send(drives, CB_SETCURSEL, i as usize, 0);
         }
     }
     fill_files(h, &d, &pattern);
@@ -841,10 +842,9 @@ fn fill_files(h: u16, dir: &[u8], pattern: &[u8]) {
 /// WM_DRAWITEM for an owner-drawn file or directory list (a program's
 /// template, as Windows 3.1's own): the name, a folder for directories, a
 /// drive for the drives box (InstallShield 5's Choose Folder).
-fn draw_file_item(h: u16, p: u32) {
-    let rd = |i: u32| crate::rd32(p, 4 * i);
-    let (id, item, action, state, hdc) = (rd(1) as u16, rd(2), rd(3), rd(4), rd(6) as u16);
-    let r = [rd(7) as i32, rd(8) as i32, rd(9) as i32, rd(10) as i32];
+fn draw_file_item(h: u16, p: usize) {
+    let di = unsafe { (p as *const crate::layout::DrawItem).read_unaligned() };
+    let (id, item, action, state, hdc, r) = (di.id as u16, di.item, di.action, di.state, di.hdc as u16, di.rc);
     // ODA_FOCUS alone: the focus rectangle.
     if action == 4 {
         gdi::focus_rect(hdc, r);
@@ -853,7 +853,7 @@ fn draw_file_item(h: u16, p: u32) {
     let Some(f) = file(h) else { return };
     let text = match id {
         LST1 => f.files.get(item as usize).cloned(),
-        CMB2 if item != u32::MAX => Some(item_text(get_item(h, CMB2), CB_GETLBTEXT, item)),
+        CMB2 if item != u32::MAX => Some(item_text(get_item(h, CMB2), CB_GETLBTEXT, item as usize)),
         CMB2 => None,
         _ => f.labels.get(item as usize).cloned(),
     };
@@ -895,8 +895,8 @@ fn draw_file_item(h: u16, p: u32) {
     }
 }
 
-fn file_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
-    if m == W_DRAWITEM && (wp == LST1 as u32 || wp == LST2 as u32 || wp == CMB2 as u32) {
+fn file_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
+    if m == W_DRAWITEM && (wp == LST1 as usize || wp == LST2 as usize || wp == CMB2 as usize) {
         draw_file_item(h, lp);
         return 1;
     }
@@ -1024,7 +1024,7 @@ fn file_ok(h: u16) {
     let mut path = path;
     let title = title_of(&path);
     if !title.contains(&b'.') {
-        if let Some(ext) = get_str(rd32(st, OFN_DEFEXT), w).filter(|e| !e.is_empty()) {
+        if let Some(ext) = get_str(crate::rdw(st, OFN_DEFEXT), w).filter(|e| !e.is_empty()) {
             path.push(b'.');
             path.extend_from_slice(&ext.to_ascii_lowercase());
         }
@@ -1073,7 +1073,7 @@ fn file_ok(h: u16) {
         return;
     }
     // The results: offsets in the program's characters.
-    let buf = rd32(st, OFN_FILE);
+    let buf = crate::rdw(st, OFN_FILE);
     let max = rd32(st, OFN_MAXFILE) as usize;
     let plen = units(&path, w);
     if buf != 0 && max < plen + 1 {
@@ -1095,7 +1095,7 @@ fn file_ok(h: u16) {
         if w {
             wr16(buf, 2 * (plen + 1), 0);
         } else {
-            unsafe { *((buf as usize + plen + 1) as *mut u8) = 0 };
+            unsafe { *((buf + plen + 1) as *mut u8) = 0 };
         }
     }
     let off = path.len() - title.len();
@@ -1106,7 +1106,7 @@ fn file_ok(h: u16) {
     if ro {
         fl |= OFN_READONLY;
     }
-    if let Some(defext) = get_str(rd32(st, OFN_DEFEXT), w) {
+    if let Some(defext) = get_str(crate::rdw(st, OFN_DEFEXT), w) {
         if !path[ext.min(path.len())..].eq_ignore_ascii_case(&defext) {
             fl |= OFN_EXTENSIONDIFFERENT;
         }
@@ -1114,9 +1114,9 @@ fn file_ok(h: u16) {
     wr32(st, OFN_FLAGS, fl);
     let i = send(get_item(h, CMB1), CB_GETCURSEL, 0, 0);
     if i as i32 >= 0 {
-        wr32(st, OFN_FILTERINDEX, i + 1);
+        wr32(st, OFN_FILTERINDEX, (i + 1) as u32);
     }
-    let ft = rd32(st, OFN_FILETITLE);
+    let ft = crate::rdw(st, OFN_FILETITLE);
     if ft != 0 {
         put_str(ft, rd32(st, OFN_MAXFILETITLE), &title, w);
     }
@@ -1149,7 +1149,7 @@ const CDM_SETDEFEXT: u16 = 0x046a;
 /// An Explorer-style dialog's child dialog, whose procedure is the
 /// program's hook (WM_INITDIALOG's lParam the structure), then
 /// CDN_INITDONE.
-fn explorer_child(h: u16, st: u32) {
+fn explorer_child(h: u16, st: usize) {
     let Some(wide) = state(h).map(|s| s.wide) else { return };
     let Some(f) = file(h) else { return };
     if f.xhook == 0 {
@@ -1173,15 +1173,15 @@ fn explorer_child(h: u16, st: u32) {
 fn notify(h: u16, code: u32) -> u32 {
     let Some(st) = state(h).map(|s| s.st) else { return 0 };
     let Some(c) = file(h).map(|f| f.child).filter(|&c| c != 0) else { return 0 };
-    let n = Box::new([h as u32, 0, code, st, 0]);
-    crate::user32::SetWindowLongA(c as u32, 0, 0);
-    send(c, W_NOTIFY, 0, n.as_ptr() as u32);
-    crate::user32::GetWindowLongA(c as u32, 0)
+    let n = Box::new(crate::layout::OfNotify { hdr: crate::layout::NmHdr { hwnd: h as usize, id: 0, code }, ofn: st, file: 0 });
+    crate::wnd::window_value(c, 0, Some(0), crate::W, false);
+    send(c, W_NOTIFY, 0, &*n as *const _ as usize);
+    crate::wnd::window_value(c, 0, None, crate::W, false) as u32
 }
 
 /// The CDM_ messages the child dialog sends: the length (with its NUL)
 /// of what is asked for, or whether it was done.
-fn cdm(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn cdm(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let Some(w) = state(h).map(|s| s.wide) else { return 0 };
     let Some(dir) = file(h).map(|f| f.dir.clone()) else { return 0 };
     let typed = text(h, EDT1).trim_ascii().to_vec();
@@ -1207,10 +1207,10 @@ fn cdm(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         _ => return 0,
     };
     let n = units(&s, w) as u32 + 1;
-    if lp != 0 && wp >= n {
-        put_str(lp, wp, &s, w);
+    if lp != 0 && wp >= n as usize {
+        put_str(lp, wp as u32, &s, w);
     }
-    n
+    n as usize
 }
 
 /// "a\b\..\c" -> "a\c".
@@ -1261,13 +1261,13 @@ struct Color {
 
 // CHOOSECOLOR offsets.
 // CHOOSECOLOR offsets.
-const CC_HWNDOWNER: usize = 4;
-const CC_HINSTANCE: usize = 8;
-const CC_RGBRESULT: usize = 12;
-const CC_CUSTCOLORS: usize = 16;
-const CC_FLAGS: usize = 20;
-const CC_HOOK: usize = 28;
-const CC_TEMPLATENAME: usize = 32;
+const CC_HWNDOWNER: usize = crate::at(4, 8);
+const CC_HINSTANCE: usize = crate::at(8, 16);
+const CC_RGBRESULT: usize = crate::at(12, 24);
+const CC_CUSTCOLORS: usize = crate::at(16, 32);
+const CC_FLAGS: usize = crate::at(20, 40);
+const CC_HOOK: usize = crate::at(28, 56);
+const CC_TEMPLATENAME: usize = crate::at(32, 64);
 
 const CC_RGBINIT: u32 = 0x1;
 const CC_FULLOPEN: u32 = 0x2;
@@ -1323,26 +1323,26 @@ fn color_template(full: bool) -> Vec<u8> {
 }
 
 /// ChooseColor.
-fn choose_color(st: u32, wide: bool) -> bool {
+fn choose_color(st: usize, wide: bool) -> bool {
     *ERROR.get() = 0;
-    if st == 0 || rd32(st, 0) < 36 {
+    if st == 0 || rd32(st, 0) < crate::at(36, 72) as u32 {
         *ERROR.get() = CDERR_STRUCTSIZE;
         return false;
     }
     let fl = rd32(st, CC_FLAGS);
     let full = fl & CC_FULLOPEN != 0 && fl & CC_PREVENTFULLOPEN == 0;
-    let Some(t) = template(fl & CC_ENABLETEMPLATE != 0, fl & CC_ENABLETEMPLATEHANDLE != 0, rd32(st, CC_HINSTANCE), rd32(st, CC_TEMPLATENAME), wide, color_template(full)) else { return false };
+    let Some(t) = template(fl & CC_ENABLETEMPLATE != 0, fl & CC_ENABLETEMPLATEHANDLE != 0, crate::rdw(st, CC_HINSTANCE), crate::rdw(st, CC_TEMPLATENAME), wide, color_template(full)) else { return false };
     let mut cust = [0xffffffu32; 16];
-    let cp = rd32(st, CC_CUSTCOLORS);
+    let cp = crate::rdw(st, CC_CUSTCOLORS);
     if cp != 0 {
         for (i, c) in cust.iter_mut().enumerate() {
             *c = rd32(cp, i * 4) & 0xffffff;
         }
     }
     let rgb = if fl & CC_RGBINIT != 0 { rd32(st, CC_RGBRESULT) & 0xffffff } else { 0 };
-    let hook = if fl & CC_ENABLEHOOK != 0 { rd32(st, CC_HOOK) } else { 0 };
+    let hook = if fl & CC_ENABLEHOOK != 0 { crate::rdw(st, CC_HOOK) } else { 0 };
     let cd = Cd { kind: Kind::Color(Color { rgb, cust, next_cust: 0, full, filling: false }), st, hook, wide };
-    run(&t, rd32(st, CC_HWNDOWNER), rd32(st, CC_HINSTANCE), cd) == 1
+    run(&t, rd32(st, CC_HWNDOWNER), crate::rdw(st, CC_HINSTANCE), cd) == 1
 }
 
 fn color(h: u16) -> Option<&'static mut Color> {
@@ -1440,15 +1440,14 @@ fn dlu_rect(h: u16, r: [i32; 4]) -> [i32; 4] {
     [r[0] * bx / 4, r[1] * by / 8, r[2] * bx / 4, r[3] * by / 8]
 }
 
-fn color_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn color_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     match m {
         W_DRAWITEM => {
             // DRAWITEMSTRUCT: CtlType, CtlID, itemID, itemAction,
             // itemState, hwndItem, hDC, rcItem.
-            let rd = |i: u32| crate::rd32(lp, 4 * i);
-            let (id, state, hdc) = (rd(1) as u16, rd(4), rd(6) as u16);
-            let r = [rd(7) as i32, rd(8) as i32, rd(9) as i32, rd(10) as i32];
+            let di = unsafe { (lp as *const crate::layout::DrawItem).read_unaligned() };
+            let (id, state, hdc, r) = (di.id as u16, di.state, di.hdc as u16, di.rc);
             let Some(c) = color(h) else { return 0 };
             let col = if (COLOR_BASIC..COLOR_BASIC + 48).contains(&id) { BASIC[(id - COLOR_BASIC) as usize] } else { c.cust[((id - COLOR_CUST) & 15) as usize] };
             let sel = col == c.rgb;
@@ -1507,7 +1506,7 @@ fn color_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 IDOK => {
                     let Some((st, rgb, cust)) = state(h).and_then(|s| color(h).map(|c| (s.st, c.rgb, c.cust))) else { return 1 };
                     wr32(st, CC_RGBRESULT, rgb);
-                    let cp = rd32(st, CC_CUSTCOLORS);
+                    let cp = crate::rdw(st, CC_CUSTCOLORS);
                     if cp != 0 {
                         for (i, c) in cust.iter().enumerate() {
                             wr32(cp, i * 4, *c);
@@ -1658,18 +1657,18 @@ struct Font {
 
 // CHOOSEFONT offsets.
 // CHOOSEFONT offsets.
-const CF_HWNDOWNER: usize = 4;
-const CF_LOGFONT: usize = 12;
-const CF_POINTSIZE: usize = 16;
-const CF_FLAGS: usize = 20;
-const CF_RGB: usize = 24;
-const CF_HOOK: usize = 32;
-const CF_TEMPLATENAME: usize = 36;
-const CF_HINSTANCE: usize = 40;
-const CF_STYLE: usize = 44;
-const CF_FONTTYPE: usize = 48;
-const CF_SIZEMIN: usize = 52;
-const CF_SIZEMAX: usize = 56;
+const CF_HWNDOWNER: usize = crate::at(4, 8);
+const CF_LOGFONT: usize = crate::at(12, 24);
+const CF_POINTSIZE: usize = crate::at(16, 32);
+const CF_FLAGS: usize = crate::at(20, 36);
+const CF_RGB: usize = crate::at(24, 40);
+const CF_HOOK: usize = crate::at(32, 56);
+const CF_TEMPLATENAME: usize = crate::at(36, 64);
+const CF_HINSTANCE: usize = crate::at(40, 72);
+const CF_STYLE: usize = crate::at(44, 80);
+const CF_FONTTYPE: usize = crate::at(48, 88);
+const CF_SIZEMIN: usize = crate::at(52, 92);
+const CF_SIZEMAX: usize = crate::at(56, 96);
 
 const CF_SHOWHELP: u32 = 0x4;
 const CF_ENABLEHOOK: u32 = 0x8;
@@ -1723,18 +1722,18 @@ fn font_template() -> Vec<u8> {
 
 /// ChooseFont: LOGFONT (A: the face at 28, 32 bytes; W: 32 UTF-16
 /// characters).
-fn choose_font(st: u32, wide: bool) -> bool {
+fn choose_font(st: usize, wide: bool) -> bool {
     *ERROR.get() = 0;
-    if st == 0 || rd32(st, 0) < 60 {
+    if st == 0 || rd32(st, 0) < crate::at(60, 104) as u32 {
         *ERROR.get() = CDERR_STRUCTSIZE;
         return false;
     }
     let fl = rd32(st, CF_FLAGS);
-    let Some(t) = template(fl & CF_ENABLETEMPLATE != 0, fl & CF_ENABLETEMPLATEHANDLE != 0, rd32(st, CF_HINSTANCE), rd32(st, CF_TEMPLATENAME), wide, font_template()) else { return false };
+    let Some(t) = template(fl & CF_ENABLETEMPLATE != 0, fl & CF_ENABLETEMPLATEHANDLE != 0, crate::rdw(st, CF_HINSTANCE), crate::rdw(st, CF_TEMPLATENAME), wide, font_template()) else { return false };
     let mut f = Font { face: b"Arial".to_vec(), bold: false, italic: false, size: 10, underline: false, strike: false, rgb: rd32(st, CF_RGB) & 0xffffff, sample: 0 };
-    let lf = rd32(st, CF_LOGFONT);
+    let lf = crate::rdw(st, CF_LOGFONT);
     if fl & CF_INITTOLOGFONTSTRUCT != 0 && lf != 0 {
-        let face = get_str(lf + 28, wide).unwrap_or_default();
+        let face = get_str((lf + 28) as usize, wide).unwrap_or_default();
         if !face.is_empty() {
             f.face = face;
         }
@@ -1744,7 +1743,7 @@ fn choose_font(st: u32, wide: bool) -> bool {
             f.size = ((px * 72 + 48) / 96).max(1);
         }
         f.bold = rd32(lf, 16) >= 600;
-        let b = |o: u32| unsafe { *((lf + o) as *const u8) } != 0;
+        let b = |o: u32| unsafe { *((lf + o as usize) as *const u8) } != 0;
         f.italic = b(20);
         f.underline = b(21);
         f.strike = b(22);
@@ -1752,9 +1751,9 @@ fn choose_font(st: u32, wide: bool) -> bool {
     if fl & CF_FIXEDPITCHONLY != 0 && !FACES.iter().any(|x| x.1 & 3 == 1 && x.0.eq_ignore_ascii_case(&f.face)) {
         f.face = b"Courier New".to_vec();
     }
-    let hook = if fl & CF_ENABLEHOOK != 0 { rd32(st, CF_HOOK) } else { 0 };
+    let hook = if fl & CF_ENABLEHOOK != 0 { crate::rdw(st, CF_HOOK) } else { 0 };
     let cd = Cd { kind: Kind::Font(f), st, hook, wide };
-    run(&t, rd32(st, CF_HWNDOWNER), rd32(st, CF_HINSTANCE), cd) == 1
+    run(&t, rd32(st, CF_HWNDOWNER), crate::rdw(st, CF_HINSTANCE), cd) == 1
 }
 
 /// A LOGFONT of the choices (A: 60 bytes, W: 92).
@@ -1788,12 +1787,12 @@ fn update_sample(h: u16) {
     let Some(f) = font(h) else { return };
     let lf = logfont(f, false);
     let old = f.sample;
-    let hf = crate::gdi32::CreateFontIndirectA(lf.as_ptr() as u32) as u16;
+    let hf = crate::gdi32::CreateFontIndirectA(lf.as_ptr() as usize) as u16;
     if let Some(f) = font(h) {
         f.sample = hf;
     }
     let c = get_item(h, STC5);
-    send(c, W_SETFONT, hf as u32, 1);
+    send(c, W_SETFONT, hf as usize, 1);
     invalidate(c, None);
     if old != 0 {
         gdi::delete_object(old);
@@ -1805,7 +1804,7 @@ fn write_font(h: u16) {
     read_font(h);
     let Some(f) = font(h) else { return };
     let fl = rd32(st, CF_FLAGS);
-    let lf = rd32(st, CF_LOGFONT);
+    let lf = crate::rdw(st, CF_LOGFONT);
     if lf != 0 {
         let b = logfont(f, w);
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), lf as *mut u8, b.len()) };
@@ -1818,7 +1817,7 @@ fn write_font(h: u16) {
     let ty = 0x2000 | if f.bold { 0x100 } else { 0x400 } | if f.italic { 0x200 } else { 0 };
     wr16(st, CF_FONTTYPE, ty);
     if fl & CF_USESTYLE != 0 {
-        put_str(rd32(st, CF_STYLE), 32, STYLES[(f.italic as usize) | (f.bold as usize) << 1], w);
+        put_str(crate::rdw(st, CF_STYLE), 32, STYLES[(f.italic as usize) | (f.bold as usize) << 1], w);
     }
 }
 
@@ -1877,7 +1876,7 @@ fn font_init(h: u16) {
     select_exact(cmb, &face);
     set_text(h, CMB1, &face);
     let style = (italic as usize) | (bold as usize) << 1;
-    let given = if fl & CF_USESTYLE != 0 { get_str(rd32(st, CF_STYLE), wide(h)).filter(|s| !s.is_empty()) } else { None };
+    let given = if fl & CF_USESTYLE != 0 { get_str(crate::rdw(st, CF_STYLE), wide(h)).filter(|s| !s.is_empty()) } else { None };
     let style_name: Vec<u8> = given.unwrap_or_else(|| STYLES[style].to_vec());
     select_exact(styles, &style_name);
     set_text(h, CMB2, &style_name);
@@ -1887,7 +1886,7 @@ fn font_init(h: u16) {
     check(h, CHX1, so);
     check(h, CHX2, ul);
     let ci = COLORS.iter().position(|c| c.1 == rgb).unwrap_or(0);
-    send(colors, CB_SETCURSEL, ci as u32, 0);
+    send(colors, CB_SETCURSEL, ci as usize, 0);
     for (id, on) in [(CMB1, fl & CF_NOFACESEL == 0), (CMB2, fl & CF_NOSTYLESEL == 0), (CMB3, fl & CF_NOSIZESEL == 0)] {
         if !on {
             set_text(h, id, b"");
@@ -1930,7 +1929,7 @@ fn read_font(h: u16) {
     }
 }
 
-fn font_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn font_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     match m {
         WM_CHOOSEFONT_GETLOGFONT => {
             read_font(h);
@@ -1947,7 +1946,7 @@ fn font_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 if let Some(f) = font(h) {
                     gdi::set_text_color(wp as u16, f.rgb);
                     gdi::set_bk_color(wp as u16, gdi::sys_color(gdi::COLOR_BTNFACE));
-                    return gdi::sys_brush(gdi::COLOR_BTNFACE) as u32;
+                    return gdi::sys_brush(gdi::COLOR_BTNFACE) as usize;
                 }
             }
             0
@@ -2009,23 +2008,23 @@ struct Print {
 }
 
 // PRINTDLG offsets (Win32's is packed: 66 bytes).
-const PD_HWNDOWNER: usize = 4;
-const PD_HDEVMODE: usize = 8;
-const PD_HDEVNAMES: usize = 12;
-const PD_HDC: usize = 16;
-const PD_FLAGS: usize = 20;
-const PD_FROMPAGE: usize = 24;
-const PD_TOPAGE: usize = 26;
-const PD_MINPAGE: usize = 28;
-const PD_MAXPAGE: usize = 30;
-const PD_COPIES: usize = 32;
-const PD_HINSTANCE: usize = 34;
-const PD_PRINTHOOK: usize = 42;
-const PD_SETUPHOOK: usize = 46;
-const PD_PRINTTEMPLATENAME: usize = 50;
-const PD_SETUPTEMPLATENAME: usize = 54;
-const PD_HPRINTTEMPLATE: usize = 58;
-const PD_HSETUPTEMPLATE: usize = 62;
+const PD_HWNDOWNER: usize = crate::at(4, 8);
+const PD_HDEVMODE: usize = crate::at(8, 16);
+const PD_HDEVNAMES: usize = crate::at(12, 24);
+const PD_HDC: usize = crate::at(16, 32);
+const PD_FLAGS: usize = crate::at(20, 40);
+const PD_FROMPAGE: usize = crate::at(24, 44);
+const PD_TOPAGE: usize = crate::at(26, 46);
+const PD_MINPAGE: usize = crate::at(28, 48);
+const PD_MAXPAGE: usize = crate::at(30, 50);
+const PD_COPIES: usize = crate::at(32, 52);
+const PD_HINSTANCE: usize = crate::at(34, 56);
+const PD_PRINTHOOK: usize = crate::at(42, 72);
+const PD_SETUPHOOK: usize = crate::at(46, 80);
+const PD_PRINTTEMPLATENAME: usize = crate::at(50, 88);
+const PD_SETUPTEMPLATENAME: usize = crate::at(54, 96);
+const PD_HPRINTTEMPLATE: usize = crate::at(58, 104);
+const PD_HSETUPTEMPLATE: usize = crate::at(62, 112);
 
 const PD_SELECTION: u32 = 0x1;
 const PD_PAGENUMS: u32 = 0x2;
@@ -2097,9 +2096,9 @@ fn setup_template() -> Vec<u8> {
     t.done()
 }
 
-fn print_dlg(st: u32, wide: bool) -> bool {
+fn print_dlg(st: usize, wide: bool) -> bool {
     *ERROR.get() = 0;
-    if st == 0 || rd32(st, 0) < 66 {
+    if st == 0 || rd32(st, 0) < crate::at(66, 120) as u32 {
         *ERROR.get() = CDERR_STRUCTSIZE;
         return false;
     }
@@ -2113,19 +2112,19 @@ fn print_dlg(st: u32, wide: bool) -> bool {
     // default printer's.
     let dflt = printers.iter().position(|p| p.default).unwrap_or(0);
     let mut p = Print { setup: fl & PD_PRINTSETUP != 0, sel: dflt, orient: 1, paper: 1, copies: rd16(st, PD_COPIES).max(1), printers };
-    let hdn = rd32(st, PD_HDEVNAMES);
+    let hdn = crate::rdw(st, PD_HDEVNAMES);
     let dn = crate::kern::global_lock(hdn);
     if dn != 0 {
         // DEVNAMES: offsets in characters.
         let u = if wide { 2 } else { 1 };
-        let dev = get_str(dn + u * rd16(dn, 2) as u32, wide).unwrap_or_default();
-        let out = get_str(dn + u * rd16(dn, 4) as u32, wide).unwrap_or_default();
+        let dev = get_str(dn + (u * rd16(dn, 2) as u32) as usize, wide).unwrap_or_default();
+        let out = get_str(dn + (u * rd16(dn, 4) as u32) as usize, wide).unwrap_or_default();
         if let Some(i) = crate::print::find(&p.printers, &dev, &out) {
             p.sel = i;
         }
         crate::kern::global_unlock(hdn);
     }
-    let hdm = rd32(st, PD_HDEVMODE);
+    let hdm = crate::rdw(st, PD_HDEVMODE);
     let dm = crate::kern::global_lock(hdm);
     if dm != 0 {
         // (DEVMODEW's fields are 32 bytes on: its name is UTF-16.)
@@ -2154,20 +2153,20 @@ fn print_dlg(st: u32, wide: bool) -> bool {
     }
     let setup = p.setup;
     let (use_res, use_handle, name, htpl) = if setup {
-        (fl & PD_ENABLESETUPTEMPLATE != 0, fl & PD_ENABLESETUPTEMPLATEHANDLE != 0, rd32(st, PD_SETUPTEMPLATENAME), rd32(st, PD_HSETUPTEMPLATE))
+        (fl & PD_ENABLESETUPTEMPLATE != 0, fl & PD_ENABLESETUPTEMPLATEHANDLE != 0, crate::rdw(st, PD_SETUPTEMPLATENAME), crate::rdw(st, PD_HSETUPTEMPLATE))
     } else {
-        (fl & PD_ENABLEPRINTTEMPLATE != 0, fl & PD_ENABLEPRINTTEMPLATEHANDLE != 0, rd32(st, PD_PRINTTEMPLATENAME), rd32(st, PD_HPRINTTEMPLATE))
+        (fl & PD_ENABLEPRINTTEMPLATE != 0, fl & PD_ENABLEPRINTTEMPLATEHANDLE != 0, crate::rdw(st, PD_PRINTTEMPLATENAME), crate::rdw(st, PD_HPRINTTEMPLATE))
     };
     let ours = if setup { setup_template() } else { print_template() };
-    let Some(t) = template(use_res, use_handle, if use_handle { crate::kern::global_lock(htpl).max(htpl) } else { rd32(st, PD_HINSTANCE) }, name, wide, ours) else { return false };
+    let Some(t) = template(use_res, use_handle, if use_handle { crate::kern::global_lock(htpl).max(htpl) } else { crate::rdw(st, PD_HINSTANCE) }, name, wide, ours) else { return false };
     let hook = match (setup, fl & PD_ENABLESETUPHOOK != 0, fl & PD_ENABLEPRINTHOOK != 0) {
-        (true, true, _) => rd32(st, PD_SETUPHOOK),
-        (false, _, true) => rd32(st, PD_PRINTHOOK),
+        (true, true, _) => crate::rdw(st, PD_SETUPHOOK),
+        (false, _, true) => crate::rdw(st, PD_PRINTHOOK),
         _ => 0,
     };
     let cd = Cd { kind: Kind::Print(p), st, hook, wide };
     *PRINT_RESULT.get() = None;
-    let r = run(&t, rd32(st, PD_HWNDOWNER), rd32(st, PD_HINSTANCE), cd);
+    let r = run(&t, rd32(st, PD_HWNDOWNER), crate::rdw(st, PD_HINSTANCE), cd);
     match PRINT_RESULT.get().take() {
         Some(p) if r == 1 => print_result(st, &p, rd32(st, PD_FLAGS), wide),
         _ => false,
@@ -2179,26 +2178,26 @@ static PRINT_RESULT: Global<Option<Print>> = Global::new(None);
 
 /// Fill hDevMode, hDevNames (and hDC) from the choices: a DEVMODEA
 /// (DEVMODEW) and DEVNAMES in global memory.
-fn print_result(st: u32, p: &Print, fl: u32, wide: bool) -> bool {
+fn print_result(st: usize, p: &Print, fl: u32, wide: bool) -> bool {
     let pr = &p.printers[p.sel];
     let dev = crate::print::device_name(pr);
     let out = crate::print::port_name(pr);
     // DEVMODE: the name (32 characters), then the fields (dmSize 156,
     // 220 for DEVMODEW).
     let size = if wide { 220u32 } else { 156u32 };
-    let mut hdm = rd32(st, PD_HDEVMODE);
-    if hdm != 0 && crate::kern::global_size(hdm) < size {
-        hdm = crate::kern::global_realloc(hdm, size, 0x0042);
+    let mut hdm = crate::rdw(st, PD_HDEVMODE);
+    if hdm != 0 && crate::kern::global_size(hdm) < size as usize {
+        hdm = (crate::kern::global_realloc(hdm, size as usize, 0x0042) as u32) as usize;
     }
     if hdm == 0 {
-        hdm = crate::kern::global_alloc(0x0042, size);
+        hdm = (crate::kern::global_alloc(0x0042, size as usize) as u32) as usize;
     }
     let dm = crate::kern::global_lock(hdm);
     if dm != 0 {
         let b = crate::print::devmode(&dev, p.orient, p.paper, p.copies, wide);
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), dm as *mut u8, b.len()) };
         crate::kern::global_unlock(hdm);
-        wr32(st, PD_HDEVMODE, hdm);
+        crate::wrw(st, PD_HDEVMODE, hdm);
     }
     // DEVNAMES: the offsets (in characters), then the driver, device and
     // port.
@@ -2226,18 +2225,18 @@ fn print_result(st: u32, p: &Print, fl: u32, wide: bool) -> bool {
         }
         v
     };
-    let mut hdn = rd32(st, PD_HDEVNAMES);
+    let mut hdn = crate::rdw(st, PD_HDEVNAMES);
     if hdn != 0 {
-        hdn = crate::kern::global_realloc(hdn, d.len() as u32, 0x0042);
+        hdn = ((crate::kern::global_realloc(hdn, d.len() as usize, 0x0042)) as u32) as usize;
     }
     if hdn == 0 {
-        hdn = crate::kern::global_alloc(0x0042, d.len() as u32);
+        hdn = ((crate::kern::global_alloc(0x0042, d.len() as usize)) as u32) as usize;
     }
     let q = crate::kern::global_lock(hdn);
     if q != 0 {
         unsafe { core::ptr::copy_nonoverlapping(d.as_ptr(), q as *mut u8, d.len()) };
         crate::kern::global_unlock(hdn);
-        wr32(st, PD_HDEVNAMES, hdn);
+        crate::wrw(st, PD_HDEVNAMES, hdn);
     }
     wr16(st, PD_COPIES, p.copies);
     if fl & (PD_RETURNDC | PD_RETURNIC) != 0 {
@@ -2297,7 +2296,7 @@ fn print_init(h: u16) {
             send_str(cmb, CB_ADDSTRING, 0, &printer_label(x));
         }
         let (sel, orient, paper) = (p.sel, p.orient, p.paper);
-        send(cmb, CB_SETCURSEL, sel as u32, 0);
+        send(cmb, CB_SETCURSEL, sel as usize, 0);
         set_text(h, STC1, &d);
         check(h, if sel == dflt { RAD3 } else { RAD4 }, true);
         check(h, if orient == 2 { RAD2 } else { RAD1 }, true);
@@ -2305,7 +2304,7 @@ fn print_init(h: u16) {
         for (name, _, _) in PAPERS {
             send_str(papers, CB_ADDSTRING, 0, name);
         }
-        send(papers, CB_SETCURSEL, PAPERS.iter().position(|x| x.1 == paper).unwrap_or(0) as u32, 0);
+        send(papers, CB_SETCURSEL, PAPERS.iter().position(|x| x.1 == paper).unwrap_or(0) as usize, 0);
         let src = get_item(h, CMB3);
         send_str(src, CB_ADDSTRING, 0, b"Automatic");
         send(src, CB_SETCURSEL, 0, 0);
@@ -2319,7 +2318,7 @@ fn print_init(h: u16) {
         for x in &p.printers {
             send_str(list, CB_ADDSTRING, 0, &crate::print::device_name(x));
         }
-        send(list, CB_SETCURSEL, p.sel as u32, 0);
+        send(list, CB_SETCURSEL, p.sel as usize, 0);
         printer_details(h);
     } else {
         set_text(h, STC1, &label);
@@ -2355,7 +2354,7 @@ fn print_init(h: u16) {
     }
 }
 
-fn print_msg(h: u16, m: u16, wp: u32, _lp: u32) -> u32 {
+fn print_msg(h: u16, m: u16, wp: usize, _lp: usize) -> usize {
     if m != W_COMMAND {
         return 0;
     }
@@ -2418,12 +2417,12 @@ fn print_msg(h: u16, m: u16, wp: u32, _lp: u32) -> u32 {
             let printers = p.printers.clone();
             let sub = Print { setup: true, printers, sel: p.sel, orient: p.orient, paper: p.paper, copies: p.copies };
             let (use_res, use_handle) = (fl & PD_ENABLESETUPTEMPLATE != 0, fl & PD_ENABLESETUPTEMPLATEHANDLE != 0);
-            let htpl = if use_handle { crate::kern::global_lock(rd32(st, PD_HSETUPTEMPLATE)).max(rd32(st, PD_HSETUPTEMPLATE)) } else { rd32(st, PD_HINSTANCE) };
+            let htpl = if use_handle { crate::kern::global_lock(crate::rdw(st, PD_HSETUPTEMPLATE)).max(crate::rdw(st, PD_HSETUPTEMPLATE)) } else { crate::rdw(st, PD_HINSTANCE) };
             let w = wide(h);
-            let Some(t) = template(use_res, use_handle, htpl, rd32(st, PD_SETUPTEMPLATENAME), w, setup_template()) else { return 1 };
-            let hook = if fl & PD_ENABLESETUPHOOK != 0 { rd32(st, PD_SETUPHOOK) } else { 0 };
+            let Some(t) = template(use_res, use_handle, htpl, crate::rdw(st, PD_SETUPTEMPLATENAME), w, setup_template()) else { return 1 };
+            let hook = if fl & PD_ENABLESETUPHOOK != 0 { crate::rdw(st, PD_SETUPHOOK) } else { 0 };
             *PRINT_RESULT.get() = None;
-            if run(&t, h as u32, rd32(st, PD_HINSTANCE), Cd { kind: Kind::Print(sub), st, hook, wide: w }) == 1 {
+            if run(&t, h as u32, crate::rdw(st, PD_HINSTANCE), Cd { kind: Kind::Print(sub), st, hook, wide: w }) == 1 {
                 if let (Some(r), Some(p)) = (PRINT_RESULT.get().take(), print(h)) {
                     p.sel = r.sel;
                     p.orient = r.orient;
@@ -2448,7 +2447,7 @@ fn print_msg(h: u16, m: u16, wp: u32, _lp: u32) -> u32 {
                 check(h, RAD1, o == 1);
                 check(h, RAD2, o == 2);
                 let k = PAPERS.iter().position(|x| x.1 == pa).unwrap_or(0);
-                send(get_item(h, CMB2), CB_SETCURSEL, k as u32, 0);
+                send(get_item(h, CMB2), CB_SETCURSEL, k as usize, 0);
             }
             1
         }
@@ -2508,15 +2507,15 @@ struct Find {
 
 // FINDREPLACE offsets.
 // FINDREPLACE offsets.
-const FR_HWNDOWNER: usize = 4;
-const FR_HINSTANCE: usize = 8;
-const FR_FLAGS: usize = 12;
-const FR_FINDWHAT: usize = 16;
-const FR_REPLACEWITH: usize = 20;
-const FR_FINDWHATLEN: usize = 24;
-const FR_REPLACEWITHLEN: usize = 26;
-const FR_HOOK: usize = 32;
-const FR_TEMPLATENAME: usize = 36;
+const FR_HWNDOWNER: usize = crate::at(4, 8);
+const FR_HINSTANCE: usize = crate::at(8, 16);
+const FR_FLAGS: usize = crate::at(12, 24);
+const FR_FINDWHAT: usize = crate::at(16, 32);
+const FR_REPLACEWITH: usize = crate::at(20, 40);
+const FR_FINDWHATLEN: usize = crate::at(24, 48);
+const FR_REPLACEWITHLEN: usize = crate::at(26, 50);
+const FR_HOOK: usize = crate::at(32, 64);
+const FR_TEMPLATENAME: usize = crate::at(36, 72);
 
 const FR_DOWN: u32 = 0x1;
 const FR_WHOLEWORD: u32 = 0x2;
@@ -2569,20 +2568,20 @@ fn find_template(replace: bool) -> Vec<u8> {
 }
 
 /// FindText, ReplaceText: a modeless dialog (its window).
-fn find_text(st: u32, replace: bool, wide: bool) -> u32 {
+fn find_text(st: usize, replace: bool, wide: bool) -> u32 {
     *ERROR.get() = 0;
-    if st == 0 || rd32(st, 0) < 40 {
+    if st == 0 || rd32(st, 0) < crate::at(40, 80) as u32 {
         *ERROR.get() = CDERR_STRUCTSIZE;
         return 0;
     }
-    if rd16(st, FR_FINDWHATLEN) == 0 || rd32(st, FR_FINDWHAT) == 0 || (replace && (rd16(st, FR_REPLACEWITHLEN) == 0 || rd32(st, FR_REPLACEWITH) == 0)) {
+    if rd16(st, FR_FINDWHATLEN) == 0 || crate::rdw(st, FR_FINDWHAT) == 0 || (replace && (rd16(st, FR_REPLACEWITHLEN) == 0 || crate::rdw(st, FR_REPLACEWITH) == 0)) {
         *ERROR.get() = FRERR_BUFFERLENGTHZERO;
         return 0;
     }
     let fl = rd32(st, FR_FLAGS);
-    let hinst = rd32(st, FR_HINSTANCE);
-    let Some(t) = template(fl & FR_ENABLETEMPLATE != 0, fl & FR_ENABLETEMPLATEHANDLE != 0, hinst, rd32(st, FR_TEMPLATENAME), wide, find_template(replace)) else { return 0 };
-    let hook = if fl & FR_ENABLEHOOK != 0 { rd32(st, FR_HOOK) } else { 0 };
+    let hinst = crate::rdw(st, FR_HINSTANCE);
+    let Some(t) = template(fl & FR_ENABLETEMPLATE != 0, fl & FR_ENABLETEMPLATEHANDLE != 0, hinst, crate::rdw(st, FR_TEMPLATENAME), wide, find_template(replace)) else { return 0 };
+    let hook = if fl & FR_ENABLEHOOK != 0 { crate::rdw(st, FR_HOOK) } else { 0 };
     let owner = hw(rd32(st, FR_HWNDOWNER));
     let msg = crate::user32::register_message(b"commdlg_FindReplace") as u16;
     *PENDING.get() = Some(Cd { kind: Kind::Find(Find { replace, msg, owner }), st, hook, wide });
@@ -2594,13 +2593,13 @@ fn find_text(st: u32, replace: bool, wide: bool) -> u32 {
 fn find_init(h: u16) {
     let Some((st, w)) = state(h).map(|s| (s.st, s.wide)) else { return };
     let fl = rd32(st, FR_FLAGS);
-    let what = get_str(rd32(st, FR_FINDWHAT), w).unwrap_or_default();
+    let what = get_str(crate::rdw(st, FR_FINDWHAT), w).unwrap_or_default();
     set_text(h, EDT1, &what);
-    send(get_item(h, EDT1), EM_LIMITTEXT, rd16(st, FR_FINDWHATLEN).saturating_sub(1) as u32, 0);
+    send(get_item(h, EDT1), EM_LIMITTEXT, rd16(st, FR_FINDWHATLEN).saturating_sub(1) as usize, 0);
     enable(h, IDOK, !what.is_empty());
     if find(h).is_some_and(|f| f.replace) {
-        set_text(h, EDT2, &get_str(rd32(st, FR_REPLACEWITH), w).unwrap_or_default());
-        send(get_item(h, EDT2), EM_LIMITTEXT, rd16(st, FR_REPLACEWITHLEN).saturating_sub(1) as u32, 0);
+        set_text(h, EDT2, &get_str(crate::rdw(st, FR_REPLACEWITH), w).unwrap_or_default());
+        send(get_item(h, EDT2), EM_LIMITTEXT, rd16(st, FR_REPLACEWITHLEN).saturating_sub(1) as usize, 0);
         enable(h, PSH1, !what.is_empty());
         enable(h, PSH2, !what.is_empty());
     }
@@ -2636,10 +2635,10 @@ fn find_notify(h: u16, what: u32) {
     fl |= what;
     if what != FR_DIALOGTERM {
         let t = text(h, EDT1);
-        put_str(rd32(st, FR_FINDWHAT), rd16(st, FR_FINDWHATLEN) as u32, &t, w);
+        put_str(crate::rdw(st, FR_FINDWHAT), rd16(st, FR_FINDWHATLEN) as u32, &t, w);
         if replace {
             let t = text(h, EDT2);
-            put_str(rd32(st, FR_REPLACEWITH), rd16(st, FR_REPLACEWITHLEN) as u32, &t, w);
+            put_str(crate::rdw(st, FR_REPLACEWITH), rd16(st, FR_REPLACEWITHLEN) as u32, &t, w);
         }
         if checked(h, CHX1) {
             fl |= FR_WHOLEWORD;
@@ -2655,7 +2654,7 @@ fn find_notify(h: u16, what: u32) {
     send(owner, msg, 0, st);
 }
 
-fn find_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+fn find_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let _ = lp;
     if m != W_COMMAND {
         return 0;
@@ -2693,100 +2692,100 @@ fn find_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
 // ---- The entry points ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOpenFileNameA(st: u32) -> i32 {
+pub extern "stdcall" fn GetOpenFileNameA(st: usize) -> i32 {
     get_file_name(st, false, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOpenFileNameW(st: u32) -> i32 {
+pub extern "stdcall" fn GetOpenFileNameW(st: usize) -> i32 {
     get_file_name(st, false, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSaveFileNameA(st: u32) -> i32 {
+pub extern "stdcall" fn GetSaveFileNameA(st: usize) -> i32 {
     get_file_name(st, true, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSaveFileNameW(st: u32) -> i32 {
+pub extern "stdcall" fn GetSaveFileNameW(st: usize) -> i32 {
     get_file_name(st, true, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChooseColorA(st: u32) -> i32 {
+pub extern "stdcall" fn ChooseColorA(st: usize) -> i32 {
     choose_color(st, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChooseColorW(st: u32) -> i32 {
+pub extern "stdcall" fn ChooseColorW(st: usize) -> i32 {
     choose_color(st, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChooseFontA(st: u32) -> i32 {
+pub extern "stdcall" fn ChooseFontA(st: usize) -> i32 {
     choose_font(st, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ChooseFontW(st: u32) -> i32 {
+pub extern "stdcall" fn ChooseFontW(st: usize) -> i32 {
     choose_font(st, true) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindTextA(st: u32) -> u32 {
-    find_text(st, false, false)
+pub extern "stdcall" fn FindTextA(st: usize) -> usize {
+    crate::handle(find_text(st, false, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindTextW(st: u32) -> u32 {
-    find_text(st, false, true)
+pub extern "stdcall" fn FindTextW(st: usize) -> usize {
+    crate::handle(find_text(st, false, true))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReplaceTextA(st: u32) -> u32 {
-    find_text(st, true, false)
+pub extern "stdcall" fn ReplaceTextA(st: usize) -> usize {
+    crate::handle(find_text(st, true, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReplaceTextW(st: u32) -> u32 {
-    find_text(st, true, true)
+pub extern "stdcall" fn ReplaceTextW(st: usize) -> usize {
+    crate::handle(find_text(st, true, true))
 }
 
 /// PrintDlg(lppd): Print, or Print Setup (PD_PRINTSETUP), on the
 /// spooler's printers (print.rs).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrintDlgA(st: u32) -> i32 {
+pub extern "stdcall" fn PrintDlgA(st: usize) -> i32 {
     print_dlg(st, false) as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrintDlgW(st: u32) -> i32 {
+pub extern "stdcall" fn PrintDlgW(st: usize) -> i32 {
     print_dlg(st, true) as i32
 }
 
 /// PageSetupDlg: not yet (CDERR_DIALOGFAILURE would stop programs that
 /// only want a printer; they get none).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PageSetupDlgA(_st: u32) -> i32 {
+pub extern "stdcall" fn PageSetupDlgA(_st: usize) -> i32 {
     *ERROR.get() = PDERR_NODEFAULTPRN;
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PageSetupDlgW(_st: u32) -> i32 {
+pub extern "stdcall" fn PageSetupDlgW(_st: usize) -> i32 {
     *ERROR.get() = PDERR_NODEFAULTPRN;
     0
 }
 
 /// PrintDlgEx: E_FAIL.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrintDlgExA(_st: u32) -> u32 {
+pub extern "stdcall" fn PrintDlgExA(_st: usize) -> u32 {
     *ERROR.get() = PDERR_NODEFAULTPRN;
     0x8000_4005
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PrintDlgExW(_st: u32) -> u32 {
+pub extern "stdcall" fn PrintDlgExW(_st: usize) -> u32 {
     *ERROR.get() = PDERR_NODEFAULTPRN;
     0x8000_4005
 }
@@ -2798,7 +2797,7 @@ pub extern "stdcall" fn CommDlgExtendedError() -> u32 {
 
 /// GetFileTitle(path, buf, cb): 0, the size needed (buffer too small),
 /// or -1 (not a file name).
-fn file_title(path: &[u8], buf: u32, cb: u32, wide: bool) -> i16 {
+fn file_title(path: &[u8], buf: usize, cb: u32, wide: bool) -> i16 {
     let t = title_of(path);
     if t.is_empty() || t.iter().any(|&c| b"*?\\:".contains(&c)) {
         return -1;
@@ -2812,12 +2811,12 @@ fn file_title(path: &[u8], buf: u32, cb: u32, wide: bool) -> i16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFileTitleA(p: u32, buf: u32, cb: u32) -> i16 {
+pub extern "stdcall" fn GetFileTitleA(p: usize, buf: usize, cb: u32) -> i16 {
     file_title(&get_str(p, false).unwrap_or_default(), buf, cb, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFileTitleW(p: u32, buf: u32, cb: u32) -> i16 {
+pub extern "stdcall" fn GetFileTitleW(p: usize, buf: usize, cb: u32) -> i16 {
     file_title(&get_str(p, true).unwrap_or_default(), buf, cb, true)
 }
 
@@ -2830,7 +2829,7 @@ pub extern "stdcall" fn LoadAlterBitmap(_id: u32, _replace: u32, _instead: u32) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WantArrows(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn WantArrows(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     if m == 0x0087 {
         // WM_GETDLGCODE: DLGC_WANTARROWS.
         return 1;
@@ -2839,11 +2838,11 @@ pub extern "stdcall" fn WantArrows(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn dwLBSubclass(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn dwLBSubclass(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::user32::DefWindowProcA(h, m, wp, lp)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn dwOKSubclass(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn dwOKSubclass(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     crate::user32::DefWindowProcA(h, m, wp, lp)
 }

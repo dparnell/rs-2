@@ -203,19 +203,21 @@ fn ask_day_state(h: u32) {
     let start = t.month.add_months(-1);
     let parent = unsafe { GetParent(h) };
     let id = unsafe { GetWindowLongW(h, GWL_ID) };
+    const DS: usize = NMHDR;
+    const PRG: usize = at(32, 48);
     // NMHDR, stStart, cDayState, prgDayState, then the array.
-    let mut b = alloc::vec![0u8; 12 + 16 + 8 + 12];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&id.to_le_bytes());
-    b[8..12].copy_from_slice(&MCN_GETDAYSTATE.to_le_bytes());
-    b[12..28].copy_from_slice(&start.bytes());
-    b[28..32].copy_from_slice(&3u32.to_le_bytes());
-    let arr = b.as_ptr() as u32 + 36;
-    b[32..36].copy_from_slice(&arr.to_le_bytes());
+    let mut b = alloc::vec![0u8; DS + 24 + W + 12];
+    let p = b.as_mut_ptr() as usize;
+    wrw(p, 0, crate::handle(h));
+    wrw(p, W, id as usize);
+    wr32(p, 2 * W, MCN_GETDAYSTATE as u32);
+    b[DS..DS + 16].copy_from_slice(&start.bytes());
+    wr32(p, DS + 16, 3);
+    wrw(p, PRG, p + PRG + W);
     if parent != 0 {
-        unsafe { SendMessageW(parent, WM_NOTIFY, id, b.as_mut_ptr() as u32) };
+        unsafe { SendMessageW(parent, WM_NOTIFY, id as usize, p) };
     }
-    let p = u32::from_le_bytes(b[32..36].try_into().unwrap());
+    let p = rdw(p, PRG);
     if let Some(t) = st(h) {
         t.bold = if p != 0 { rd32(p, 4) } else { 0 };
     }
@@ -412,12 +414,12 @@ fn on_paint(h: u32) {
     });
 }
 
-fn read_pair(p: u32) -> (Option<Dt>, Option<Dt>) {
+fn read_pair(p: usize) -> (Option<Dt>, Option<Dt>) {
     if p == 0 { (None, None) } else { (Dt::read(p), Dt::read(p + 16)) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             let now = today();
@@ -465,13 +467,13 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
         }
         WM_ERASEBKGND => 1,
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             if l != 0 {
                 invalidate(h);
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_GETDLGCODE => 0x1, // DLGC_WANTARROWS
         // Dropped down (a pop-up): a click leaves the picker active and
         // focused.
@@ -503,7 +505,7 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
                     scroll(h, n);
                     unsafe {
                         SetCapture(h);
-                        SetTimer(h, TIMER_ID, 500, 0);
+                        SetTimer(h, crate::handle(TIMER_ID), 500, 0);
                     }
                 }
                 MCHT_TODAYLINK => {
@@ -532,13 +534,13 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
             }
             0
         }
-        WM_TIMER if w == TIMER_ID => {
+        WM_TIMER if w == crate::handle(TIMER_ID) => {
             if t.pressing_arrow != 0 {
-                unsafe { SetTimer(h, TIMER_ID, 150, 0) };
+                unsafe { SetTimer(h, crate::handle(TIMER_ID), 150, 0) };
                 let n = t.delta * t.pressing_arrow;
                 scroll(h, n);
             } else {
-                unsafe { KillTimer(h, TIMER_ID) };
+                unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
             }
             0
         }
@@ -546,7 +548,7 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
             let day = core::mem::replace(&mut t.pressing_day, false);
             let arrow = core::mem::replace(&mut t.pressing_arrow, 0);
             if arrow != 0 {
-                unsafe { KillTimer(h, TIMER_ID) };
+                unsafe { KillTimer(h, crate::handle(TIMER_ID)) };
                 invalidate(h);
             }
             if (day || arrow != 0) && !t.kept_capture {
@@ -560,7 +562,7 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
         WM_KEYDOWN => {
             let extend = unsafe { GetKeyState(VK_SHIFT) } < 0;
             let cur = t.sel_end;
-            let next = match w {
+            let next = match w as u32 {
                 0x25 => cur.add_days(-1),
                 0x27 => cur.add_days(1),
                 0x26 => cur.add_days(-7),
@@ -595,7 +597,7 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
             invalidate(h);
             1
         }
-        MCM_GETMAXSELCOUNT => t.max_sel as u32,
+        MCM_GETMAXSELCOUNT => crate::handle(t.max_sel as u32),
         MCM_SETMAXSELCOUNT => {
             if (w as i32) < 1 {
                 return 0;
@@ -649,11 +651,11 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
             1
         }
         MCM_SETCOLOR => {
-            let Some(c) = t.colours.get_mut(w as usize) else { return u32::MAX };
+            let Some(c) = t.colours.get_mut(w as usize) else { return crate::handle(u32::MAX) };
             invalidate(h);
-            core::mem::replace(c, l)
+            crate::handle(core::mem::replace(c, l as u32))
         }
-        MCM_GETCOLOR => t.colours.get(w as usize).copied().unwrap_or(u32::MAX),
+        MCM_GETCOLOR => crate::handle(t.colours.get(w as usize).copied().unwrap_or(u32::MAX)),
         MCM_SETTODAY => {
             match Dt::read(l) {
                 Some(d) => {
@@ -673,14 +675,14 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
         MCM_HITTEST => {
             // MCHITTESTINFO: cbSize, pt, uHit, st.
             if l == 0 {
-                return u32::MAX;
+                return crate::handle(u32::MAX);
             }
             let (part, day) = hit(h, t, rd32(l, 4) as i32, rd32(l, 8) as i32);
             wr32(l, 12, part);
             if let Some(d) = day {
                 d.write(l + 16);
             }
-            part
+            crate::handle(part)
         }
         MCM_SETFIRSTDAYOFWEEK => {
             let old = t.first as u32 | (t.first_set as u32) << 16;
@@ -692,9 +694,9 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
                 t.first_set = false;
             }
             invalidate(h);
-            old
+            crate::handle(old)
         }
-        MCM_GETFIRSTDAYOFWEEK => t.first as u32 | (t.first_set as u32) << 16,
+        MCM_GETFIRSTDAYOFWEEK => crate::handle(t.first as u32 | (t.first_set as u32) << 16),
         MCM_GETRANGE => {
             let mut r = 0;
             if let Some(m) = t.min {
@@ -707,29 +709,29 @@ pub extern "stdcall" fn Rs2CctlMonthCalProc(h: u32, m: u32, w: u32, l: u32) -> u
                 }
                 r |= GDTR_MAX;
             }
-            r
+            crate::handle(r)
         }
         MCM_SETRANGE => {
             let (a, b) = read_pair(l);
-            t.min = if w & GDTR_MIN != 0 { a } else { None };
-            t.max = if w & GDTR_MAX != 0 { b } else { None };
+            t.min = if w & crate::handle(GDTR_MIN) != 0 { a } else { None };
+            t.max = if w & crate::handle(GDTR_MAX) != 0 { b } else { None };
             let s = clamp_range(t, t.sel);
             t.sel = s;
             t.sel_end = s;
             invalidate(h);
             1
         }
-        MCM_GETMONTHDELTA => t.delta as u32,
+        MCM_GETMONTHDELTA => crate::handle(t.delta as u32),
         MCM_SETMONTHDELTA => {
             let old = t.delta;
             t.delta = if w == 0 { 1 } else { w as i32 };
-            old as u32
+            crate::handle(old as u32)
         }
         MCM_GETMAXTODAYWIDTH => {
             let d = FontDc::new(h, t.font);
             let mut v: Vec<u16> = "Today: ".bytes().map(u16::from).collect();
             v.extend(format(&today(), &format_of(0x1f)));
-            text_size(d.hdc, &v).0 as u32
+            crate::handle(text_size(d.hdc, &v).0 as u32)
         }
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,
         _ => unsafe { DefWindowProcW(h, m, w, l) },

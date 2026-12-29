@@ -16,6 +16,8 @@ struct Proc {
     /// GetCommandLineA's string (NUL-terminated) and its UTF-16 copy.
     cmdline: Vec<u8>,
     cmdline_w: Vec<u16>,
+    /// The program's name, for the process parameters.
+    image_w: Vec<u16>,
     /// VAR=VALUE strings.
     env: Vec<Vec<u8>>,
     /// The ANSI and UTF-16 environment blocks handed out last.
@@ -29,7 +31,7 @@ struct Proc {
     show: u32,
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -108,12 +110,45 @@ pub fn init() {
         x.show = show;
         x.cmdline_w = to_wide(&cl);
         x.cmdline_w.push(0);
+        x.image_w = to_wide(prog);
+        x.image_w.push(0);
         cl.push(0);
         x.cmdline = cl;
         x.env = env;
         x.tz = tz;
         x.pid = pib.pid;
     });
+}
+
+/// The PEB's ProcessParameters (RTL_USER_PROCESS_PARAMETERS), in the
+/// PEB's own page: Microsoft's C runtime, linked into a program (Visual
+/// Studio 2015 on), looks at their Flags when the program ends.
+pub fn parameters() {
+    const AT: usize = 0x800;
+    const W: usize = size_of::<usize>();
+    let peb = crate::teb_ptr(crate::TEB_PEB);
+    let p = peb + AT;
+    let put = |o: usize, v: usize| unsafe { ((p + o) as *mut usize).write(v) };
+    let string = |o: usize, s: &[u16]| {
+        // UNICODE_STRING: Length, MaximumLength (bytes), Buffer.
+        let n = 2 * s.len() as u32;
+        unsafe { ((p + o) as *mut u32).write(n << 16 | (n - 2) & 0xffff) };
+        put(o + W, s.as_ptr() as usize);
+    };
+    let size = if W == 8 { 0x400 } else { 0x298 };
+    // MaximumLength, Length, Flags (1: its pointers are addresses).
+    unsafe { (p as *mut [u32; 3]).write([size, size, 1]) };
+    let std = 0x10 + 2 * W;
+    for i in 0..3 {
+        put(std + i * W, crate::handles::GetStdHandle(-10i32 as u32 - i as u32));
+    }
+    P.with(|x| {
+        // After CurrentDirectory (a string and a handle) and DllPath.
+        let image = std + 8 * W;
+        string(image, &x.image_w);
+        string(image + 2 * W, &x.cmdline_w);
+    });
+    unsafe { ((peb + 4 * W) as *mut usize).write(p) };
 }
 
 #[unsafe(no_mangle)]
@@ -132,8 +167,8 @@ pub extern "stdcall" fn GetCurrentProcessId() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetCurrentProcess() -> u32 {
-    CURRENT_PROCESS
+pub extern "stdcall" fn GetCurrentProcess() -> usize {
+    crate::handle(CURRENT_PROCESS)
 }
 
 #[unsafe(no_mangle)]
@@ -259,12 +294,12 @@ pub extern "stdcall" fn GetEnvironmentStringsW() -> *const u16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeEnvironmentStringsA(_p: u32) -> i32 {
+pub extern "stdcall" fn FreeEnvironmentStringsA(_p: usize) -> i32 {
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeEnvironmentStringsW(_p: u32) -> i32 {
+pub extern "stdcall" fn FreeEnvironmentStringsW(_p: usize) -> i32 {
     TRUE
 }
 
@@ -409,7 +444,7 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
     let dir = &name[..name.len() - base.len()];
     let dir = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")).unwrap_or(dir);
     let win = crate::misc::windows_dir();
-    if base.is_empty() || (!dir.eq_ignore_ascii_case(&win) && !dir.eq_ignore_ascii_case(&[&win[..], b"\\SYSTEM32"].concat())) {
+    if base.is_empty() || (!dir.eq_ignore_ascii_case(&win) && ![&b"\\SYSTEM32"[..], crate::misc::SYSTEM].iter().any(|s| dir.eq_ignore_ascii_case(&[&win[..], s].concat()))) {
         return None;
     }
     find_program(base)
@@ -454,11 +489,33 @@ fn program_of(cl: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     None
 }
 
+/// STARTUPINFO: its size, and where dwFlags, wShowWindow and the three
+/// standard handles are.
+#[cfg(target_arch = "x86")]
+mod si {
+    pub const SIZE: usize = 68;
+    pub const FLAGS: usize = 44;
+    pub const SHOW: usize = 48;
+    pub const STD: usize = 56;
+}
+#[cfg(target_arch = "x86_64")]
+mod si {
+    pub const SIZE: usize = 104;
+    pub const FLAGS: usize = 60;
+    pub const SHOW: usize = 64;
+    pub const STD: usize = 80;
+}
+
+/// STARTUPINFO's dwFlags (0 without one).
+unsafe fn si_flags(p: *const u32) -> u32 {
+    if p.is_null() { 0 } else { unsafe { p.byte_add(si::FLAGS).read() } }
+}
+
 /// PROCESS_INFORMATION.
 #[repr(C)]
 pub struct ProcessInformation {
-    pub process: u32,
-    pub thread: u32,
+    pub process: usize,
+    pub thread: usize,
     pub pid: u32,
     pub tid: u32,
 }
@@ -473,23 +530,25 @@ pub unsafe extern "stdcall" fn WinExec(cmdline: *const u8, show: u32) -> u32 {
     if cmdline.is_null() {
         return 2;
     }
-    // STARTUPINFOA: cb, ..., dwFlags at 44, wShowWindow at 48.
-    let mut si = [0u32; 17];
-    si[0] = 68;
-    si[11] = 1;
-    si[12] = show & 0xffff;
+    let mut si = [0usize; si::SIZE / size_of::<usize>()];
+    let info = si.as_mut_ptr() as *mut u32;
+    unsafe {
+        info.write(si::SIZE as u32);
+        info.byte_add(si::FLAGS).write(1);
+        info.byte_add(si::SHOW).write(show & 0xffff);
+    }
     let mut pi = ProcessInformation { process: 0, thread: 0, pid: 0, tid: 0 };
-    if unsafe { CreateProcessA(core::ptr::null(), cmdline, 0, 0, 0, 0, core::ptr::null(), core::ptr::null(), si.as_ptr(), &mut pi) } == 0 {
+    if unsafe { CreateProcessA(core::ptr::null(), cmdline, 0, 0, 0, 0, core::ptr::null(), core::ptr::null(), info, &mut pi) } == 0 {
         let e = crate::last_error();
         return if (1..32).contains(&e) { e } else { 2 };
     }
-    crate::handles::CloseHandle(pi.process);
-    crate::handles::CloseHandle(pi.thread);
+    crate::handles::CloseHandle(pi.process as u32);
+    crate::handles::CloseHandle(pi.thread as u32);
     33
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: usize, _tsa: usize, inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let cl = unsafe { cstr(cmdline) }.to_vec();
     let (mut prog, rest) = split_cmdline(&cl);
     let (path, rest) = if !app.is_null() {
@@ -538,10 +597,10 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, *b"RS2_WINCMD=1\0");
     }
-    if !si.is_null() && unsafe { *si.add(11) } & 1 != 0 {
+    if unsafe { si_flags(si) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
         v.push(b'=');
-        v.extend_from_slice(alloc::format!("{}", unsafe { *si.add(12) } & 0xffff).as_bytes());
+        v.extend_from_slice(alloc::format!("{}", unsafe { si.byte_add(si::SHOW).read() } & 0xffff).as_bytes());
         v.push(0);
         // Before the block's final NUL (an empty block is two NULs).
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
@@ -550,9 +609,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // STARTF_USESTDHANDLES: the child's standard handles, through the
     // parent's 0, 1 and 2 for the moment of the start.
     let mut saved: [Option<u32>; 3] = [None; 3];
-    if !si.is_null() && unsafe { *si.add(11) } & 0x100 != 0 {
+    if unsafe { si_flags(si) } & 0x100 != 0 {
         for i in 0..3 {
-            let h = unsafe { *si.add(14 + i) };
+            let h = unsafe { (si.byte_add(si::STD) as *const usize).add(i).read() as u32 };
             if let Some(hf) = handles::file(h) {
                 if hf != i as u32 {
                     let mut keep = 0xffff_ffffu32;
@@ -569,7 +628,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // standard handles. Where those are pipes, whoever reads them waits
     // for their end until the child is gone, which for MSPDBSRV.EXE
     // would be minutes after the compiler's: it gets NUL.
-    let uses_std = !si.is_null() && unsafe { *si.add(11) } & 0x100 != 0;
+    let uses_std = unsafe { si_flags(si) } & 0x100 != 0;
     if flags & 0x0800_0018 != 0 && !uses_std {
         for (i, save) in saved.iter_mut().enumerate() {
             let (mut ty, mut attr) = (0, 0);
@@ -619,12 +678,16 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         return fail(win_error(rc), FALSE);
     }
     let pid = res.code_terminate;
+    if debug && !crate::debug::supported(pid) {
+        unsafe { Rs2W32KillProcess(pid, 1) };
+        return fail(err::NOT_SUPPORTED, FALSE);
+    }
     let obj = Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE });
     let thread = if debug { crate::debug::start(pid, obj.clone()) } else { 0 };
     if !pi.is_null() {
         unsafe {
-            (*pi).process = handles::add(Obj::Wait(obj.clone()));
-            (*pi).thread = if debug { thread } else { handles::add(Obj::Wait(obj)) };
+            (*pi).process = crate::handle(handles::add(Obj::Wait(obj.clone())));
+            (*pi).thread = crate::handle(if debug { thread } else { handles::add(Obj::Wait(obj)) });
             (*pi).pid = pid;
             (*pi).tid = 1;
         }
@@ -633,7 +696,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessW(app: *const u16, cmdline: *const u16, psa: u32, tsa: u32, inherit: i32, flags: u32, env: *const u8, cwd: *const u16, si: *const u32, pi: *mut ProcessInformation) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessW(app: *const u16, cmdline: *const u16, psa: usize, tsa: usize, inherit: i32, flags: u32, env: *const u8, cwd: *const u16, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let a = (!app.is_null()).then(|| z(&from_wide(unsafe { wstr(app) })));
     let c = (!cmdline.is_null()).then(|| z(&from_wide(unsafe { wstr(cmdline) })));
     let d = (!cwd.is_null()).then(|| z(&from_wide(unsafe { wstr(cwd) })));
@@ -693,6 +756,11 @@ pub extern "stdcall" fn ExitProcess(code: u32) -> ! {
     loop {}
 }
 
+unsafe extern "C" {
+    #[link_name = "RS2API.445"]
+    fn Rs2W32KillProcess(pid: u32, code: u32) -> u32;
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if h == CURRENT_PROCESS {
@@ -708,10 +776,6 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if crate::debug::terminate(pid, code) {
         return TRUE;
     }
-    unsafe extern "stdcall" {
-        #[link_name = "RS2API.445"]
-        fn Rs2W32KillProcess(pid: u32, code: u32) -> u32;
-    }
     let mut rc = unsafe { Rs2W32KillProcess(pid, code) };
     if rc == 303 || rc != 0 && unsafe { os2::DosKillProcess(1, pid) } == 0 {
         // Already ended, or an OS/2 program's child.
@@ -721,11 +785,11 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenProcess(_access: u32, _inherit: i32, pid: u32) -> u32 {
+pub extern "stdcall" fn OpenProcess(_access: u32, _inherit: i32, pid: u32) -> usize {
     if pid == GetCurrentProcessId() {
-        return handles::add(Obj::Wait(current_process_object()));
+        return crate::handle(handles::add(Obj::Wait(current_process_object())));
     }
-    handles::add(Obj::Wait(Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE })))
+    crate::handle(handles::add(Obj::Wait(Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE }))))
 }
 
 /// STARTUPINFOA: the standard handles, and the show state the starter
@@ -733,16 +797,17 @@ pub extern "stdcall" fn OpenProcess(_access: u32, _inherit: i32, pid: u32) -> u3
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetStartupInfoA(si: *mut u32) {
     unsafe {
-        core::ptr::write_bytes(si, 0, 17);
-        *si = 68;
+        core::ptr::write_bytes(si as *mut u8, 0, si::SIZE);
+        *si = si::SIZE as u32;
         let show = P.with(|x| x.show);
         if show != 0 {
-            *si.add(11) = 1;
-            *si.add(12) = show & 0xffff;
+            si.byte_add(si::FLAGS).write(1);
+            si.byte_add(si::SHOW).write(show & 0xffff);
         }
-        *si.add(14) = handles::GetStdHandle(handles::STD_INPUT_HANDLE);
-        *si.add(15) = handles::GetStdHandle(handles::STD_OUTPUT_HANDLE);
-        *si.add(16) = handles::GetStdHandle(handles::STD_ERROR_HANDLE);
+        let std = si.byte_add(si::STD) as *mut usize;
+        *std = handles::GetStdHandle(handles::STD_INPUT_HANDLE);
+        *std.add(1) = handles::GetStdHandle(handles::STD_OUTPUT_HANDLE);
+        *std.add(2) = handles::GetStdHandle(handles::STD_ERROR_HANDLE);
     }
 }
 
@@ -755,8 +820,8 @@ pub unsafe extern "stdcall" fn GetStartupInfoW(si: *mut u32) {
 
 /// The image base of the program.
 pub fn exe_base() -> u32 {
-    let peb = crate::teb_get(crate::TEB_PEB);
-    unsafe { *((peb + 8) as *const u32) }
+    let peb = crate::teb_ptr(crate::TEB_PEB);
+    unsafe { *((peb + 2 * size_of::<usize>()) as *const usize) as u32 }
 }
 
 /// The OS/2 name ("X:\DIR\FILE.DLL") of a module handle.
@@ -779,8 +844,11 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     if b.starts_with(b"API-MS-WIN-CRT-") {
         return Some(b"W32CRT");
     }
+    if b.starts_with(b"API-MS-WIN-CORE-") {
+        return Some(b"W32KERN");
+    }
     match &b[..] {
-        b"KERNEL32" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
+        b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
         b"WINMM" => Some(b"W32MM"),
         b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
@@ -805,7 +873,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" => Some(b"W32USER"),
-        b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
+        b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" | b"VCRUNTIME140" | b"VCRUNTIME140_1" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
         b"MSVCR100" if !has_msvcr100() => Some(b"W32CRT"),
@@ -868,7 +936,7 @@ pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
 fn stub_proc(h: u32, name: *const u8) -> u32 {
     let hm = w32stub();
     let mut pfn = 0usize;
-    if hm == 0 || (name as u32) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
+    if hm == 0 || (name as usize) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
@@ -882,7 +950,7 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
 /// W32STUB's stub "DLL.name", or 0 (PROC_NOT_FOUND).
 fn stub_named(dll: &[u8], name: *const u8) -> u32 {
     let hm = w32stub();
-    if hm == 0 || (name as u32) < 0x10000 {
+    if hm == 0 || (name as usize) < 0x10000 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let mut full = dll.to_vec();
@@ -949,21 +1017,21 @@ fn hmte_of(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
+pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> usize {
     if name.is_null() {
-        return exe_base();
+        return exe_base() as usize;
     }
     let n = unsafe { cstr(name) };
     if let Some(m) = win32_module(n) {
         let mut h = 0;
         let mz = z(m);
         if unsafe { os2::DosQueryModuleHandle(mz.as_ptr(), &mut h) } == 0 {
-            return crate::facade::handle(h, 0, &base_name(n));
+            return (crate::facade::handle(h, 0, &base_name(n))) as usize;
         }
         return fail(err::MOD_NOT_FOUND, 0);
     }
     if let Some(h) = stub_dll(n) {
-        return h;
+        return h as usize;
     }
     let want = base_name(n);
     // With an extension the whole name counts: COLOADER80.TLB is not the
@@ -973,7 +1041,7 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
     for (base, hmte) in pe_modules() {
         if pe_base_name(base, hmte).is_some_and(|b| b == want) {
             if !full || module_path(hmte).is_none_or(|p| file_name(&p).eq_ignore_ascii_case(file)) {
-                return base;
+                return base as usize;
             }
             other = true;
         }
@@ -988,7 +1056,7 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
     // uninitialised).
     let h = unsafe { crate::Rs2Win16Selector(11, 0, z(&want).as_ptr() as u32) };
     if h != 0 {
-        return h;
+        return h as usize;
     }
     fail(err::MOD_NOT_FOUND, 0)
 }
@@ -1007,17 +1075,17 @@ fn extension(path: &[u8]) -> Option<&[u8]> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleHandleW(name: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn GetModuleHandleW(name: *const u16) -> usize {
     if name.is_null() {
-        return exe_base();
+        return exe_base() as usize;
     }
     let n = z(&from_wide(unsafe { wstr(name) }));
     unsafe { GetModuleHandleA(n.as_ptr()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleFileNameA(h: u32, buf: *mut u8, size: u32) -> u32 {
-    let Some(p) = module_path(hmte_of(h)) else { return fail(err::MOD_NOT_FOUND, 0) };
+pub unsafe extern "stdcall" fn GetModuleFileNameA(h: usize, buf: *mut u8, size: u32) -> u32 {
+    let Some(p) = module_path(hmte_of(h as u32)) else { return fail(err::MOD_NOT_FOUND, 0) };
     if size == 0 || buf.is_null() {
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
@@ -1034,8 +1102,8 @@ pub unsafe extern "stdcall" fn GetModuleFileNameA(h: u32, buf: *mut u8, size: u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetModuleFileNameW(h: u32, buf: *mut u16, size: u32) -> u32 {
-    let Some(p) = module_path(hmte_of(h)) else { return fail(err::MOD_NOT_FOUND, 0) };
+pub unsafe extern "stdcall" fn GetModuleFileNameW(h: usize, buf: *mut u16, size: u32) -> u32 {
+    let Some(p) = module_path(hmte_of(h as u32)) else { return fail(err::MOD_NOT_FOUND, 0) };
     if size == 0 || buf.is_null() {
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
@@ -1052,6 +1120,11 @@ pub unsafe extern "stdcall" fn GetModuleFileNameW(h: u32, buf: *mut u16, size: u
 /// the search directories (with ".DLL" if the name has no extension).
 pub fn load_library(name: &[u8]) -> u32 {
     if let Some(m) = win32_module(name) {
+        // One there is no 64-bit build of: not the 32-bit one.
+        #[cfg(target_arch = "x86_64")]
+        if !exists(&[&[b'A' + crate::file::boot_drive() as u8 - 1], &b":\\RS2\\DLL64\\"[..], m, b".DLL"].concat()) {
+            return fail(err::MOD_NOT_FOUND, 0);
+        }
         let mut h = 0;
         let mz = z(m);
         let mut f = [0u8; 64];
@@ -1093,6 +1166,11 @@ pub fn load_library(name: &[u8]) -> u32 {
     }
     // Not found as a file: an OS/2 DLL along the LIBPATH by its name.
     let what = found.unwrap_or_else(|| base_name(&file));
+    // A DLL for 32-bit programs: ERROR_BAD_EXE_FORMAT.
+    #[cfg(target_arch = "x86_64")]
+    if crate::file::binary_type(&what) == Ok(0) {
+        return fail(193, 0);
+    }
     let mut h = 0;
     let wz = z(&what);
     let mut f = [0u8; 260];
@@ -1112,23 +1190,23 @@ pub fn load_library(name: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryA(name: *const u8) -> u32 {
-    load_library(unsafe { cstr(name) })
+pub unsafe extern "stdcall" fn LoadLibraryA(name: *const u8) -> usize {
+    (load_library(unsafe { cstr(name) })) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryW(name: *const u16) -> u32 {
-    load_library(&from_wide(unsafe { wstr(name) }))
+pub unsafe extern "stdcall" fn LoadLibraryW(name: *const u16) -> usize {
+    (load_library(&from_wide(unsafe { wstr(name) }))) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryExA(name: *const u8, _file: u32, flags: u32) -> u32 {
-    load_library_ex(unsafe { cstr(name) }, flags)
+pub unsafe extern "stdcall" fn LoadLibraryExA(name: *const u8, _file: u32, flags: u32) -> usize {
+    (load_library_ex(unsafe { cstr(name) }, flags)) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, flags: u32) -> u32 {
-    load_library_ex(&from_wide(unsafe { wstr(name) }), flags)
+pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, flags: u32) -> usize {
+    (load_library_ex(&from_wide(unsafe { wstr(name) }), flags)) as usize
 }
 
 /// Modules loaded as data files: (image base, size).
@@ -1144,7 +1222,7 @@ fn load_library_ex(name: &[u8], flags: u32) -> u32 {
     }
     let loaded = unsafe { GetModuleHandleA(z(name).as_ptr()) };
     if loaded != 0 {
-        return loaded;
+        return loaded as u32;
     }
     let path = if name.iter().any(|&c| c == b'\\' || c == b'/' || c == b':') {
         Some(name.to_vec())
@@ -1155,11 +1233,11 @@ fn load_library_ex(name: &[u8], flags: u32) -> u32 {
     let p = z(&path);
     // GENERIC_READ, share read and write, OPEN_EXISTING.
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE {
+    if h as u32 == handles::INVALID_HANDLE_VALUE {
         return fail(err::MOD_NOT_FOUND, 0);
     }
-    let image = handles::file(h).map_or(Err(err::INVALID_HANDLE), |hf| lay_out(hf, |dll| flags & 0x62 == 0 && dll));
-    crate::handles::CloseHandle(h);
+    let image = handles::file(h as u32).map_or(Err(err::INVALID_HANDLE), |hf| lay_out(hf, |dll| flags & 0x62 == 0 && dll));
+    crate::handles::CloseHandle(h as u32);
     let (base, image) = match image {
         Ok(Some(x)) => x,
         // DONT_RESOLVE_DLL_REFERENCES for a DLL: loaded as usual.
@@ -1220,39 +1298,39 @@ pub fn lay_out(hf: u32, skip: impl FnOnce(bool) -> bool) -> Result<Option<(u32, 
 /// FreeLibrary: modules stay loaded (their DLL_PROCESS_DETACH comes at
 /// the process's end).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeLibrary(h: u32) -> i32 {
-    if is_stub_handle(h) {
+pub extern "stdcall" fn FreeLibrary(h: usize) -> i32 {
+    if is_stub_handle(h as u32) {
         return TRUE;
     }
-    if DATAFILES.with(|d| d.iter().position(|x| x.0 == h).map(|i| d.remove(i))).is_some() {
+    if DATAFILES.with(|d| d.iter().position(|x| x.0 == h as u32).map(|i| d.remove(i))).is_some() {
         if crate::file::file_trace() {
             crate::trace(alloc::format!("w32: data file {h:#x} freed").as_bytes());
         }
         unsafe { os2::DosFreeMem(h as *mut u8) };
         return TRUE;
     }
-    if hmte_of(h) == 0 {
+    if hmte_of(h as u32) == 0 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FreeLibraryAndExitThread(_h: u32, code: u32) -> ! {
+pub extern "stdcall" fn FreeLibraryAndExitThread(_h: usize, code: u32) -> ! {
     crate::sync::ExitThread(code)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
-    if is_stub_handle(h) {
-        return stub_proc(h, name);
+pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usize {
+    if is_stub_handle(h as u32) {
+        return stub_proc(h as u32, name) as usize;
     }
-    let hmte = hmte_of(h);
+    let hmte = hmte_of(h as u32);
     if hmte == 0 {
         return fail(err::INVALID_HANDLE, 0);
     }
     let mut pfn = 0usize;
-    let rc = if (name as u32) < 0x10000 {
+    let rc = if (name as usize) < 0x10000 {
         unsafe { os2::DosQueryProcAddr(hmte, name as u32, core::ptr::null(), &mut pfn) }
     } else {
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }
@@ -1263,26 +1341,26 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         // them: Delphi's CommCtrl calls FlatSB_* found so without a check,
         // and Indy loads all of Winsock's functions it knows of.
         if is_module(hmte, b"W32CCTL\0") {
-            return stub_named(b"COMCTL32", name);
+            return stub_named(b"COMCTL32", name) as usize;
         }
         if is_module(hmte, b"W32SHELL\0") {
-            return stub_named(b"SHELL32", name);
+            return stub_named(b"SHELL32", name) as usize;
         }
         // PSAPI is W32KERN too: its functions not there are stubs.
         if is_module(hmte, b"W32KERN\0") {
-            return stub_named(b"PSAPI", name);
+            return stub_named(b"PSAPI", name) as usize;
         }
         if is_module(hmte, b"W32MM\0") {
-            return stub_named(b"WINMM", name);
+            return stub_named(b"WINMM", name) as usize;
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);
             let p = if p != 0 { p } else { stub_named(b"WSOCK32", name) };
-            return if p != 0 { p } else { stub_named(b"IPHLPAPI", name) };
+            return if p != 0 { p as usize } else { stub_named(b"IPHLPAPI", name) as usize };
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }
-    pfn as u32
+    (pfn as u32) as usize
 }
 
 /// Rs2W32Stacks(pid), rs2's own: where a process's threads are, on the

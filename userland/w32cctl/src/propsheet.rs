@@ -28,17 +28,17 @@ use crate::win::*;
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.CreateDialogIndirectParamA"]
-    fn CreateDialogIndirectParamA(hi: u32, t: *const u8, owner: u32, p: u32, lp: u32) -> u32;
+    fn CreateDialogIndirectParamA(hi: usize, t: *const u8, owner: u32, p: usize, lp: usize) -> u32;
     #[link_name = "W32USER.CreateDialogIndirectParamW"]
-    fn CreateDialogIndirectParamW(hi: u32, t: *const u8, owner: u32, p: u32, lp: u32) -> u32;
+    fn CreateDialogIndirectParamW(hi: usize, t: *const u8, owner: u32, p: usize, lp: usize) -> u32;
     #[link_name = "W32USER.IsDialogMessageW"]
-    fn IsDialogMessageW(h: u32, msg: *mut [u32; 7]) -> i32;
+    fn IsDialogMessageW(h: u32, msg: *mut Msg) -> i32;
     #[link_name = "W32USER.GetMessageW"]
-    fn GetMessageW(msg: *mut [u32; 7], h: u32, a: u32, b: u32) -> i32;
+    fn GetMessageW(msg: *mut Msg, h: u32, a: u32, b: u32) -> i32;
     #[link_name = "W32USER.TranslateMessage"]
-    fn TranslateMessage(msg: *const [u32; 7]) -> i32;
+    fn TranslateMessage(msg: *const Msg) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
-    fn DispatchMessageW(msg: *const [u32; 7]) -> u32;
+    fn DispatchMessageW(msg: *const Msg) -> usize;
     #[link_name = "W32USER.PostQuitMessage"]
     fn PostQuitMessage(code: i32);
     #[link_name = "W32USER.MapDialogRect"]
@@ -48,18 +48,22 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.SetForegroundWindow"]
     fn SetForegroundWindow(h: u32) -> i32;
     #[link_name = "W32KERN.FindResourceW"]
-    fn FindResourceW(hm: u32, name: u32, ty: *const u16) -> u32;
+    fn FindResourceW(hm: usize, name: usize, ty: *const u16) -> usize;
     #[link_name = "W32KERN.LoadResource"]
-    fn LoadResource(hm: u32, r: u32) -> u32;
+    fn LoadResource(hm: usize, r: usize) -> usize;
     #[link_name = "W32KERN.LockResource"]
-    fn LockResource(h: u32) -> *const u8;
+    fn LockResource(h: usize) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
-    fn SizeofResource(hm: u32, r: u32) -> u32;
+    fn SizeofResource(hm: usize, r: usize) -> u32;
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2CctlSheetProc")]
     fn __w32t_Rs2CctlSheetProc();
 }
+
+/// A MSG.
+type Msg = [usize; at(7, 6)];
 
 // PROPSHEETHEADER's flags.
 const PSH_PROPTITLE: u32 = 0x1;
@@ -211,55 +215,62 @@ pub struct Page {
 }
 
 impl Page {
-    fn ptr(&self) -> u32 {
-        self.data.as_ptr() as u32
+    fn ptr(&self) -> usize {
+        self.data.as_ptr() as usize
     }
-    fn get(&self, o: u32) -> u32 {
-        self.data.get(o as usize / 4).copied().unwrap_or(0)
+    fn get(&self, o: usize) -> u32 {
+        self.data.get(o / 4).copied().unwrap_or(0)
+    }
+    /// A pointer-sized field.
+    fn getw(&self, o: usize) -> usize {
+        if o + W <= self.data.len() * 4 { rdw(self.ptr(), o) } else { 0 }
     }
     fn flags(&self) -> u32 {
         self.get(4)
     }
-    fn hinst(&self) -> u32 {
-        self.get(8)
+    fn hinst(&self) -> usize {
+        self.getw(8)
     }
-    fn template(&self) -> u32 {
-        self.get(12)
+    fn template(&self) -> usize {
+        self.getw(at(12, 16))
     }
     /// The template's resource ID (0 for a named or in-memory one), as
     /// PSN_WIZNEXT's answer names a page.
     fn id(&self) -> u32 {
         let t = self.template();
-        if self.flags() & PSP_DLGINDIRECT == 0 && t < 0x10000 { t } else { 0 }
+        if self.flags() & PSP_DLGINDIRECT == 0 && t < 0x10000 { t as u32 } else { 0 }
     }
 }
+
+/// The least a PROPSHEETPAGE can be: up to lParam.
+const PAGE_MIN: usize = at(32, 56);
 
 /// A new HPROPSHEETPAGE from a PROPSHEETPAGE; PSPCB_ADDREF is not sent
 /// (Windows 2000 sends it to version 5 pages only).
-fn new_page(p: u32, wide: bool) -> u32 {
+fn new_page(p: usize, wide: bool) -> usize {
     if p == 0 {
         return 0;
     }
-    let size = rd32(p, 0).clamp(32, 4096);
-    let mut data = alloc::vec![0u32; (size as usize).div_ceil(4).max(12)];
-    unsafe { core::ptr::copy_nonoverlapping(p as *const u8, data.as_mut_ptr() as *mut u8, size as usize) };
-    Box::into_raw(Box::new(Page { data, wide })) as u32
+    let size = (rd32(p, 0) as usize).clamp(PAGE_MIN, 4096);
+    let mut data = alloc::vec![0u32; size.div_ceil(8).max(at(6, 11)) * 2];
+    unsafe { core::ptr::copy_nonoverlapping(p as *const u8, data.as_mut_ptr() as *mut u8, size) };
+    Box::into_raw(Box::new(Page { data, wide })) as usize
 }
 
-fn page_ref(hp: u32) -> Option<&'static mut Page> {
+fn page_ref(hp: usize) -> Option<&'static mut Page> {
     (hp != 0).then(|| unsafe { &mut *(hp as *mut Page) })
 }
 
-fn page_callback(hp: u32, msg: u32) -> u32 {
+fn page_callback(hp: usize, msg: u32) -> u32 {
     let Some(p) = page_ref(hp) else { return 0 };
-    if p.flags() & PSP_USECALLBACK == 0 || p.get(32) == 0 {
+    if p.flags() & PSP_USECALLBACK == 0 || p.getw(at(32, 56)) == 0 {
         return 1;
     }
-    let f: extern "stdcall" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(p.get(32) as usize) };
+    let f: extern "stdcall" fn(usize, u32, usize) -> u32 = unsafe { core::mem::transmute(p.getw(at(32, 56))) };
     f(0, msg, p.ptr())
 }
 
-fn free_page(hp: u32) {
+fn free_page(hp: usize) {
     if hp == 0 {
         return;
     }
@@ -269,34 +280,34 @@ fn free_page(hp: u32) {
 
 /// CreatePropertySheetPageA(LPCPROPSHEETPAGEA).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreatePropertySheetPageA(p: u32) -> u32 {
+pub extern "stdcall" fn CreatePropertySheetPageA(p: usize) -> usize {
     new_page(p, false)
 }
 
 /// CreatePropertySheetPageW(LPCPROPSHEETPAGEW).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreatePropertySheetPageW(p: u32) -> u32 {
+pub extern "stdcall" fn CreatePropertySheetPageW(p: usize) -> usize {
     new_page(p, true)
 }
 
 /// DestroyPropertySheetPage(HPROPSHEETPAGE): for a page not given to a
 /// sheet (a sheet frees its own).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DestroyPropertySheetPage(hp: u32) -> i32 {
+pub extern "stdcall" fn DestroyPropertySheetPage(hp: usize) -> i32 {
     free_page(hp);
     1
 }
 
 /// A page of a sheet: its HPROPSHEETPAGE and its window (0 until shown).
 struct Slot {
-    hp: u32,
+    hp: usize,
     hwnd: u32,
 }
 
 struct Sheet {
     hwnd: u32,
     flags: u32,
-    hinst: u32,
+    hinst: usize,
     parent: u32,
     caption: Vec<u16>,
     pages: Vec<Slot>,
@@ -314,7 +325,7 @@ struct Sheet {
     header_title: Vec<u16>,
     header_sub: Vec<u16>,
     /// The caller's PROPSHEETHEADER, read until the sheet is made.
-    psh: u32,
+    psh: usize,
     wide: bool,
     start: usize,
 }
@@ -345,27 +356,27 @@ impl Sheet {
     }
     /// A PSN_ notification to a page (its window made if need be is not
     /// done here: pages not yet shown are not told).
-    fn notify(&self, i: usize, code: i32, lp: u32) -> u32 {
+    fn notify(&self, i: usize, code: i32, lp: usize) -> usize {
         let Some(s) = self.pages.get(i) else { return 0 };
         if s.hwnd == 0 {
             return 0;
         }
-        let n: [u32; 4] = [self.hwnd, 0, code as u32, lp];
-        unsafe { SendMessageW(s.hwnd, WM_NOTIFY, 0, n.as_ptr() as u32) }
+        let n = Fields::new().w(crate::handle(self.hwnd)).w(0).d(code as u32).w(lp);
+        unsafe { SendMessageW(s.hwnd, WM_NOTIFY, 0, n.ptr()) }
     }
-    fn index_of_id(&self, id: u32) -> Option<usize> {
-        (0..self.pages.len()).find(|&i| self.page(i).is_some_and(|p| p.id() == id || (p.template() == id && id != 0)))
+    fn index_of_id(&self, id: usize) -> Option<usize> {
+        (0..self.pages.len()).find(|&i| self.page(i).is_some_and(|p| p.id() == id as u32 || (p.template() == id as usize && id != 0)))
     }
 }
 
 /// A string argument that may be a resource ID of `hinst`.
-fn res_text(hinst: u32, p: u32, wide: bool) -> Vec<u16> {
+fn res_text(hinst: usize, p: usize, wide: bool) -> Vec<u16> {
     if p == 0 {
         return Vec::new();
     }
     if p < 0x10000 {
         let mut b = [0u16; 256];
-        let n = unsafe { LoadStringW(hinst, p, b.as_mut_ptr(), 256) };
+        let n = unsafe { LoadStringW(hinst, p as u32, b.as_mut_ptr(), 256) };
         return b[..n.max(0) as usize].to_vec();
     }
     text_arg(p, wide).unwrap_or_default()
@@ -384,7 +395,7 @@ fn template_of(p: &Page) -> Option<Vec<u8>> {
             name = text_arg(t, p.wide)?.into_iter().chain(core::iter::once(0)).collect();
             name.as_ptr()
         };
-        let r = unsafe { FindResourceW(p.hinst(), np as u32, 5 as *const u16) };
+        let r = unsafe { FindResourceW(p.hinst(), (np as u32) as usize, 5 as *const u16) };
         if r == 0 {
             return None;
         }
@@ -478,7 +489,7 @@ fn template_info(t: &[u8]) -> Option<(usize, (i32, i32), Vec<u16>)> {
 /// The page's tab text: PSP_USETITLE's, else its template's caption.
 fn page_title(p: &Page) -> Vec<u16> {
     if p.flags() & PSP_USETITLE != 0 {
-        return res_text(p.hinst(), p.get(20), p.wide);
+        return res_text(p.hinst(), p.getw(at(20, 32)), p.wide);
     }
     template_of(p).and_then(|t| template_info(&t)).map(|i| i.2).unwrap_or_default()
 }
@@ -577,7 +588,7 @@ fn create_page(sh: &mut Sheet, i: usize) -> u32 {
     let mut al = alloc::vec![0u32; t.len().div_ceil(4)];
     unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), al.as_mut_ptr() as *mut u8, t.len()) };
     let tp = al.as_ptr() as *const u8;
-    let proc_ = p.get(24);
+    let proc_ = p.getw(crate::at(24, 40));
     let h = unsafe {
         if p.wide {
             CreateDialogIndirectParamW(p.hinst(), tp, sh.hwnd, proc_, p.ptr())
@@ -606,7 +617,7 @@ fn place_page(sh: &Sheet, i: usize) {
         unsafe {
             GetWindowRect(sh.tab, &mut r);
             MapWindowPoints(0, sh.hwnd, &mut r as *mut Rect as *mut _, 2);
-            SendMessageW(sh.tab, TCM_ADJUSTRECT, 0, &mut r as *mut Rect as u32);
+            SendMessageW(sh.tab, TCM_ADJUSTRECT, 0, &mut r as *mut Rect as usize);
         }
     }
     if sh.wizard97() && sh.flags & PSH_HEADER != 0 && sh.page(i).is_some_and(|p| p.flags() & PSP_HIDEHEADER == 0) {
@@ -634,7 +645,7 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
         if sh.wizard() {
             // Windows enables Back and Next before PSN_SETACTIVE, which
             // the page then sets as it wants.
-            set_wiz_buttons(sh, PSWIZB_BACK | PSWIZB_NEXT);
+            set_wiz_buttons(sh, (PSWIZB_BACK | PSWIZB_NEXT) as usize);
         }
         let r = sh.notify(i, PSN_SETACTIVE, 0);
         if r == 0 {
@@ -643,7 +654,7 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
         if !sh.wizard() {
             return false;
         }
-        if r == u32::MAX {
+        if r as u32 == u32::MAX {
             let n = i as i32 + if dir < 0 { -1 } else { 1 };
             if n < 0 {
                 return false;
@@ -667,12 +678,12 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
         }
     }
     if sh.tab != 0 {
-        unsafe { SendMessageW(sh.tab, TCM_SETCURSEL, i as u32, 0) };
+        unsafe { SendMessageW(sh.tab, TCM_SETCURSEL, (i as u32) as usize, 0) };
     }
     if sh.wizard97() {
         let p = sh.page(i);
-        sh.header_title = p.filter(|p| p.flags() & PSP_USEHEADERTITLE != 0).map(|p| res_text(p.hinst(), p.get(40), p.wide)).unwrap_or_default();
-        sh.header_sub = sh.page(i).filter(|p| p.flags() & PSP_USEHEADERSUBTITLE != 0).map(|p| res_text(p.hinst(), p.get(44), p.wide)).unwrap_or_default();
+        sh.header_title = p.filter(|p| p.flags() & PSP_USEHEADERTITLE != 0).map(|p| res_text(p.hinst(), p.getw(at(40, 72)), p.wide)).unwrap_or_default();
+        sh.header_sub = sh.page(i).filter(|p| p.flags() & PSP_USEHEADERSUBTITLE != 0).map(|p| res_text(p.hinst(), p.getw(at(44, 80)), p.wide)).unwrap_or_default();
         unsafe { InvalidateRect(sh.hwnd, core::ptr::null(), 1) };
     }
     let help = sh.page(i).is_some_and(|p| p.flags() & PSP_HASHELP != 0);
@@ -688,26 +699,26 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
     true
 }
 
-fn set_wiz_buttons(sh: &mut Sheet, f: u32) {
-    sh.wiz_buttons = f;
+fn set_wiz_buttons(sh: &mut Sheet, f: usize) {
+    sh.wiz_buttons = f as u32;
     let back = sh.item(IDD_BACK);
     let next = sh.item(IDD_NEXT);
     let fin = sh.item(IDD_FINISH);
-    let finish_kind = f & (PSWIZB_FINISH | PSWIZB_DISABLEDFINISH) != 0;
+    let finish_kind = f & ((PSWIZB_FINISH | PSWIZB_DISABLEDFINISH)) as usize != 0;
     let has_finish = sh.flags & 0x10 != 0; // PSH_WIZARDHASFINISH
     unsafe {
-        EnableWindow(back, (f & PSWIZB_BACK != 0) as i32);
+        EnableWindow(back, (f & PSWIZB_BACK as usize != 0) as i32);
         if finish_kind && !has_finish {
             ShowWindow(next, SW_HIDE);
             ShowWindow(fin, SW_SHOW);
         } else {
             ShowWindow(next, SW_SHOW);
-            EnableWindow(next, (f & PSWIZB_NEXT != 0) as i32);
+            EnableWindow(next, (f & PSWIZB_NEXT as usize != 0) as i32);
             ShowWindow(fin, if has_finish { SW_SHOW } else { SW_HIDE });
         }
-        EnableWindow(fin, (f & PSWIZB_FINISH != 0 || (has_finish && f & PSWIZB_DISABLEDFINISH == 0)) as i32);
+        EnableWindow(fin, (f & PSWIZB_FINISH as usize != 0 || (has_finish && f & PSWIZB_DISABLEDFINISH as usize == 0)) as i32);
     }
-    let def = if finish_kind && !has_finish { IDD_FINISH } else if f & PSWIZB_NEXT != 0 { IDD_NEXT } else { IDD_FINISH };
+    let def = if finish_kind && !has_finish { IDD_FINISH } else if f & PSWIZB_NEXT as usize != 0 { IDD_NEXT } else { IDD_FINISH };
     set_default(sh, def);
 }
 
@@ -715,10 +726,10 @@ fn set_default(sh: &Sheet, id: u32) {
     for b in [IDOK, IDD_NEXT, IDD_FINISH, IDD_BACK, IDCANCEL] {
         let h = sh.item(b);
         if h != 0 {
-            unsafe { SendMessageW(h, BM_SETSTYLE, if b == id { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON }, 1) };
+            unsafe { SendMessageW(h, BM_SETSTYLE, if b == id { BS_DEFPUSHBUTTON as usize } else { BS_PUSHBUTTON as usize }, 1) };
         }
     }
-    unsafe { SendMessageW(sh.hwnd, DM_SETDEFID, id, 0) };
+    unsafe { SendMessageW(sh.hwnd, DM_SETDEFID, id as usize, 0) };
 }
 
 fn end(sh: &mut Sheet, result: i32) {
@@ -734,17 +745,17 @@ fn end(sh: &mut Sheet, result: i32) {
 }
 
 /// A button of the sheet was pressed (or PSM_PRESSBUTTON).
-fn press(sh: &mut Sheet, id: u32) {
+fn press(sh: &mut Sheet, id: usize) {
     let Some(i) = sh.cur else { return };
-    match id {
+    match id as u32 {
         IDD_BACK | IDD_NEXT => {
             // Not refused when the button is disabled: a wizard's "please
             // wait" page greys Back and Next and goes on with
             // PSM_PRESSBUTTON when its work is done (Internet Explorer
             // 5's setup). A click cannot reach a disabled button.
-            let back = id == IDD_BACK;
+            let back = id == IDD_BACK as usize;
             let r = sh.notify(i, if back { PSN_WIZBACK } else { PSN_WIZNEXT }, 0);
-            if r == u32::MAX {
+            if r as u32 == u32::MAX {
                 return;
             }
             let target = if r != 0 {
@@ -770,8 +781,8 @@ fn press(sh: &mut Sheet, id: u32) {
                 return;
             }
             for j in 0..sh.pages.len() {
-                let r = sh.notify(j, PSN_APPLY, (id == IDOK) as u32);
-                if r != PSNRET_NOERROR {
+                let r = sh.notify(j, PSN_APPLY, ((id == IDOK as usize) as u32) as usize);
+                if r != PSNRET_NOERROR as usize {
                     if r == 1 {
                         // PSNRET_INVALID: that page comes forward.
                         activate(sh, j, 1);
@@ -783,7 +794,7 @@ fn press(sh: &mut Sheet, id: u32) {
             if ab != 0 {
                 unsafe { EnableWindow(ab, 0) };
             }
-            if id == IDOK {
+            if id == IDOK as usize {
                 let r = if sh.restart != 0 { sh.restart } else { 1 };
                 end(sh, r);
             }
@@ -804,13 +815,13 @@ fn press(sh: &mut Sheet, id: u32) {
     }
 }
 
-fn add_tab(sh: &Sheet, i: usize, hp: u32) {
+fn add_tab(sh: &Sheet, i: usize, hp: usize) {
     if sh.tab == 0 {
         return;
     }
     let title: Vec<u16> = page_ref(hp).map(|p| page_title(p)).unwrap_or_default().into_iter().chain(core::iter::once(0)).collect();
-    let item: [u32; 7] = [TCIF_TEXT, 0, 0, title.as_ptr() as u32, 0, u32::MAX, 0];
-    unsafe { SendMessageW(sh.tab, TCM_INSERTITEMW, i as u32, item.as_ptr() as u32) };
+    let item = Fields::new().d(TCIF_TEXT).d(0).d(0).w(title.as_ptr() as usize).d(0).d(u32::MAX).w(0);
+    unsafe { SendMessageW(sh.tab, TCM_INSERTITEMW, (i as u32) as usize, item.ptr()) };
 }
 
 fn remove(sh: &mut Sheet, i: usize) {
@@ -824,7 +835,7 @@ fn remove(sh: &mut Sheet, i: usize) {
     }
     free_page(s.hp);
     if sh.tab != 0 {
-        unsafe { SendMessageW(sh.tab, TCM_DELETEITEM, i as u32, 0) };
+        unsafe { SendMessageW(sh.tab, TCM_DELETEITEM, (i as u32) as usize, 0) };
     }
     if let Some(c) = sh.cur {
         if was_cur {
@@ -838,7 +849,7 @@ fn remove(sh: &mut Sheet, i: usize) {
     }
 }
 
-fn page_index(sh: &Sheet, idx: u32, hp: u32) -> Option<usize> {
+fn page_index(sh: &Sheet, idx: usize, hp: usize) -> Option<usize> {
     if hp != 0 {
         sh.pages.iter().position(|s| s.hp == hp)
     } else {
@@ -857,7 +868,7 @@ fn button(sh: &Sheet, id: u32, text: &str, x: i32, y: i32, w: i32, h: i32, visib
     let t = wz(text);
     let style = WS_CHILD | WS_TABSTOP | if visible { WS_VISIBLE } else { 0 } | if id == IDD_BACK || id == IDOK { WS_GROUP } else { 0 };
     let b = unsafe { CreateWindowExW(0, class.as_ptr(), t.as_ptr(), style, x, y, w, h, sh.hwnd, id, sh.hinst, 0) };
-    unsafe { SendMessageW(b, WM_SETFONT, sh.font, 0) };
+    unsafe { SendMessageW(b, WM_SETFONT, sh.font as usize, 0) };
     b
 }
 
@@ -939,11 +950,11 @@ fn layout(sh: &mut Sheet) {
         }
         // The tab control's size for a page area of pw x ph.
         let mut r = Rect::new(0, 0, pw, ph);
-        unsafe { SendMessageW(sh.tab, TCM_ADJUSTRECT, 1, &mut r as *mut Rect as u32) };
+        unsafe { SendMessageW(sh.tab, TCM_ADJUSTRECT, 1, &mut r as *mut Rect as usize) };
         let (tw, th) = (r.w(), r.h());
         unsafe { SetWindowPos(sh.tab, 0, m, my, tw, th, SWP_NOZORDER | SWP_NOACTIVATE) };
         let mut a = Rect::new(m, my, m + tw, my + th);
-        unsafe { SendMessageW(sh.tab, TCM_ADJUSTRECT, 0, &mut a as *mut Rect as u32) };
+        unsafe { SendMessageW(sh.tab, TCM_ADJUSTRECT, 0, &mut a as *mut Rect as usize) };
         sh.area = a;
         cw = tw + 2 * m;
         let by = my + th + my;
@@ -982,11 +993,11 @@ fn layout(sh: &mut Sheet) {
     unsafe { SetWindowPos(sh.hwnd, 0, x, y, fw, fh, SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
-fn set_title(sh: &Sheet, flags: u32, p: u32, wide: bool) {
+fn set_title(sh: &Sheet, flags: usize, p: usize, wide: bool) {
     let mut t = res_text(sh.hinst, p, wide);
     // A wizard's caption is as given (Outlook 2000's startup wizard sets
     // PSH_PROPTITLE); only a property sheet's is "Properties for ...".
-    if flags & PSH_PROPTITLE != 0 && !sh.wizard() {
+    if flags & PSH_PROPTITLE as usize != 0 && !sh.wizard() {
         let mut v = wz("Properties for ");
         v.pop();
         v.extend_from_slice(&t);
@@ -996,14 +1007,14 @@ fn set_title(sh: &Sheet, flags: u32, p: u32, wide: bool) {
     unsafe { SetWindowTextW(sh.hwnd, t.as_ptr()) };
 }
 
-fn result(h: u32, v: u32) -> u32 {
-    unsafe { SetWindowLongW(h, 0, v) }; // DWL_MSGRESULT
+fn result(h: u32, v: usize) -> u32 {
+    unsafe { SetWindowLongPtrW(h, 0, v) }; // DWL_MSGRESULT
     1
 }
 
 /// Paint a Wizard 97 page's header: its title and subtitle on white.
 fn paint_header(sh: &Sheet) {
-    let mut ps = [0u32; 16];
+    let mut ps: PaintStruct = Default::default();
     let hdc = unsafe { BeginPaint(sh.hwnd, &mut ps) };
     let interior = sh.cur.and_then(|i| sh.page(i)).is_some_and(|p| p.flags() & PSP_HIDEHEADER == 0);
     if interior && sh.header > 0 {
@@ -1024,7 +1035,7 @@ fn paint_header(sh: &Sheet) {
 
 /// The sheet's dialog procedure.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     if m == WM_INITDIALOG {
         unsafe { SetPropW(h, PROP.as_ptr(), l) };
         if let Some(sh) = sheet(h) {
@@ -1036,7 +1047,7 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
     match m {
         WM_COMMAND => {
             let id = w & 0xffff;
-            match id {
+            match id as u32 {
                 IDOK | IDCANCEL | IDD_APPLY | IDD_BACK | IDD_NEXT | IDD_FINISH | IDHELP => {
                     press(sh, id);
                     1
@@ -1045,7 +1056,7 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             }
         }
         WM_CLOSE => {
-            press(sh, IDCANCEL);
+            press(sh, crate::handle(IDCANCEL));
             1
         }
         WM_HELP => 1,
@@ -1054,19 +1065,19 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             1
         }
         WM_NOTIFY => {
-            let code = rd32(l, 8) as i32;
+            let code = rd32(l, 2 * W) as i32;
             if rd32(l, 0) == sh.tab && sh.tab != 0 {
                 match code {
                     TCN_SELCHANGING => {
                         let stop = sh.cur.is_some_and(|i| sh.notify(i, PSN_KILLACTIVE, 0) != 0);
-                        return result(h, stop as u32);
+                        return crate::handle(result(h, crate::handle(stop as u32)));
                     }
                     TCN_SELCHANGE => {
                         let i = unsafe { SendMessageW(sh.tab, TCM_GETCURSEL, 0, 0) } as usize;
                         if !activate(sh, i, 1)
                             && let Some(c) = sh.cur
                         {
-                            unsafe { SendMessageW(sh.tab, TCM_SETCURSEL, c as u32, 0) };
+                            unsafe { SendMessageW(sh.tab, TCM_SETCURSEL, crate::handle(c as u32), 0) };
                         }
                         return 1;
                     }
@@ -1076,24 +1087,24 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             0
         }
         PSM_SETCURSEL => {
-            let Some(i) = page_index(sh, w, l) else { return result(h, 0) };
+            let Some(i) = page_index(sh, w, l) else { return crate::handle(result(h, 0)) };
             let ok = sh.cur.is_none_or(|c| sh.notify(c, PSN_KILLACTIVE, 0) == 0) && activate(sh, i, 1);
-            result(h, ok as u32)
+            crate::handle(result(h, crate::handle(ok as u32)))
         }
         PSM_SETCURSELID => {
-            let Some(i) = sh.index_of_id(l) else { return result(h, 0) };
+            let Some(i) = sh.index_of_id(l) else { return crate::handle(result(h, 0)) };
             let ok = activate(sh, i, 1);
-            result(h, ok as u32)
+            crate::handle(result(h, crate::handle(ok as u32)))
         }
         PSM_REMOVEPAGE => {
             if let Some(i) = page_index(sh, w, l) {
                 remove(sh, i);
             }
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_ADDPAGE | PSM_INSERTPAGE => {
             if l == 0 {
-                return result(h, 0);
+                return crate::handle(result(h, 0));
             }
             let at = if m == PSM_ADDPAGE {
                 sh.pages.len()
@@ -1110,29 +1121,29 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             {
                 sh.cur = Some(c + 1);
             }
-            result(h, 1)
+            crate::handle(result(h, 1))
         }
         PSM_CHANGED => {
             let a = sh.item(IDD_APPLY);
             if a != 0 {
                 unsafe { EnableWindow(a, 1) };
             }
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_UNCHANGED => {
             let a = sh.item(IDD_APPLY);
             if a != 0 {
                 unsafe { EnableWindow(a, 0) };
             }
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_RESTARTWINDOWS => {
             sh.restart = sh.restart.max(ID_PSRESTARTWINDOWS);
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_REBOOTSYSTEM => {
             sh.restart = 3; // ID_PSREBOOTSYSTEM
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_CANCELTOCLOSE => {
             let ok = sh.item(IDOK);
@@ -1144,33 +1155,33 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             if c != 0 {
                 unsafe { EnableWindow(c, 0) };
             }
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_QUERYSIBLINGS => {
             for s in sh.pages.iter() {
                 if s.hwnd != 0 {
                     let r = unsafe { SendMessageW(s.hwnd, PSM_QUERYSIBLINGS, w, l) };
                     if r != 0 {
-                        return result(h, r);
+                        return crate::handle(result(h, r));
                     }
                 }
             }
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_APPLY => {
-            press(sh, IDD_APPLY);
-            result(h, 1)
+            press(sh, crate::handle(IDD_APPLY));
+            crate::handle(result(h, 1))
         }
         PSM_SETTITLEA | PSM_SETTITLEW => {
             set_title(sh, w, l, m == PSM_SETTITLEW);
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_SETWIZBUTTONS => {
             set_wiz_buttons(sh, l);
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_PRESSBUTTON => {
-            let id = match w {
+            let id = match w as u32 {
                 PSBTN_BACK => IDD_BACK,
                 PSBTN_NEXT => IDD_NEXT,
                 PSBTN_FINISH => IDD_FINISH,
@@ -1180,8 +1191,8 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                 PSBTN_HELP => IDHELP,
                 _ => 0,
             };
-            press(sh, id);
-            result(h, 0)
+            press(sh, crate::handle(id));
+            crate::handle(result(h, 0))
         }
         PSM_SETFINISHTEXTA | PSM_SETFINISHTEXTW => {
             let mut t = text_arg(l, m == PSM_SETFINISHTEXTW).unwrap_or_default();
@@ -1195,7 +1206,7 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                 EnableWindow(f, 1);
             }
             set_default(sh, IDD_FINISH);
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
         PSM_SETHEADERTITLEA | PSM_SETHEADERTITLEW | PSM_SETHEADERSUBTITLEA | PSM_SETHEADERSUBTITLEW => {
             let wide = m == PSM_SETHEADERTITLEW || m == PSM_SETHEADERSUBTITLEW;
@@ -1206,25 +1217,25 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                 sh.header_sub = t;
             }
             unsafe { InvalidateRect(h, core::ptr::null(), 1) };
-            result(h, 0)
+            crate::handle(result(h, 0))
         }
-        PSM_GETTABCONTROL => result(h, sh.tab),
+        PSM_GETTABCONTROL => crate::handle(result(h, crate::handle(sh.tab))),
         PSM_ISDIALOGMESSAGE => {
             if l == 0 {
-                return result(h, 0);
+                return crate::handle(result(h, 0));
             }
-            let r = unsafe { IsDialogMessageW(h, l as *mut [u32; 7]) };
-            result(h, r as u32)
+            let r = unsafe { IsDialogMessageW(h, l as *mut Msg) };
+            crate::handle(result(h, crate::handle(r as u32)))
         }
-        PSM_GETCURRENTPAGEHWND => result(h, if sh.ended { 0 } else { sh.cur_hwnd() }),
-        PSM_HWNDTOINDEX => result(h, sh.pages.iter().position(|s| s.hwnd == w && w != 0).map_or(u32::MAX, |i| i as u32)),
-        PSM_INDEXTOHWND => result(h, sh.pages.get(w as usize).map_or(0, |s| s.hwnd)),
-        PSM_PAGETOINDEX => result(h, sh.pages.iter().position(|s| s.hp == l).map_or(u32::MAX, |i| i as u32)),
-        PSM_INDEXTOPAGE => result(h, sh.pages.get(w as usize).map_or(0, |s| s.hp)),
-        PSM_IDTOINDEX => result(h, sh.index_of_id(l).map_or(u32::MAX, |i| i as u32)),
-        PSM_INDEXTOID => result(h, sh.page(w as usize).map_or(0, |p| p.id())),
-        PSM_GETRESULT => result(h, if sh.ended { sh.result as u32 } else { u32::MAX }),
-        PSM_RECALCPAGESIZES => result(h, 1),
+        PSM_GETCURRENTPAGEHWND => crate::handle(result(h, if sh.ended { 0 } else { crate::handle(sh.cur_hwnd()) })),
+        PSM_HWNDTOINDEX => crate::handle(result(h, sh.pages.iter().position(|s| s.hwnd == w as u32 && w != 0).map_or(crate::handle(u32::MAX), |i| crate::handle(i as u32)))),
+        PSM_INDEXTOHWND => crate::handle(result(h, sh.pages.get(w as usize).map_or(0, |s| crate::handle(s.hwnd)))),
+        PSM_PAGETOINDEX => crate::handle(result(h, sh.pages.iter().position(|s| s.hp == l).map_or(crate::handle(u32::MAX), |i| crate::handle(i as u32)))),
+        PSM_INDEXTOPAGE => crate::handle(result(h, sh.pages.get(w as usize).map_or(0, |s| s.hp))),
+        PSM_IDTOINDEX => crate::handle(result(h, sh.index_of_id(l).map_or(crate::handle(u32::MAX), |i| crate::handle(i as u32)))),
+        PSM_INDEXTOID => crate::handle(result(h, sh.page(w as usize).map_or(0, |p| crate::handle(p.id())))),
+        PSM_GETRESULT => crate::handle(result(h, if sh.ended { crate::handle(sh.result as u32) } else { crate::handle(u32::MAX) })),
+        PSM_RECALCPAGESIZES => crate::handle(result(h, 1)),
         WM_CTLCOLORSTATIC => 0,
         _ => 0,
     }
@@ -1280,23 +1291,23 @@ const IDD_WIZARD: u32 = 1020;
 /// The DLL's resources for its module image (W32KERN's facade.rs): type,
 /// ID, data and length of each, then zeros.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2W32Resources() -> *const [u32; 4] {
-    const DIALOG: u32 = 5;
+pub extern "stdcall" fn Rs2W32Resources() -> *const [usize; 4] {
+    const DIALOG: usize = 5;
     let mut list = Vec::new();
     for (id, wizard) in [(IDD_PROPSHEET, false), (IDD_WIZARD, true)] {
         let t = frame_template(wizard).leak();
-        list.push([DIALOG, id, t.as_ptr() as u32, size_of_val(t) as u32]);
+        list.push([DIALOG, id as usize, t.as_ptr() as usize, size_of_val(t)]);
     }
     list.push([0; 4]);
     list.leak().as_ptr()
 }
 
 /// The sheet's PSCB_ callback, if it has one.
-fn sheet_callback(sh: &Sheet, h: u32, msg: u32, lp: u32) {
-    let cb = if sh.flags & PSH_USECALLBACK != 0 { rd32(sh.psh, 36) } else { 0 };
+fn sheet_callback(sh: &Sheet, h: u32, msg: u32, lp: usize) {
+    let cb = if sh.flags & PSH_USECALLBACK != 0 { rdw(sh.psh, at(36, 64)) } else { 0 };
     if cb != 0 {
-        let f: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(cb as usize) };
-        f(h, msg, lp);
+        let f: extern "stdcall" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(cb) };
+        f(crate::handle(h), msg, lp);
     }
 }
 
@@ -1306,11 +1317,11 @@ fn sheet_callback(sh: &Sheet, h: u32, msg: u32, lp: u32) {
 /// it as much smaller.
 fn init_sheet(sh: &mut Sheet, h: u32) {
     sh.hwnd = h;
-    sh.font = unsafe { SendMessageW(h, WM_GETFONT, 0, 0) };
-    let cap = rd32(sh.psh, 20);
+    sh.font = unsafe { SendMessageW(h, WM_GETFONT, 0, 0) as u32 };
+    let cap = rdw(sh.psh, at(20, 32));
     sh.caption = res_text(sh.hinst, cap, sh.wide);
     if !sh.wizard() || !sh.caption.is_empty() {
-        set_title(sh, sh.flags, cap, sh.wide);
+        set_title(sh, sh.flags as usize, cap, sh.wide);
     }
     layout(sh);
     sheet_callback(sh, h, PSCB_INITIALIZED, 0);
@@ -1320,14 +1331,14 @@ fn init_sheet(sh: &mut Sheet, h: u32) {
     }
 }
 
-fn property_sheet(psh: u32, wide: bool) -> i32 {
+fn property_sheet(psh: usize, wide: bool) -> i32 {
     if psh == 0 {
         return -1;
     }
     let flags = rd32(psh, 4);
     let parent = rd32(psh, 8);
-    let hinst = rd32(psh, 12);
-    let n = rd32(psh, 24) as usize;
+    let hinst = rdw(psh, at(12, 16));
+    let n = rd32(psh, at(24, 40)) as usize;
     let mut sh = Box::new(Sheet {
         hwnd: 0,
         flags,
@@ -1350,15 +1361,15 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
         wide,
         start: 0,
     });
-    let mut pp = rd32(psh, 32);
+    let mut pp = rdw(psh, at(32, 56));
     for _ in 0..n.min(100) {
         let hp = if flags & PSH_PROPSHEETPAGE != 0 {
             let hp = new_page(pp, wide);
-            pp += rd32(pp, 0).max(32);
+            pp += (rd32(pp, 0) as usize).max(PAGE_MIN);
             hp
         } else {
-            let hp = rd32(pp, 0);
-            pp += 4;
+            let hp = rdw(pp, 0);
+            pp += W;
             hp
         };
         if hp != 0 {
@@ -1366,16 +1377,16 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
         }
     }
     sh.start = if flags & PSH_USEPSTARTPAGE != 0 {
-        let name = rd32(psh, 28);
+        let name = rdw(psh, at(28, 48));
         let t = res_text(hinst, name, wide);
         sh.pages.iter().position(|s| page_ref(s.hp).is_some_and(|p| page_title(p) == t)).unwrap_or(0)
     } else {
-        rd32(psh, 28) as usize
+        rd32(psh, at(28, 48)) as usize
     };
     let mut tmpl = frame_template(sh.wizard());
-    sheet_callback(&sh, 0, PSCB_PRECREATE, tmpl.as_mut_ptr() as u32);
-    let proc_ = __w32t_Rs2CctlSheetProc as usize as u32;
-    let shp = &mut *sh as *mut Sheet as u32;
+    sheet_callback(&sh, 0, PSCB_PRECREATE, tmpl.as_mut_ptr() as usize);
+    let proc_ = __w32t_Rs2CctlSheetProc as usize;
+    let shp = &mut *sh as *mut Sheet as usize;
     let h = unsafe { CreateDialogIndirectParamW(hinst, tmpl.as_ptr() as *const u8, parent, proc_, shp) };
     if h == 0 {
         for s in sh.pages.drain(..) {
@@ -1395,7 +1406,7 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
     if owner_was {
         unsafe { EnableWindow(parent, 0) };
     }
-    let mut msg = [0u32; 7];
+    let mut msg: Msg = Default::default();
     let mut quit = None;
     while !sh.ended {
         let r = unsafe { GetMessageW(&mut msg, 0, 0, 0) };
@@ -1440,12 +1451,12 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
 
 /// PropertySheetA(LPCPROPSHEETHEADERA).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PropertySheetA(psh: u32) -> i32 {
-    property_sheet(psh, false)
+pub extern "stdcall" fn PropertySheetA(psh: usize) -> isize {
+    property_sheet(psh, false) as isize
 }
 
 /// PropertySheetW(LPCPROPSHEETHEADERW).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PropertySheetW(psh: u32) -> i32 {
-    property_sheet(psh, true)
+pub extern "stdcall" fn PropertySheetW(psh: usize) -> isize {
+    property_sheet(psh, true) as isize
 }

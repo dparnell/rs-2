@@ -1,14 +1,16 @@
 # Win64
 
-A plan; nothing of it is built yet. It is for running 64-bit Windows
-programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
+All stages are done ("What stage 0 showed" and so on): 64-bit console and
+GUI programs run, 7-Zip's file manager and PuTTY among them, with OLE, MSI,
+OpenGL and the other DLLs, AVX, and debuggers for them. This is for running
+64-bit Windows programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
 
 The first goal is programs written for Windows XP x64 to Windows 7:
 console tools, then GUI programs of the PuTTY and 7-Zip kind. Current
-programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX are
-not part of this plan ("Not in this plan").
+programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX-512
+are not part of this plan ("Not in this plan").
 
 ## What there is to build on
 
@@ -50,18 +52,21 @@ the UEFI target, which has the same object format and calling convention:
 | `.pdata` and `.xdata`, which exceptions need to pass through a frame | none | written by the compiler |
 | Calls to the kernel and PMWIN (System V) | `extern "C"` | `extern "sysv64"` |
 
-To be shown by stage 0:
+Stage 0 showed that this works; the ELF fallback is not needed:
 
 - The sources import by names such as `W32KERN.CreateFileA` and
-  `DOSCALLS.291`, which `elf2lx` resolves. A PE link needs import
-  libraries for them, made from the names the objects use.
-- The PE loader has to bind imports of kernel modules (the gate stubs)
-  and of the ELF PMWIN.
-- The target has to be added with rustup, here and in the CI workflow.
-  It is not installed yet.
-
-If this fails, the fallback is ELF with the ABI rewritten to `win64` and
-unwind tables made from `.eh_frame` by a tool of ours.
+  `DOSCALLS.291`, which `elf2lx` resolves for the 32-bit build. For a PE
+  link, `userland-win64/w64rt/build.rs` scans the sources for them and
+  writes import libraries (the `ar_archive_writer` crate; no MinGW).
+  `raw-dylib` cannot do it: it refuses `extern "sysv64"`.
+- `rust-lld` links, with empty archives in place of the MinGW libraries
+  the target always names.
+- Imports of kernel modules (the gate stubs) bind by ordinal. Those of
+  the ELF PMWIN use the same path, but nothing has tried it yet.
+- The target has to be added with
+  `rustup target add x86_64-pc-windows-gnullvm`. Without it a development
+  image goes without the DLLs. The CI workflow does not have it yet:
+  distribution builds leave them out until stage 2.
 
 The warning is a debt: `extern "stdcall"` has to become an ABI that is
 right for both builds before rustc makes it an error. `extern "system"`
@@ -166,8 +171,8 @@ its strings and tables. For those:
   named objects, window messages, DDE and WM_COPYDATA work across.
 - COM across widths goes through local servers. A 64-bit program cannot
   load a 32-bit in-process server or control, as on Windows.
-- The registry gets `Wow6432Node` views for CLSID and SOFTWARE, with the
-  KEY_WOW64 flags. Before stage 3 there is one view.
+- The registry has a view of its own for 64-bit programs, with
+  `Wow6432Node` and the KEY_WOW64 flags ("What stage 3 showed").
 - IsWow64Process goes on answering no for 32-bit programs, so installers
   take rs2 for 32-bit Windows and install their 32-bit version, which is
   the better tested one. A `__COMPAT_LAYER`-like switch can say otherwise.
@@ -183,7 +188,7 @@ MTEST, MCPP, GUI32...) still passing.
 | 1 | Console programs: W32NTDLL, W32KERN, W32CRT, W32STUB, and W32ADV as far as they need it | x64 builds of W32TEST, MTEST, MTESTM and MCPP pass, also with the high-memory switch; a real console tool runs (7-Zip's `7z.exe`) |
 | 2 | GUI programs: W32USER (USER32, GDI32, COMDLG32), W32CCTL, W32SHELL, W32SHLW, W32SOCK | x64 GUI32 passes; 64-bit PuTTY connects, 7-Zip's file manager and an old Notepad++ work |
 | 3 | The rest: W32OLE, W32XML, W32MSI, W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC, W32IE; the registry views | An x64 MSI package installs; OLE automation between a 32- and a 64-bit program |
-| 4 | OpenGL for Win64, debugging 64-bit programs, AVX | Chosen when stage 3 is near |
+| 4 | OpenGL for Win64, debugging 64-bit programs, AVX | x64 GL32 passes; an x64 debugger stops, reads and changes an x64 program; a program's YMM registers survive everything |
 
 Hand-written lines per stage, as a measure of what has to be gone
 through:
@@ -211,6 +216,256 @@ through:
 Steps 1 and 5 are where the design can turn out wrong, so nothing of the
 large DLLs is touched before step 6 works.
 
+### What stage 0 showed
+
+`C:\RS2\HELLO64W.EXE` (userland/win32test/hello64w.cpp and hello64s.c,
+built with x86_64-w64-mingw32-g++ and clang) prints, catches C++ and
+structured exceptions, CPU ones included, and ends with code 3.
+`HELLO64W crash` is an exception nobody handles.
+
+```
+cargo xtask run --headless --timeout 30 --init "RS2\HELLO64W.EXE"
+```
+
+- The kernel's part: `loader/peload64.rs`, `api/win64.rs` (RS2API 448 to
+  450), and the PEB and TEBs in `task/process.rs`.
+- The unwinder is a crate of its own with host tests, `crates/winunwind`.
+- The DLLs in `userland-win64/` are small ones for this program only.
+  Stage 1 replaced them with the 64-bit builds of `userland/w32*`. A
+  function that is not implemented says so in the serial log and fails.
+- **The dispatcher needs a machine frame.** An unwind starts in the
+  handler and has to cross from the dispatcher into the interrupted code.
+  `rs2_w64_dispatch` pushes the exception's RIP, RSP and saved registers
+  and describes them with `.seh_pushframe`.
+- GCC's `__thread` goes through winpthreads, so even a small program
+  needs events and DuplicateHandle.
+
+Not done in stage 0: a second thread in a Win64 process (its TEB is made,
+but there is no CreateThread to try it with), vectored handlers, nested
+exceptions and collided unwinds, programs without relocations, and
+Visual C++ programs.
+
+### What stage 1 showed
+
+`C:\RS2\DLL64` has W32NTDLL, W32KERN, W32CRT, W32ADV and W32STUB, built
+from the 32-bit sources, and **parts** of W32USER and W32OLE: the
+functions console programs import from USER32 and OLEAUT32 (character
+functions, wsprintf, LoadString; BSTRs, simple VARIANTs, CoTaskMem). A
+part has a small `lib.rs` of its own in `userland-win64/` that takes in
+shared files of `userland/`.
+
+| Check | Result |
+|-------|--------|
+| W32TST64 (W32TEST) | 198 checks, 0 failures |
+| MTEST64, MTESTM64 | 47 checks each, 0 failures |
+| MCPP64 (MinGW C++) | 7 checks, 0 failures |
+| MSCXX64 (Visual C++'s exceptions, compiled by clang) | 22 checks, 0 failures |
+| All of these and HELLO64W with `w64high` | the same |
+| 7-Zip 25.01 x64, `7z.exe`, with and without `w64high` | works, below |
+| 32-bit W32TEST, MTEST, MTESTM, MCPP, POOL32, ADV32, SHLW32, GUI32 | 0 failures |
+
+7-Zip makes, tests, lists, updates and extracts .7z archives, reads and
+writes .zip, .tar, .gz, .bz2 and .xz, splits volumes, encrypts (a wrong
+password is refused), hashes, and runs its benchmark; exit codes are
+right and extracted files have the originals' SHA-256. Long names need a
+disk that has them for OS/2 programs (HPFS, JFS...). On FAT a search
+lists long names but opening one fails, for 32-bit programs too.
+
+- **`w64high`** on the kernel's command line (`xtask run --cmdline
+  w64high`) puts what a Win64 program and its DLLs allocate above 4 GB:
+  heaps, VirtualAlloc, views of files. **Images and stacks stay below**:
+  the loader's addresses are 32 bits wide. So programs without
+  relocations do not load yet.
+- Kernel calls take pointers above 4 GB in every argument now
+  ([API64.md](API64.md)), from every 64-bit program.
+- REGISTRY.DLL is 32-bit and called in compatibility mode: W32ADV copies
+  buffers above 4 GB for it (`reg/registry.rs`).
+- A 64-bit system DLL that does not exist yet is W32STUB for the loader,
+  and a missing function a stub that logs its name and fails.
+
+Left out:
+
+- W32ADV's services, CRYPT32 and WinTrust.
+- `__CxxFrameHandler4` (Visual C++ 2019 and later use it by default) and
+  arrays and records in VARIANTs.
+- Debugging 64-bit programs (done in stage 4), and duplicating handles into
+  another 64-bit process is untested.
+- USER32's MessageBox writes to standard error until there is a W32USER.
+- No program compiled by Microsoft's own compiler except 7-Zip was tried.
+
+### What stage 2 showed
+
+`C:\RS2\DLL64` has W32USER (USER32, GDI32, COMDLG32, WINSPOOL), W32CCTL,
+W32SHELL, W32SHLW and W32SOCK too, whole, from the 32-bit sources. The
+64-bit DLLs (6.5 MB) are on the live ISO from this stage on.
+
+| Check | Result |
+|-------|--------|
+| GUI64 (GUI32: windows, dialogs, GDI, printing) | 364 checks, 0 failures |
+| LIB64 (new: Winsock, SHELL32, SHLWAPI, COMCTL32) | 103 checks, 0 failures |
+| SHLW64 (SHLW32) | 62 checks, 0 failures |
+| MCPP64, now with an exception thrown out of a window procedure | 9 checks, 0 failures |
+| 7-Zip 25.01 x64, `7zFM.exe` | browses, makes and extracts archives, properties, options |
+| PuTTY 0.85 x64 | connects by SSH with a key: host key dialog, colours, UTF-8, scrolling, maximizing |
+| The 32-bit builds of all these, and stage 1's checks | 0 failures |
+
+- **Handles stay 32 bits inside the DLLs** and are sign-extended where a
+  program gets them, as Windows does. Addresses, WPARAM, LPARAM, LRESULT,
+  window procedures and what a program stores (item data, lParams) are
+  `usize`. On i686 nothing changes.
+- **Ordinals.** COMCTL32, WS2_32, SHELL32 and SHLWAPI are imported by
+  number too. A DLL lists Windows' numbers in `exports.extra` (`NAME @N`);
+  w64build puts them in a table in the DLL (`Rs2Ordinals`), and the
+  kernel's loader gives those exports their numbers.
+- **PM stays 32-bit.** W32USER calls PMWIN and PMGPI in compatibility mode
+  on the caller's stack, and PM's window procedures enter 64-bit code by a
+  callback gate.
+- **The stack limit in the TEB can be behind**: 32-bit code and the kernel
+  grow the stack too. The unwinder allows for that; before, an exception
+  after PM had used the stack deeply was lost.
+- **Offsets written as numbers** (`p + 8` in a structure) are what the
+  type checker cannot find. One was left (TVM_INSERTITEM); LIB64 found it.
+- `w64high` is for programs without windows: PM takes no pointer above
+  4 GB. GUI64 and LIB64 fail with it. Without the switch nothing a Win64
+  program allocates is there.
+
+What the two programs needed, all of it missing for 32-bit programs too:
+
+- the PEB's ProcessParameters. Visual C++'s static runtime reads their
+  flags when a program ends (on x64 PuTTY ended in a trap);
+- WSAEWOULDBLOCK from a non-blocking `connect`, and FD_CONNECT for one
+  that is done at once;
+- CreateToolbarEx, CBEN_BEGINEDIT and CBEN_ENDEDIT, and a ComboBoxEx as
+  high as its field;
+- a caret made with a black bitmap does not show;
+- ExtTextOut with an advance for each character was one PM call for each;
+  characters with the font's own advances go together now (a line of 126:
+  2 to 3 ms, before 33 to 38 ms, in QEMU).
+
+Left out:
+
+- **Notepad++ was not tried.** No other GUI program was either.
+- OLE: drag and drop (7-Zip's RegisterDragDrop is a stub), and
+  CoCreateInstance finds no class (stage 3).
+- 7-Zip's editor (F4, F3) starts Notepad, which rs2 does not have; another
+  one can be set in its options. Large pages and file streams are stubs.
+- PuTTY's serial connections (the COMM functions are stubs), GSSAPI, and
+  password logins were not tried.
+- Programs without relocations do not load yet.
+
+### What stage 3 showed
+
+`C:\RS2\DLL64` has every Win32 DLL now but OpenGL's: W32OLE, W32XML, W32MSI
+(and MSIEX64.EXE), W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC,
+W32ODBCP and W32IE joined, whole, from the 32-bit sources.
+
+| Check | Result |
+|-------|--------|
+| An x64 MSI package (`crates/msi`'s test makes it: files, shortcut, registry) | installs and removes with MSIEX64 and with MSIEXEC; nothing is left |
+| COM between a 32- and a 64-bit program (`com_other_width`), both ways | passes: automation, events, structures, type libraries |
+| ADV64 (all of ADV32's checks but debugging, the registry's views too) | 0 failures |
+| VAR64, CLIP64, HLINK64, SIG64 | 0 failures |
+| GDIP64, 500 checks; MM64, 217 checks and the recorded sound | 0 failures |
+| ODBC64 (688 checks, with x64 drivers), IE64 | 0 failures |
+| 7-Zip's file manager and PuTTY; the live ISO by UEFI and BIOS | start as before |
+| The 32-bit builds of all these, and the earlier stages' checks | 0 failures |
+
+- **The registry's views** (`userland/registry/src/view.rs`) are the other
+  way round than on Windows: the 32-bit programs' keys stay where they
+  always were, in `HKLM\SOFTWARE`, and what 64-bit programs have for
+  themselves is in `HKLM\SOFTWARE64`. So existing installations need no
+  change, and 32-bit and OS/2 programs see none. A 64-bit program sees
+  its keys as `SOFTWARE` and the 32-bit ones as `SOFTWARE\Wow6432Node`,
+  or with KEY_WOW64_32KEY; a key opened in one view stays there. Classes,
+  Policies, `Microsoft\Windows` and `Windows NT` and some others are
+  common to both, but CLSID, Interface and Uninstall are not, as in
+  Windows 7. For a 32-bit program the KEY_WOW64 flags mean nothing: it is
+  told it runs on 32-bit Windows.
+- rs2's own classes (ShellLink, MSXML, the WebBrowser control...) are
+  copied to the 64-bit view when the first 64-bit program uses it.
+- **Directories.** GetSystemDirectory is `<windir>\SYSTEM64` in a 64-bit
+  program and GetSystemWow64Directory `<windir>\SYSTEM32`. PE32+ DLLs are
+  looked for in SYSTEM64, the Windows directory and PATH too. A program
+  that has `System32` written into it gets the 32-bit directory.
+- **MSIEXEC** gives x64 packages to MSIEX64, and MSIEX64 gives 32-bit
+  ones to MSIEXEC, so either can be started with any package.
+- **COM** looks up classes and interfaces in the other view too, except
+  an in-process server's DLL, which must have the program's own width.
+
+Bugs found on the way, in 32-bit programs too:
+
+- FlushFileBuffers on a pipe, and OS/2's DosResetBuffer, did not wait
+  until the other end had read; a server that answers and disconnects
+  could lose its answer.
+- An icon made from a DIB section missed what was drawn last.
+- Removing an MSI package left empty registry keys.
+
+And in 64-bit ones, VarBstrFromI8 wrote half of its result's address.
+
+Left out or not tried:
+
+- **No real x64 installer** was tried, only the test's package and 7-Zip's
+  and PuTTY's programs. 32-bit custom actions and self-registering 32-bit
+  DLLs in an x64 package fail: MSIEX64 cannot load them.
+- **Above 4 GB** (`w64high`): the registry (REGISTRY.DLL is 32-bit and
+  gets the lower half of an address) and what uses it (class lookups,
+  ODBC's data sources), windows, and MCI strings. Nothing is allocated
+  there without the switch.
+- `HKCU\Software\Classes` is common to both views.
+- W32STUB's stubs return 0 for arguments they do not look at; those that
+  give something back take 32-bit parameters.
+- Not tested in 64-bit programs: SAX, GDI+ on windows and printers and
+  its metafiles and effects, floating-point parameters and windows
+  through MSHTML's IDispatch.
+
+### What stage 4 showed
+
+| Check | Result |
+|-------|--------|
+| GL64 (GL32 for x64: GL, GLSL, GLU, WGL and its extensions, fonts, color index mode), 157 checks | 0 failures |
+| AVX64 and AVX32, 11 checks each; 2 each with `noavx` | 0 failures |
+| DBG64 (12 checks), DBG32 (10), ADV64's debugger groups (`debugging`, `hw_breakpoints`, `attaching`) | 0 failures |
+| GL32, PGLTEST, GLDEMO64, and the 32-bit and 64-bit checks of the earlier stages | 0 failures |
+| 7-Zip, PuTTY; the live ISO by UEFI and BIOS | as before |
+
+- **AVX.** The kernel saves threads' state with XSAVE where the processor
+  has it, x87, SSE and AVX (XCR0 = 7), for every kind of program; `noavx`
+  on its command line goes back to FXSAVE and hides AVX. CONTEXTs of
+  exceptions and of GetThreadContext have the upper halves of the YMM
+  registers as Windows' do (CONTEXT_XSTATE: a CONTEXT_EX behind the
+  CONTEXT). InitializeContext, CopyContext, LocateXStateFeature,
+  Get- and SetXStateFeaturesMask and GetEnabledXStateFeatures are there.
+- **Debugging.** W32KERN's debug API is one source for both widths, on
+  DosDebug. The kernel has commands of its own for what DosDebug's
+  32-bit registers and addresses cannot say: a thread's x64 CONTEXT read
+  and written, watchpoints of 8 bytes anywhere, a process's width. An
+  exception goes to the debugger with its EXCEPTION_RECORD at the first
+  chance and at the last.
+- **OpenGL.** The 64-bit W32GL.DLL (OPENGL32, GLU32) is a list of jumps
+  into OGL64.DLL, which has every entry a second time in Windows' x64
+  convention. See "OPENGL32" in [GPU.md](GPU.md).
+
+Bugs found on the way:
+
+- TerminateProcess left the stack off by its arguments when a program
+  ended another one.
+- Mesa (26.3.1, its own code): fixed-function drawing from the program's
+  memory while the generic vertex attribute 0 of a shader is still enabled
+  ends in an access violation (`_mesa_get_derived_vao_masks` takes the
+  arrays for buffer objects). In 32-bit programs too. Not fixed.
+
+Left out or not tried:
+
+- **A debugger of the other width**: a 64-bit one for 32-bit programs, or
+  the reverse, gets ERROR_NOT_SUPPORTED.
+- No UNLOAD_DLL_DEBUG_EVENT for FreeLibrary: rs2 keeps the DLL.
+- VirtualQueryEx and VirtualProtectEx above 4 GB.
+- 32-bit OS/2 programs' exception contexts have the x87 registers only, as
+  OS/2's do; a 32-bit debugger does not get another program's XMM and YMM
+  registers.
+- No real x64 debugger, game or other OpenGL program was tried, only the
+  checks here.
+
 ## Risks
 
 - **Unwinding** is unforgiving: one wrong unwind code shows as a crash
@@ -228,8 +483,7 @@ large DLLs is touched before step 6 works.
 
 - Direct3D, Direct2D, DirectWrite, DXGI, UI Automation, WinRT.
 - 64-bit .NET, and 64-bit Office or Visual Studio.
-- AVX before stage 4: the kernel saves FXSAVE's state only, so programs
-  are told there is no AVX. Those that require it do not run.
+- AVX-512: the kernel leaves it off, and programs are told it is not there.
 - Drivers and the native NT API, as for Win32.
 
 ## To decide
@@ -238,5 +492,5 @@ large DLLs is touched before step 6 works.
 |----------|----------|
 | Windows version reported | Windows 7 SP1 |
 | 32-bit programs told they are on 64-bit Windows | no, with a switch |
-| Where the DLLs ship | on the live ISO from stage 2; a build option until then |
+| Where the DLLs ship | on the live ISO, since stage 2 |
 | Real programs to aim at | 7-Zip, PuTTY, Notepad++; others as wanted |

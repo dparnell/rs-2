@@ -161,10 +161,10 @@ fn process_record(p: &Process) -> Rec {
     if p.detached.load(Ordering::Relaxed) || p.background.load(Ordering::Relaxed) {
         flags |= F_BACKGROUND;
     }
-    if p.w32.load(Ordering::Relaxed) != 0 {
+    if p.w32.load(Ordering::Relaxed) != 0 || p.w64.load(Ordering::Relaxed) != 0 {
         flags |= F_WIN32;
     }
-    if exe.format == crate::loader::Format::Elf64 {
+    if exe.format.is64() {
         flags |= F_64BIT;
     }
     if exe.is16 {

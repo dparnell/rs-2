@@ -50,7 +50,7 @@ impl Pack {
     fn size(&self) -> usize {
         let mut n = self.fixed;
         for (_, items) in &self.lists {
-            n += 4 * (items.len() + 1);
+            n += W * (items.len() + 1);
             n += items.iter().map(|i| i.len()).sum::<usize>();
         }
         n + self.blobs.iter().map(|b| b.1.len()).sum::<usize>()
@@ -58,24 +58,24 @@ impl Pack {
 
     /// Write at `buf` (`size()` bytes there).
     unsafe fn write(&self, buf: *mut u8) {
-        let base = buf as u32;
+        let base = buf as usize;
         unsafe { core::ptr::copy_nonoverlapping(self.head.as_ptr(), buf, self.fixed) };
-        let mut at = self.fixed as u32;
+        let mut at = self.fixed;
         for (slot, items) in &self.lists {
             let arr = at;
-            wr32(base, *slot as u32, base + arr);
-            at += 4 * (items.len() as u32 + 1);
+            wrw(base, *slot, base + arr);
+            at += W * (items.len() + 1);
             for (k, it) in items.iter().enumerate() {
-                wr32(base, arr + 4 * k as u32, base + at);
-                unsafe { core::ptr::copy_nonoverlapping(it.as_ptr(), buf.add(at as usize), it.len()) };
-                at += it.len() as u32;
+                wrw(base, arr + W * k, base + at);
+                unsafe { core::ptr::copy_nonoverlapping(it.as_ptr(), buf.add(at), it.len()) };
+                at += it.len();
             }
-            wr32(base, arr + 4 * items.len() as u32, 0);
+            wrw(base, arr + W * items.len(), 0);
         }
         for (slot, b) in &self.blobs {
-            wr32(base, *slot as u32, base + at);
-            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(at as usize), b.len()) };
-            at += b.len() as u32;
+            wrw(base, *slot, base + at);
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(at), b.len()) };
+            at += b.len();
         }
     }
 }
@@ -118,24 +118,26 @@ unsafe fn pack_host(h: &Hostent) -> Pack {
             i += 1;
         }
     }
-    let mut head = alloc::vec![0u8; 16];
-    head[8..10].copy_from_slice(&(h.h_addrtype as u16).to_le_bytes());
-    head[10..12].copy_from_slice(&(len as u16).to_le_bytes());
-    Pack { fixed: 16, lists: alloc::vec![(4, unsafe { list(h.h_aliases) }), (12, addrs)], blobs: alloc::vec![(0, z(unsafe { cstr(h.h_name) }))], head }
+    let mut head = alloc::vec![0u8; 4 * W];
+    head[2 * W..2 * W + 2].copy_from_slice(&(h.h_addrtype as u16).to_le_bytes());
+    head[2 * W + 2..2 * W + 4].copy_from_slice(&(len as u16).to_le_bytes());
+    Pack { fixed: 4 * W, lists: alloc::vec![(W, unsafe { list(h.h_aliases) }), (3 * W, addrs)], blobs: alloc::vec![(0, z(unsafe { cstr(h.h_name) }))], head }
 }
 
-/// servent: s_name, s_aliases, s_port (short, network order), s_proto.
+/// servent: s_name, s_aliases, s_port (short, network order), s_proto;
+/// Win64 has the last two the other way round.
 unsafe fn pack_serv(s: &Servent) -> Pack {
-    let mut head = alloc::vec![0u8; 16];
-    head[8..10].copy_from_slice(&(s.s_port as u16).to_le_bytes());
-    Pack { fixed: 16, lists: alloc::vec![(4, unsafe { list(s.s_aliases) })], blobs: alloc::vec![(0, z(unsafe { cstr(s.s_name) })), (12, z(unsafe { cstr(s.s_proto) }))], head }
+    const PORT: usize = at(8, 24);
+    let mut head = alloc::vec![0u8; 4 * W];
+    head[PORT..PORT + 2].copy_from_slice(&(s.s_port as u16).to_le_bytes());
+    Pack { fixed: 4 * W, lists: alloc::vec![(W, unsafe { list(s.s_aliases) })], blobs: alloc::vec![(0, z(unsafe { cstr(s.s_name) })), (at(12, 16), z(unsafe { cstr(s.s_proto) }))], head }
 }
 
 /// protoent: p_name, p_aliases, p_proto (short).
 unsafe fn pack_proto(p: &Protoent) -> Pack {
-    let mut head = alloc::vec![0u8; 12];
-    head[8..10].copy_from_slice(&(p.p_proto as u16).to_le_bytes());
-    Pack { fixed: 12, lists: alloc::vec![(4, unsafe { list(p.p_aliases) })], blobs: alloc::vec![(0, z(unsafe { cstr(p.p_name) }))], head }
+    let mut head = alloc::vec![0u8; 3 * W];
+    head[2 * W..2 * W + 2].copy_from_slice(&(p.p_proto as u16).to_le_bytes());
+    Pack { fixed: 3 * W, lists: alloc::vec![(W, unsafe { list(p.p_aliases) })], blobs: alloc::vec![(0, z(unsafe { cstr(p.p_name) }))], head }
 }
 
 /// The calling thread's result buffers (host, serv, proto).
@@ -243,7 +245,7 @@ static NEXT_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 
 /// Pack an answer into the program's buffer and post the reply:
 /// WSAMAKEASYNCREPLY(buflen needed, error).
-fn reply(hwnd: u32, msg: u32, p: Option<Pack>, err: i32, buf: *mut u8, buflen: i32) -> u32 {
+fn reply(hwnd: u32, msg: u32, p: Option<Pack>, err: i32, buf: *mut u8, buflen: i32) -> usize {
     let h = NEXT_HANDLE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let (len, e) = match &p {
         Some(p) if p.size() <= buflen.max(0) as usize && !buf.is_null() => {
@@ -253,47 +255,47 @@ fn reply(hwnd: u32, msg: u32, p: Option<Pack>, err: i32, buf: *mut u8, buflen: i
         Some(p) => (p.size(), WSAENOBUFS),
         None => (0, err),
     };
-    unsafe { PostMessageW(hwnd, msg, h, (len as u32 & 0xffff) | (e as u32) << 16) };
-    h
+    unsafe { PostMessageW(hwnd, msg, h as usize, handle((len as u32 & 0xffff) | (e as u32) << 16)) };
+    h as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAsyncGetHostByName(hwnd: u32, msg: u32, name: *const u8, buf: *mut u8, buflen: i32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAsyncGetHostByName(hwnd: u32, msg: u32, name: *const u8, buf: *mut u8, buflen: i32) -> usize {
     let h = unsafe { netdb::gethostbyname(name) };
     let p = (!h.is_null()).then(|| unsafe { pack_host(&*h) });
     reply(hwnd, msg, p, host_error(), buf, buflen)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAsyncGetHostByAddr(hwnd: u32, msg: u32, addr: *const u8, len: i32, ty: i32, buf: *mut u8, buflen: i32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAsyncGetHostByAddr(hwnd: u32, msg: u32, addr: *const u8, len: i32, ty: i32, buf: *mut u8, buflen: i32) -> usize {
     let h = unsafe { netdb::gethostbyaddr(addr, len, ty) };
     let p = (!h.is_null()).then(|| unsafe { pack_host(&*h) });
     reply(hwnd, msg, p, host_error(), buf, buflen)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAsyncGetServByName(hwnd: u32, msg: u32, name: *const u8, proto: *const u8, buf: *mut u8, buflen: i32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAsyncGetServByName(hwnd: u32, msg: u32, name: *const u8, proto: *const u8, buf: *mut u8, buflen: i32) -> usize {
     let s = unsafe { netdb::getservbyname(name, proto) };
     let p = (!s.is_null()).then(|| unsafe { pack_serv(&*s) });
     reply(hwnd, msg, p, WSANO_DATA, buf, buflen)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAsyncGetServByPort(hwnd: u32, msg: u32, port: i32, proto: *const u8, buf: *mut u8, buflen: i32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAsyncGetServByPort(hwnd: u32, msg: u32, port: i32, proto: *const u8, buf: *mut u8, buflen: i32) -> usize {
     let s = unsafe { netdb::getservbyport(port & 0xffff, proto) };
     let p = (!s.is_null()).then(|| unsafe { pack_serv(&*s) });
     reply(hwnd, msg, p, WSANO_DATA, buf, buflen)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAsyncGetProtoByName(hwnd: u32, msg: u32, name: *const u8, buf: *mut u8, buflen: i32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAsyncGetProtoByName(hwnd: u32, msg: u32, name: *const u8, buf: *mut u8, buflen: i32) -> usize {
     let pr = unsafe { netdb::getprotobyname(name) };
     let p = (!pr.is_null()).then(|| unsafe { pack_proto(&*pr) });
     reply(hwnd, msg, p, WSANO_DATA, buf, buflen)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSAAsyncGetProtoByNumber(hwnd: u32, msg: u32, n: i32, buf: *mut u8, buflen: i32) -> u32 {
+pub extern "stdcall" fn WSAAsyncGetProtoByNumber(hwnd: u32, msg: u32, n: i32, buf: *mut u8, buflen: i32) -> usize {
     let pr = netdb::getprotobynumber(n);
     let p = (!pr.is_null()).then(|| unsafe { pack_proto(&*pr) });
     reply(hwnd, msg, p, WSANO_DATA, buf, buflen)
@@ -319,7 +321,7 @@ const NI_NUMERICSERV: i32 = 8;
 const NI_DGRAM: i32 = 0x10;
 
 /// Lists getaddrinfo made, by their first node (freeaddrinfo frees).
-static LISTS: Lock<Vec<(u32, Box<[u8]>)>> = Lock::new(Vec::new());
+static LISTS: Lock<Vec<(usize, Box<[u8]>)>> = Lock::new(Vec::new());
 
 fn port_of(service: &[u8], dgram: bool) -> Option<u16> {
     if service.is_empty() {
@@ -341,7 +343,7 @@ fn port_of(service: &[u8], dgram: bool) -> Option<u16> {
 /// ai_family, ai_socktype, ai_protocol, ai_addrlen, ai_canonname,
 /// ai_addr, ai_next}; a node and a sockaddr_in each, made in one block.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn getaddrinfo(node: *const u8, service: *const u8, hints: *const u32, res: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn getaddrinfo(node: *const u8, service: *const u8, hints: *const u32, res: *mut usize) -> i32 {
     if res.is_null() || (node.is_null() && service.is_null()) {
         set_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
@@ -411,28 +413,30 @@ pub unsafe extern "stdcall" fn getaddrinfo(node: *const u8, service: *const u8, 
         set_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
     }
-    // Each node: 32 bytes of addrinfo, 16 of sockaddr_in; the name last.
+    // Each node: the addrinfo, then 16 bytes of sockaddr_in; the name last.
+    const INFO: usize = at(32, 48);
+    const NODE: usize = INFO + 16;
     let want_canon = flags & AI_CANONNAME != 0 && !canon.is_empty();
-    let size = nodes.len() * 48 + if want_canon { canon.len() + 1 } else { 0 };
+    let size = nodes.len() * NODE + if want_canon { canon.len() + 1 } else { 0 };
     let mut block = alloc::vec![0u8; size].into_boxed_slice();
-    let base = block.as_mut_ptr() as u32;
-    let name_at = base + nodes.len() as u32 * 48;
+    let base = block.as_mut_ptr() as usize;
+    let name_at = base + nodes.len() * NODE;
     if want_canon {
-        block[nodes.len() * 48..nodes.len() * 48 + canon.len()].copy_from_slice(&canon);
+        block[nodes.len() * NODE..nodes.len() * NODE + canon.len()].copy_from_slice(&canon);
     }
     for (i, (a, t, proto, port)) in nodes.iter().enumerate() {
-        let p = base + i as u32 * 48;
+        let p = base + i * NODE;
         wr32(p, 0, flags as u32);
         wr32(p, 4, AF_INET as u32);
         wr32(p, 8, *t as u32);
         wr32(p, 12, *proto as u32);
-        wr32(p, 16, 16);
-        wr32(p, 20, if want_canon && i == 0 { name_at } else { 0 });
-        wr32(p, 24, p + 32);
-        wr32(p, 28, if i + 1 < nodes.len() { p + 48 } else { 0 });
-        wr16(p, 32, AF_INET as u16);
-        wr16(p, 34, port.to_be());
-        unsafe { core::ptr::copy_nonoverlapping(a.as_ptr(), (p + 36) as *mut u8, 4) };
+        wrw(p, 16, 16);
+        wrw(p, 16 + W, if want_canon && i == 0 { name_at } else { 0 });
+        wrw(p, 16 + 2 * W, p + INFO);
+        wrw(p, 16 + 3 * W, if i + 1 < nodes.len() { p + NODE } else { 0 });
+        wr16(p, INFO, AF_INET as u16);
+        wr16(p, INFO + 2, port.to_be());
+        unsafe { core::ptr::copy_nonoverlapping(a.as_ptr(), (p + INFO + 4) as *mut u8, 4) };
     }
     unsafe { *res = base };
     LISTS.lock().push((base, block));
@@ -440,7 +444,7 @@ pub unsafe extern "stdcall" fn getaddrinfo(node: *const u8, service: *const u8, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn freeaddrinfo(p: u32) {
+pub extern "stdcall" fn freeaddrinfo(p: usize) {
     let mut g = LISTS.lock();
     if let Some(i) = g.iter().position(|e| e.0 == p) {
         g.remove(i);
@@ -450,11 +454,11 @@ pub extern "stdcall" fn freeaddrinfo(p: u32) {
 /// getnameinfo(sa, salen, host, hostlen, serv, servlen, flags).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getnameinfo(sa: *const u8, salen: i32, host: *mut u8, hostlen: u32, serv: *mut u8, servlen: u32, flags: i32) -> i32 {
-    if sa.is_null() || salen < 8 || rd16(sa as u32, 0) as i32 != AF_INET {
+    if sa.is_null() || salen < 8 || rd16(sa as usize, 0) as i32 != AF_INET {
         set_error(WSAEAFNOSUPPORT);
         return WSAEAFNOSUPPORT;
     }
-    let port = u16::from_be(rd16(sa as u32, 2));
+    let port = u16::from_be(rd16(sa as usize, 2));
     let mut a = [0u8; 4];
     unsafe { core::ptr::copy_nonoverlapping(sa.add(4), a.as_mut_ptr(), 4) };
     let put = |dst: *mut u8, cap: u32, s: &[u8]| -> bool {

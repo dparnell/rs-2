@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use os2::vio::{call16, far16, ptr_words};
+use os2::vio::{call, ptr, Arg::W};
 
 use crate::handles;
 use crate::text::{from_wide, to_wide};
@@ -81,15 +81,15 @@ fn size() -> (u16, u16) {
 
 fn cursor() -> (u16, u16) {
     let mut b = Buf([0u8; 8]);
-    let row = ptr_words(b.0.as_mut_ptr());
-    let col = ptr_words(unsafe { b.0.as_mut_ptr().add(2) });
-    unsafe { call16(entry(VIOGETCURPOS), &[row[0], row[1], col[0], col[1], 0]) };
+    let row = ptr(b.0.as_mut_ptr());
+    let col = ptr(unsafe { b.0.as_mut_ptr().add(2) });
+    unsafe { call(entry(VIOGETCURPOS), &[row, col, W(0)]) };
     let b = unsafe { core::ptr::read_volatile(&b.0) };
     (u16::from_le_bytes([b[2], b[3]]), u16::from_le_bytes([b[0], b[1]]))
 }
 
 fn set_cursor(x: u16, y: u16) -> bool {
-    unsafe { call16(entry(VIOSETCURPOS), &[y, x, 0]) == 0 }
+    unsafe { call(entry(VIOSETCURPOS), &[W(y), W(x), W(0)]) == 0 }
 }
 
 /// Write to an OS/2 handle: a console in a colour of its own through
@@ -121,9 +121,9 @@ fn write_attr(s: &[u8], attr: u8) {
             let k = k.min(256);
             b.0[..k].copy_from_slice(&rest[..k]);
             let mut a = Buf([attr; 4]);
-            let pb = ptr_words(b.0.as_ptr());
-            let pa = ptr_words(a.0.as_mut_ptr());
-            unsafe { call16(entry(VIOWRTCHARSTRATT), &[pb[0], pb[1], k as u16, y, x, pa[0], pa[1], 0]) };
+            let pb = ptr(b.0.as_ptr());
+            let pa = ptr(a.0.as_mut_ptr());
+            unsafe { call(entry(VIOWRTCHARSTRATT), &[pb, W(k as u16), W(y), W(x), pa, W(0)]) };
             let nx = x + k as u16;
             if nx >= cols {
                 if y + 1 >= rows {
@@ -139,8 +139,8 @@ fn write_attr(s: &[u8], attr: u8) {
         }
         if j < s.len() {
             let mut b = Buf([s[j]; 4]);
-            let pb = ptr_words(b.0.as_mut_ptr());
-            unsafe { call16(entry(VIOWRTTTY), &[pb[0], pb[1], 1, 0]) };
+            let pb = ptr(b.0.as_mut_ptr());
+            unsafe { call(entry(VIOWRTTTY), &[pb, W(1), W(0)]) };
         }
         i = j + 1;
     }
@@ -149,8 +149,8 @@ fn write_attr(s: &[u8], attr: u8) {
 fn scroll_up(lines: u16) {
     let (cols, rows) = size();
     let mut cell = Buf([b' ', DEFAULT_ATTR as u8, 0, 0]);
-    let pc = ptr_words(cell.0.as_mut_ptr());
-    unsafe { call16(entry(VIOSCROLLUP), &[0, 0, rows - 1, cols - 1, lines, pc[0], pc[1], 0]) };
+    let pc = ptr(cell.0.as_mut_ptr());
+    unsafe { call(entry(VIOSCROLLUP), &[W(0), W(0), W(rows - 1), W(cols - 1), W(lines), pc, W(0)]) };
 }
 
 const ENABLE_PROCESSED_INPUT: u32 = 1;
@@ -247,7 +247,7 @@ fn console_handle(h: u32) -> Option<u32> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteConsoleA(h: u32, buf: *const u8, n: u32, written: *mut u32, _r: u32) -> i32 {
+pub unsafe extern "stdcall" fn WriteConsoleA(h: u32, buf: *const u8, n: u32, written: *mut u32, _r: usize) -> i32 {
     let Some(hf) = console_handle(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let mut done = 0;
     unsafe { write(hf, buf, n, &mut done) };
@@ -258,7 +258,7 @@ pub unsafe extern "stdcall" fn WriteConsoleA(h: u32, buf: *const u8, n: u32, wri
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteConsoleW(h: u32, buf: *const u16, n: u32, written: *mut u32, _r: u32) -> i32 {
+pub unsafe extern "stdcall" fn WriteConsoleW(h: u32, buf: *const u16, n: u32, written: *mut u32, _r: usize) -> i32 {
     let Some(hf) = console_handle(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let b = from_wide(unsafe { core::slice::from_raw_parts(buf, n as usize) });
     let mut done = 0;
@@ -270,7 +270,7 @@ pub unsafe extern "stdcall" fn WriteConsoleW(h: u32, buf: *const u16, n: u32, wr
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadConsoleA(h: u32, buf: *mut u8, n: u32, read: *mut u32, _c: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadConsoleA(h: u32, buf: *mut u8, n: u32, read: *mut u32, _c: usize) -> i32 {
     if console_handle(h).is_none() {
         return fail(err::INVALID_HANDLE, FALSE);
     }
@@ -278,7 +278,7 @@ pub unsafe extern "stdcall" fn ReadConsoleA(h: u32, buf: *mut u8, n: u32, read: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadConsoleW(h: u32, buf: *mut u16, n: u32, read: *mut u32, c: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadConsoleW(h: u32, buf: *mut u16, n: u32, read: *mut u32, c: usize) -> i32 {
     let mut a: Vec<u8> = alloc::vec![0u8; n as usize];
     let mut got = 0u32;
     if unsafe { ReadConsoleA(h, a.as_mut_ptr(), n, &mut got, c) } == FALSE {
@@ -355,8 +355,8 @@ pub unsafe extern "stdcall" fn GetConsoleCursorInfo(h: u32, info: *mut u32) -> i
         return fail(err::INVALID_HANDLE, FALSE);
     }
     let mut b = Buf([0u8; 8]);
-    let p = ptr_words(b.0.as_mut_ptr());
-    unsafe { call16(entry(VIOGETCURTYPE), &[p[0], p[1], 0]) };
+    let p = ptr(b.0.as_mut_ptr());
+    unsafe { call(entry(VIOGETCURTYPE), &[p, W(0)]) };
     let b = unsafe { core::ptr::read_volatile(&b.0) };
     let attr = u16::from_le_bytes([b[6], b[7]]);
     unsafe {
@@ -372,13 +372,13 @@ pub unsafe extern "stdcall" fn SetConsoleCursorInfo(h: u32, info: *const u32) ->
         return fail(err::INVALID_HANDLE, FALSE);
     }
     let mut b = Buf([0u8; 8]);
-    let p = ptr_words(b.0.as_mut_ptr());
-    unsafe { call16(entry(VIOGETCURTYPE), &[p[0], p[1], 0]) };
+    let p = ptr(b.0.as_mut_ptr());
+    unsafe { call(entry(VIOGETCURTYPE), &[p, W(0)]) };
     let mut v = unsafe { core::ptr::read_volatile(&b.0) };
     let visible = unsafe { *info.add(1) } != 0;
     v[6..8].copy_from_slice(&(if visible { 0u16 } else { 0xffff }).to_le_bytes());
     unsafe { core::ptr::write_volatile(&mut b.0, v) };
-    unsafe { call16(entry(VIOSETCURTYPE), &[p[0], p[1], 0]) };
+    unsafe { call(entry(VIOSETCURTYPE), &[p, W(0)]) };
     TRUE
 }
 
@@ -392,8 +392,8 @@ pub unsafe extern "stdcall" fn FillConsoleOutputCharacterA(h: u32, c: u8, n: u32
     let max = (cols as u32 * rows as u32).saturating_sub(y as u32 * cols as u32 + x as u32);
     let n = n.min(max);
     let mut b = Buf([c; 4]);
-    let pb = ptr_words(b.0.as_mut_ptr());
-    unsafe { call16(entry(VIOWRTNCHAR), &[pb[0], pb[1], n as u16, y, x, 0]) };
+    let pb = ptr(b.0.as_mut_ptr());
+    unsafe { call(entry(VIOWRTNCHAR), &[pb, W(n as u16), W(y), W(x), W(0)]) };
     if !written.is_null() {
         unsafe { *written = n };
     }
@@ -416,8 +416,8 @@ pub unsafe extern "stdcall" fn FillConsoleOutputAttribute(h: u32, attr: u16, n: 
     let max = (cols as u32 * rows as u32).saturating_sub(y as u32 * cols as u32 + x as u32);
     let n = n.min(max);
     let mut b = Buf([attr as u8; 4]);
-    let pb = ptr_words(b.0.as_mut_ptr());
-    unsafe { call16(entry(VIOWRTNATTR), &[pb[0], pb[1], n as u16, y, x, 0]) };
+    let pb = ptr(b.0.as_mut_ptr());
+    unsafe { call(entry(VIOWRTNATTR), &[pb, W(n as u16), W(y), W(x), W(0)]) };
     if !written.is_null() {
         unsafe { *written = n };
     }
@@ -435,10 +435,10 @@ pub unsafe extern "stdcall" fn WriteConsoleOutputCharacterA(h: u32, s: *const u8
     for chunk in src.chunks(256) {
         let mut b = Buf([0u8; 256]);
         b.0[..chunk.len()].copy_from_slice(chunk);
-        let pb = ptr_words(b.0.as_mut_ptr());
+        let pb = ptr(b.0.as_mut_ptr());
         let (cols, _) = size();
         let at = y as u32 * cols as u32 + x as u32 + done as u32;
-        unsafe { call16(entry(VIOWRTCHARSTR), &[pb[0], pb[1], chunk.len() as u16, (at / cols as u32) as u16, (at % cols as u32) as u16, 0]) };
+        unsafe { call(entry(VIOWRTCHARSTR), &[pb, W(chunk.len() as u16), W((at / cols as u32) as u16), W((at % cols as u32) as u16), W(0)]) };
         done += chunk.len();
     }
     if !written.is_null() {
@@ -472,8 +472,8 @@ pub unsafe extern "stdcall" fn WriteConsoleOutputA(h: u32, buf: *const u16, bsiz
                 break;
             }
         }
-        let pc = ptr_words(cells.0.as_mut_ptr());
-        unsafe { call16(entry(VIOWRTCELLSTR), &[pc[0], pc[1], (n * 2) as u16, y as u16, r[0] as u16, 0]) };
+        let pc = ptr(cells.0.as_mut_ptr());
+        unsafe { call(entry(VIOWRTCELLSTR), &[pc, W((n * 2) as u16), W(y as u16), W(r[0] as u16), W(0)]) };
     }
     r[2] = right as i16;
     r[3] = bottom as i16;
@@ -504,9 +504,9 @@ pub unsafe extern "stdcall" fn ReadConsoleOutputA(h: u32, buf: *mut u16, bsize: 
         let mut cells = Buf([0u8; 512]);
         let mut cb = Buf([0u8; 4]);
         cb.0[..2].copy_from_slice(&((n * 2) as u16).to_le_bytes());
-        let pc = ptr_words(cells.0.as_mut_ptr());
-        let pn = ptr_words(cb.0.as_mut_ptr());
-        unsafe { call16(entry(VIOREADCELLSTR), &[pc[0], pc[1], pn[0], pn[1], y as u16, r[0] as u16, 0]) };
+        let pc = ptr(cells.0.as_mut_ptr());
+        let pn = ptr(cb.0.as_mut_ptr());
+        unsafe { call(entry(VIOREADCELLSTR), &[pc, pn, W(y as u16), W(r[0] as u16), W(0)]) };
         let cells = unsafe { core::ptr::read_volatile(&cells.0) };
         for dx in 0..n {
             let ci = unsafe { buf.add(((by + dy) * bw + bx + dx) * 2) };
@@ -529,12 +529,12 @@ pub unsafe extern "stdcall" fn ScrollConsoleScreenBufferA(h: u32, rect: *const i
     let r = unsafe { core::slice::from_raw_parts(rect, 4) };
     let dy = (dest >> 16) as i16 as i32 - r[1] as i32;
     let mut cell = Buf([unsafe { *fill } as u8, unsafe { *fill.add(1) } as u8, 0, 0]);
-    let pc = ptr_words(cell.0.as_mut_ptr());
+    let pc = ptr(cell.0.as_mut_ptr());
     let (top, left, bottom, right) = (r[1] as u16, r[0] as u16, r[3] as u16, r[2] as u16);
     if dy < 0 {
-        unsafe { call16(entry(VIOSCROLLUP), &[top.saturating_sub((-dy) as u16), left, bottom, right, (-dy) as u16, pc[0], pc[1], 0]) };
+        unsafe { call(entry(VIOSCROLLUP), &[W(top.saturating_sub((-dy) as u16)), W(left), W(bottom), W(right), W((-dy) as u16), pc, W(0)]) };
     } else if dy > 0 {
-        unsafe { call16(entry(VIOSCROLLDN), &[top, left, bottom + dy as u16, right, dy as u16, pc[0], pc[1], 0]) };
+        unsafe { call(entry(VIOSCROLLDN), &[W(top), W(left), W(bottom + dy as u16), W(right), W(dy as u16), pc, W(0)]) };
     }
     TRUE
 }
@@ -555,7 +555,7 @@ pub unsafe extern "stdcall" fn GetConsoleTitleA(buf: *mut u8, size: u32) -> u32 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetConsoleCtrlHandler(_f: u32, _add: i32) -> i32 {
+pub extern "stdcall" fn SetConsoleCtrlHandler(_f: usize, _add: i32) -> i32 {
     TRUE
 }
 
@@ -584,11 +584,11 @@ pub extern "stdcall" fn SetConsoleScreenBufferSize(_h: u32, _size: u32) -> i32 {
 /// KBDKEYINFO: chChar, chScan, fbStatus, bNlsShift, fsState, time.
 fn key_in(wait: bool) -> Option<[u8; 10]> {
     let mut b = Buf([0u8; 16]);
-    let p = ptr_words(b.0.as_mut_ptr());
+    let p = ptr(b.0.as_mut_ptr());
     let rc = if wait {
-        unsafe { call16(entry(KBDCHARIN), &[p[0], p[1], 0, 0]) }
+        unsafe { call(entry(KBDCHARIN), &[p, W(0), W(0)]) }
     } else {
-        unsafe { call16(entry(KBDPEEK), &[p[0], p[1], 0]) }
+        unsafe { call(entry(KBDPEEK), &[p, W(0)]) }
     };
     let b = unsafe { core::ptr::read_volatile(&b.0) };
     // fbStatus bit 6: a character is there.
@@ -741,7 +741,7 @@ pub extern "stdcall" fn FlushConsoleInputBuffer(h: u32) -> i32 {
     }
     INJECTED.with(|q| q.clear());
     TYPED.with(|q| q.clear());
-    unsafe { call16(entry(KBDFLUSHBUFFER), &[0]) };
+    unsafe { call(entry(KBDFLUSHBUFFER), &[W(0)]) };
     TRUE
 }
 
@@ -753,7 +753,6 @@ pub extern "stdcall" fn GetNumberOfConsoleMouseButtons(n: *mut u32) -> i32 {
 
 #[allow(dead_code)]
 fn unused() {
-    let _ = far16::<u8>;
 }
 
 /// WriteConsoleInput: records for ReadConsoleInput and PeekConsoleInput to

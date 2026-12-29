@@ -17,7 +17,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.RestoreDC"]
     pub fn RestoreDC(hdc: u32, n: i32) -> i32;
     #[link_name = "W32USER.CreateDIBSection"]
-    pub fn CreateDIBSection(hdc: u32, bmi: *const u8, usage: u32, bits: *mut u32, sec: u32, off: u32) -> u32;
+    pub fn CreateDIBSection(hdc: u32, bmi: *const u8, usage: u32, bits: *mut usize, sec: u32, off: u32) -> u32;
     #[link_name = "W32USER.SelectObject"]
     pub fn SelectObject(hdc: u32, o: u32) -> u32;
     #[link_name = "W32USER.DeleteObject"]
@@ -47,13 +47,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.ExtSelectClipRgn"]
     pub fn ExtSelectClipRgn(h: u32, r: u32, mode: i32) -> i32;
     #[link_name = "W32USER.ModifyWorldTransform"]
-    pub fn ModifyWorldTransform(h: u32, m: u32, mode: u32) -> i32;
+    pub fn ModifyWorldTransform(h: u32, m: usize, mode: u32) -> i32;
     #[link_name = "W32USER.SetMapMode"]
     pub fn SetMapMode(h: u32, m: i32) -> i32;
     #[link_name = "W32USER.SetWindowOrgEx"]
-    pub fn SetWindowOrgEx(h: u32, x: i32, y: i32, p: u32) -> i32;
+    pub fn SetWindowOrgEx(h: u32, x: i32, y: i32, p: usize) -> i32;
     #[link_name = "W32USER.SetViewportOrgEx"]
-    pub fn SetViewportOrgEx(h: u32, x: i32, y: i32, p: u32) -> i32;
+    pub fn SetViewportOrgEx(h: u32, x: i32, y: i32, p: usize) -> i32;
     #[link_name = "W32USER.CreatePalette"]
     pub fn CreatePalette(p: *const u32) -> u32;
     #[link_name = "W32USER.LPtoDP"]
@@ -61,7 +61,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.CreateRectRgn"]
     pub fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> u32;
     #[link_name = "W32USER.ExtCreateRegion"]
-    pub fn ExtCreateRegion(x: u32, size: u32, p: *const u32) -> u32;
+    pub fn ExtCreateRegion(x: usize, size: u32, p: *const u32) -> u32;
     #[link_name = "W32USER.GetRegionData"]
     pub fn GetRegionData(h: u32, size: u32, p: *mut u32) -> u32;
     #[link_name = "W32USER.CreateFontIndirectW"]
@@ -71,17 +71,17 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.GetOutlineTextMetricsW"]
     pub fn GetOutlineTextMetricsW(h: u32, cb: u32, p: *mut u32) -> u32;
     #[link_name = "W32USER.EnumFontFamiliesExW"]
-    pub fn EnumFontFamiliesExW(h: u32, lf: *const LogFont, f: u32, lp: u32, fl: u32) -> i32;
+    pub fn EnumFontFamiliesExW(h: u32, lf: *const LogFont, f: usize, lp: usize, fl: u32) -> i32;
     #[link_name = "W32USER.AddFontMemResourceEx"]
-    pub fn AddFontMemResourceEx(p: *const u8, n: u32, r: u32, count: *mut u32) -> u32;
+    pub fn AddFontMemResourceEx(p: *const u8, n: u32, r: usize, count: *mut u32) -> u32;
     #[link_name = "W32USER.CreateIconIndirect"]
-    pub fn CreateIconIndirect(p: *const [u32; 5]) -> u32;
+    pub fn CreateIconIndirect(p: *const IconInfo) -> u32;
     #[link_name = "W32USER.GetIconInfo"]
-    pub fn GetIconInfo(h: u32, ii: *mut [u32; 5]) -> i32;
+    pub fn GetIconInfo(h: u32, ii: *mut IconInfo) -> i32;
     #[link_name = "W32USER.CreateBitmap"]
     pub fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const u8) -> u32;
     #[link_name = "W32USER.LoadBitmapW"]
-    pub fn LoadBitmapW(h: u32, name: u32) -> u32;
+    pub fn LoadBitmapW(h: usize, name: usize) -> u32;
     #[link_name = "W32USER.CreateEnhMetaFileW"]
     pub fn CreateEnhMetaFileW(href: u32, file: *const u16, frame: *const [i32; 4], desc: *const u16) -> u32;
     #[link_name = "W32USER.CloseEnhMetaFile"]
@@ -107,17 +107,28 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.DeleteMetaFile"]
     pub fn DeleteMetaFile(h: u32) -> i32;
     #[link_name = "W32SHLW.SHCreateStreamOnFileW"]
-    pub fn SHCreateStreamOnFileW(name: *const u16, mode: u32, o: *mut u32) -> u32;
+    pub fn SHCreateStreamOnFileW(name: *const u16, mode: u32, o: *mut usize) -> u32;
     #[link_name = "W32KERN.CreateFileW"]
-    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, how: u32, fl: u32, t: u32) -> u32;
+    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, how: u32, fl: u32, t: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    pub fn ReadFile(h: u32, p: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    pub fn ReadFile(h: u32, p: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    pub fn WriteFile(h: u32, p: *const u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    pub fn WriteFile(h: u32, p: *const u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.OutputDebugStringA"]
     pub fn OutputDebugStringA(s: *const u8);
+}
+
+/// ICONINFO.
+#[repr(C)]
+#[derive(Default)]
+pub struct IconInfo {
+    pub icon: i32,
+    pub x: u32,
+    pub y: u32,
+    pub mask: usize,
+    pub color: usize,
 }
 
 pub const SRCCOPY: u32 = 0x00cc_0020;
@@ -175,7 +186,7 @@ pub fn bmi32(w: i32, h: i32) -> [u32; 10] {
 
 /// A 32-bit DIB section, rows from the top, and its bits.
 pub fn section(w: i32, h: i32) -> Option<(u32, *mut u32)> {
-    let mut bits = 0u32;
+    let mut bits = 0usize;
     let b = unsafe { CreateDIBSection(0, bmi32(w, h).as_ptr() as _, 0, &mut bits, 0, 0) };
     if b == 0 || bits == 0 {
         return None;
@@ -290,24 +301,24 @@ pub fn write_file(name: &[u16], b: &[u8]) -> bool {
 }
 
 /// Method `slot` of a COM object (IStream's) with three arguments.
-pub fn stream(o: u32, slot: usize, a: [u32; 3]) -> u32 {
+pub fn stream(o: usize, slot: usize, a: [usize; 3]) -> u32 {
     unsafe {
-        let f = *(*(o as *const *const u32)).add(slot) as usize;
-        let f: extern "stdcall" fn(u32, u32, u32, u32) -> u32 = core::mem::transmute(f);
+        let f = *(*(o as *const *const usize)).add(slot);
+        let f: extern "stdcall" fn(usize, usize, usize, usize) -> u32 = core::mem::transmute(f);
         f(o, a[0], a[1], a[2])
     }
 }
 
 /// What a stream has from its start: GDI+ reads pictures from where the
 /// stream is, so programs have rewound it.
-pub fn read_stream(o: u32) -> Vec<u8> {
+pub fn read_stream(o: usize) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::new();
     loop {
         let at = v.len();
         let want = (at / 2).clamp(1 << 14, 1 << 20);
         v.resize(at + want, 0);
         let mut got = 0u32;
-        let r = stream(o, 3, [unsafe { v.as_mut_ptr().add(at) } as u32, want as u32, &mut got as *mut u32 as u32]);
+        let r = stream(o, 3, [unsafe { v.as_mut_ptr().add(at) } as usize, want, &mut got as *mut u32 as usize]);
         v.truncate(at + (got as usize).min(want));
         if r & 0x8000_0000 != 0 || got == 0 {
             return v;
@@ -315,9 +326,9 @@ pub fn read_stream(o: u32) -> Vec<u8> {
     }
 }
 
-pub fn write_stream(o: u32, b: &[u8]) -> bool {
+pub fn write_stream(o: usize, b: &[u8]) -> bool {
     let mut n = 0u32;
-    let r = stream(o, 4, [b.as_ptr() as u32, b.len() as u32, &mut n as *mut u32 as u32]);
+    let r = stream(o, 4, [b.as_ptr() as usize, b.len(), &mut n as *mut u32 as usize]);
     r & 0x8000_0000 == 0
 }
 

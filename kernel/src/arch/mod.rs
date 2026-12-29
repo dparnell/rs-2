@@ -184,8 +184,51 @@ pub fn rdtsc() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
+/// The threads' registers are saved with XSAVE, the YMM registers' upper
+/// halves with them (the CPU has XSAVE and AVX, and programs see it).
+static AVX: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// `noavx` on the command line (set before init_fpu).
+pub static NO_AVX: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn has_avx() -> bool {
+    AVX.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// XCR0's x87, SSE and AVX state.
+const XSTATE: u32 = 7;
+
+/// Save the running thread's FPU, SSE and AVX registers.
+#[inline]
+pub fn fpu_save(s: &mut crate::task::thread::ThreadFpu) {
+    let p = s as *mut _ as *mut u8;
+    unsafe {
+        if has_avx() {
+            asm!("xsave64 [{}]", in(reg) p, in("eax") XSTATE, in("edx") 0, options(nostack));
+        } else {
+            asm!("fxsave64 [{}]", in(reg) p, options(nostack));
+        }
+    }
+}
+
+/// Load them.
+#[inline]
+pub fn fpu_restore(s: &crate::task::thread::ThreadFpu) {
+    let p = s as *const _ as *const u8;
+    unsafe {
+        if has_avx() {
+            asm!("xrstor64 [{}]", in(reg) p, in("eax") XSTATE, in("edx") 0, options(nostack));
+        } else {
+            asm!("fxrstor64 [{}]", in(reg) p, options(nostack));
+        }
+    }
+}
+
 /// Enable the FPU and SSE for user code: CR0.MP=1, EM=0, TS=0, NE=1;
-/// CR4.OSFXSR and OSXMMEXCPT.
+/// CR4.OSFXSR and OSXMMEXCPT; and AVX, if this CPU has it (XSAVE, AVX and
+/// the 256-byte state where the layout has it): CR4.OSXSAVE and XCR0.
+/// AVX-512 stays off: its registers are not saved. `noavx` on the kernel's
+/// command line leaves AVX off too.
 pub fn init_fpu() {
     unsafe {
         let mut cr0: u64;
@@ -195,7 +238,15 @@ pub fn init_fpu() {
         let mut cr4: u64;
         asm!("mov {}, cr4", out(reg) cr4);
         cr4 |= (1 << 9) | (1 << 10);
+        let features = cpuid(1, 0).2;
+        let avx = features & (1 << 26 | 1 << 28) == (1 << 26 | 1 << 28) && !NO_AVX.load(core::sync::atomic::Ordering::Relaxed);
+        let avx = avx && cpuid(0xd, 0).0 & XSTATE == XSTATE && cpuid(0xd, 2).1 == 576;
+        cr4 = if avx { cr4 | 1 << 18 } else { cr4 & !(1 << 18) };
         asm!("mov cr4, {}", in(reg) cr4);
         asm!("fninit");
+        if avx {
+            asm!("xsetbv", in("ecx") 0, in("eax") XSTATE, in("edx") 0, options(nomem, nostack));
+        }
+        AVX.store(avx, core::sync::atomic::Ordering::Relaxed);
     }
 }

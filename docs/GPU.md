@@ -305,6 +305,21 @@ screen; an rs2 DIVE.DLL would use the same path.
   cargo xtask run --headless --timeout 150 --init "RS2\PGLTEST.EXE /SELFTEST"
   ```
 
+- **OPENGL32 for 64-bit Win32 programs** ([WIN64.md](WIN64.md)). The
+  64-bit W32GL.DLL (userland-win64/w32gl, `C:\RS2\DLL64`) has the same
+  entry points as the 32-bit one below, each a jump through a table in
+  OGL64.DLL (`ogl_w64_start` gives it; loaded at the first call):
+  - dispatch64.c, written by gen_opengl.py too, has every entry in
+    Windows' x64 convention with GL's own C types, so nothing is widened,
+    narrowed or left out for its size, and pointers may be above 4 GB.
+  - An entry runs on a stack of 8 MB of the thread's own (`ogl_w64_run`):
+    Mesa and LLVM want more than a program's usual 1 MB. Callbacks (GLU's,
+    `glDebugMessageCallback`'s) go back to the program's stack
+    (`ogl_callback`), may call GL again, and may leave with longjmp.
+  - WGL, GLU's callbacks and the color index emulation are shared; WGLSWAP
+    has a 64-bit HDC.
+  - `GL64.EXE` is GL32 for x64.
+
 - **OPENGL32: OpenGL for Win32 programs.** The loader gives `OPENGL32`
   and `GLU32` imports **W32GL.DLL** (`C:\OS2\DLL`, userland/w32gl), and
   W32KERN's LoadLibrary does the same. Its entry points are stubs into

@@ -470,6 +470,17 @@ impl End {
         }
     }
 
+    /// DosResetBuffer: wait until the other end has read what was written
+    /// (or is gone): a server's last answer reaches its client before
+    /// DosDisConnectNPipe discards what is left.
+    pub fn flush(&self) -> u32 {
+        let read = || {
+            let mut g = self.inst.inner.lock();
+            self.tx(&mut g).data.is_empty() || !self.connected(&g)
+        };
+        if self.inst.cond.wait_until(None, read) { 0 } else { err::INTERRUPT }
+    }
+
     /// DosPeekNPipe: (data, bytes in pipe, bytes in first message, state).
     pub fn peek(&self, n: usize) -> (Vec<u8>, u32, u32, u32) {
         let mut g = self.inst.inner.lock();

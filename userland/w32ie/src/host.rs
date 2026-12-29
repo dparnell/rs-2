@@ -5,42 +5,40 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ptr::null_mut;
 
-use crate::browser::Browser;
+use crate::browser::{Browser, DispParams};
 use crate::com::*;
-use crate::log;
+use crate::view::{GetWindowLongPtrW, SetWindowLongPtrW};
+use crate::{handle, log, PTR};
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetModuleHandleW"]
-    fn GetModuleHandleW(name: *const u16) -> u32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
     #[link_name = "W32KERN.LoadLibraryExW"]
-    fn LoadLibraryExW(name: *const u16, file: u32, flags: u32) -> u32;
+    fn LoadLibraryExW(name: *const u16, file: u32, flags: u32) -> usize;
     #[link_name = "W32KERN.FindResourceW"]
-    fn FindResourceW(m: u32, name: usize, ty: usize) -> u32;
+    fn FindResourceW(m: usize, name: usize, ty: usize) -> usize;
     #[link_name = "W32KERN.LoadResource"]
-    fn LoadResource(m: u32, r: u32) -> u32;
+    fn LoadResource(m: usize, r: usize) -> usize;
     #[link_name = "W32KERN.LockResource"]
-    fn LockResource(h: u32) -> *const u8;
+    fn LockResource(h: usize) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
-    fn SizeofResource(m: u32, r: u32) -> u32;
+    fn SizeofResource(m: usize, r: usize) -> u32;
     #[link_name = "W32USER.MessageBoxW"]
     fn MessageBoxW(h: u32, text: *const u16, caption: *const u16, ty: u32) -> i32;
     #[link_name = "W32USER.GetAncestor"]
-    fn GetAncestor(h: u32, how: u32) -> u32;
+    fn GetAncestor(h: u32, how: u32) -> usize;
     #[link_name = "W32USER.DialogBoxIndirectParamW"]
-    fn DialogBoxIndirectParamW(inst: u32, t: *const u8, owner: u32, proc_: u32, param: u32) -> i32;
+    fn DialogBoxIndirectParamW(inst: usize, t: *const u8, owner: u32, proc_: usize, param: usize) -> isize;
     #[link_name = "W32USER.EndDialog"]
-    fn EndDialog(h: u32, r: i32) -> i32;
+    fn EndDialog(h: u32, r: isize) -> i32;
     #[link_name = "W32USER.SetDlgItemTextW"]
     fn SetDlgItemTextW(h: u32, id: i32, s: *const u16) -> i32;
     #[link_name = "W32USER.GetDlgItemTextW"]
     fn GetDlgItemTextW(h: u32, id: i32, s: *mut u16, n: i32) -> u32;
-    #[link_name = "W32USER.SetWindowLongW"]
-    fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
-    #[link_name = "W32USER.GetWindowLongW"]
-    fn GetWindowLongW(h: u32, i: i32) -> u32;
     #[link_name = "W32USER.SendDlgItemMessageW"]
-    fn SendDlgItemMessageW(h: u32, id: i32, m: u32, w: u32, l: u32) -> u32;
+    fn SendDlgItemMessageW(h: u32, id: i32, m: u32, w: usize, l: usize) -> usize;
 }
 
 const IID_IDOCHOSTUIHANDLER: Guid = guid(0xBD3F_23C0, 0xD43E, 0x11CF, [0x89, 0x3B, 0x00, 0xAA, 0x00, 0xBD, 0xCE, 0x1A]);
@@ -198,7 +196,7 @@ fn owner(b: &Browser) -> u32 {
     if h == 0 {
         return 0;
     }
-    match unsafe { GetAncestor(h, 2) } {
+    match unsafe { GetAncestor(h, 2) } as u32 {
         0 => h,
         r => r,
     }
@@ -211,11 +209,11 @@ fn message(b: &Browser, text: &str, ty: u32) -> i32 {
     let caption = wz(&w("Microsoft Internet Explorer"));
     let hwnd = owner(b);
     if let Some(ui) = b.st().site.as_ref().and_then(|s| query(s.get(), &IID_IDOCHOSTSHOWUI)) {
-        let mut result: i32 = 0;
+        let mut result: isize = 0;
         // ShowMessage(hwnd, text, caption, type, helpfile, helpcontext, result)
-        let r = call(ui.get(), 3, &[hwnd, t.as_ptr() as u32, caption.as_ptr() as u32, ty, 0, 0, &mut result as *mut i32 as u32]);
+        let r = call(ui.get(), 3, &[handle(hwnd), t.as_ptr() as usize, caption.as_ptr() as usize, ty as usize, 0, 0, &mut result as *mut isize as usize]);
         if r == S_OK {
-            return result;
+            return result as i32;
         }
     }
     unsafe { MessageBoxW(hwnd, t.as_ptr(), caption.as_ptr(), ty) }
@@ -234,33 +232,35 @@ const ID_EDIT: i32 = 101;
 fn prompt(b: &Browser, text: &str, default: &str) -> Option<String> {
     let mut p = Prompt { text: wz(&w(text)), value: wz(&w(default)) };
     let t = template();
-    let r = unsafe { DialogBoxIndirectParamW(crate::HMOD.load(core::sync::atomic::Ordering::Relaxed), t.as_ptr() as *const u8, owner(b), __w32t_Rs2IePromptProc as *const () as usize as u32, &mut p as *mut Prompt as u32) };
+    let r = unsafe { DialogBoxIndirectParamW(crate::hmod(), t.as_ptr() as *const u8, owner(b), __w32t_Rs2IePromptProc as *const () as usize, &mut p as *mut Prompt as usize) };
     (r == 1).then(|| show(&p.value))
 }
 
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2IePromptProc")]
     fn __w32t_Rs2IePromptProc();
 }
 
 /// The prompt dialog's procedure.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2IePromptProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub extern "stdcall" fn Rs2IePromptProc(h: u32, m: u32, wp: usize, lp: usize) -> isize {
     const WM_INITDIALOG: u32 = 0x110;
     const WM_COMMAND: u32 = 0x111;
     const EM_SETSEL: u32 = 0xB1;
+    const DWLP_USER: i32 = 2 * PTR as i32;
     match m {
         WM_INITDIALOG => unsafe {
-            SetWindowLongW(h, 8, lp); // DWLP_USER
+            SetWindowLongPtrW(h, DWLP_USER, lp);
             let p = &*(lp as *const Prompt);
             SetDlgItemTextW(h, ID_TEXT, p.text.as_ptr());
             SetDlgItemTextW(h, ID_EDIT, p.value.as_ptr());
-            SendDlgItemMessageW(h, ID_EDIT, EM_SETSEL, 0, u32::MAX);
+            SendDlgItemMessageW(h, ID_EDIT, EM_SETSEL, 0, usize::MAX);
             1
         },
         WM_COMMAND => {
             let id = (wp & 0xFFFF) as i32;
             if id == 1 {
-                let p = unsafe { &mut *(GetWindowLongW(h, 8) as *mut Prompt) };
+                let p = unsafe { &mut *(GetWindowLongPtrW(h, DWLP_USER) as *mut Prompt) };
                 let mut buf = alloc::vec![0u16; 2048];
                 let n = unsafe { GetDlgItemTextW(h, ID_EDIT, buf.as_mut_ptr(), buf.len() as i32) } as usize;
                 buf.truncate(n);
@@ -340,9 +340,9 @@ fn ui_handler(b: &Browser) -> Option<Ref> {
 /// window.external: IDocHostUIHandler::GetExternal's object.
 fn external_object(b: &Browser) -> Option<Ref> {
     let h = ui_handler(b)?;
-    let mut disp = 0u32;
+    let mut disp = 0usize;
     // GetExternal(IDispatch**)
-    if failed(call(h.get(), 15, &[&mut disp as *mut u32 as u32])) {
+    if failed(call(h.get(), 15, &[&mut disp as *mut usize as usize])) {
         return None;
     }
     Ref::take(disp)
@@ -361,9 +361,9 @@ fn external(b: &Browser, kind: &str, id: &str, name: &str, args: &[String]) -> R
     let mut id: i32 = 0;
     if !name.is_empty() {
         let n = wz(&w(name));
-        let names = [n.as_ptr() as u32];
+        let names = [n.as_ptr() as usize];
         // GetIDsOfNames(riid, names, 1, lcid, ids)
-        if failed(call(disp.get(), 5, &[IID_NULL.as_ptr() as u32, names.as_ptr() as u32, 1, 0x0409, &mut id as *mut i32 as u32])) {
+        if failed(call(disp.get(), 5, &[IID_NULL.as_ptr() as usize, names.as_ptr() as usize, 1, 0x0409, &mut id as *mut i32 as usize])) {
             return Err(NOT.into());
         }
     }
@@ -371,27 +371,29 @@ fn external(b: &Browser, kind: &str, id: &str, name: &str, args: &[String]) -> R
     let mut vars: Vec<Variant> = args.iter().rev().map(|a| crate::dom::variant(b, a)).collect();
     let mut put_id: i32 = -3;
     let (flags, named) = match kind {
-        "1" => (2u32, 0u32),
+        "1" => (2usize, 0u32),
         "2" => (4, 1),
         _ => (3, 0),
     };
-    let params: [u32; 4] = [if vars.is_empty() { 0 } else { vars.as_mut_ptr() as u32 }, if named == 1 { &mut put_id as *mut i32 as u32 } else { 0 }, vars.len() as u32, named];
+    let params = DispParams {
+        args: if vars.is_empty() { null_mut() } else { vars.as_mut_ptr() },
+        named: if named == 1 { &mut put_id } else { null_mut() },
+        n: vars.len() as u32,
+        n_named: named,
+    };
     let mut result = Variant::default();
-    let mut exc = [0u32; 8];
+    let mut exc = ExcepInfo::default();
     let mut argerr = 0u32;
     log!("external {name} kind {kind}, {} argument(s)", vars.len());
     // Invoke(id, riid, lcid, flags, params, result, excepinfo, argerr)
-    let r = call(disp.get(), 6, &[id as u32, IID_NULL.as_ptr() as u32, 0x0409, flags, params.as_ptr() as u32, &mut result as *mut Variant as u32, exc.as_mut_ptr() as u32, &mut argerr as *mut u32 as u32]);
+    let r = call(disp.get(), 6, &[id as u32 as usize, IID_NULL.as_ptr() as usize, 0x0409, flags, &params as *const DispParams as usize, &mut result as *mut Variant as usize, &mut exc as *mut ExcepInfo as usize, &mut argerr as *mut u32 as usize]);
     for v in vars.iter_mut() {
         unsafe { VariantClear(v) };
     }
     if failed(r) {
-        // EXCEPINFO: wCode, reserved, bstrSource, bstrDescription, ...
-        let msg = if exc[2] != 0 { show(&bstr_text(exc[2])) } else { alloc::format!("{NOT} ({r:#x})") };
-        for i in [1usize, 2, 3] {
-            if exc[i] != 0 {
-                free_bstr(exc[i]);
-            }
+        let msg = if exc.desc != 0 { show(&bstr_text(exc.desc)) } else { alloc::format!("{NOT} ({r:#x})") };
+        for s in [exc.source, exc.desc, exc.help] {
+            free_bstr(s);
         }
         return Err(msg);
     }

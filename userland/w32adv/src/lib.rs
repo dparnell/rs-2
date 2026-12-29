@@ -30,6 +30,9 @@
 extern crate alloc;
 extern crate os2;
 
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
 mod crypt32;
 mod crypto;
 mod etw;
@@ -39,12 +42,21 @@ mod reg;
 mod sd;
 mod security;
 mod svc;
+#[cfg(target_arch = "x86")]
 mod thunks;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
+}
+
+/// The size of a pointer or a handle (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
 }
 
 pub const TRUE: i32 = 1;
@@ -63,7 +75,7 @@ pub mod err {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LocalAlloc"]
-    pub fn LocalAlloc(flags: u32, n: u32) -> u32;
+    pub fn LocalAlloc(flags: u32, n: usize) -> usize;
     #[link_name = "W32KERN.MultiByteToWideChar"]
     pub fn MultiByteToWideChar(page: u32, flags: u32, src: *const u8, n: i32, dst: *mut u16, size: i32) -> i32;
     #[link_name = "W32KERN.WideCharToMultiByte"]
@@ -82,14 +94,70 @@ pub fn trace(s: &[u8]) {
     unsafe { Rs2DebugTrace(b.as_ptr()) };
 }
 
-const TEB_LAST_ERROR: u32 = 0x34;
+/// Process-wide data behind a spin lock.
+pub struct Global<T> {
+    busy: core::sync::atomic::AtomicBool,
+    v: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T> Sync for Global<T> {}
+
+impl<T> Global<T> {
+    pub const fn new(v: T) -> Self {
+        Global { busy: core::sync::atomic::AtomicBool::new(false), v: core::cell::UnsafeCell::new(v) }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        while self.busy.compare_exchange_weak(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_err() {
+            unsafe { Sleep(0) };
+        }
+        let r = f(unsafe { &mut *self.v.get() });
+        self.busy.store(false, core::sync::atomic::Ordering::Release);
+        r
+    }
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.Sleep"]
+    fn Sleep(ms: u32);
+}
+
+/// A HANDLE for a program: 64 bits on x64, of which 32 count.
+pub fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// The TEB's last error, and whether the thread impersonates.
+#[cfg(target_arch = "x86")]
+mod teb {
+    pub const LAST_ERROR: usize = 0x34;
+    pub const IMPERSONATING: usize = 0xf9c;
+}
+#[cfg(target_arch = "x86_64")]
+mod teb {
+    pub const LAST_ERROR: usize = 0x68;
+    pub const IMPERSONATING: usize = 0x179c;
+}
+
+/// A field of the thread's TEB.
+fn teb(at: usize) -> *mut u32 {
+    let teb: usize;
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("mov {}, fs:[0x18]", out(reg) teb, options(nostack, readonly, preserves_flags));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags));
+    }
+    (teb + at) as *mut u32
+}
 
 pub fn set_error(e: u32) {
-    unsafe {
-        let teb: u32;
-        core::arch::asm!("mov {}, fs:[0x18]", out(reg) teb, options(nostack, readonly, preserves_flags));
-        ((teb + TEB_LAST_ERROR) as *mut u32).write_volatile(e);
-    }
+    unsafe { teb(teb::LAST_ERROR).write_volatile(e) };
+}
+
+/// Whether the thread impersonates (the TEB's IsImpersonating).
+pub fn impersonating() -> *mut u32 {
+    teb(teb::IMPERSONATING)
 }
 
 /// Set the last error and return `v`.

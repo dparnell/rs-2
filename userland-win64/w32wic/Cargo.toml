@@ -1,0 +1,17 @@
+[package]
+name = "w32wic"
+description = "The 64-bit W32WIC.DLL: userland/w32wic for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32wic/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+wic = { path = "../../crates/wic" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

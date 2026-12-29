@@ -198,9 +198,9 @@ fn expanded_name(name: &[u8]) -> Vec<u8> {
     let mut n = 0u32;
     let zp = crate::z(name);
     let h = unsafe { crate::file::CreateFileA(zp.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h != u32::MAX {
-        unsafe { ReadFile(h, head.as_mut_ptr(), 14, &mut n, 0) };
-        crate::handles::CloseHandle(h);
+    if h != u32::MAX as usize {
+        unsafe { ReadFile(h as u32, head.as_mut_ptr(), 14, &mut n, 0) };
+        crate::handles::CloseHandle(h as u32);
     }
     szdd::expanded_name(name, &head[..n as usize])
 }

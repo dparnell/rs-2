@@ -12,7 +12,7 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{Guid, IID_ICLASSFACTORY_, IID_IDISPATCH, IID_IUNKNOWN};
-use crate::invoke::{call_stdcall, kind_of, Kind, DISP_E_EXCEPTION};
+use crate::invoke::{call_stdcall, kind_of, DispParams, Kind, DISP_E_EXCEPTION};
 use crate::proxy::{describe, Shape};
 use crate::rpc::{OP_CALL, OP_QI, OP_RELEASE};
 use crate::typelib::{PARAMFLAG_FIN, PARAMFLAG_FOUT, TDesc, VT_HRESULT};
@@ -22,7 +22,7 @@ use crate::{call_method, query, Global, E_NOINTERFACE, E_NOTIMPL, S_OK};
 
 struct Stub {
     oid: u32,
-    unk: u32,
+    unk: usize,
     refs: u32,
     /// Those of `refs` that are the running object table's: they are no
     /// connections to the object.
@@ -34,13 +34,13 @@ static STUBS: Global<Vec<Stub>> = Global::new(Vec::new());
 static NEXT: Global<u32> = Global::new(0);
 
 /// A stub for an object (one more reference on it): its oid.
-pub unsafe fn export(p: u32, apt: u32) -> Res<u32> {
+pub unsafe fn export(p: usize, apt: u32) -> Res<u32> {
     unsafe { export_as(p, apt, 0) }
 }
 
 /// The same for the running object table (`weak` 1): an object nobody
 /// but the table refers to has no connection from outside.
-pub unsafe fn export_as(p: u32, apt: u32, weak: u32) -> Res<u32> {
+pub unsafe fn export_as(p: usize, apt: u32, weak: u32) -> Res<u32> {
     let unk = unsafe { query(p, &IID_IUNKNOWN) };
     if unk == 0 {
         return Err(E_NOINTERFACE);
@@ -70,9 +70,9 @@ pub unsafe fn export_as(p: u32, apt: u32, weak: u32) -> Res<u32> {
 
 /// Tell an object that has IExternalConnection of its references from
 /// outside: Office's servers end when the last one is gone.
-pub fn connection(unk: u32, add: bool, last_closes: bool) {
+pub fn connection(unk: usize, add: bool, last_closes: bool) {
     const IID_IEXTERNALCONNECTION: Guid = Guid::ole(0x19);
-    const EXTCONN_STRONG: u32 = 1;
+    const EXTCONN_STRONG: usize = 1;
     let c = unsafe { query(unk, &IID_IEXTERNALCONNECTION) };
     if c == 0 {
         return;
@@ -81,7 +81,7 @@ pub fn connection(unk: u32, add: bool, last_closes: bool) {
         if add {
             call_method(c, 3, &[EXTCONN_STRONG, 0]);
         } else {
-            let left = call_method(c, 4, &[EXTCONN_STRONG, 0, last_closes as u32]);
+            let left = call_method(c, 4, &[EXTCONN_STRONG, 0, last_closes as usize]);
             if crate::tracing() {
                 crate::trace(format_args!("external connection released: {left} left"));
             }
@@ -91,7 +91,7 @@ pub fn connection(unk: u32, add: bool, last_closes: bool) {
 }
 
 /// A stub's object as interface `iid` (a new reference).
-pub unsafe fn local(oid: u32, iid: &Guid) -> Option<u32> {
+pub unsafe fn local(oid: u32, iid: &Guid) -> Option<usize> {
     let unk = STUBS.with(|s| s.iter().find(|st| st.oid == oid).map(|st| st.unk))?;
     let p = unsafe { query(unk, iid) };
     (p != 0).then_some(p)
@@ -132,7 +132,7 @@ pub unsafe fn release_as(oid: u32, n: u32, weak: u32) {
 
 /// CoDisconnectObject's work: the object's stub goes (other processes'
 /// references to it are dead).
-pub unsafe fn disconnect(p: u32) {
+pub unsafe fn disconnect(p: usize) {
     let unk = unsafe { query(p, &IID_IUNKNOWN) };
     if unk == 0 {
         return;
@@ -227,7 +227,7 @@ fn put_error(w: &mut W, hr: u32) {
     }
 }
 
-unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
+unsafe fn call(obj: usize, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
     let shape = describe(iid);
     let dispatch = *iid == IID_IDISPATCH || matches!(shape, Some(Shape::Typed(d)) if d.dispatch) || matches!(shape, Some(Shape::Dispatch));
     if *iid == IID_ICLASSFACTORY_ {
@@ -262,18 +262,20 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
                     let input = p.flags & PARAMFLAG_FIN != 0 || p.flags & (PARAMFLAG_FIN | PARAMFLAG_FOUT) == 0;
                     let res = if input { unsafe { wire::get_kind(r, inner, tp) } } else { Ok(()) };
                     // The pointer's storage (freed by free_kind).
-                    let q = crate::alloc_zeroed(t.len() as u32);
+                    let q = crate::alloc_zeroed(t.len());
                     unsafe { core::ptr::copy_nonoverlapping(tp, q, t.len()) };
-                    unsafe { (sp as *mut u32).write(q as u32) };
-                    args.push(q as u32);
+                    unsafe { (sp as *mut usize).write(q as usize) };
+                    args.push(q as usize);
                     res
                 }
                 Err(e) => Err(e),
             }
         } else {
             let res = unsafe { wire::get_kind(r, k, sp) };
-            for i in 0..k.dwords() {
-                args.push(unsafe { (sp as *const u32).add(i).read_unaligned() });
+            if k.by_address() {
+                args.push(sp as usize);
+            } else {
+                args.extend((0..k.words()).map(|i| unsafe { (sp as *const usize).add(i).read_unaligned() }));
             }
             res
         };
@@ -289,8 +291,8 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
         }
         return Err(e);
     }
-    let fp = unsafe { *((*(obj as *const u32) + f.ovft as u32) as *const u32) };
-    let (eax, _) = unsafe { call_stdcall(fp, &args) };
+    let fp = unsafe { *((*(obj as *const usize) + f.ovft as usize) as *const usize) };
+    let eax = unsafe { call_stdcall(fp, &args).0 } as u32;
     w.u32(eax);
     if f.ret == TDesc::Vt(VT_HRESULT) {
         put_error(w, eax);
@@ -298,7 +300,7 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
     let mut res = Ok(());
     for ((p, k), (s, _)) in f.params.iter().zip(&kinds).zip(store.iter_mut()) {
         if let Kind::Ptr(inner) = k {
-            let q = unsafe { (s.as_ptr() as *const u32).read() } as *const u8;
+            let q = unsafe { (s.as_ptr() as *const usize).read() } as *const u8;
             if p.flags & PARAMFLAG_FOUT != 0 && !q.is_null() && res.is_ok() {
                 res = unsafe { wire::put_kind(w, inner, q) };
             }
@@ -310,12 +312,12 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
     res
 }
 
-unsafe fn class_factory(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
+unsafe fn class_factory(obj: usize, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
     match slot {
         3 => {
             let riid = r.guid()?;
-            let mut p = 0u32;
-            let hr = unsafe { call_method(obj, 3, &[0, &riid as *const Guid as u32, &mut p as *mut u32 as u32]) };
+            let mut p = 0usize;
+            let hr = unsafe { call_method(obj, 3, &[0, &riid as *const Guid as usize, &mut p as *mut usize as usize]) };
             w.u32(hr);
             put_error(w, hr);
             let res = if hr == S_OK { unsafe { wire::put_iface(w, p, &riid) } } else { Ok(()) };
@@ -324,7 +326,7 @@ unsafe fn class_factory(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
         }
         4 => {
             let lock = r.u32()?;
-            let hr = unsafe { call_method(obj, 4, &[lock]) };
+            let hr = unsafe { call_method(obj, 4, &[lock as usize]) };
             w.u32(hr);
             put_error(w, hr);
             Ok(())
@@ -333,11 +335,11 @@ unsafe fn class_factory(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
     }
 }
 
-unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
+unsafe fn dispatch_call(obj: usize, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
     match slot {
         3 => {
             let mut n = 0u32;
-            let hr = unsafe { call_method(obj, 3, &[&mut n as *mut u32 as u32]) };
+            let hr = unsafe { call_method(obj, 3, &[&mut n as *mut u32 as usize]) };
             w.u32(hr);
             put_error(w, hr);
             w.u32(n);
@@ -346,8 +348,8 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
         4 => {
             let i = r.u32()?;
             let lcid = r.u32()?;
-            let mut ti = 0u32;
-            let hr = unsafe { call_method(obj, 4, &[i, lcid, &mut ti as *mut u32 as u32]) };
+            let mut ti = 0usize;
+            let hr = unsafe { call_method(obj, 4, &[i as usize, lcid as usize, &mut ti as *mut usize as usize]) };
             // A type info goes as its library and type: the other process
             // loads the library itself.
             match unsafe { crate::typeinfo::from_itypeinfo(ti) } {
@@ -379,9 +381,9 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
                 names.push(s);
             }
             let lcid = r.u32()?;
-            let ptrs: Vec<u32> = names.iter().map(|s| s.as_ptr() as u32).collect();
+            let ptrs: Vec<usize> = names.iter().map(|s| s.as_ptr() as usize).collect();
             let mut ids = alloc::vec![-1i32; n];
-            let hr = unsafe { call_method(obj, 5, &[&riid as *const Guid as u32, ptrs.as_ptr() as u32, n as u32, lcid, ids.as_mut_ptr() as u32]) };
+            let hr = unsafe { call_method(obj, 5, &[&riid as *const Guid as usize, ptrs.as_ptr() as usize, n, lcid as usize, ids.as_mut_ptr() as usize]) };
             w.u32(hr);
             put_error(w, hr);
             for id in ids {
@@ -418,20 +420,20 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
                 }
                 return Err(e);
             }
-            let dp: [u32; 4] = [args.as_mut_ptr() as u32, named.as_ptr() as u32, nargs as u32, nnamed as u32];
-            let mut res = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
-            let mut exc = [0u32; 8];
+            let dp = DispParams { args: args.as_mut_ptr() as usize, named: named.as_ptr() as usize, count: nargs as u32, named_count: nnamed as u32 };
+            let mut res = Variant { vt: VT_EMPTY, r: [0; 3], x: [0; variant::X], val: 0 };
+            let mut exc = [0usize; 8];
             let mut argerr = 0u32;
             let hr = unsafe {
                 call_method(obj, 6, &[
-                    dispid,
-                    &riid as *const Guid as u32,
-                    lcid,
-                    flags,
-                    dp.as_ptr() as u32,
-                    if want & 1 != 0 { &mut res as *mut Variant as u32 } else { 0 },
-                    if want & 2 != 0 { exc.as_mut_ptr() as u32 } else { 0 },
-                    if want & 4 != 0 { &mut argerr as *mut u32 as u32 } else { 0 },
+                    dispid as usize,
+                    &riid as *const Guid as usize,
+                    lcid as usize,
+                    flags as usize,
+                    &dp as *const DispParams as usize,
+                    if want & 1 != 0 { &mut res as *mut Variant as usize } else { 0 },
+                    if want & 2 != 0 { exc.as_mut_ptr() as usize } else { 0 },
+                    if want & 4 != 0 { &mut argerr as *mut u32 as usize } else { 0 },
                 ])
             };
             w.u32(hr);
@@ -444,7 +446,7 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
             // By-reference arguments' new values.
             for a in &args {
                 if out.is_ok() && a.vt & VT_BYREF != 0 {
-                    let p = a.val as u32 as *const u8;
+                    let p = a.val as usize as *const u8;
                     w.u8(!p.is_null() as u8);
                     if !p.is_null() {
                         out = unsafe { wire::put_value(w, a.vt & !VT_BYREF, p) };
@@ -454,7 +456,7 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
             if hr == DISP_E_EXCEPTION && want & 2 != 0 {
                 // A deferred fill-in first.
                 if exc[6] != 0 {
-                    unsafe { call_stdcall(exc[6], &[exc.as_mut_ptr() as u32]) };
+                    unsafe { call_stdcall(exc[6], &[exc.as_mut_ptr() as usize]) };
                 }
                 w.u8(1);
                 w.u16(exc[0] as u16);
@@ -462,8 +464,8 @@ unsafe fn dispatch_call(obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Res<()> {
                     w.bstr(exc[k] as *const u16);
                     unsafe { crate::bstr::SysFreeString(exc[k] as *mut u16) };
                 }
-                w.u32(exc[4]);
-                w.u32(exc[7]);
+                w.u32(exc[4] as u32);
+                w.u32(exc[7] as u32);
             } else {
                 w.u8(0);
             }

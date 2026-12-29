@@ -15,7 +15,10 @@ use alloc::vec::Vec;
 use crate::com::{Guid, IID_ITYPEINFO, IID_ITYPEINFO2, IID_ITYPELIB, IID_ITYPELIB2, IID_IUNKNOWN};
 use crate::typelib::*;
 use crate::variant::Variant;
-use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_OK};
+use crate::{alloc_zeroed, at, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, PTR, S_OK};
+
+/// A PARAMDESCEX: its size, and a parameter's default at 8.
+const PARAMDESCEX: usize = 8 + size_of::<Variant>();
 
 pub const MEMBERID_NIL: i32 = -1;
 
@@ -32,7 +35,7 @@ const TYPE_E_BADMODULEKIND: u32 = 0x8002_80bd;
 /// A type info object: (library, index, view).
 #[repr(C)]
 pub struct TInfo {
-    vtbl: *const u32,
+    vtbl: *const usize,
     pub lib: &'static TypeLib,
     pub index: u32,
     /// 1: a dual interface's TKIND_INTERFACE view.
@@ -57,7 +60,7 @@ impl TInfo {
 }
 
 /// The type info object of (lib, index, twin).
-pub fn object(lib: &'static TypeLib, index: usize, twin: bool) -> u32 {
+pub fn object(lib: &'static TypeLib, index: usize, twin: bool) -> usize {
     let twin = twin && lib.infos[index].dual();
     let key = (index as u32) << 1 | twin as u32;
     lib.objs.with(|v| {
@@ -65,14 +68,14 @@ pub fn object(lib: &'static TypeLib, index: usize, twin: bool) -> u32 {
             return o;
         }
         let o = alloc::boxed::Box::leak(alloc::boxed::Box::new(TInfo { vtbl: TYPEINFO_VTBL.ptr(), lib, index: index as u32, twin: twin as u32 }))
-            as *mut TInfo as u32;
+            as *mut TInfo as usize;
         v.push((key, o));
         o
     })
 }
 
 /// A type info pointer as ours (W32OLE's own objects only).
-pub unsafe fn from_itypeinfo(p: u32) -> Option<&'static TInfo> {
+pub unsafe fn from_itypeinfo(p: usize) -> Option<&'static TInfo> {
     if p == 0 {
         return None;
     }
@@ -80,7 +83,7 @@ pub unsafe fn from_itypeinfo(p: u32) -> Option<&'static TInfo> {
     (unsafe { (*t).vtbl } == TYPEINFO_VTBL.ptr()).then(|| unsafe { &*t })
 }
 
-pub fn typelib_vtbl() -> *const u32 {
+pub fn typelib_vtbl() -> *const usize {
     TYPELIB_VTBL.ptr()
 }
 
@@ -97,11 +100,26 @@ fn out_bstr(p: *mut *mut u16, s: &[u16]) {
 
 // ---- Type descriptions as Windows' structures ----
 
-/// The bytes the TYPEDESCs a description points to need (not its own 8).
+/// A TYPEDESC's size (a pointer or HREFTYPE, then the type), and an
+/// ELEMDESC's: it and a PARAMDESC (a pointer and the flags).
+pub const TYPEDESC: usize = 2 * PTR;
+pub const ELEMDESC: usize = 4 * PTR;
+/// The sizes of the other descriptions.
+pub const FUNCDESC: usize = at(52, 88);
+pub const VARDESC: usize = at(36, 64);
+const TYPEATTR: usize = at(76, 96);
+
+/// An ARRAYDESC's size: its elements' TYPEDESC, the number of dimensions
+/// and their bounds.
+fn arraydesc(dims: usize) -> usize {
+    (TYPEDESC + 4 + 8 * dims.max(1)).next_multiple_of(PTR)
+}
+
+/// The bytes the TYPEDESCs a description points to need (not its own).
 fn tdesc_extra(t: &TDesc) -> usize {
     match t {
-        TDesc::Ptr(i) | TDesc::SafeArray(i) => 8 + tdesc_extra(i),
-        TDesc::CArray(e, b) => 12 + 8 * b.len().max(1) + tdesc_extra(e),
+        TDesc::Ptr(i) | TDesc::SafeArray(i) => TYPEDESC + tdesc_extra(i),
+        TDesc::CArray(e, b) => arraydesc(b.len()) + tdesc_extra(e),
         _ => 0,
     }
 }
@@ -109,28 +127,28 @@ fn tdesc_extra(t: &TDesc) -> usize {
 /// Write a TYPEDESC at `dst`, what it points to at `*extra` (advanced).
 unsafe fn write_tdesc(t: &TDesc, dst: *mut u8, extra: &mut *mut u8) {
     unsafe {
-        let set = |val: u32, vt: u16| {
-            (dst as *mut u32).write_unaligned(val);
-            (dst.add(4) as *mut u16).write_unaligned(vt);
+        let set = |val: usize, vt: u16| {
+            (dst as *mut usize).write_unaligned(val);
+            (dst.add(PTR) as *mut u16).write_unaligned(vt);
         };
         match t {
             TDesc::Vt(v) => set(0, *v),
-            TDesc::User(h) => set(*h, VT_USERDEFINED),
+            TDesc::User(h) => set(*h as usize, VT_USERDEFINED),
             TDesc::Ptr(i) | TDesc::SafeArray(i) => {
                 let sub = *extra;
-                *extra = sub.add(8);
-                set(sub as u32, if matches!(t, TDesc::Ptr(_)) { VT_PTR } else { VT_SAFEARRAY });
+                *extra = sub.add(TYPEDESC);
+                set(sub as usize, if matches!(t, TDesc::Ptr(_)) { VT_PTR } else { VT_SAFEARRAY });
                 write_tdesc(i, sub, extra);
             }
             TDesc::CArray(e, b) => {
                 // ARRAYDESC: TYPEDESC tdescElem; USHORT cDims; SAFEARRAYBOUND rgbounds[].
                 let ad = *extra;
-                *extra = ad.add(12 + 8 * b.len().max(1));
-                set(ad as u32, VT_CARRAY);
-                (ad.add(8) as *mut u16).write_unaligned(b.len() as u16);
+                *extra = ad.add(arraydesc(b.len()));
+                set(ad as usize, VT_CARRAY);
+                (ad.add(TYPEDESC) as *mut u16).write_unaligned(b.len() as u16);
                 for (k, &(n, lo)) in b.iter().enumerate() {
-                    (ad.add(12 + 8 * k) as *mut u32).write_unaligned(n);
-                    (ad.add(16 + 8 * k) as *mut i32).write_unaligned(lo);
+                    (ad.add(TYPEDESC + 4 + 8 * k) as *mut u32).write_unaligned(n);
+                    (ad.add(TYPEDESC + 8 + 8 * k) as *mut i32).write_unaligned(lo);
                 }
                 write_tdesc(e, ad, extra);
             }
@@ -140,7 +158,7 @@ unsafe fn write_tdesc(t: &TDesc, dst: *mut u8, extra: &mut *mut u8) {
 
 /// A constant as a VARIANT.
 pub fn value_variant(v: &Value) -> Variant {
-    let mut out = Variant { vt: 0, r: [0; 3], val: 0 };
+    let mut out = Variant { vt: 0, r: [0; 3], x: [0; crate::variant::X], val: 0 };
     match v {
         Value::Int(i, vt) => {
             out.vt = match *vt {
@@ -158,7 +176,7 @@ pub fn value_variant(v: &Value) -> Variant {
         }
         Value::Str(s) => {
             out.vt = 8;
-            out.val = bstr::from_slice(s) as u32 as u64;
+            out.val = bstr::from_slice(s) as usize as u64;
         }
     }
     out
@@ -214,7 +232,7 @@ fn raised(t: &TDesc, level: u32) -> TDesc {
 /// all its vtable's, the inherited ones first (Access makes its forms'
 /// vtables as long as cFuncs says).
 fn func_count(t: &TInfo) -> usize {
-    if t.disp_view() { crate::create::vft_of(t.lib, t.index as usize, 0) as usize / 4 } else { t.info().funcs.len() }
+    if t.disp_view() { crate::create::vft_of(t.lib, t.index as usize, 0) as usize / PTR } else { t.info().funcs.len() }
 }
 
 /// A view's function `i`, and how many bases up it is.
@@ -243,70 +261,70 @@ fn func_at(t: &TInfo, i: usize) -> Option<(u32, &'static Func)> {
     None
 }
 
-pub unsafe fn funcdesc(t: &TInfo, f: &Func) -> u32 {
+pub unsafe fn funcdesc(t: &TInfo, f: &Func) -> usize {
     let disp = t.disp_view();
     let (n, ret, kind) = shown(f, disp);
-    let mut size = 52 + 16 * n + tdesc_extra(&ret);
+    let mut size = FUNCDESC + ELEMDESC * n + tdesc_extra(&ret);
     for p in &f.params[..n] {
-        size += tdesc_extra(&p.ty) + if p.default.is_some() { 24 } else { 0 };
+        size += tdesc_extra(&p.ty) + if p.default.is_some() { PARAMDESCEX } else { 0 };
     }
-    let b = alloc_zeroed(size as u32);
+    let b = alloc_zeroed(size);
     if b.is_null() {
         return 0;
     }
     unsafe {
-        let mut extra = b.add(52 + 16 * n);
+        let mut extra = b.add(FUNCDESC + ELEMDESC * n);
         let u = |o: usize, v: u32| (b.add(o) as *mut u32).write_unaligned(v);
         let s = |o: usize, v: u16| (b.add(o) as *mut u16).write_unaligned(v);
         u(0, f.memid as u32);
-        u(8, if n > 0 { b.add(52) as u32 } else { 0 });
-        u(12, kind);
-        u(16, f.invkind);
-        u(20, f.callconv);
-        s(24, n as u16);
-        s(26, f.nopt.max(0) as u16);
-        s(28, if kind == FUNC_DISPATCH && disp { f.ovft & 0xfffc } else { f.ovft });
-        write_tdesc(&ret, b.add(32), &mut extra);
-        s(48, f.flags);
+        (b.add(2 * PTR) as *mut usize).write_unaligned(if n > 0 { b.add(FUNCDESC) as usize } else { 0 });
+        u(at(12, 24), kind);
+        u(at(16, 28), f.invkind);
+        u(at(20, 32), f.callconv);
+        s(at(24, 36), n as u16);
+        s(at(26, 38), f.nopt.max(0) as u16);
+        s(at(28, 40), if kind == FUNC_DISPATCH && disp { f.ovft & 0xfffc } else { f.ovft });
+        write_tdesc(&ret, b.add(at(32, 48)), &mut extra);
+        s(at(48, 80), f.flags);
         for (k, p) in f.params[..n].iter().enumerate() {
-            let e = b.add(52 + 16 * k);
+            let e = b.add(FUNCDESC + ELEMDESC * k);
             write_tdesc(&p.ty, e, &mut extra);
-            (e.add(12) as *mut u16).write_unaligned(p.flags);
+            (e.add(TYPEDESC + PTR) as *mut u16).write_unaligned(p.flags);
             if let Some(d) = &p.default {
                 // PARAMDESCEX: cBytes, then the VARIANT at 8.
                 let px = extra;
-                extra = px.add(24);
-                (px as *mut u32).write_unaligned(24);
+                extra = px.add(PARAMDESCEX);
+                (px as *mut u32).write_unaligned(PARAMDESCEX as u32);
                 (px.add(8) as *mut Variant).write_unaligned(value_variant(d));
-                (e.add(8) as *mut u32).write_unaligned(px as u32);
+                (e.add(TYPEDESC) as *mut usize).write_unaligned(px as usize);
             }
         }
     }
-    b as u32
+    b as usize
 }
 
-pub unsafe fn vardesc(v: &Var) -> u32 {
-    let size = 36 + tdesc_extra(&v.ty) + if v.value.is_some() { 16 } else { 0 };
-    let b = alloc_zeroed(size as u32);
+pub unsafe fn vardesc(v: &Var) -> usize {
+    let size = VARDESC + tdesc_extra(&v.ty) + if v.value.is_some() { size_of::<Variant>() } else { 0 };
+    let b = alloc_zeroed(size);
     if b.is_null() {
         return 0;
     }
     unsafe {
-        let mut extra = b.add(36);
+        let mut extra = b.add(VARDESC);
         (b as *mut i32).write_unaligned(v.memid);
-        write_tdesc(&v.ty, b.add(12), &mut extra);
-        (b.add(28) as *mut u16).write_unaligned(v.flags);
-        (b.add(32) as *mut u32).write_unaligned(v.kind);
+        write_tdesc(&v.ty, b.add(at(12, 24)), &mut extra);
+        (b.add(at(28, 56)) as *mut u16).write_unaligned(v.flags);
+        (b.add(at(32, 60)) as *mut u32).write_unaligned(v.kind);
         match &v.value {
             Some(val) => {
                 let p = extra;
                 (p as *mut Variant).write_unaligned(value_variant(val));
-                (b.add(8) as *mut u32).write_unaligned(p as u32);
+                (b.add(2 * PTR) as *mut usize).write_unaligned(p as usize);
             }
-            None => (b.add(8) as *mut u32).write_unaligned(v.oinst),
+            None => (b.add(2 * PTR) as *mut u32).write_unaligned(v.oinst),
         }
     }
-    b as u32
+    b as usize
 }
 
 // ---- Looking members up ----
@@ -364,7 +382,7 @@ fn find_var(t: &'static TInfo, memid: i32) -> Option<&'static Var> {
 
 // ---- ITypeInfo ----
 
-unsafe extern "stdcall" fn ti_query(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_query(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -384,22 +402,22 @@ unsafe extern "stdcall" fn ti_query(this: u32, iid: *const Guid, out: *mut u32) 
     }
 }
 
-extern "stdcall" fn add_ref(_this: u32) -> u32 {
+extern "stdcall" fn add_ref(_this: usize) -> u32 {
     2
 }
 
-extern "stdcall" fn release(_this: u32) -> u32 {
+extern "stdcall" fn release(_this: usize) -> u32 {
     1
 }
 
-unsafe extern "stdcall" fn ti_attr(this: &TInfo, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_attr(this: &TInfo, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
     let info = this.info();
     let kind = this.kind();
     let alias = info.alias.as_ref();
-    let b = alloc_zeroed((76 + alias.map_or(0, tdesc_extra)) as u32);
+    let b = alloc_zeroed(TYPEATTR + alias.map_or(0, tdesc_extra));
     if b.is_null() {
         return E_OUTOFMEMORY;
     }
@@ -410,27 +428,27 @@ unsafe extern "stdcall" fn ti_attr(this: &TInfo, out: *mut u32) -> u32 {
         u(16, this.lib.lcid);
         u(24, MEMBERID_NIL as u32);
         u(28, MEMBERID_NIL as u32);
-        let size = if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) { 4 } else { info.size };
-        u(36, size);
-        u(40, kind);
-        s(44, func_count(this) as u16);
-        s(46, info.vars.len() as u16);
-        s(48, if kind == TKIND_DISPATCH { 1 } else { info.impls.len() as u16 });
-        s(50, if kind == TKIND_DISPATCH { 28 } else { info.vft });
-        s(52, if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) { 4 } else { info.align });
-        s(54, info.flags);
-        s(56, info.major);
-        s(58, info.minor);
+        let size = if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) { PTR as u32 } else { info.size };
+        u(at(36, 40), size);
+        u(at(40, 44), kind);
+        s(at(44, 48), func_count(this) as u16);
+        s(at(46, 50), info.vars.len() as u16);
+        s(at(48, 52), if kind == TKIND_DISPATCH { 1 } else { info.impls.len() as u16 });
+        s(at(50, 54), if kind == TKIND_DISPATCH { 7 * PTR as u16 } else { info.vft });
+        s(at(52, 56), if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) { PTR as u16 } else { info.align });
+        s(at(54, 58), info.flags);
+        s(at(56, 60), info.major);
+        s(at(58, 62), info.minor);
         if let Some(a) = alias {
-            let mut extra = b.add(76);
-            write_tdesc(a, b.add(60), &mut extra);
+            let mut extra = b.add(TYPEATTR);
+            write_tdesc(a, b.add(at(60, 64)), &mut extra);
         }
-        *out = b as u32;
+        *out = b as usize;
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_typecomp(this: &'static TInfo, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_typecomp(this: &'static TInfo, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -438,7 +456,7 @@ unsafe extern "stdcall" fn ti_typecomp(this: &'static TInfo, out: *mut u32) -> u
     S_OK
 }
 
-unsafe extern "stdcall" fn tl_typecomp(this: &'static TypeLib, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn tl_typecomp(this: &'static TypeLib, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -446,7 +464,7 @@ unsafe extern "stdcall" fn tl_typecomp(this: &'static TypeLib, out: *mut u32) ->
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -466,7 +484,7 @@ unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut u32) -> u
     if d == 0 { E_OUTOFMEMORY } else { S_OK }
 }
 
-unsafe extern "stdcall" fn ti_vardesc(this: &TInfo, i: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_vardesc(this: &TInfo, i: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -593,7 +611,7 @@ unsafe extern "stdcall" fn ti_ids(this: &'static TInfo, names: *const *const u16
     ids_of_names(this, &list, out)
 }
 
-unsafe extern "stdcall" fn ti_invoke(this: &'static TInfo, inst: u32, memid: i32, flags: u32, params: u32, res: u32, exc: u32, argerr: u32) -> u32 {
+unsafe extern "stdcall" fn ti_invoke(this: &'static TInfo, inst: usize, memid: i32, flags: u32, params: usize, res: usize, exc: usize, argerr: usize) -> u32 {
     unsafe { crate::invoke::invoke(this, inst, memid, flags as u16, params, res, exc, argerr) }
 }
 
@@ -654,7 +672,7 @@ unsafe extern "stdcall" fn ti_dllentry(this: &'static TInfo, memid: i32, kind: u
 /// stdole2's IDispatch, for a dispinterface whose library names none.
 pub const HREF_STDOLE_DISPATCH: u32 = 0x3fff_fff0;
 
-unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -691,14 +709,14 @@ unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut u32) -> u
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
 }
 
 /// AddressOfMember: a module's function, its DLL loaded (by its name, or
 /// from the library's own directory).
-unsafe extern "stdcall" fn ti_address(this: &'static TInfo, memid: i32, kind: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_address(this: &'static TInfo, memid: i32, kind: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -730,7 +748,7 @@ unsafe extern "stdcall" fn ti_address(this: &'static TInfo, memid: i32, kind: u3
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_create(this: &TInfo, outer: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_create(this: &TInfo, outer: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -741,16 +759,16 @@ unsafe extern "stdcall" fn ti_create(this: &TInfo, outer: u32, iid: *const Guid,
     unsafe { crate::com::CoCreateInstance(&this.info().guid, outer, 0x17, iid, out) }
 }
 
-unsafe extern "stdcall" fn ti_mops(_this: u32, _memid: i32, out: *mut *mut u16) -> u32 {
+unsafe extern "stdcall" fn ti_mops(_this: usize, _memid: i32, out: *mut *mut u16) -> u32 {
     if !out.is_null() {
         unsafe { *out = core::ptr::null_mut() };
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_lib(this: &TInfo, out: *mut u32, index: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ti_lib(this: &TInfo, out: *mut usize, index: *mut u32) -> u32 {
     if !out.is_null() {
-        unsafe { *out = this.lib as *const TypeLib as u32 };
+        unsafe { *out = this.lib as *const TypeLib as usize };
     }
     if !index.is_null() {
         unsafe { *index = this.lib.number(this.index as usize) };
@@ -758,7 +776,7 @@ unsafe extern "stdcall" fn ti_lib(this: &TInfo, out: *mut u32, index: *mut u32) 
     S_OK
 }
 
-unsafe extern "stdcall" fn release_desc(_this: u32, p: *mut u8) -> u32 {
+unsafe extern "stdcall" fn release_desc(_this: usize, p: *mut u8) -> u32 {
     free(p);
     0
 }
@@ -803,34 +821,34 @@ unsafe extern "stdcall" fn ti_var_index(this: &TInfo, memid: i32, out: *mut u32)
 }
 
 /// GetCustData and friends: there is none (an empty VARIANT).
-unsafe extern "stdcall" fn cust3(_this: u32, _g: u32, v: *mut Variant) -> u32 {
+unsafe extern "stdcall" fn cust3(_this: usize, _g: usize, v: *mut Variant) -> u32 {
     unsafe { crate::variant::VariantInit(v) };
     S_OK
 }
 
-unsafe extern "stdcall" fn cust4(_this: u32, _i: u32, _g: u32, v: *mut Variant) -> u32 {
+unsafe extern "stdcall" fn cust4(_this: usize, _i: u32, _g: usize, v: *mut Variant) -> u32 {
     unsafe { crate::variant::VariantInit(v) };
     S_OK
 }
 
-unsafe extern "stdcall" fn cust5(_this: u32, _i: u32, _j: u32, _g: u32, v: *mut Variant) -> u32 {
+unsafe extern "stdcall" fn cust5(_this: usize, _i: u32, _j: u32, _g: usize, v: *mut Variant) -> u32 {
     unsafe { crate::variant::VariantInit(v) };
     S_OK
 }
 
 /// GetAllCustData and friends: a CUSTDATA with none.
-unsafe extern "stdcall" fn allcust2(_this: u32, p: *mut u32) -> u32 {
+unsafe extern "stdcall" fn allcust2(_this: usize, p: *mut usize) -> u32 {
     if !p.is_null() {
         unsafe { p.write(0); p.add(1).write(0) };
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn allcust3(_this: u32, _i: u32, p: *mut u32) -> u32 {
+unsafe extern "stdcall" fn allcust3(_this: usize, _i: u32, p: *mut usize) -> u32 {
     unsafe { allcust2(0, p) }
 }
 
-unsafe extern "stdcall" fn allcust4(_this: u32, _i: u32, _j: u32, p: *mut u32) -> u32 {
+unsafe extern "stdcall" fn allcust4(_this: usize, _i: u32, _j: u32, p: *mut usize) -> u32 {
     unsafe { allcust2(0, p) }
 }
 
@@ -879,8 +897,8 @@ thunk!(__ti_allcust4, allcust4, 4);
 pub struct Vtbl<const N: usize>(pub [unsafe extern "C" fn(); N]);
 
 impl<const N: usize> Vtbl<N> {
-    pub fn ptr(&'static self) -> *const u32 {
-        self.0.as_ptr() as *const u32
+    pub fn ptr(&'static self) -> *const usize {
+        self.0.as_ptr() as *const usize
     }
 }
 
@@ -946,7 +964,7 @@ static TYPELIB_VTBL: Vtbl<17> = Vtbl([
 
 // ---- ITypeLib ----
 
-unsafe extern "stdcall" fn tl_query(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn tl_query(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -969,7 +987,7 @@ extern "stdcall" fn tl_count(this: &TypeLib) -> u32 {
     this.live().count() as u32
 }
 
-unsafe extern "stdcall" fn tl_info(this: &'static TypeLib, i: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn tl_info(this: &'static TypeLib, i: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -994,7 +1012,7 @@ unsafe extern "stdcall" fn tl_info_type(this: &TypeLib, i: u32, out: *mut u32) -
     }
 }
 
-unsafe extern "stdcall" fn tl_info_guid(this: &'static TypeLib, g: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn tl_info_guid(this: &'static TypeLib, g: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || g.is_null() {
         return E_INVALIDARG;
     }
@@ -1008,7 +1026,7 @@ unsafe extern "stdcall" fn tl_info_guid(this: &'static TypeLib, g: *const Guid, 
     }
 }
 
-unsafe extern "stdcall" fn tl_attr(this: &TypeLib, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn tl_attr(this: &TypeLib, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -1023,7 +1041,7 @@ unsafe extern "stdcall" fn tl_attr(this: &TypeLib, out: *mut u32) -> u32 {
         (b.add(24) as *mut u16).write(this.major);
         (b.add(26) as *mut u16).write(this.minor);
         (b.add(28) as *mut u16).write(this.flags | 8); // LIBFLAG_FHASDISKIMAGE
-        *out = b as u32;
+        *out = b as usize;
     }
     S_OK
 }
@@ -1082,7 +1100,7 @@ unsafe extern "stdcall" fn tl_isname(this: &'static TypeLib, name: *mut u16, _ha
     S_OK
 }
 
-unsafe extern "stdcall" fn tl_findname(this: &'static TypeLib, name: *mut u16, _hash: u32, infos: *mut u32, ids: *mut i32, count: *mut u16) -> u32 {
+unsafe extern "stdcall" fn tl_findname(this: &'static TypeLib, name: *mut u16, _hash: u32, infos: *mut usize, ids: *mut i32, count: *mut u16) -> u32 {
     if name.is_null() || infos.is_null() || ids.is_null() || count.is_null() {
         return E_INVALIDARG;
     }

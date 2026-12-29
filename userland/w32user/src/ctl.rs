@@ -27,7 +27,7 @@ pub fn ctl_color(h: u16, hdc: u16, kind: u16) -> u16 {
     let (fg, bg) = if win31 || kind == CTLCOLOR_EDIT || kind == CTLCOLOR_LISTBOX { (gdi::COLOR_WINDOWTEXT, gdi::COLOR_WINDOW) } else { (gdi::COLOR_BTNTEXT, gdi::COLOR_BTNFACE) };
     gdi::set_text_color(hdc, gdi::sys_color(fg));
     gdi::set_bk_color(hdc, gdi::sys_color(bg));
-    let br = send(target, kind, hdc as u32, h as u32) as u16;
+    let br = send(target, kind, hdc as usize, h as usize) as u16;
     if br == 0 { gdi::sys_brush(bg) } else { br }
 }
 
@@ -38,7 +38,7 @@ pub fn text_of(h: u16) -> Vec<u8> {
     }
     let n = send(h, W_GETTEXTLENGTH, 0, 0) as usize;
     let mut b = alloc::vec![0u8; n + 2];
-    let got = send(h, W_GETTEXT, (n + 1) as u32, b.as_mut_ptr() as u32) as usize;
+    let got = send(h, W_GETTEXT, (n + 1) as usize, b.as_mut_ptr() as usize) as usize;
     b.truncate(got.min(n + 1));
     b
 }
@@ -93,10 +93,10 @@ pub fn draw_icon(hdc: u16, x: i32, y: i32) {
 
 /// WM_DRAWITEM with a DRAWITEMSTRUCT: CtlType, CtlID, itemID,
 /// itemAction, itemState, hwndItem, hDC, rcItem, itemData.
-pub fn draw_item(h: u16, kind: u16, item: u32, action: u16, state: u16, hdc: u16, r: [i32; 4], data: u32) {
+pub fn draw_item(h: u16, kind: u16, item: u32, action: u16, state: u16, hdc: u16, r: [i32; 4], data: usize) {
     let Some((parent, id)) = wnd(h).map(|w| (w.parent, w.id)) else { return };
-    let di: [u32; 12] = [kind as u32, id, item, action as u32, state as u32, h as u32, hdc as u32, r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, data];
-    crate::region::with_clip(hdc, r, || send(parent, W_DRAWITEM, id, di.as_ptr() as u32));
+    let di = crate::layout::DrawItem { ty: kind as u32, id: id as u32, item, action: action as u32, state: state as u32, hwnd: h as usize, hdc: hdc as usize, rc: r, data };
+    crate::region::with_clip(hdc, r, || send(parent, W_DRAWITEM, id, &di as *const _ as usize));
 }
 
 // ---- BUTTON ----
@@ -140,7 +140,7 @@ struct Button {
     captured: bool,
     font: u16,
     /// BM_SETIMAGE's bitmap or icon (shown with BS_BITMAP, BS_ICON).
-    image: u32,
+    image: usize,
 }
 
 fn btn(h: u16) -> Option<&'static mut Button> {
@@ -240,8 +240,8 @@ pub fn radio_arrive(h: u16) {
 /// or check box gets the focus too), another control gets the focus.
 pub fn mnemonic_hit(dlg_h: u16, c: u16) {
     let code = send(c, W_GETDLGCODE, 0, 0);
-    if code & DLGC_BUTTON != 0 && code & DLGC_STATIC == 0 {
-        if code & (DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON) == 0 {
+    if code & DLGC_BUTTON as usize != 0 && code & DLGC_STATIC as usize == 0 {
+        if code & ((DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON)) as usize == 0 {
             set_focus(c);
             check_default(dlg_h, c);
         }
@@ -251,7 +251,7 @@ pub fn mnemonic_hit(dlg_h: u16, c: u16) {
     }
 }
 
-pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn button(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     let k = kind(h);
     match m {
@@ -265,7 +265,7 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             0
         }
         // Group boxes let the mouse through to their parent, as Windows'.
-        W_NCHITTEST if k == BS_GROUPBOX => 0xffff_ffff,
+        W_NCHITTEST if k == BS_GROUPBOX => usize::MAX,
         W_ERASEBKGND => 1,
         W_PAINT => {
             let hdc = begin_paint_rs(h);
@@ -291,15 +291,15 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        W_GETFONT => btn(h).map_or(0, |b| b.font as u32),
+        W_GETFONT => btn(h).map_or(0, |b| b.font as usize),
         W_GETDLGCODE => match k {
-            BS_DEFPUSHBUTTON => DLGC_BUTTON | DLGC_DEFPUSHBUTTON,
-            BS_PUSHBUTTON | BS_USERBUTTON => DLGC_BUTTON | DLGC_UNDEFPUSHBUTTON,
+            BS_DEFPUSHBUTTON => (DLGC_BUTTON | DLGC_DEFPUSHBUTTON) as usize,
+            BS_PUSHBUTTON | BS_USERBUTTON => (DLGC_BUTTON | DLGC_UNDEFPUSHBUTTON) as usize,
             // An owner-drawn button is not made the default (it would be
             // restyled as a push button).
-            BS_RADIOBUTTON | BS_AUTORADIOBUTTON => DLGC_BUTTON | DLGC_RADIOBUTTON,
-            BS_GROUPBOX => DLGC_STATIC,
-            _ => DLGC_BUTTON,
+            BS_RADIOBUTTON | BS_AUTORADIOBUTTON => (DLGC_BUTTON | DLGC_RADIOBUTTON) as usize,
+            BS_GROUPBOX => DLGC_STATIC as usize,
+            _ => DLGC_BUTTON as usize,
         },
         W_SETFOCUS => {
             if let Some(b) = btn(h) {
@@ -404,12 +404,12 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             0
         }
         W_CHAR => 0,
-        BM_GETCHECK => btn(h).map_or(0, |b| b.check as u32),
+        BM_GETCHECK => btn(h).map_or(0, |b| b.check as usize),
         BM_SETCHECK => {
             set_check(h, wp as u16);
             0
         }
-        BM_GETSTATE => btn(h).map_or(0, |b| b.check as u32 | if b.pushed { 4 } else { 0 } | if b.focus { 8 } else { 0 }),
+        BM_GETSTATE => btn(h).map_or(0, |b| (b.check as u32 | if b.pushed { 4 } else { 0 } | if b.focus { 8 } else { 0 }) as usize),
         BM_SETSTATE => {
             if let Some(b) = btn(h) {
                 if b.pushed != (wp != 0) {
@@ -428,7 +428,7 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         // button the default one).
         BM_SETSTYLE => {
             if let Some(w) = wnd(h) {
-                w.style = (w.style & !0x0f) | wp & 0x0f;
+                w.style = (w.style & !0x0f) | wp as u32 & 0x0f;
             }
             if lp & 0xffff != 0 {
                 invalidate(h, None);
@@ -447,13 +447,13 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
 }
 
 /// A BS_BITMAP or BS_ICON button's picture: its size, if it has one.
-fn image_size(st: u32, image: u32) -> Option<(i32, i32)> {
+fn image_size(st: u32, image: usize) -> Option<(i32, i32)> {
     if image == 0 {
         None
     } else if st & BS_BITMAP != 0 {
         crate::bitmap::bitmap_of(image as u16).map(|b| (b.1, b.2))
     } else if st & BS_ICON != 0 {
-        Some(crate::icon::get(image).map_or((32, 32), |i| (i.w, i.h)))
+        Some(crate::icon::get(image as u32).map_or((32, 32), |i| (i.w, i.h)))
     } else {
         None
     }
@@ -476,12 +476,12 @@ fn push_face(hdc: u16, st: u32, image: u32, text: &[u8], size: (i32, i32), off: 
         };
         (x + off, y + off)
     };
-    if let Some((w, hh)) = image_size(st, image) {
+    if let Some((w, hh)) = image_size(st, image as usize) {
         let (x, y) = place(w, hh);
         gdi::clip(hdc, [2, 2, cx - 2, cy - 2]);
         // DST_BITMAP or DST_ICON, DSS_DISABLED
         let fl = if st & BS_BITMAP != 0 { 4 } else { 3 } | if st & WS_DISABLED != 0 { 0x20 } else { 0 };
-        crate::user32::draw_state(hdc as u32, 0, image, 0, x, y, w, hh, fl, false);
+        crate::user32::draw_state(hdc as u32, 0, image as usize, 0, x, y, w, hh, fl, false);
         gdi::unclip(hdc);
         return [x, y, x + w, y + hh];
     }
@@ -507,7 +507,7 @@ fn push_face(hdc: u16, st: u32, image: u32, text: &[u8], size: (i32, i32), off: 
     [x, y, x + tw, y + lh]
 }
 
-fn inside(h: u16, lp: u32) -> bool {
+fn inside(h: u16, lp: usize) -> bool {
     let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     let (cx, cy) = client_size(h);
     x >= 0 && y >= 0 && x < cx && y < cy
@@ -568,7 +568,7 @@ fn paint_button(h: u16, hdc: u16) {
         }
         gdi::set_bk_mode(hdc, gdi::TRANSPARENT);
         gdi::set_text_color(hdc, gdi::sys_color(if enabled { gdi::COLOR_BTNTEXT } else { gdi::COLOR_GRAYTEXT }));
-        let t = push_face(hdc, st, image, &text, (cx, cy), pushed as i32);
+        let t = push_face(hdc, st, image as u32, &text, (cx, cy), pushed as i32);
         if focus {
             gdi::focus_rect(hdc, [t[0] - 2, t[1] - 1, t[2] + 2, t[3] + 1].map(|v| v.max(0)));
         }
@@ -657,7 +657,7 @@ const SS_SUNKEN: u32 = 0x1000;
 struct Static {
     font: u16,
     /// The icon (SS_ICON) or bitmap (SS_BITMAP).
-    icon: u32,
+    icon: usize,
 }
 
 /// A control that draws only a frame or text (a group box, a frame
@@ -668,7 +668,7 @@ fn see_through(h: u16) {
     }
 }
 
-pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn static_(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
@@ -679,7 +679,7 @@ pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                     // An icon or bitmap static shows the image its text
                     // names (0xFF and the resource's number from a dialog
                     // template); an icon static is the icon's size.
-                    let name_p = crate::rd32(lp, 36);
+                    let name_p = unsafe { (*(lp as *const crate::wnd::CreateStruct)).name };
                     let t: Vec<u8> = if name_p >> 16 == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(name_p as *const u8, 3) }.to_vec() };
                     let t = if t.first() == Some(&0xff) { t } else { w.text.clone() };
                     let hinst = w.hinst;
@@ -694,7 +694,7 @@ pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                         _ => 0,
                     };
                     if let Some(s) = data::<Static>(h) {
-                        s.icon = img;
+                        s.icon = img as usize;
                     }
                     if k == SS_ICON {
                         let r = window_rect(h);
@@ -710,7 +710,7 @@ pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         W_ERASEBKGND => 1,
         // Statics let the mouse through to their parent (HTTRANSPARENT),
         // as Windows' do, unless they notify (SS_NOTIFY).
-        W_NCHITTEST if style(h) & SS_NOTIFY == 0 => 0xffff_ffff,
+        W_NCHITTEST if style(h) & SS_NOTIFY == 0 => usize::MAX,
         W_NCHITTEST => 1,
         W_LBUTTONDOWN => {
             notify(h, 0); // STN_CLICKED
@@ -744,8 +744,8 @@ pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
-        W_GETFONT => data::<Static>(h).map_or(0, |s| s.font as u32),
-        W_GETDLGCODE => DLGC_STATIC,
+        W_GETFONT => data::<Static>(h).map_or(0, |s| s.font as usize),
+        W_GETDLGCODE => DLGC_STATIC as usize,
         // STM_SETICON, STM_GETICON, STM_SETIMAGE (type, image),
         // STM_GETIMAGE
         0x0170 | 0x0172 => {
@@ -821,7 +821,7 @@ fn paint_static(h: u16, hdc: u16) {
             let br = ctl_color(h, hdc, CTLCOLOR_STATIC);
             gdi::fill_rect(hdc, r, br);
             let icon = data::<Static>(h).map_or(0, |s| s.icon);
-            if icon == 0 || !crate::icon::draw(hdc, 0, 0, icon) {
+            if icon == 0 || !crate::icon::draw(hdc, 0, 0, icon as u32) {
                 draw_icon(hdc, 0, 0);
             }
         }
@@ -835,7 +835,9 @@ fn paint_static(h: u16, hdc: u16) {
             let mut fmt = match k {
                 SS_CENTER => gdi::DT_CENTER | gdi::DT_WORDBREAK,
                 SS_RIGHT => gdi::DT_RIGHT | gdi::DT_WORDBREAK,
-                SS_SIMPLE | SS_LEFTNOWORDWRAP => gdi::DT_SINGLELINE,
+                SS_SIMPLE => gdi::DT_SINGLELINE,
+                // (Its line ends count: 7-Zip's Copy lists the files so.)
+                SS_LEFTNOWORDWRAP => 0,
                 _ => gdi::DT_WORDBREAK,
             } | gdi::DT_EXPANDTABS;
             if st & SS_NOPREFIX != 0 {

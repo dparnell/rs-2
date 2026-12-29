@@ -33,8 +33,25 @@ mod api;
 mod db;
 mod events;
 mod iphlp;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod ws2;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const W: usize = size_of::<usize>();
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if W == 8 { o64 } else { o32 }
+}
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -48,6 +65,7 @@ pub const WSAVERNOTSUPPORTED: i32 = 10092;
 pub const WSANOTINITIALISED: i32 = 10093;
 pub const WSAENOBUFS: i32 = 10055;
 pub const WSAEWOULDBLOCK: i32 = 10035;
+pub const WSAEINPROGRESS: i32 = 10036;
 
 pub const SOCKET_ERROR: i32 = -1;
 pub const INVALID_SOCKET: u32 = u32::MAX;
@@ -56,11 +74,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.SetLastError"]
     pub fn SetLastError(e: u32);
     #[link_name = "W32KERN.CreateThread"]
-    pub fn CreateThread(sa: u32, stack: u32, start: u32, param: u32, flags: u32, tid: *mut u32) -> u32;
+    pub fn CreateThread(sa: usize, stack: usize, start: usize, param: usize, flags: u32, tid: *mut u32) -> u32;
     #[link_name = "W32KERN.Sleep"]
     pub fn Sleep(ms: u32);
     #[link_name = "W32KERN.CreateEventW"]
-    pub fn CreateEventW(sa: u32, manual: i32, initial: i32, name: u32) -> u32;
+    pub fn CreateEventW(sa: usize, manual: i32, initial: i32, name: usize) -> u32;
     #[link_name = "W32KERN.SetEvent"]
     pub fn SetEvent(h: u32) -> i32;
     #[link_name = "W32KERN.ResetEvent"]
@@ -68,11 +86,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.WaitForMultipleObjectsEx"]
-    pub fn WaitForMultipleObjectsEx(n: u32, h: *const u32, all: i32, ms: u32, alertable: i32) -> u32;
+    pub fn WaitForMultipleObjectsEx(n: u32, h: *const usize, all: i32, ms: u32, alertable: i32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32;
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32;
     #[link_name = "W32USER.PostMessageW"]
-    pub fn PostMessageW(h: u32, m: u32, w: u32, l: u32) -> i32;
+    pub fn PostMessageW(h: u32, m: u32, w: usize, l: usize) -> i32;
     #[link_name = "W32USER.IsWindow"]
     pub fn IsWindow(h: u32) -> i32;
 }
@@ -108,7 +126,8 @@ pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
 
 /// WSAStartup(wVersionRequested, WSADATA): Winsock 1.1 to 2.2. WSADATA
 /// (32-bit): wVersion, wHighVersion, szDescription[257],
-/// szSystemStatus[129], iMaxSockets, iMaxUdpDg, lpVendorInfo.
+/// szSystemStatus[129], iMaxSockets, iMaxUdpDg, lpVendorInfo; the last
+/// three come before the strings in Win64.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WSAStartup(ver: u32, data: *mut u8) -> i32 {
     let (major, minor) = ((ver & 0xff) as u16, ((ver >> 8) & 0xff) as u16);
@@ -126,17 +145,17 @@ pub unsafe extern "stdcall" fn WSAStartup(ver: u32, data: *mut u8) -> i32 {
         // is a packed record of 398 bytes on the stack, and writing 400
         // zeroed half of the frame pointer saved above it (IntraWeb's
         // stand-alone servers faulted at their start).
-        core::ptr::write_bytes(data, 0, 394);
+        core::ptr::write_bytes(data, 0, at(394, 402));
         (data as *mut u16).write_unaligned(vm | vn << 8);
         (data.add(2) as *mut u16).write_unaligned(2 | 2 << 8);
         let desc = b"rs2 Winsock 2.2";
-        core::ptr::copy_nonoverlapping(desc.as_ptr(), data.add(4), desc.len());
+        core::ptr::copy_nonoverlapping(desc.as_ptr(), data.add(at(4, 16)), desc.len());
         let status = b"Running";
-        core::ptr::copy_nonoverlapping(status.as_ptr(), data.add(261), status.len());
+        core::ptr::copy_nonoverlapping(status.as_ptr(), data.add(at(261, 273)), status.len());
         // 1.1 has socket and datagram limits; 2.x says 0 (none).
         let (socks, udp) = if vm == 1 { (32767u16, 65467u16) } else { (0, 0) };
-        (data.add(390) as *mut u16).write_unaligned(socks);
-        (data.add(392) as *mut u16).write_unaligned(udp);
+        (data.add(at(390, 4)) as *mut u16).write_unaligned(socks);
+        (data.add(at(392, 6)) as *mut u16).write_unaligned(udp);
     }
     tcpipcore::sock::sock_init();
     STARTED.fetch_add(1, Ordering::AcqRel);
@@ -175,7 +194,7 @@ pub extern "stdcall" fn WSACancelBlockingCall() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASetBlockingHook(_f: u32) -> u32 {
+pub extern "stdcall" fn WSASetBlockingHook(_f: usize) -> usize {
     0
 }
 
@@ -192,19 +211,28 @@ pub extern "stdcall" fn WEP(_x: i32) -> i32 {
 
 // ---- Small helpers ----
 
-pub fn rd32(p: u32, o: u32) -> u32 {
+/// A pointer-sized field of a program's structure.
+pub fn rdw(p: usize, o: usize) -> usize {
+    unsafe { ((p + o) as *const usize).read_unaligned() }
+}
+
+pub fn wrw(p: usize, o: usize, v: usize) {
+    unsafe { ((p + o) as *mut usize).write_unaligned(v) }
+}
+
+pub fn rd32(p: usize, o: usize) -> u32 {
     unsafe { ((p + o) as *const u32).read_unaligned() }
 }
 
-pub fn wr32(p: u32, o: u32, v: u32) {
+pub fn wr32(p: usize, o: usize, v: u32) {
     unsafe { ((p + o) as *mut u32).write_unaligned(v) }
 }
 
-pub fn rd16(p: u32, o: u32) -> u16 {
+pub fn rd16(p: usize, o: usize) -> u16 {
     unsafe { ((p + o) as *const u16).read_unaligned() }
 }
 
-pub fn wr16(p: u32, o: u32, v: u16) {
+pub fn wr16(p: usize, o: usize, v: u16) {
     unsafe { ((p + o) as *mut u16).write_unaligned(v) }
 }
 

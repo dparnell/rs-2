@@ -115,7 +115,7 @@ struct Item {
     sel_image: i32,
     state: u32,
     children: i32, // cChildren: 0, 1, or I_CHILDRENCALLBACK (-2 here: ask)
-    param: u32,
+    param: usize,
     parent: Option<usize>,
     kids: Vec<usize>,
     /// The text's width, measured once (-1: not yet).
@@ -254,41 +254,22 @@ fn text_of(h: u32, t: &Tree, i: usize) -> Vec<u16> {
 fn dispinfo(h: u32, t: &Tree, i: usize, mask: u32) -> (Option<Vec<u16>>, (i32, i32)) {
     let wide = t.unicode_notify;
     let mut buf = alloc::vec![0u16; 260];
-    let mut item = [0u32; 10];
-    item[0] = mask;
-    item[1] = handle(i);
-    item[2] = t.item(i).state;
-    item[4] = buf.as_mut_ptr() as u32;
-    item[5] = 260;
-    item[6] = t.item(i).image as u32;
-    item[7] = t.item(i).sel_image as u32;
-    item[9] = t.item(i).param;
-    let bytes: Vec<u8> = item.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let (_, b) = notify_with(h, TVN_GETDISPINFO[wide as usize], &bytes);
-    let r = |k: usize| u32::from_le_bytes(b[12 + 4 * k..16 + 4 * k].try_into().unwrap());
-    let text = (mask & TVIF_TEXT != 0).then(|| text_arg(r(4), wide).unwrap_or_default());
-    (text, (r(6) as i32, r(7) as i32))
+    let it = t.item(i);
+    let item = Fields::new().d(mask).w(crate::handle(handle(i))).d(it.state).d(0).w(buf.as_mut_ptr() as usize).d(260);
+    let item = item.d(it.image as u32).d(it.sel_image as u32).d(0).w(it.param);
+    let (_, b) = notify_with(h, TVN_GETDISPINFO[wide as usize], &item);
+    let o = b.as_ptr() as usize + NMHDR;
+    let text = (mask & TVIF_TEXT != 0).then(|| text_arg(rdw(o, at(16, 24)), wide).unwrap_or_default());
+    (text, (rd32(o, at(24, 36)) as i32, rd32(o, at(28, 40)) as i32))
 }
 
-/// The TVITEM of an item, for notifications (40 bytes).
-fn tvitem(t: &Tree, i: Option<usize>) -> [u8; 40] {
-    let mut v = [0u32; 10];
-    if let Some(i) = i {
-        let it = t.item(i);
-        v[0] = TVIF_HANDLE | TVIF_PARAM | TVIF_STATE | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
-        v[1] = handle(i);
-        v[2] = it.state;
-        v[3] = 0xffff;
-        v[6] = it.image as u32;
-        v[7] = it.sel_image as u32;
-        v[8] = it.children as u32;
-        v[9] = it.param;
-    }
-    let mut b = [0u8; 40];
-    for (k, x) in v.iter().enumerate() {
-        b[4 * k..4 * k + 4].copy_from_slice(&x.to_le_bytes());
-    }
-    b
+/// Add the TVITEM of an item (zeros for none), for notifications.
+fn tvitem(f: Fields, t: &Tree, i: Option<usize>) -> Fields {
+    let f = f.align();
+    let Some(i) = i else { return f.d(0).w(0).d(0).d(0).w(0).d(0).d(0).d(0).d(0).w(0) };
+    let it = t.item(i);
+    let f = f.d(TVIF_HANDLE | TVIF_PARAM | TVIF_STATE | TVIF_IMAGE | TVIF_SELECTEDIMAGE).w(crate::handle(handle(i)));
+    f.d(it.state).d(0xffff).w(0).d(0).d(it.image as u32).d(it.sel_image as u32).d(it.children as u32).w(it.param)
 }
 
 const TVIF_HANDLE: u32 = 0x10;
@@ -296,12 +277,8 @@ const TVIF_HANDLE: u32 = 0x10;
 /// NMTREEVIEW: action, itemOld, itemNew, ptDrag.
 fn nm_treeview(h: u32, code: [i32; 2], action: u32, old: Option<usize>, new: Option<usize>) -> u32 {
     let Some(t) = st(h) else { return 0 };
-    let mut b = Vec::with_capacity(92);
-    b.extend_from_slice(&action.to_le_bytes());
-    b.extend_from_slice(&tvitem(t, old));
-    b.extend_from_slice(&tvitem(t, new));
-    b.extend_from_slice(&[0u8; 8]);
-    notify_with(h, code[t.unicode_notify as usize], &b).0
+    let b = tvitem(tvitem(Fields::new().d(action), t, old), t, new).d(0).d(0);
+    (notify_with(h, code[t.unicode_notify as usize], &b).0) as u32
 }
 
 fn update_scroll(h: u32) {
@@ -430,16 +407,16 @@ fn select(h: u32, i: Option<usize>, action: u32) -> bool {
 
 /// Expand or collapse (TVE_*): TVN_ITEMEXPANDING (which may say no),
 /// then TVN_ITEMEXPANDED.
-fn expand(h: u32, i: usize, how: u32) -> bool {
+fn expand(h: u32, i: usize, how: usize) -> bool {
     let Some(t) = st(h) else { return false };
     let is = t.expanded(i);
-    let open = match how & 3 {
+    let open = match (how & 3) as u32 {
         TVE_COLLAPSE => false,
         TVE_EXPAND => true,
         TVE_TOGGLE => !is,
         _ => return false,
     };
-    if open == is && how & TVE_COLLAPSERESET == 0 {
+    if open == is && how & TVE_COLLAPSERESET as usize == 0 {
         return true;
     }
     if open && !t.has_children(i) {
@@ -470,7 +447,7 @@ fn expand(h: u32, i: usize, how: u32) -> bool {
                 c = t.item(p).parent;
             }
         }
-        if how & TVE_COLLAPSERESET != 0 {
+        if how & TVE_COLLAPSERESET as usize != 0 {
             let kids = t.item(i).kids.clone();
             for k in kids {
                 delete(h, k);
@@ -498,7 +475,7 @@ fn ensure_visible(h: u32, i: usize, expand_parents: bool) {
         }
         for p in chain.into_iter().rev() {
             if st(h).is_some_and(|t| !t.expanded(p)) {
-                expand(h, p, TVE_EXPAND);
+                expand(h, p, TVE_EXPAND as usize);
             }
         }
     }
@@ -543,43 +520,43 @@ fn delete(h: u32, i: usize) {
     t.items[i] = None;
 }
 
-fn read_item(p: u32, wide: bool, it: &mut Item) {
+fn read_item(p: usize, wide: bool, it: &mut Item) {
     let mask = rd32(p, 0);
     if mask & TVIF_STATE != 0 {
-        let (s, m) = (rd32(p, 8), rd32(p, 12));
+        let (s, m) = (rd32(p, at(8, 16)), rd32(p, at(12, 20)));
         it.state = (it.state & !m) | (s & m);
     }
     if mask & TVIF_TEXT != 0 {
-        it.text = if rd32(p, 16) == u32::MAX { None } else { Some(text_arg(rd32(p, 16), wide).unwrap_or_default()) };
+        it.text = if rdw(p, at(16, 24)) == usize::MAX { None } else { Some(text_arg(rdw(p, at(16, 24)), wide).unwrap_or_default()) };
         it.width = -1;
     }
     if mask & TVIF_IMAGE != 0 {
-        it.image = rd32(p, 24) as i32;
+        it.image = rd32(p, at(24, 36)) as i32;
     }
     if mask & TVIF_SELECTEDIMAGE != 0 {
-        it.sel_image = rd32(p, 28) as i32;
+        it.sel_image = rd32(p, at(28, 40)) as i32;
     }
     if mask & TVIF_CHILDREN != 0 {
-        it.children = match rd32(p, 32) as i32 {
+        it.children = match rd32(p, at(32, 44)) as i32 {
             -1 => -2,
             0 => 0,
             _ => 1,
         };
     }
     if mask & TVIF_PARAM != 0 {
-        it.param = rd32(p, 36);
+        it.param = rdw(p, at(36, 48));
     }
 }
 
-fn insert(h: u32, p: u32, wide: bool) -> u32 {
+fn insert(h: u32, p: usize, wide: bool) -> u32 {
     let Some(t) = st(h) else { return 0 };
-    let (parent_h, after) = (rd32(p, 0), rd32(p, 4));
+    let (parent_h, after) = (rd32(p, 0), rd32(p, at(4, 8)));
     let parent = if parent_h == 0 || parent_h == TVI_ROOT { None } else { t.slot(parent_h) };
     if parent_h != 0 && parent_h != TVI_ROOT && parent.is_none() {
         return 0;
     }
     let mut it = Item { text: Some(Vec::new()), image: 0, sel_image: 0, state: 0, children: 0, param: 0, parent, kids: Vec::new(), width: -1 };
-    read_item(p + 8, wide, &mut it);
+    read_item(p + 2 * W, wide, &mut it);
     it.state &= !(TVIS_SELECTED);
     let slot = match t.items.iter().position(|x| x.is_none()) {
         Some(s) => {
@@ -686,14 +663,11 @@ fn hit(h: u32, x: i32, y: i32) -> (Option<usize>, u32) {
 /// NM_CUSTOMDRAW: NMCUSTOMDRAW (stage, hdc, rect, item, state, lParam)
 /// and NMTVCUSTOMDRAW's colours and level. Returns the answer and the
 /// colours the parent set.
-fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: u32, colors: (u32, u32), level: i32) -> (u32, u32, u32) {
-    let mut b = Vec::with_capacity(48);
-    for v in [stage, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, item, state, param, colors.0, colors.1, level as u32] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
+fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, item: u32, state: u32, param: usize, colors: (u32, u32), level: i32) -> (u32, u32, u32) {
+    let b = nm_custom_draw(stage, hdc, r, item as usize, state, param).d(colors.0).d(colors.1).d(level as u32);
     let (res, out) = notify_with(h, NM_CUSTOMDRAW, &b);
-    let rd = |k: usize| u32::from_le_bytes(out[12 + 4 * k..16 + 4 * k].try_into().unwrap());
-    (res, rd(9), rd(10))
+    let o = out.as_ptr() as usize;
+    (res as u32, rd32(o, CUSTOM_DRAW), rd32(o, CUSTOM_DRAW + 4))
 }
 
 fn on_paint(h: u32) {
@@ -845,34 +819,34 @@ fn on_paint(h: u32) {
     }
 }
 
-fn get_item(h: u32, p: u32, wide: bool) -> u32 {
+fn get_item(h: u32, p: usize, wide: bool) -> u32 {
     let Some(t) = st(h) else { return 0 };
-    let Some(i) = t.slot(rd32(p, 4)) else { return 0 };
+    let Some(i) = t.slot(rd32(p, at(4, 8))) else { return 0 };
     let mask = rd32(p, 0);
     let it = t.item(i).clone();
     if mask & TVIF_STATE != 0 {
-        wr32(p, 8, it.state & rd32(p, 12));
+        wr32(p, at(8, 16), it.state & rd32(p, at(12, 20)));
     }
     if mask & TVIF_TEXT != 0 {
         let text = text_of(h, t, i);
-        put_text(&text, rd32(p, 16), rd32(p, 20) as i32, wide);
+        put_text(&text, rdw(p, at(16, 24)), rd32(p, at(20, 32)) as i32, wide);
     }
     if mask & TVIF_IMAGE != 0 {
-        wr32(p, 24, it.image as u32);
+        wr32(p, at(24, 36), it.image as u32);
     }
     if mask & TVIF_SELECTEDIMAGE != 0 {
-        wr32(p, 28, it.sel_image as u32);
+        wr32(p, at(28, 40), it.sel_image as u32);
     }
     if mask & TVIF_CHILDREN != 0 {
-        wr32(p, 32, if it.children == -2 { u32::MAX } else if !it.kids.is_empty() { 1 } else { it.children as u32 });
+        wr32(p, at(32, 44), if it.children == -2 { u32::MAX } else if !it.kids.is_empty() { 1 } else { it.children as u32 });
     }
     if mask & TVIF_PARAM != 0 {
-        wr32(p, 36, it.param);
+        wrw(p, at(36, 48), it.param);
     }
     1
 }
 
-fn next_item(t: &Tree, h: u32, code: u32, from: Option<usize>) -> Option<usize> {
+fn next_item(t: &Tree, h: u32, code: usize, from: Option<usize>) -> Option<usize> {
     let rows = || t.rows();
     match code {
         0 => t.roots.first().copied(),
@@ -903,7 +877,7 @@ fn next_item(t: &Tree, h: u32, code: u32, from: Option<usize>) -> Option<usize> 
     }
 }
 
-fn sort_children(h: u32, parent: Option<usize>, cmp: Option<(u32, u32)>, recurse: bool) {
+fn sort_children(h: u32, parent: Option<usize>, cmp: Option<(usize, usize)>, recurse: bool) {
     let Some(t) = st(h) else { return };
     let mut list = match parent {
         Some(p) => t.item(p).kids.clone(),
@@ -912,7 +886,7 @@ fn sort_children(h: u32, parent: Option<usize>, cmp: Option<(u32, u32)>, recurse
     match cmp {
         None => list.sort_by(|&a, &b| cmp_text(&text_of(h, t, a), &text_of(h, t, b))),
         Some((f, lp)) => {
-            let fun: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(f) };
+            let fun: extern "stdcall" fn(usize, usize, usize) -> i32 = unsafe { core::mem::transmute(f) };
             list.sort_by(|&a, &b| fun(t.item(a).param, t.item(b).param, lp).cmp(&0));
         }
     }
@@ -944,7 +918,7 @@ fn scroll_to(h: u32, top: i64) {
     invalidate(h);
 }
 
-fn on_key(h: u32, vk: u32) {
+fn on_key(h: u32, vk: usize) {
     // TVN_KEYDOWN: NMTVKEYDOWN (wVKey, flags).
     let mut b = [0u8; 8];
     b[0..2].copy_from_slice(&(vk as u16).to_le_bytes());
@@ -964,7 +938,7 @@ fn on_key(h: u32, vk: u32) {
             // Left: collapse, else to the parent.
             if let Some(s) = t.sel {
                 if t.expanded(s) {
-                    expand(h, s, TVE_COLLAPSE);
+                    expand(h, s, TVE_COLLAPSE as usize);
                     return;
                 }
                 if let Some(p) = t.item(s).parent {
@@ -976,7 +950,7 @@ fn on_key(h: u32, vk: u32) {
         0x27 => {
             if let Some(s) = t.sel {
                 if !t.expanded(s) && t.has_children(s) {
-                    expand(h, s, TVE_EXPAND);
+                    expand(h, s, TVE_EXPAND as usize);
                 } else if let Some(&k) = t.item(s).kids.first() {
                     select(h, Some(k), TVC_BYKEYBOARD);
                 }
@@ -985,7 +959,7 @@ fn on_key(h: u32, vk: u32) {
         }
         0x6b | 0x6d => {
             if let Some(s) = t.sel {
-                expand(h, s, if vk == 0x6b { TVE_EXPAND } else { TVE_COLLAPSE });
+                expand(h, s, if vk == 0x6b { TVE_EXPAND as usize } else { TVE_COLLAPSE as usize });
             }
             return;
         }
@@ -1003,7 +977,7 @@ fn on_key(h: u32, vk: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
             set_state(h, Tree {
@@ -1036,7 +1010,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         WM_CREATE => {
             // WM_NOTIFYFORMAT (NF_QUERY): NFR_UNICODE (2) or NFR_ANSI.
             let parent = unsafe { GetParent(h) };
-            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) };
+            let f = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) };
             if let Some(t) = st(h) {
                 t.unicode_notify = f == 2;
             }
@@ -1058,7 +1032,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             0
         }
         WM_SETFONT => {
-            t.font = w;
+            t.font = w as u32;
             for it in t.items.iter_mut().flatten() {
                 it.width = -1;
             }
@@ -1068,7 +1042,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETFOCUS | WM_KILLFOCUS => {
             invalidate(h);
             notify(h, if m == WM_SETFOCUS { NM_SETFOCUS } else { NM_KILLFOCUS });
@@ -1078,7 +1052,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         WM_NOTIFYFORMAT => {
             if l == 3 {
                 let parent = unsafe { GetParent(h) };
-                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, h, 3) } == 2;
+                t.unicode_notify = unsafe { SendMessageW(parent, WM_NOTIFYFORMAT, crate::handle(h), 3) } == 2;
             }
             if t.unicode_notify { 2 } else { 1 }
         }
@@ -1091,11 +1065,11 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                     return 0;
                 }
                 if flags == TVHT_ONITEMBUTTON {
-                    expand(h, i, TVE_TOGGLE);
+                    expand(h, i, crate::handle(TVE_TOGGLE));
                 } else if flags & (TVHT_ONITEMICON | TVHT_ONITEMLABEL) != 0 || style(h) & TVS_FULLROWSELECT != 0 || flags & TVHT_ONITEMRIGHT != 0 {
                     select(h, Some(i), TVC_BYMOUSE);
                     if m == WM_LBUTTONDBLCLK && notify(h, NM_DBLCLK) == 0 {
-                        expand(h, i, TVE_TOGGLE);
+                        expand(h, i, crate::handle(TVE_TOGGLE));
                         return 0;
                     }
                 }
@@ -1109,7 +1083,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 let mut p = [0i32; 2];
                 unsafe { GetCursorPos(&mut p) };
                 let parent = unsafe { GetParent(h) };
-                unsafe { SendMessageW(parent, 0x7b, h, (p[0] as u32 & 0xffff) | (p[1] as u32) << 16) };
+                unsafe { SendMessageW(parent, 0x7b, crate::handle(h), crate::handle((p[0] as u32 & 0xffff) | (p[1] as u32) << 16)) };
             }
             0
         }
@@ -1165,10 +1139,10 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             if l == 0 {
                 return 0;
             }
-            insert(h, l, m == TVM_INSERTITEMW)
+            crate::handle(insert(h, l, m == TVM_INSERTITEMW))
         }
         TVM_DELETEITEM => {
-            if l == 0 || l == TVI_ROOT {
+            if l == 0 || l == crate::handle(TVI_ROOT) {
                 let roots = t.roots.clone();
                 for r in roots {
                     delete(h, r);
@@ -1177,7 +1151,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                     t.top = 0;
                 }
             } else {
-                let Some(i) = t.slot(l) else { return 0 };
+                let Some(i) = t.slot(l as u32) else { return 0 };
                 delete(h, i);
             }
             update_scroll(h);
@@ -1185,8 +1159,8 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             1
         }
         TVM_EXPAND => {
-            let Some(i) = t.slot(l) else { return 0 };
-            expand(h, i, w) as u32
+            let Some(i) = t.slot(l as u32) else { return 0 };
+            crate::handle(expand(h, i, w) as u32)
         }
         TVM_GETITEMRECT => {
             let Some(i) = t.slot(rd32(l, 0)) else { return 0 };
@@ -1198,8 +1172,8 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             out.write(l);
             1
         }
-        TVM_GETCOUNT => t.count() as u32,
-        TVM_GETINDENT => t.indent as u32,
+        TVM_GETCOUNT => crate::handle(t.count() as u32),
+        TVM_GETINDENT => crate::handle(t.indent as u32),
         TVM_SETINDENT => {
             t.indent = (w as i32).max(4);
             update_scroll(h);
@@ -1208,23 +1182,23 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         TVM_GETIMAGELIST => {
             if w == 2 {
-                t.state_iml
+                crate::handle(t.state_iml)
             } else {
-                t.himl
+                crate::handle(t.himl)
             }
         }
         TVM_SETIMAGELIST => {
-            let old = if w == 2 { core::mem::replace(&mut t.state_iml, l) } else { core::mem::replace(&mut t.himl, l) };
+            let old = if w == 2 { core::mem::replace(&mut t.state_iml, l as u32) } else { core::mem::replace(&mut t.himl, l as u32) };
             update_scroll(h);
             invalidate(h);
-            old
+            crate::handle(old)
         }
         TVM_GETNEXTITEM => {
-            let from = if l == 0 || l == TVI_ROOT { None } else { t.slot(l) };
-            next_item(t, h, w & 0xff, from).map_or(0, handle)
+            let from = if l == 0 || l == crate::handle(TVI_ROOT) { None } else { t.slot(l as u32) };
+            next_item(t, h, w & 0xff, from).map_or(0, |i| crate::handle(handle(i)))
         }
         TVM_SELECTITEM => {
-            let target = if l == 0 { None } else { t.slot(l) };
+            let target = if l == 0 { None } else { t.slot(l as u32) };
             if l != 0 && target.is_none() {
                 return 0;
             }
@@ -1234,7 +1208,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                     if let Some(i) = target {
                         ensure_visible(h, i, true);
                     }
-                    select(h, target, TVC_UNKNOWN) as u32
+                    crate::handle(select(h, target, TVC_UNKNOWN) as u32)
                 }
                 8 => {
                     // TVGN_DROPHILITE
@@ -1266,13 +1240,13 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             if l == 0 {
                 return 0;
             }
-            get_item(h, l, m == TVM_GETITEMW)
+            crate::handle(get_item(h, l, m == TVM_GETITEMW))
         }
         TVM_SETITEMA | TVM_SETITEMW => {
             if l == 0 {
                 return 0;
             }
-            let Some(i) = t.slot(rd32(l, 4)) else { return 0 };
+            let Some(i) = t.slot(rd32(l, at(4, 8))) else { return 0 };
             let mut it = t.item(i).clone();
             // TVIS_SELECTED is set or cleared as asked, without moving the
             // caret (t.sel) or notifying: VCL's multi-select tree views
@@ -1286,7 +1260,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         TVM_EDITLABELA | TVM_EDITLABELW | TVM_GETEDITCONTROL | TVM_CREATEDRAGIMAGE | TVM_GETTOOLTIPS | TVM_SETTOOLTIPS => 0,
         TVM_ENDEDITLABELNOW => 0,
         TVM_GETISEARCHSTRINGA | TVM_GETISEARCHSTRINGW => 0,
-        TVM_GETVISIBLECOUNT => (client(h).h() / row_height(h, t)).max(0) as u32,
+        TVM_GETVISIBLECOUNT => crate::handle((client(h).h() / row_height(h, t)).max(0) as u32),
         TVM_HITTEST => {
             if l == 0 {
                 return 0;
@@ -1295,11 +1269,11 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             let (i, flags) = hit(h, x, y);
             wr32(l, 8, flags);
             let hi = i.map_or(0, handle);
-            wr32(l, 12, hi);
-            hi
+            wrw(l, at(12, 16), crate::handle(hi));
+            crate::handle(hi)
         }
         TVM_SORTCHILDREN => {
-            let p = if l == 0 || l == TVI_ROOT { None } else { t.slot(l) };
+            let p = if l == 0 || l == crate::handle(TVI_ROOT) { None } else { t.slot(l as u32) };
             sort_children(h, p, None, w != 0);
             1
         }
@@ -1309,11 +1283,11 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             let ph = rd32(l, 0);
             let p = if ph == 0 || ph == TVI_ROOT { None } else { t.slot(ph) };
-            sort_children(h, p, Some((rd32(l, 4), rd32(l, 8))), w != 0);
+            sort_children(h, p, Some((crate::handle((rdw(l, at(4, 8))) as u32), crate::handle((rdw(l, at(8, 16))) as u32))), w != 0);
             1
         }
         TVM_ENSUREVISIBLE => {
-            let Some(i) = t.slot(l) else { return 0 };
+            let Some(i) = t.slot(l as u32) else { return 0 };
             ensure_visible(h, i, true);
             invalidate(h);
             1
@@ -1324,29 +1298,29 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             t.item_h = if w as i32 == -1 { 0 } else { w as i32 };
             update_scroll(h);
             invalidate(h);
-            old as u32
+            crate::handle(old as u32)
         }
-        TVM_GETITEMHEIGHT => row_height(h, t) as u32,
+        TVM_GETITEMHEIGHT => crate::handle(row_height(h, t) as u32),
         TVM_SETBKCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.bk, l)
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
         TVM_SETTEXTCOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.fg, l)
+            core::mem::replace(&mut t.fg, l as u32) as usize
         }
-        TVM_GETBKCOLOR => t.bk,
-        TVM_GETTEXTCOLOR => t.fg,
+        TVM_GETBKCOLOR => t.bk as usize,
+        TVM_GETTEXTCOLOR => t.fg as usize,
         TVM_SETSCROLLTIME | TVM_GETSCROLLTIME => 0,
         TVM_SETINSERTMARKCOLOR | TVM_GETINSERTMARKCOLOR => 0,
-        TVM_GETITEMSTATE => t.slot(w).map_or(0, |i| t.item(i).state & l),
+        TVM_GETITEMSTATE => t.slot(w as u32).map_or(0, |i| crate::handle(t.item(i).state & l as u32)),
         TVM_SETLINECOLOR => {
             invalidate(h);
-            core::mem::replace(&mut t.line, l)
+            core::mem::replace(&mut t.line, l as u32) as usize
         }
-        TVM_GETLINECOLOR => t.line,
-        CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
-        CCM_GETUNICODEFORMAT => t.unicode as u32,
+        TVM_GETLINECOLOR => t.line as usize,
+        CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
+        CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         // WM_SETREDRAW, the control's own: it does not show a hidden one.
         0x000b => 0,
         _ => unsafe { DefWindowProcW(h, m, w, l) },

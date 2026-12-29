@@ -3,7 +3,7 @@
 //! calls, looked up when first used (W32NTDLL is loaded before W32ADV),
 //! with NTSTATUS for BOOL. RtlNtStatusToDosError maps the common codes.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 const STATUS_SUCCESS: u32 = 0;
 const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001;
@@ -14,14 +14,14 @@ const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xC000_007A;
 const TOKEN: u32 = 0x7ead_0001;
 
 /// The address of `module`.`name` (zero-terminated), kept in `slot`.
-fn lookup(slot: &AtomicU32, module: &[u8], name: &[u8]) -> u32 {
+fn lookup(slot: &AtomicUsize, module: &[u8], name: &[u8]) -> usize {
     let p = slot.load(Ordering::Relaxed);
     if p != 0 {
         return p;
     }
     let mut h = 0u32;
     let mut fail = [0u8; 16];
-    let mut p = 0u32;
+    let mut p = 0usize;
     unsafe {
         if crate::DosLoadModule(fail.as_mut_ptr(), 16, module.as_ptr(), &mut h) != 0 || crate::DosQueryProcAddr(h, 0, name.as_ptr(), &mut p) != 0 {
             return 0;
@@ -33,48 +33,48 @@ fn lookup(slot: &AtomicU32, module: &[u8], name: &[u8]) -> u32 {
 
 macro_rules! adv {
     ($module:literal, $name:literal, ($($a:ident: $t:ty),*)) => {{
-        static SLOT: AtomicU32 = AtomicU32::new(0);
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
         let f = lookup(&SLOT, concat!($module, "\0").as_bytes(), concat!($name, "\0").as_bytes());
         if f == 0 {
             STATUS_PROCEDURE_NOT_FOUND
         } else {
-            let f: unsafe extern "stdcall" fn($($t),*) -> i32 = unsafe { core::mem::transmute(f as usize) };
+            let f: unsafe extern "stdcall" fn($($t),*) -> i32 = unsafe { core::mem::transmute(f) };
             if unsafe { f($($a),*) } != 0 { STATUS_SUCCESS } else { STATUS_UNSUCCESSFUL }
         }
     }};
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlCreateSecurityDescriptor(sd: u32, rev: u32) -> u32 {
-    adv!("W32ADV", "InitializeSecurityDescriptor", (sd: u32, rev: u32))
+pub extern "stdcall" fn RtlCreateSecurityDescriptor(sd: usize, rev: u32) -> u32 {
+    adv!("W32ADV", "InitializeSecurityDescriptor", (sd: usize, rev: u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlCreateAcl(acl: u32, len: u32, rev: u32) -> u32 {
-    adv!("W32ADV", "InitializeAcl", (acl: u32, len: u32, rev: u32))
+pub extern "stdcall" fn RtlCreateAcl(acl: usize, len: u32, rev: u32) -> u32 {
+    adv!("W32ADV", "InitializeAcl", (acl: usize, len: u32, rev: u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlAddAccessAllowedAce(acl: u32, rev: u32, mask: u32, sid: u32) -> u32 {
-    adv!("W32ADV", "AddAccessAllowedAce", (acl: u32, rev: u32, mask: u32, sid: u32))
+pub extern "stdcall" fn RtlAddAccessAllowedAce(acl: usize, rev: u32, mask: u32, sid: usize) -> u32 {
+    adv!("W32ADV", "AddAccessAllowedAce", (acl: usize, rev: u32, mask: u32, sid: usize))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlSetDaclSecurityDescriptor(sd: u32, present: u32, acl: u32, defaulted: u32) -> u32 {
+pub extern "stdcall" fn RtlSetDaclSecurityDescriptor(sd: usize, present: u32, acl: usize, defaulted: u32) -> u32 {
     let (present, defaulted) = (present & 0xff, defaulted & 0xff);
-    adv!("W32ADV", "SetSecurityDescriptorDacl", (sd: u32, present: u32, acl: u32, defaulted: u32))
+    adv!("W32ADV", "SetSecurityDescriptorDacl", (sd: usize, present: u32, acl: usize, defaulted: u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlSetOwnerSecurityDescriptor(sd: u32, sid: u32, defaulted: u32) -> u32 {
+pub extern "stdcall" fn RtlSetOwnerSecurityDescriptor(sd: usize, sid: usize, defaulted: u32) -> u32 {
     let defaulted = defaulted & 0xff;
-    adv!("W32ADV", "SetSecurityDescriptorOwner", (sd: u32, sid: u32, defaulted: u32))
+    adv!("W32ADV", "SetSecurityDescriptorOwner", (sd: usize, sid: usize, defaulted: u32))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RtlSetGroupSecurityDescriptor(sd: u32, sid: u32, defaulted: u32) -> u32 {
+pub extern "stdcall" fn RtlSetGroupSecurityDescriptor(sd: usize, sid: usize, defaulted: u32) -> u32 {
     let defaulted = defaulted & 0xff;
-    adv!("W32ADV", "SetSecurityDescriptorGroup", (sd: u32, sid: u32, defaulted: u32))
+    adv!("W32ADV", "SetSecurityDescriptorGroup", (sd: usize, sid: usize, defaulted: u32))
 }
 
 /// RtlLengthSid: 8 bytes and 4 per subauthority.
@@ -84,8 +84,8 @@ pub unsafe extern "stdcall" fn RtlLengthSid(sid: *const u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NtOpenProcessToken(process: u32, access: u32, h: u32) -> u32 {
-    adv!("W32ADV", "OpenProcessToken", (process: u32, access: u32, h: u32))
+pub extern "stdcall" fn NtOpenProcessToken(process: u32, access: u32, h: usize) -> u32 {
+    adv!("W32ADV", "OpenProcessToken", (process: u32, access: u32, h: usize))
 }
 
 /// A thread has no token of its own.

@@ -7,40 +7,40 @@
 use crate::api;
 use crate::*;
 
-const WSA_INVALID_EVENT: u32 = 0;
+const WSA_INVALID_EVENT: usize = 0;
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xc800_0006;
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASocketA(af: i32, ty: i32, proto: i32, _info: u32, _g: u32, _flags: u32) -> u32 {
+pub extern "stdcall" fn WSASocketA(af: i32, ty: i32, proto: i32, _info: usize, _g: u32, _flags: u32) -> usize {
     api::socket(af, ty, proto)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASocketW(af: i32, ty: i32, proto: i32, _info: u32, _g: u32, _flags: u32) -> u32 {
+pub extern "stdcall" fn WSASocketW(af: i32, ty: i32, proto: i32, _info: usize, _g: u32, _flags: u32) -> usize {
     api::socket(af, ty, proto)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAConnect(s: u32, addr: *const u8, len: i32, _caller: u32, _callee: u32, _sqos: u32, _gqos: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSAConnect(s: u32, addr: *const u8, len: i32, _caller: usize, _callee: usize, _sqos: usize, _gqos: usize) -> i32 {
     unsafe { api::connect(s, addr, len) }
 }
 
 /// WSAAccept(s, addr, len, condition, data): the condition function is
 /// not asked (every connection is accepted).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAccept(s: u32, addr: *mut u8, len: *mut i32, _cond: u32, _data: u32) -> u32 {
+pub unsafe extern "stdcall" fn WSAAccept(s: u32, addr: *mut u8, len: *mut i32, _cond: usize, _data: usize) -> usize {
     unsafe { api::accept(s, addr, len) }
 }
 
 /// An OVERLAPPED done at once: Internal (status), InternalHigh (bytes),
 /// its event set.
-fn complete(ov: u32, bytes: u32, ok: bool) {
+fn complete(ov: usize, bytes: u32, ok: bool) {
     if ov == 0 {
         return;
     }
-    wr32(ov, 0, if ok { 0 } else { 0xc000_0001 });
-    wr32(ov, 4, bytes);
-    let ev = rd32(ov, 16);
+    wrw(ov, 0, if ok { 0 } else { 0xc000_0001 });
+    wrw(ov, W, bytes as usize);
+    let ev = rd32(ov, 2 * W + 8);
     if ev != 0 {
         unsafe { SetEvent(ev) };
     }
@@ -48,15 +48,15 @@ fn complete(ov: u32, bytes: u32, ok: bool) {
 
 /// WSASend(s, bufs, count, sent, flags, overlapped, completion).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSASend(s: u32, bufs: u32, count: u32, sent: *mut u32, flags: u32, ov: u32, _cr: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSASend(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, ov: usize, _cr: usize) -> i32 {
     unsafe { WSASendTo(s, bufs, count, sent, flags, core::ptr::null(), 0, ov, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: u32, count: u32, sent: *mut u32, flags: u32, to: *const u8, tolen: i32, ov: u32, _cr: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, to: *const u8, tolen: i32, ov: usize, _cr: usize) -> i32 {
     let mut total = 0u32;
-    for i in 0..count {
-        let (len, buf) = (rd32(bufs, 8 * i), rd32(bufs, 8 * i + 4));
+    for i in 0..count as usize {
+        let (len, buf) = (rd32(bufs, 2 * W * i), rdw(bufs, 2 * W * i + W));
         if len == 0 {
             continue;
         }
@@ -84,16 +84,16 @@ pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: u32, count: u32, sent: *m
 /// completion): one receive into the first buffer with room, as a
 /// stream gives what it has.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSARecv(s: u32, bufs: u32, count: u32, got: *mut u32, flags: *mut u32, ov: u32, _cr: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSARecv(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, ov: usize, _cr: usize) -> i32 {
     unsafe { WSARecvFrom(s, bufs, count, got, flags, core::ptr::null_mut(), core::ptr::null_mut(), ov, 0) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: u32, count: u32, got: *mut u32, flags: *mut u32, from: *mut u8, fromlen: *mut i32, ov: u32, _cr: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, from: *mut u8, fromlen: *mut i32, ov: usize, _cr: usize) -> i32 {
     let fl = if flags.is_null() { 0 } else { (unsafe { *flags }) as i32 };
     let mut total = 0u32;
-    for i in 0..count {
-        let (len, buf) = (rd32(bufs, 8 * i), rd32(bufs, 8 * i + 4));
+    for i in 0..count as usize {
+        let (len, buf) = (rd32(bufs, 2 * W * i), rdw(bufs, 2 * W * i + W));
         if len == 0 {
             continue;
         }
@@ -120,23 +120,23 @@ pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: u32, count: u32, got: *
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSARecvDisconnect(s: u32, _data: u32) -> i32 {
+pub extern "stdcall" fn WSARecvDisconnect(s: u32, _data: usize) -> i32 {
     api::shutdown(s, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASendDisconnect(s: u32, _data: u32) -> i32 {
+pub extern "stdcall" fn WSASendDisconnect(s: u32, _data: usize) -> i32 {
     api::shutdown(s, 1)
 }
 
 /// WSAGetOverlappedResult: every operation is done when it returns.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSAGetOverlappedResult(_s: u32, ov: u32, bytes: *mut u32, _wait: i32, flags: *mut u32) -> i32 {
+pub extern "stdcall" fn WSAGetOverlappedResult(_s: u32, ov: usize, bytes: *mut u32, _wait: i32, flags: *mut u32) -> i32 {
     if ov == 0 {
         return 0;
     }
     if !bytes.is_null() {
-        unsafe { *bytes = rd32(ov, 4) };
+        unsafe { *bytes = rd32(ov, W) };
     }
     if !flags.is_null() {
         unsafe { *flags = 0 };
@@ -147,13 +147,13 @@ pub extern "stdcall" fn WSAGetOverlappedResult(_s: u32, ov: u32, bytes: *mut u32
 // ---- Events ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSACreateEvent() -> u32 {
+pub extern "stdcall" fn WSACreateEvent() -> usize {
     let h = unsafe { CreateEventW(0, 1, 0, 0) };
     if h == 0 {
         set_error(WSAENOBUFS);
         return WSA_INVALID_EVENT;
     }
-    h
+    handle(h)
 }
 
 #[unsafe(no_mangle)]
@@ -174,7 +174,7 @@ pub extern "stdcall" fn WSAResetEvent(h: u32) -> i32 {
 /// WSAWaitForMultipleEvents: WaitForMultipleObjectsEx (the WSA_WAIT_*
 /// values are WAIT_*'s).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSAWaitForMultipleEvents(n: u32, events: *const u32, all: i32, ms: u32, alertable: i32) -> u32 {
+pub extern "stdcall" fn WSAWaitForMultipleEvents(n: u32, events: *const usize, all: i32, ms: u32, alertable: i32) -> u32 {
     unsafe { WaitForMultipleObjectsEx(n, events, all, ms, alertable) }
 }
 
@@ -214,17 +214,17 @@ pub extern "stdcall" fn WSANtohs(_s: u32, v: u32, out: *mut u16) -> i32 {
 /// completion): FIONBIO, FIONREAD and SIOCATMARK as ioctlsocket; the
 /// extension functions (AcceptEx...) are not here.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: u32, outb: *mut u8, outlen: u32, returned: *mut u32, ov: u32, _cr: u32) -> i32 {
+pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: u32, outb: *mut u8, outlen: u32, returned: *mut u32, ov: usize, _cr: usize) -> i32 {
     if code == SIO_GET_EXTENSION_FUNCTION_POINTER {
         return fail(WSAEOPNOTSUPP);
     }
-    let mut v: u32 = if !inb.is_null() && inlen >= 4 { rd32(inb as u32, 0) } else { 0 };
+    let mut v: u32 = if !inb.is_null() && inlen >= 4 { rd32(inb as usize, 0) } else { 0 };
     let r = unsafe { api::ioctlsocket(s, code, &mut v) };
     if r < 0 {
         return r;
     }
     if !outb.is_null() && outlen >= 4 {
-        wr32(outb as u32, 0, v);
+        wr32(outb as usize, 0, v);
         if !returned.is_null() {
             unsafe { *returned = 4 };
         }
@@ -238,7 +238,7 @@ pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: 
 // ---- Addresses as strings ----
 
 /// "a.b.c.d[:port]" of a sockaddr_in.
-fn addr_text(sa: u32) -> Option<alloc::vec::Vec<u8>> {
+fn addr_text(sa: usize) -> Option<alloc::vec::Vec<u8>> {
     if sa == 0 || rd16(sa, 0) != 2 {
         return None;
     }
@@ -253,7 +253,7 @@ fn addr_text(sa: u32) -> Option<alloc::vec::Vec<u8>> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAddressToStringA(sa: u32, _len: u32, _info: u32, out: *mut u8, outlen: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn WSAAddressToStringA(sa: usize, _len: u32, _info: usize, out: *mut u8, outlen: *mut u32) -> i32 {
     let Some(s) = addr_text(sa) else { return fail(WSAEINVAL) };
     if outlen.is_null() {
         return fail(WSAEFAULT);
@@ -272,7 +272,7 @@ pub unsafe extern "stdcall" fn WSAAddressToStringA(sa: u32, _len: u32, _info: u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAAddressToStringW(sa: u32, _len: u32, _info: u32, out: *mut u16, outlen: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn WSAAddressToStringW(sa: usize, _len: u32, _info: usize, out: *mut u16, outlen: *mut u32) -> i32 {
     let Some(s) = addr_text(sa) else { return fail(WSAEINVAL) };
     if outlen.is_null() {
         return fail(WSAEFAULT);
@@ -293,7 +293,7 @@ pub unsafe extern "stdcall" fn WSAAddressToStringW(sa: u32, _len: u32, _info: u3
 }
 
 /// "a.b.c.d[:port]" to a sockaddr_in.
-fn string_addr(s: &[u8], sa: u32, len: *mut i32) -> i32 {
+fn string_addr(s: &[u8], sa: usize, len: *mut i32) -> i32 {
     if sa == 0 || len.is_null() || unsafe { *len } < 16 {
         if !len.is_null() {
             unsafe { *len = 16 };
@@ -314,7 +314,7 @@ fn string_addr(s: &[u8], sa: u32, len: *mut i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAStringToAddressA(s: *const u8, family: i32, _info: u32, sa: u32, len: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn WSAStringToAddressA(s: *const u8, family: i32, _info: usize, sa: usize, len: *mut i32) -> i32 {
     if family != 2 {
         return fail(10047); // WSAEAFNOSUPPORT
     }
@@ -322,7 +322,7 @@ pub unsafe extern "stdcall" fn WSAStringToAddressA(s: *const u8, family: i32, _i
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSAStringToAddressW(s: *const u16, family: i32, _info: u32, sa: u32, len: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn WSAStringToAddressW(s: *const u16, family: i32, _info: usize, sa: usize, len: *mut i32) -> i32 {
     if family != 2 {
         return fail(10047);
     }

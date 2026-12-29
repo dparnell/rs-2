@@ -59,7 +59,7 @@ const SB_ENDSCROLL: u16 = 8;
 const TID_REPEAT: u32 = 0x7f31;
 
 pub fn register(hab: u32) {
-    unsafe { WinRegisterClass(hab, b"Win32Sb\0".as_ptr(), sb_proc, 0, 4) };
+    unsafe { WinRegisterClass(hab, b"Win32Sb\0".as_ptr(), crate::pm::pm_proc(sb_proc), 0, 4) };
 }
 
 fn new_bar(pm: u32, vert: bool, min: i32, max: i32) -> Bar {
@@ -343,9 +343,9 @@ fn sb_notify(h: u16, which: u16, code: u16, pos: i32) {
     let wp = code as u32 | (pos as u32 & 0xffff) << 16;
     if which == SB_CTL {
         let parent = wnd(h).map_or(0, |w| w.parent);
-        user::send(parent, msg, wp, h as u32);
+        user::send(parent, msg, wp as usize, h as usize);
     } else {
-        user::send(h, msg, wp, 0);
+        user::send(h, msg, wp as usize, 0);
     }
 }
 
@@ -486,7 +486,7 @@ extern "C" fn sb_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
 }
 
 /// The SCROLLBAR control's window procedure.
-pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+pub fn control_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     crate::wnd::note_paint(m, wp);
     use crate::wnd::*;
     match m {
@@ -500,8 +500,8 @@ pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             // (SBS_BOTTOMALIGN): of the standard width, at that edge of
             // the rectangle given.
             if lp != 0 && style & 0x18 == 0 && style & 6 != 0 {
-                let cs = |k: u32| unsafe { ((lp + 4 * k) as *const i32).read_unaligned() };
-                let (mut cy, mut cx, mut y, mut x) = (cs(4), cs(5), cs(6), cs(7));
+                let cs = unsafe { (lp as *const CreateStruct).read_unaligned() };
+                let (mut cy, mut cx, mut y, mut x) = (cs.cy, cs.cx, cs.y, cs.x);
                 let far = style & 4 != 0;
                 if style & SBS_VERT != 0 {
                     let n = crate::user32::GetSystemMetrics(2);
@@ -521,7 +521,7 @@ pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let hdc = begin_paint_rs(h);
             let (cx, cy) = client_size(h);
             let parent = wnd(h).map_or(0, |w| w.parent);
-            let br = send(parent, W_CTLCOLORSCROLLBAR, hdc as u32, h as u32) as u16;
+            let br = send(parent, W_CTLCOLORSCROLLBAR, hdc as usize, h as usize) as u16;
             if let Some(b) = bar(h, SB_CTL) {
                 paint(b, hdc, cx, cy, (br != 0).then_some(br));
             }
@@ -566,11 +566,11 @@ pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
 /// SetScrollInfo(hwnd, bar, SCROLLINFO, redraw): cbSize, fMask
 /// (SIF_RANGE 1, SIF_PAGE 2, SIF_POS 4, SIF_DISABLENOSCROLL 8), nMin,
 /// nMax, nPage, nPos. The new position.
-pub fn set_info(h: u16, which: u16, si: u32) -> i32 {
+pub fn set_info(h: u16, which: u16, si: usize) -> i32 {
     if si == 0 {
         return 0;
     }
-    let r = |o: u32| crate::rd32(si, o);
+    let r = |o: u32| crate::rd32(si, o as usize);
     let mask = r(4);
     if bar(h, which).is_none() && which != SB_CTL && mask & 1 != 0 {
         // As on Windows, a range given to a window made without the bar
@@ -611,7 +611,7 @@ pub fn set_info(h: u16, which: u16, si: u32) -> i32 {
 
 /// GetScrollInfo: the fields fMask asks for (SIF_TRACKPOS 0x10: the
 /// position).
-pub fn get_info(h: u16, which: u16, si: u32) -> bool {
+pub fn get_info(h: u16, which: u16, si: usize) -> bool {
     if si == 0 {
         return false;
     }

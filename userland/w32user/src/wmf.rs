@@ -218,7 +218,7 @@ impl WPlay {
                 let n = pu(0) as usize;
                 let s = r.get(8..8 + n).unwrap_or(&[]).to_vec();
                 let at = 4 + n.div_ceil(2);
-                gdi32::TextOutA(t, p(at), p(at - 1), s.as_ptr() as u32, n as i32);
+                gdi32::TextOutA(t, p(at), p(at - 1), s.as_ptr() as usize, n as i32);
             }
             0x0a32 => {
                 // y, x, count, options, [rectangle], string, [dx].
@@ -233,17 +233,17 @@ impl WPlay {
                 let s = r.get(6 + 2 * o..6 + 2 * o + n).unwrap_or(&[]).to_vec();
                 o += n.div_ceil(2);
                 let dx: Vec<i32> = if nwords >= o + n { (0..n).map(|i| p(o + i)).collect() } else { Vec::new() };
-                let rp = if opts & 6 != 0 { rc.as_ptr() as u32 } else { 0 };
-                let dp = if dx.is_empty() { 0 } else { dx.as_ptr() as u32 };
-                gdi32::ExtTextOutA(t, x, y, opts, rp, s.as_ptr() as u32, s.len() as u32, dp);
+                let rp = if opts & 6 != 0 { rc.as_ptr() as usize } else { 0 };
+                let dp = if dx.is_empty() { 0 } else { dx.as_ptr() as usize };
+                gdi32::ExtTextOutA(t, x, y, opts, rp, s.as_ptr() as usize, s.len() as u32, dp);
             }
             0x0324 | 0x0325 => {
                 let n = pu(0) as usize;
                 let pts: Vec<i32> = (0..2 * n).map(|i| p(1 + i)).collect();
                 if f == 0x0324 {
-                    gdi32::Polygon(t, pts.as_ptr() as u32, n as i32);
+                    gdi32::Polygon(t, pts.as_ptr() as usize, n as i32);
                 } else {
-                    gdi32::Polyline(t, pts.as_ptr() as u32, n as i32);
+                    gdi32::Polyline(t, pts.as_ptr() as usize, n as i32);
                 }
             }
             0x0538 => {
@@ -251,7 +251,7 @@ impl WPlay {
                 let counts: Vec<u32> = (0..np).map(|i| pu(1 + i)).collect();
                 let total: usize = counts.iter().map(|&c| c as usize).sum();
                 let pts: Vec<i32> = (0..2 * total).map(|i| p(1 + np + i)).collect();
-                gdi32::PolyPolygon(t, pts.as_ptr() as u32, counts.as_ptr() as u32, np as i32);
+                gdi32::PolyPolygon(t, pts.as_ptr() as usize, counts.as_ptr() as usize, np as i32);
             }
             0x0940 | 0x0b41 => {
                 // rop, (source size,) source y, x, (a word if no DIB),
@@ -335,24 +335,24 @@ impl WPlay {
             0x02fa => {
                 // LOGPEN16: style, width (x, y), colour.
                 let h = gdi32::CreatePen(p(0), p(1), p32(3));
-                self.add(h);
+                self.add(h as u32);
             }
             0x02fc => {
                 // LOGBRUSH16: style, colour, hatch.
                 let lb = [pu(0), p32(1), pu(3)];
-                let h = gdi32::CreateBrushIndirect(lb.as_ptr() as u32);
-                self.add(h);
+                let h = gdi32::CreateBrushIndirect(lb.as_ptr() as usize);
+                self.add(h as u32);
             }
             0x0142 => {
                 // style, usage, a packed DIB.
                 let dib = &r[10..];
                 let h = gdi32::CreateDIBPatternBrushPt(dib.as_ptr(), pu(1));
-                self.add(h);
+                self.add(h as u32);
             }
             0x01f9 => {
                 // A Windows 2 bitmap pattern: a grey brush stands in.
                 let h = gdi32::CreateSolidBrush(0x808080);
-                self.add(h);
+                self.add(h as u32);
             }
             0x02fb => {
                 // LOGFONT16.
@@ -364,7 +364,7 @@ impl WPlay {
                 let h = unsafe {
                     gdi32::CreateFontA(p(0), p(1), p(2), p(3), p(4), b(10), b(11), b(12), b(13), b(14), b(15), b(16), b(17), face.as_ptr())
                 };
-                self.add(h);
+                self.add(h as u32);
             }
             0x00f7 => {
                 // LOGPALETTE: version, count, PALETTEENTRYs.
@@ -373,21 +373,21 @@ impl WPlay {
                 lp.extend_from_slice(&0x300u16.to_le_bytes());
                 lp.extend_from_slice(&(n as u16).to_le_bytes());
                 lp.extend_from_slice(r.get(10..10 + 4 * n).unwrap_or(&[]));
-                let h = gdi32::CreatePalette(lp.as_ptr() as u32);
-                self.add(h);
+                let h = gdi32::CreatePalette(lp.as_ptr() as usize);
+                self.add(h as u32);
             }
             0x0037 | 0x0436 => {
                 // first, count, entries (to the selected palette).
                 let pal = gdi32::GetCurrentObject(t, 5);
                 let e = r.get(10..).unwrap_or(&[]);
                 if f == 0x0037 {
-                    gdi32::SetPaletteEntries(pal, pu(0), pu(1), e.as_ptr() as u32);
+                    gdi32::SetPaletteEntries(pal as u32, pu(0), pu(1), e.as_ptr() as usize);
                 } else {
-                    gdi32::AnimatePalette(pal, pu(0), pu(1), e.as_ptr() as u32);
+                    gdi32::AnimatePalette(pal as u32, pu(0), pu(1), e.as_ptr() as usize);
                 }
             }
             0x0139 => {
-                gdi32::ResizePalette(gdi32::GetCurrentObject(t, 5), pu(0));
+                gdi32::ResizePalette(gdi32::GetCurrentObject(t, 5) as u32, pu(0));
             }
             0x06ff => {
                 let h = region16(r);
@@ -424,15 +424,15 @@ fn region16(r: &[u8]) -> u32 {
         for k in 0..n / 2 {
             let (l, rr) = (w16(b, o + 6 + 4 * k) as i16 as i32, w16(b, o + 8 + 4 * k) as i16 as i32);
             let one = gdi32::CreateRectRgn(l, top, rr, bottom);
-            gdi32::CombineRgn(rgn, rgn, one, 2);
-            gdi32::DeleteObject(one);
+            gdi32::CombineRgn(rgn as u32, rgn as u32, one as u32, 2);
+            gdi32::DeleteObject(one as u32);
         }
         o += 6 + 2 * n + 2;
     }
     if rgn == 0 {
         rgn = gdi32::CreateRectRgn(0, 0, 0, 0);
     }
-    rgn
+    rgn as u32
 }
 
 /// PlayMetaFile(hdc, hmf): the records on hdc; its objects deleted, its
@@ -463,7 +463,7 @@ static ENUMS: crate::Global<Vec<(u32, usize)>> = crate::Global::new(Vec::new());
 /// EnumMetaFile(hdc, hmf, proc, data): proc(hdc, HANDLETABLE, METARECORD,
 /// nObjects, data) for each record until it returns 0.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: u32, lp: u32) -> i32 {
+pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: usize, lp: usize) -> i32 {
     if crate::tracing() {
         crate::trace(format_args!("W32 EnumMetaFile {hdc:#x}"));
     }
@@ -472,11 +472,11 @@ pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: u32, lp: u32) -> i32 {
         return 0;
     }
     let n = (w16(&b, 10) as usize).max(1);
-    let mut table = alloc::vec![0u32; n];
+    let mut table = alloc::vec![0usize; n];
     ENUMS.get().push((hdc, table.as_mut_ptr() as usize));
     let mut ret = 1;
     for (_, at) in records(&b) {
-        if crate::call4_5(f, hdc, table.as_mut_ptr() as u32, b[at].as_ptr() as u32, n as u32, lp) == 0 {
+        if crate::call4_5(f, crate::handle(hdc), table.as_mut_ptr() as usize, b[at].as_ptr() as usize, n as usize, lp) == 0 {
             ret = 0;
             break;
         }
@@ -484,7 +484,7 @@ pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: u32, lp: u32) -> i32 {
     ENUMS.get().pop();
     for &o in &table {
         if o != 0 {
-            gdi32::DeleteObject(o);
+            gdi32::DeleteObject(o as u32);
         }
     }
     ret
@@ -493,7 +493,7 @@ pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: u32, lp: u32) -> i32 {
 /// PlayMetaFileRecord(hdc, HANDLETABLE, METARECORD, nObjects): one record
 /// on hdc, its objects in the table.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn PlayMetaFileRecord(hdc: u32, ht: *mut u32, rec: *const u8, n: u32) -> i32 {
+pub extern "stdcall" fn PlayMetaFileRecord(hdc: u32, ht: *mut usize, rec: *const u8, n: u32) -> i32 {
     if rec.is_null() {
         return 0;
     }
@@ -503,14 +503,14 @@ pub extern "stdcall" fn PlayMetaFileRecord(hdc: u32, ht: *mut u32, rec: *const u
     }
     let r = unsafe { core::slice::from_raw_parts(rec, size) }.to_vec();
     let f = w16(&r, 4);
-    let objs = if ht.is_null() { Vec::new() } else { (0..n as usize).map(|i| unsafe { *ht.add(i) }).collect() };
+    let objs = if ht.is_null() { Vec::new() } else { (0..n as usize).map(|i| unsafe { *ht.add(i) } as u32).collect() };
     let mut p = WPlay { hdc, objs };
     // A new object goes in a free slot of the table as given.
     let full = p.objs.iter().all(|&o| o != 0);
     p.record(f, &r);
     if !ht.is_null() {
         for (i, &o) in p.objs.iter().take(n as usize).enumerate() {
-            unsafe { *ht.add(i) = o };
+            unsafe { *ht.add(i) = crate::handle(o) };
         }
     }
     let _ = full;
@@ -529,12 +529,12 @@ pub fn is_metafile_dc(hdc: u32) -> bool {
 fn create(file: Vec<u8>) -> u32 {
     let hdc = crate::emf::CreateEnhMetaFileA(0, 0, 0, 0);
     if hdc != 0 {
-        DCS.get().push((hdc, file));
+        DCS.get().push((hdc as u32, file));
     }
-    hdc
+    hdc as u32
 }
 
-fn str_arg(p: u32, wide: bool) -> Vec<u8> {
+fn str_arg(p: usize, wide: bool) -> Vec<u8> {
     match (p, wide) {
         (0, _) => Vec::new(),
         (_, true) => crate::narrow(unsafe { crate::wstr(p as *const u16) }),
@@ -543,19 +543,19 @@ fn str_arg(p: u32, wide: bool) -> Vec<u8> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMetaFileA(file: u32) -> u32 {
-    create(str_arg(file, false))
+pub extern "stdcall" fn CreateMetaFileA(file: usize) -> usize {
+    crate::handle(create(str_arg(file, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMetaFileW(file: u32) -> u32 {
-    create(str_arg(file, true))
+pub extern "stdcall" fn CreateMetaFileW(file: usize) -> usize {
+    crate::handle(create(str_arg(file, true)))
 }
 
 /// CloseMetaFile(hdc): the metafile recorded (written to its file if it
 /// was named).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CloseMetaFile(hdc: u32) -> u32 {
+pub extern "stdcall" fn CloseMetaFile(hdc: u32) -> usize {
     if crate::tracing() {
         crate::trace(format_args!("W32 CloseMetaFile {hdc:#x}"));
     }
@@ -563,13 +563,13 @@ pub extern "stdcall" fn CloseMetaFile(hdc: u32) -> u32 {
     let Some(i) = dcs.iter().position(|d| d.0 == hdc) else { return 0 };
     let (_, file) = dcs.remove(i);
     let hemf = crate::emf::CloseEnhMetaFile(hdc);
-    let Some(e) = crate::emf::emf_bytes(hemf).cloned() else { return 0 };
-    crate::emf::DeleteEnhMetaFile(hemf);
+    let Some(e) = crate::emf::emf_bytes(hemf as u32).cloned() else { return 0 };
+    crate::emf::DeleteEnhMetaFile(hemf as u32);
     let w = from_emf(&e);
     if !file.is_empty() && !crate::emf::write_path(&file, &w) {
         return 0;
     }
-    store(w)
+    crate::handle(store(w))
 }
 
 #[unsafe(no_mangle)]
@@ -592,13 +592,13 @@ fn get(file: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMetaFileA(file: u32) -> u32 {
-    get(str_arg(file, false))
+pub extern "stdcall" fn GetMetaFileA(file: usize) -> usize {
+    crate::handle(get(str_arg(file, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetMetaFileW(file: u32) -> u32 {
-    get(str_arg(file, true))
+pub extern "stdcall" fn GetMetaFileW(file: usize) -> usize {
+    crate::handle(get(str_arg(file, true)))
 }
 
 /// CopyMetaFile(A/W)(hmf, file): a copy (in memory for no name).
@@ -611,13 +611,13 @@ fn copy(h: u32, file: Vec<u8>) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyMetaFileA(h: u32, file: u32) -> u32 {
-    copy(h, str_arg(file, false))
+pub extern "stdcall" fn CopyMetaFileA(h: u32, file: usize) -> usize {
+    crate::handle(copy(h, str_arg(file, false)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyMetaFileW(h: u32, file: u32) -> u32 {
-    copy(h, str_arg(file, true))
+pub extern "stdcall" fn CopyMetaFileW(h: u32, file: usize) -> usize {
+    crate::handle(copy(h, str_arg(file, true)))
 }
 
 /// GetMetaFileBitsEx(hmf, n, buffer): its size, or that many bytes.
@@ -633,12 +633,12 @@ pub extern "stdcall" fn GetMetaFileBitsEx(h: u32, n: u32, p: *mut u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMetaFileBitsEx(n: u32, p: *const u8) -> u32 {
+pub extern "stdcall" fn SetMetaFileBitsEx(n: u32, p: *const u8) -> usize {
     if p.is_null() {
         return 0;
     }
     match normalize(unsafe { core::slice::from_raw_parts(p, n as usize) }.to_vec()) {
-        Some(b) => store(b),
+        Some(b) => crate::handle(store(b)),
         None => crate::fail(87, 0),
     }
 }
@@ -647,25 +647,25 @@ pub extern "stdcall" fn SetMetaFileBitsEx(n: u32, p: *const u8) -> u32 {
 /// an enhanced metafile (its frame from the picture's extents in
 /// MM_ANISOTROPIC and MM_ISOTROPIC, HIMETRIC; else what is drawn).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWinMetaFileBits(n: u32, p: *const u8, r: u32, mfp: u32) -> u32 {
+pub extern "stdcall" fn SetWinMetaFileBits(n: u32, p: *const u8, r: u32, mfp: usize) -> usize {
     if p.is_null() {
         return 0;
     }
     let Some(b) = normalize(unsafe { core::slice::from_raw_parts(p, n as usize) }.to_vec()) else { return 0 };
     let (mm, xe, ye) = if mfp != 0 { (crate::rd32(mfp, 0) as i32, crate::rd32(mfp, 4) as i32, crate::rd32(mfp, 8) as i32) } else { (8, 0, 0) };
     let frame = [0i32, 0, xe, ye];
-    let fp = if (mm == 7 || mm == 8) && xe > 0 && ye > 0 { frame.as_ptr() as u32 } else { 0 };
+    let fp = if (mm == 7 || mm == 8) && xe > 0 && ye > 0 { frame.as_ptr() as usize } else { 0 };
     let hdc = crate::emf::CreateEnhMetaFileA(r, 0, fp, 0);
     if hdc == 0 {
         return 0;
     }
     if mfp != 0 {
-        gdi32::SetMapMode(hdc, mm);
+        gdi32::SetMapMode(hdc as u32, mm);
     }
     let h = store(b);
-    PlayMetaFile(hdc, h);
+    PlayMetaFile(hdc as u32, h);
     DeleteMetaFile(h);
-    crate::emf::CloseEnhMetaFile(hdc)
+    crate::emf::CloseEnhMetaFile(hdc as u32)
 }
 
 /// GetWinMetaFileBits(hemf, n, buffer, mapmode, hdcRef): the enhanced

@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::com::{Guid, IID_IUNKNOWN};
 use crate::typeinfo::Vtbl;
-use crate::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, GetCurrentThreadId, S_FALSE, S_OK, call_method, thunk};
+use crate::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, GetCurrentThreadId, PTR, S_FALSE, S_OK, at, call_method, thunk};
 
 const RPC_E_CHANGED_MODE: u32 = 0x8001_0106;
 const CO_E_NOTINITIALIZED: u32 = 0x8004_01f0;
@@ -20,17 +20,29 @@ const COINIT_APARTMENTTHREADED: u32 = 2;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.WaitForMultipleObjectsEx"]
-    fn WaitForMultipleObjectsEx(n: u32, h: *const u32, all: i32, ms: u32, alertable: i32) -> u32;
+    fn WaitForMultipleObjectsEx(n: u32, h: *const usize, all: i32, ms: u32, alertable: i32) -> u32;
     #[link_name = "W32KERN.GetTickCount"]
     fn GetTickCount() -> u32;
     #[link_name = "W32USER.MsgWaitForMultipleObjectsEx"]
-    fn MsgWaitForMultipleObjectsEx(n: u32, h: *const u32, ms: u32, mask: u32, flags: u32) -> u32;
+    fn MsgWaitForMultipleObjectsEx(n: u32, h: *const usize, ms: u32, mask: u32, flags: u32) -> u32;
     #[link_name = "W32USER.PeekMessageW"]
-    fn PeekMessageW(msg: *mut [u32; 7], hwnd: u32, a: u32, b: u32, remove: u32) -> i32;
+    fn PeekMessageW(msg: *mut Msg, hwnd: u32, a: u32, b: u32, remove: u32) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
-    fn DispatchMessageW(msg: *const [u32; 7]) -> i32;
+    fn DispatchMessageW(msg: *const Msg) -> usize;
     #[link_name = "W32USER.PostQuitMessage"]
     fn PostQuitMessage(code: i32);
+}
+
+/// MSG.
+#[repr(C)]
+#[derive(Default)]
+struct Msg {
+    hwnd: usize,
+    message: u32,
+    w: usize,
+    l: usize,
+    time: u32,
+    pt: [i32; 2],
 }
 
 /// An apartment's context object, and an IObjContext, IComThreadingInfo
@@ -38,9 +50,9 @@ unsafe extern "stdcall" {
 /// are its address.
 #[repr(C)]
 pub struct Context {
-    object: *const u32,
-    threading: *const u32,
-    callback: *const u32,
+    object: *const usize,
+    threading: *const usize,
+    callback: *const usize,
     /// APTTYPE: an STA 0, the MTA 1, the first STA 3.
     kind: u32,
     /// An STA's window for calls from other apartments, once one is
@@ -59,11 +71,18 @@ struct Thread {
     rest: [u32; 64],
 }
 
-const TEB_OLE: u32 = 0xf80;
+const TEB_OLE: usize = at(0xf80, 0x1758);
 
 fn slot() -> *mut *mut Thread {
-    let teb: u32;
-    unsafe { core::arch::asm!("mov {}, fs:[0x18]", out(reg) teb, options(nostack, readonly, preserves_flags)) };
+    let teb: usize;
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("mov {}, fs:[0x18]", out(reg) teb, options(nostack, readonly, preserves_flags))
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags))
+    };
     (teb + TEB_OLE) as *mut *mut Thread
 }
 
@@ -85,10 +104,10 @@ fn new_context(kind: u32) -> *const Context {
 pub fn mta_context() -> *const Context {
     let have = MTA_CONTEXT.load(Ordering::Acquire);
     if have != 0 {
-        return have as *const Context;
+        return have as usize as *const Context;
     }
     let new = new_context(1) as u32;
-    MTA_CONTEXT.compare_exchange(0, new, Ordering::AcqRel, Ordering::Acquire).map_or_else(|old| old, |_| new) as *const Context
+    MTA_CONTEXT.compare_exchange(0, new, Ordering::AcqRel, Ordering::Acquire).map_or_else(|old| old, |_| new) as usize as *const Context
 }
 
 fn enter(single: bool) -> u32 {
@@ -119,12 +138,12 @@ fn enter(single: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInitialize(_res: u32) -> u32 {
+pub extern "stdcall" fn CoInitialize(_res: usize) -> u32 {
     enter(true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInitializeEx(_res: u32, model: u32) -> u32 {
+pub extern "stdcall" fn CoInitializeEx(_res: usize, model: u32) -> u32 {
     enter(model & COINIT_APARTMENTTHREADED != 0)
 }
 
@@ -142,7 +161,7 @@ pub extern "stdcall" fn CoUninitialize() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleInitialize(_res: u32) -> u32 {
+pub extern "stdcall" fn OleInitialize(_res: usize) -> u32 {
     enter(true)
 }
 
@@ -203,36 +222,36 @@ fn current() -> Option<*const Context> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetContextToken(token: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetContextToken(token: *mut usize) -> u32 {
     if token.is_null() {
         return E_POINTER;
     }
     let Some(c) = current() else { return CO_E_NOTINITIALIZED };
     sta();
-    unsafe { *token = c as u32 };
+    unsafe { *token = c as usize };
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetObjectContext(iid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetObjectContext(iid: *const Guid, out: *mut usize) -> u32 {
     if iid.is_null() || out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = 0 };
     sta();
     match current() {
-        Some(c) => unsafe { query(c as u32, iid, out) },
+        Some(c) => unsafe { query(c as usize, iid, out) },
         None => CO_E_NOTINITIALIZED,
     }
 }
 
 /// A pointer's context: its vtable says which of the three it is.
-unsafe fn base(p: u32) -> u32 {
-    let v = unsafe { *(p as *const *const u32) };
+unsafe fn base(p: usize) -> usize {
+    let v = unsafe { *(p as *const *const usize) };
     if v == THREADING.ptr() {
-        p - 4
+        p - PTR
     } else if v == CALLBACK.ptr() {
-        p - 8
+        p - 2 * PTR
     } else {
         p
     }
@@ -244,15 +263,15 @@ const IID_IOBJCONTEXT: Guid = Guid::ole(0x1c6);
 const IID_ICOMTHREADINGINFO: Guid = Guid::ole(0x1ce);
 const IID_ICONTEXTCALLBACK: Guid = Guid::ole(0x1da);
 
-unsafe extern "stdcall" fn query(p: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn query(p: usize, iid: *const Guid, out: *mut usize) -> u32 {
     unsafe {
         let (b, g) = (base(p), *iid);
         *out = if g == IID_IUNKNOWN || g == IID_ICONTEXT || g == IID_IOBJCONTEXT {
             b
         } else if g == IID_ICOMTHREADINGINFO {
-            b + 4
+            b + PTR
         } else if g == IID_ICONTEXTCALLBACK {
-            b + 8
+            b + 2 * PTR
         } else {
             *out = 0;
             return E_NOINTERFACE;
@@ -261,20 +280,20 @@ unsafe extern "stdcall" fn query(p: u32, iid: *const Guid, out: *mut u32) -> u32
     S_OK
 }
 
-extern "stdcall" fn one(_p: u32) -> u32 {
+extern "stdcall" fn one(_p: usize) -> u32 {
     1
 }
 
 /// IContext's properties: there are none.
-extern "stdcall" fn no2(_p: u32, _a: u32) -> u32 {
+extern "stdcall" fn no2(_p: usize, _a: usize) -> u32 {
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn set_property(_p: u32, _g: u32, _flags: u32, _unk: u32) -> u32 {
+unsafe extern "stdcall" fn set_property(_p: usize, _g: usize, _flags: u32, _unk: usize) -> u32 {
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn get_property(_p: u32, _g: u32, flags: *mut u32, unk: *mut u32) -> u32 {
+unsafe extern "stdcall" fn get_property(_p: usize, _g: usize, flags: *mut u32, unk: *mut usize) -> u32 {
     unsafe {
         if !flags.is_null() {
             *flags = 0;
@@ -286,18 +305,18 @@ unsafe extern "stdcall" fn get_property(_p: u32, _g: u32, flags: *mut u32, unk: 
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn apartment_type(p: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn apartment_type(p: usize, out: *mut u32) -> u32 {
     unsafe { *out = (*(base(p) as *const Context)).kind };
     S_OK
 }
 
 /// THDTYPE: an STA's thread handles messages while it waits (1).
-unsafe extern "stdcall" fn thread_type(p: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn thread_type(p: usize, out: *mut u32) -> u32 {
     unsafe { *out = ((*(base(p) as *const Context)).kind != 1) as u32 };
     S_OK
 }
 
-unsafe extern "stdcall" fn logical_thread(_p: u32, out: *mut Guid) -> u32 {
+unsafe extern "stdcall" fn logical_thread(_p: usize, out: *mut Guid) -> u32 {
     unsafe { CoGetCurrentLogicalThreadId(out) }
 }
 
@@ -307,19 +326,19 @@ pub unsafe extern "stdcall" fn CoGetCurrentLogicalThreadId(out: *mut Guid) -> u3
         return E_POINTER;
     }
     let mut g = Guid::ole(0);
-    g.d1 = GetCurrentThreadId();
+    g.d1 = unsafe { GetCurrentThreadId() };
     unsafe { *out = g };
     S_OK
 }
 
 /// IContextCallback::ContextCallback(function, its data, ...): called in
 /// the context, on an STA's own thread.
-unsafe extern "stdcall" fn context_callback(p: u32, f: u32, data: u32, _iid: u32, _method: u32, _unk: u32) -> u32 {
+unsafe extern "stdcall" fn context_callback(p: usize, f: usize, data: usize, _iid: usize, _method: u32, _unk: usize) -> u32 {
     let c = unsafe { base(p) } as *const Context;
     if unsafe { (*c).kind } != 1 && c != here() {
         return crate::inproc::call_in(c, f, data);
     }
-    let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let f: unsafe extern "stdcall" fn(usize) -> u32 = unsafe { core::mem::transmute(f) };
     unsafe { f(data) }
 }
 
@@ -358,12 +377,12 @@ static CALLBACK: Vtbl<4> = Vtbl([__cx_query, __cx_one, __cx_one, __cx_callback])
 /// CoWaitForMultipleHandles: an STA's thread handles COM's messages
 /// meanwhile.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: u32, h: *const u32, index: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: u32, h: *const usize, index: *mut u32) -> u32 {
     unsafe { wait_for_handles(thread().is_some_and(|t| t.single), flags, ms, n, h, index) }
 }
 
 /// The same; `serve`: handle COM's messages.
-pub unsafe fn wait_for_handles(serve: bool, flags: u32, ms: u32, n: u32, h: *const u32, index: *mut u32) -> u32 {
+pub unsafe fn wait_for_handles(serve: bool, flags: u32, ms: u32, n: u32, h: *const usize, index: *mut u32) -> u32 {
     const TIMEOUT: u32 = 258;
     const WM_QUIT: u32 = 0x12;
     let (all, alertable) = ((flags & 1) as i32, (flags >> 1 & 1) as i32);
@@ -389,13 +408,13 @@ pub unsafe fn wait_for_handles(serve: bool, flags: u32, ms: u32, n: u32, h: *con
     let start = unsafe { GetTickCount() };
     let mut quit = None;
     let r = loop {
-        let mut m = [0u32; 7];
+        let mut m = Msg::default();
         // (Looking answers the messages sent, too.)
         for (wnd, lo, hi) in [(com, 0, 0), (0, 0x3e0, 0x3e8), (0, 0xf, 0xf)] {
             if (wnd != 0 || lo != 0) && unsafe { PeekMessageW(&mut m, wnd, lo, hi, 1) } != 0 {
-                if m[1] == WM_QUIT {
+                if m.message == WM_QUIT {
                     // (Whatever was asked for.) For the program's own loop.
-                    quit = Some(m[2] as i32);
+                    quit = Some(m.w as i32);
                 } else {
                     unsafe { DispatchMessageW(&m) };
                 }
@@ -423,26 +442,26 @@ pub unsafe fn wait_for_handles(serve: bool, flags: u32, ms: u32, n: u32, h: *con
 /// writes such an object as any other.
 #[repr(C)]
 struct Free {
-    own: *const u32,
-    marshal: *const u32,
+    own: *const usize,
+    marshal: *const usize,
     refs: AtomicU32,
-    outer: u32,
+    outer: usize,
 }
 
 const IID_IMARSHAL: Guid = Guid::ole(3);
 const CLSID_INPROC_FREE_MARSHALER: Guid = Guid::ole(0x33a);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoCreateFreeThreadedMarshaler(outer: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoCreateFreeThreadedMarshaler(outer: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     let f = Box::new(Free { own: FREE.ptr(), marshal: MARSHAL.ptr(), refs: AtomicU32::new(1), outer });
-    unsafe { *out = Box::into_raw(f) as u32 };
+    unsafe { *out = Box::into_raw(f) as usize };
     S_OK
 }
 
-unsafe extern "stdcall" fn free_query(p: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn free_query(p: usize, iid: *const Guid, out: *mut usize) -> u32 {
     unsafe {
         let f = p as *const Free;
         if *iid == IID_IUNKNOWN {
@@ -460,11 +479,11 @@ unsafe extern "stdcall" fn free_query(p: u32, iid: *const Guid, out: *mut u32) -
     S_OK
 }
 
-unsafe extern "stdcall" fn free_add_ref(p: u32) -> u32 {
+unsafe extern "stdcall" fn free_add_ref(p: usize) -> u32 {
     unsafe { (*(p as *const Free)).refs.fetch_add(1, Ordering::AcqRel) + 1 }
 }
 
-unsafe extern "stdcall" fn free_release(p: u32) -> u32 {
+unsafe extern "stdcall" fn free_release(p: usize) -> u32 {
     unsafe {
         let n = (*(p as *const Free)).refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if n == 0 {
@@ -475,41 +494,41 @@ unsafe extern "stdcall" fn free_release(p: u32) -> u32 {
 }
 
 /// The whole object's unknown of an IMarshal here.
-unsafe fn whole(p: u32) -> u32 {
+unsafe fn whole(p: usize) -> usize {
     unsafe {
         let f = (p - 4) as *const Free;
         if (*f).outer != 0 { (*f).outer } else { p - 4 }
     }
 }
 
-unsafe extern "stdcall" fn marshal_query(p: u32, iid: *const Guid, out: *mut u32) -> u32 {
-    unsafe { call_method(whole(p), 0, &[iid as u32, out as u32]) }
+unsafe extern "stdcall" fn marshal_query(p: usize, iid: *const Guid, out: *mut usize) -> u32 {
+    unsafe { call_method(whole(p), 0, &[iid as usize, out as usize]) }
 }
 
-unsafe extern "stdcall" fn marshal_add_ref(p: u32) -> u32 {
+unsafe extern "stdcall" fn marshal_add_ref(p: usize) -> u32 {
     unsafe { call_method(whole(p), 1, &[]) }
 }
 
-unsafe extern "stdcall" fn marshal_release(p: u32) -> u32 {
+unsafe extern "stdcall" fn marshal_release(p: usize) -> u32 {
     unsafe { call_method(whole(p), 2, &[]) }
 }
 
-unsafe extern "stdcall" fn marshal_class(_p: u32, _iid: u32, _pv: u32, _ctx: u32, _pvctx: u32, _flags: u32, out: *mut Guid) -> u32 {
+unsafe extern "stdcall" fn marshal_class(_p: usize, _iid: usize, _pv: usize, _ctx: u32, _pvctx: usize, _flags: u32, out: *mut Guid) -> u32 {
     unsafe { *out = CLSID_INPROC_FREE_MARSHALER };
     S_OK
 }
 
 /// (A standard reference's size, with room to spare.)
-unsafe extern "stdcall" fn marshal_size(_p: u32, _iid: u32, _pv: u32, _ctx: u32, _pvctx: u32, _flags: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn marshal_size(_p: usize, _iid: usize, _pv: usize, _ctx: u32, _pvctx: usize, _flags: u32, out: *mut u32) -> u32 {
     unsafe { *out = 64 };
     S_OK
 }
 
-unsafe extern "stdcall" fn marshal_write(_p: u32, stm: u32, iid: *const Guid, pv: u32, ctx: u32, pvctx: u32, flags: u32) -> u32 {
+unsafe extern "stdcall" fn marshal_write(_p: usize, stm: usize, iid: *const Guid, pv: usize, ctx: u32, pvctx: usize, flags: u32) -> u32 {
     unsafe { crate::ole2::CoMarshalInterface(stm, iid, pv, ctx, pvctx, flags) }
 }
 
-unsafe extern "stdcall" fn marshal_read(_p: u32, stm: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn marshal_read(_p: usize, stm: usize, iid: *const Guid, out: *mut usize) -> u32 {
     unsafe { crate::ole2::CoUnmarshalInterface(stm, iid, out) }
 }
 

@@ -1,0 +1,3 @@
+; More exports of the 64-bit W32OLE.DLL (w64build).
+; MIDL's stubs pass the call's arguments themselves.
+NdrClientCall2=va rs2_NdrClientCall2 2
