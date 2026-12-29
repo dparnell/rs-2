@@ -6455,7 +6455,7 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
 #endif
 #define TESTS(X) \
     X(registry); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
-    X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(stubs); \
+    X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(com_other_width); X(stubs); \
     X(controls); X(richedit); X(key_state_flatsb); X(shell); X(kernel_more); \
     DEBUGGERS(X) \
     X(named_objects); X(file_locks); X(msvcrt_more); X(suspended_thread); X(stack_overflow); \
