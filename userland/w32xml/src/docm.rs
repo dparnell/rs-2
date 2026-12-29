@@ -20,11 +20,11 @@ fn me<'a>(this: This) -> (&'a mut Doc, *mut Doc) {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, tmpl: usize) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32;
+    fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
 }
@@ -94,7 +94,7 @@ fn write_file(path: &str, data: &[u8]) -> bool {
 }
 
 /// All of an IStream's (or ISequentialStream's) bytes.
-fn read_stream(unk: u32) -> Option<Vec<u8>> {
+fn read_stream(unk: usize) -> Option<Vec<u8>> {
     let mut s = query(unk, &IID_ISTREAM);
     if s == 0 {
         s = query(unk, &IID_ISEQSTREAM);
@@ -102,7 +102,7 @@ fn read_stream(unk: u32) -> Option<Vec<u8>> {
     if s == 0 {
         return None;
     }
-    let read: unsafe extern "stdcall" fn(u32, *mut u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(s, 3)) };
+    let read: unsafe extern "stdcall" fn(usize, *mut u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(s, 3)) };
     let mut out = Vec::new();
     let mut buf = alloc::vec![0u8; 16384];
     loop {
@@ -117,7 +117,7 @@ fn read_stream(unk: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn write_stream(unk: u32, data: &[u8]) -> bool {
+pub fn write_stream(unk: usize, data: &[u8]) -> bool {
     let mut s = query(unk, &IID_ISTREAM);
     if s == 0 {
         s = query(unk, &IID_ISEQSTREAM);
@@ -125,7 +125,7 @@ pub fn write_stream(unk: u32, data: &[u8]) -> bool {
     if s == 0 {
         return false;
     }
-    let write: unsafe extern "stdcall" fn(u32, *const u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(s, 4)) };
+    let write: unsafe extern "stdcall" fn(usize, *const u8, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(s, 4)) };
     let mut done = 0usize;
     let mut ok = true;
     while done < data.len() {
@@ -148,9 +148,9 @@ fn fire_ready(d: &mut Doc) {
         return;
     }
     // IDispatch::Invoke(DISPID_VALUE, IID_NULL, 0, DISPATCH_METHOD, {})
-    let params = [0u32; 4];
+    let params = [0usize; 4];
     let null_iid = [0u8; 16];
-    let invoke: unsafe extern "stdcall" fn(u32, i32, *const u8, u32, u32, *const u32, u32, u32, u32) -> u32 = unsafe { core::mem::transmute(vfn(cb, 6)) };
+    let invoke: unsafe extern "stdcall" fn(usize, i32, *const u8, u32, u32, *const usize, usize, usize, usize) -> u32 = unsafe { core::mem::transmute(vfn(cb, 6)) };
     add_ref(cb);
     unsafe { invoke(cb, 0, null_iid.as_ptr(), 0, 1, params.as_ptr(), 0, 0, 0) };
     release(cb);
@@ -217,11 +217,7 @@ pub fn source(src: &Variant) -> Result<(String, String), (u32, String, String)> 
         };
     }
     if v.vt == VT_ARRAY | VT_UI1 && v.lo != 0 {
-        // SAFEARRAY: cDims, fFeatures, cbElements, cLocks, pvData, bounds.
-        let sa = v.lo as *const u32;
-        let (data, count) = unsafe { (*sa.add(3), *sa.add(4)) };
-        let b = unsafe { core::slice::from_raw_parts(data as *const u8, count as usize) };
-        return Ok((crate::enc::decode(b), String::new()));
+        return Ok((crate::enc::decode(unsafe { array_bytes(v.lo) }), String::new()));
     }
     let unk = v.unk();
     if unk != 0 {
@@ -254,22 +250,22 @@ pub fn saved_bytes(d: &Doc) -> Vec<u8> {
 
 // ---- The methods ----
 
-unsafe extern "C" fn get_doctype(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_doctype(this: This, out: *mut usize) -> u32 {
     let (d, dp) = me(this);
     let t = d.nodes[0].children.iter().copied().find(|&c| d.kind(c) == DOCTYPE).unwrap_or(NONE);
     ret_node(out, dp, t)
 }
 
-unsafe extern "C" fn get_implementation(_this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_implementation(_this: This, out: *mut usize) -> u32 {
     put_obj(out, lists::new_impl())
 }
 
-unsafe extern "C" fn get_document_element(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_document_element(this: This, out: *mut usize) -> u32 {
     let (d, dp) = me(this);
     ret_node(out, dp, d.document_element())
 }
 
-unsafe extern "C" fn put_document_element(this: This, elem: u32) -> u32 {
+unsafe extern "C" fn put_document_element(this: This, elem: usize) -> u32 {
     let (_, dp) = me(this);
     let e = match arg_node(elem, dp) {
         Ok(e) => e,
@@ -294,7 +290,7 @@ unsafe extern "C" fn put_document_element(this: This, elem: u32) -> u32 {
     S_OK
 }
 
-fn create(dp: *mut Doc, kind: u8, name: &str, value: &str, out: *mut u32) -> u32 {
+fn create(dp: *mut Doc, kind: u8, name: &str, value: &str, out: *mut usize) -> u32 {
     let d = unsafe { &mut *dp };
     let n = d.add(kind, name, value);
     if kind == ATTRIBUTE && (name == "xmlns" || name.starts_with("xmlns:")) {
@@ -342,7 +338,7 @@ pub fn name_err(s: &str) -> Option<u32> {
     Some(err(E_FAIL, &msg))
 }
 
-unsafe extern "C" fn create_element(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_element(this: This, name: usize, out: *mut usize) -> u32 {
     let (_, dp) = me(this);
     let name = from_bstr(name);
     if let Some(e) = name_err(&name) {
@@ -351,23 +347,23 @@ unsafe extern "C" fn create_element(this: This, name: u32, out: *mut u32) -> u32
     create(dp, ELEMENT, &name, "", out)
 }
 
-unsafe extern "C" fn create_fragment(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_fragment(this: This, out: *mut usize) -> u32 {
     create(me(this).1, FRAGMENT, "", "", out)
 }
 
-unsafe extern "C" fn create_text(this: This, s: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_text(this: This, s: usize, out: *mut usize) -> u32 {
     create(me(this).1, TEXT, "", &from_bstr(s), out)
 }
 
-unsafe extern "C" fn create_comment(this: This, s: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_comment(this: This, s: usize, out: *mut usize) -> u32 {
     create(me(this).1, COMMENT, "", &from_bstr(s), out)
 }
 
-unsafe extern "C" fn create_cdata(this: This, s: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_cdata(this: This, s: usize, out: *mut usize) -> u32 {
     create(me(this).1, CDATA, "", &from_bstr(s), out)
 }
 
-unsafe extern "C" fn create_pi(this: This, target: u32, data: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_pi(this: This, target: usize, data: usize, out: *mut usize) -> u32 {
     let target = from_bstr(target);
     if let Some(e) = name_err(&target) {
         return e;
@@ -375,7 +371,7 @@ unsafe extern "C" fn create_pi(this: This, target: u32, data: u32, out: *mut u32
     create(me(this).1, PI, &target, &from_bstr(data), out)
 }
 
-unsafe extern "C" fn create_attribute(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_attribute(this: This, name: usize, out: *mut usize) -> u32 {
     let name = from_bstr(name);
     if let Some(e) = name_err(&name) {
         return e;
@@ -383,7 +379,7 @@ unsafe extern "C" fn create_attribute(this: This, name: u32, out: *mut u32) -> u
     create(me(this).1, ATTRIBUTE, &name, "", out)
 }
 
-unsafe extern "C" fn create_entity_ref(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_entity_ref(this: This, name: usize, out: *mut usize) -> u32 {
     let name = from_bstr(name);
     if let Some(e) = name_err(&name) {
         return e;
@@ -391,13 +387,13 @@ unsafe extern "C" fn create_entity_ref(this: This, name: u32, out: *mut u32) -> 
     create(me(this).1, ENTITY_REF, &name, "", out)
 }
 
-unsafe extern "C" fn get_elements_by_tag(this: This, name: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_elements_by_tag(this: This, name: usize, out: *mut usize) -> u32 {
     let (d, dp) = me(this);
     let v = d.elements_by_name(0, &from_bstr(name));
     put_obj(out, lists::new_static(dp, v))
 }
 
-unsafe extern "C" fn create_node(this: This, ty: Variant, name: u32, ns: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_node(this: This, ty: Variant, name: usize, ns: usize, out: *mut usize) -> u32 {
     let (_, dp) = me(this);
     let kind = match ty.to_i32() {
         Some(k) => k as u8,
@@ -428,7 +424,7 @@ unsafe extern "C" fn create_node(this: This, ty: Variant, name: u32, ns: u32, ou
     ret_node(out, dp, n)
 }
 
-unsafe extern "C" fn node_from_id(this: This, id: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn node_from_id(this: This, id: usize, out: *mut usize) -> u32 {
     let (d, dp) = me(this);
     ret_node(out, dp, crate::schema::find_id(d, &from_bstr(id)))
 }
@@ -444,11 +440,11 @@ unsafe extern "C" fn get_ready_state(this: This, out: *mut i32) -> u32 {
     put_i32(out, me(this).0.ready)
 }
 
-unsafe extern "C" fn get_parse_error(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_parse_error(this: This, out: *mut usize) -> u32 {
     put_obj(out, lists::new_err(&me(this).0.err))
 }
 
-unsafe extern "C" fn get_url(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_url(this: This, out: *mut usize) -> u32 {
     let d = me(this).0;
     if d.url.is_empty() {
         return put_obj(out, 0);
@@ -467,7 +463,7 @@ unsafe extern "C" fn abort(_this: This) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn load_xml(this: This, s: u32, out: *mut i16) -> u32 {
+unsafe extern "C" fn load_xml(this: This, s: usize, out: *mut i16) -> u32 {
     let (_, dp) = me(this);
     let ok = load_text(dp, &from_bstr(s), "");
     put_bool(out, ok);
@@ -569,7 +565,7 @@ unsafe extern "C" fn put_schemas(this: This, v: Variant) -> u32 {
 }
 
 /// The namespaces of the schemas the document has.
-unsafe extern "C" fn get_namespaces(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_namespaces(this: This, out: *mut usize) -> u32 {
     let d = me(this).0;
     let mut v = d.xschemas.clone();
     for x in crate::scoll::items(d.schemas) {
@@ -581,7 +577,7 @@ unsafe extern "C" fn get_namespaces(this: This, out: *mut u32) -> u32 {
 }
 
 /// validate and validateNode: the error (code 0 when it is valid).
-fn check(dp: *mut Doc, n: usize, out: *mut u32) -> u32 {
+fn check(dp: *mut Doc, n: usize, out: *mut usize) -> u32 {
     if unsafe { (*dp).ready } != 4 {
         return err(0x8000_000A, "The document has not finished loading.");
     }
@@ -596,11 +592,11 @@ fn check(dp: *mut Doc, n: usize, out: *mut u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn validate(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn validate(this: This, out: *mut usize) -> u32 {
     check(me(this).1, 0, out)
 }
 
-unsafe extern "C" fn set_property(this: This, name: u32, v: Variant) -> u32 {
+unsafe extern "C" fn set_property(this: This, name: usize, v: Variant) -> u32 {
     let d = me(this).0;
     let name = from_bstr(name);
     let Some(val) = v.to_string() else { return E_INVALIDARG };
@@ -621,7 +617,7 @@ unsafe extern "C" fn set_property(this: This, name: u32, v: Variant) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn get_property(this: This, name: u32, out: *mut Variant) -> u32 {
+unsafe extern "C" fn get_property(this: This, name: usize, out: *mut Variant) -> u32 {
     let d = me(this).0;
     match from_bstr(name).as_str() {
         "SelectionLanguage" => put_var(out, Variant::str(&d.sel_lang)),
@@ -630,7 +626,7 @@ unsafe extern "C" fn get_property(this: This, name: u32, out: *mut Variant) -> u
     }
 }
 
-unsafe extern "C" fn validate_node(this: This, node: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn validate_node(this: This, node: usize, out: *mut usize) -> u32 {
     let (_, dp) = me(this);
     match node_of(node) {
         Some((nd, n)) if nd == dp => check(dp, n, out),
@@ -638,7 +634,7 @@ unsafe extern "C" fn validate_node(this: This, node: u32, out: *mut u32) -> u32 
     }
 }
 
-unsafe extern "C" fn import_node(this: This, node: u32, deep: i32, out: *mut u32) -> u32 {
+unsafe extern "C" fn import_node(this: This, node: usize, deep: i32, out: *mut usize) -> u32 {
     let (d, dp) = me(this);
     let Some((sd, si)) = node_of(node) else { return E_INVALIDARG };
     let n = if sd == dp { d.clone_node(si, deep as i16 != 0) } else { d.copy_from(unsafe { &*sd }, si, deep as i16 != 0) };

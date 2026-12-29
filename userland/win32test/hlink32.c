@@ -31,18 +31,18 @@ static const GUID iid_persiststream = { 0x109, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0
 
 /* Methods by their slot: the OS/2 host's headers have no hlink.h. */
 typedef HRESULT (__stdcall *M0)(void *);
-typedef HRESULT (__stdcall *M1)(void *, DWORD);
-typedef HRESULT (__stdcall *M2)(void *, DWORD, DWORD);
-typedef HRESULT (__stdcall *M3)(void *, DWORD, DWORD, DWORD);
-typedef HRESULT (__stdcall *M4)(void *, DWORD, DWORD, DWORD, DWORD);
-typedef HRESULT (__stdcall *M5)(void *, DWORD, DWORD, DWORD, DWORD, DWORD);
+typedef HRESULT (__stdcall *M1)(void *, size_t);
+typedef HRESULT (__stdcall *M2)(void *, size_t, size_t);
+typedef HRESULT (__stdcall *M3)(void *, size_t, size_t, size_t);
+typedef HRESULT (__stdcall *M4)(void *, size_t, size_t, size_t, size_t);
+typedef HRESULT (__stdcall *M5)(void *, size_t, size_t, size_t, size_t, size_t);
 #define SLOT(o, n) ((*(void ***)(o))[n])
 #define C0(o, n) ((M0)SLOT(o, n))(o)
-#define C1(o, n, a) ((M1)SLOT(o, n))(o, (DWORD)(a))
-#define C2(o, n, a, b) ((M2)SLOT(o, n))(o, (DWORD)(a), (DWORD)(b))
-#define C3(o, n, a, b, c) ((M3)SLOT(o, n))(o, (DWORD)(a), (DWORD)(b), (DWORD)(c))
-#define C4(o, n, a, b, c, d) ((M4)SLOT(o, n))(o, (DWORD)(a), (DWORD)(b), (DWORD)(c), (DWORD)(d))
-#define C5(o, n, a, b, c, d, e) ((M5)SLOT(o, n))(o, (DWORD)(a), (DWORD)(b), (DWORD)(c), (DWORD)(d), (DWORD)(e))
+#define C1(o, n, a) ((M1)SLOT(o, n))(o, (size_t)(a))
+#define C2(o, n, a, b) ((M2)SLOT(o, n))(o, (size_t)(a), (size_t)(b))
+#define C3(o, n, a, b, c) ((M3)SLOT(o, n))(o, (size_t)(a), (size_t)(b), (size_t)(c))
+#define C4(o, n, a, b, c, d) ((M4)SLOT(o, n))(o, (size_t)(a), (size_t)(b), (size_t)(c), (size_t)(d))
+#define C5(o, n, a, b, c, d, e) ((M5)SLOT(o, n))(o, (size_t)(a), (size_t)(b), (size_t)(c), (size_t)(d), (size_t)(e))
 
 static HRESULT (__stdcall *from_moniker)(IMoniker *, LPCWSTR, LPCWSTR, void *, DWORD, void *, const GUID *, void **);
 static HRESULT (__stdcall *from_string)(LPCWSTR, LPCWSTR, LPCWSTR, void *, DWORD, void *, const GUID *, void **);
@@ -106,7 +106,7 @@ int main(void)
     ULONG id1, id2, id3, id4, n;
     ULARGE_INTEGER size;
     LARGE_INTEGER zero;
-    DWORD item[2];
+    size_t item[2];
     char b2[100];
 
     memset(&zero, 0, sizeof zero);

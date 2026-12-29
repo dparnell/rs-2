@@ -4,12 +4,14 @@
 //! arguments, calls it through the object's vtable and makes its result a
 //! VARIANT.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::com::*;
 use crate::disptab::*;
 use crate::dom::*;
+use crate::PTR;
 
 const DISPATCH_METHOD: u32 = 1;
 const DISPATCH_PROPERTYGET: u32 = 2;
@@ -38,7 +40,7 @@ static SCHEMA_COLLECTION: &[E] = &[
     E("_newEnum", -4, b'G', 13, b"", b"N"),
 ];
 
-fn tables(this: u32) -> [&'static [E]; 2] {
+fn tables(this: usize) -> [&'static [E]; 2] {
     let h = unsafe { &*(this as *const Hdr) };
     match h.tag {
         T_NODE => {
@@ -67,7 +69,7 @@ fn tables(this: u32) -> [&'static [E]; 2] {
     }
 }
 
-pub(crate) unsafe extern "C" fn get_ids(this: u32, _iid: u32, names: *const u32, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
+pub(crate) unsafe extern "C" fn get_ids(this: usize, _iid: usize, names: *const usize, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
     if names.is_null() || ids.is_null() {
         return E_POINTER;
     }
@@ -84,6 +86,7 @@ pub(crate) unsafe extern "C" fn get_ids(this: u32, _iid: u32, names: *const u32,
     r
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     ".globl rs2x_call_std",
     "rs2x_call_std:",
@@ -108,9 +111,15 @@ core::arch::global_asm!(
     "ret",
 );
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     /// Calls a stdcall function with these dword arguments.
-    fn rs2x_call_std(f: usize, args: *const u32, n: u32) -> u32;
+    fn rs2x_call_std(f: usize, args: *const usize, n: u32) -> u32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe fn call_words(f: usize, args: &[usize]) -> u32 {
+    unsafe { rs2x_call_std(f, args.as_ptr(), args.len() as u32) }
 }
 
 #[repr(C)]
@@ -123,7 +132,7 @@ pub(crate) struct DispParams {
 
 /// The failed call's error info as an EXCEPINFO (the system's text for
 /// `hr` when it set none).
-fn fill_excep(excep: u32, hr: u32) {
+fn fill_excep(excep: usize, hr: u32) {
     let info = take_err();
     if excep == 0 {
         return;
@@ -138,22 +147,25 @@ fn fill_excep(excep: u32, hr: u32) {
         };
         (String::from("msxml3.dll"), alloc::format!("{t}\r\n"))
     });
-    let p = excep as *mut u32;
+    // (wCode, two or three BSTRs, dwHelpContext, two pointers, scode: a
+    // word each in both widths.)
+    let p = excep as *mut usize;
     unsafe {
         for k in 0..8 {
             *p.add(k) = 0;
         }
         *p.add(1) = bstr(&src);
         *p.add(2) = bstr(&desc);
-        *p.add(7) = hr;
+        *p.add(7) = hr as usize;
     }
 }
 
-fn word(v: &Variant) -> u32 {
-    v.vt as u32 | (v.r1 as u32) << 16
+/// The first pointer or number in `v`, taken as raw memory.
+fn word(v: &Variant) -> usize {
+    unsafe { *(v as *const Variant as *const usize) }
 }
 
-pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u32, params: *const DispParams, result: *mut Variant, excep: u32, argerr: *mut u32) -> u32 {
+pub(crate) unsafe extern "C" fn invoke(this: usize, id: i32, _iid: usize, _lcid: u32, flags: u32, params: *const DispParams, result: *mut Variant, excep: usize, argerr: *mut u32) -> u32 {
     let flags = flags & 0xFFFF;
     let t = tables(this);
     let all = || t.iter().flat_map(|x| x.iter()).filter(move |e| e.1 == id);
@@ -175,8 +187,10 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
     // The arguments in order (DISPPARAMS has them last first).
     let n = dp.n as usize;
     let arg = |k: usize| -> Option<Variant> { if k < n { Some(unsafe { *dp.args.add(n - 1 - k) }) } else { None } };
-    let mut words: Vec<u32> = alloc::vec![this];
-    let mut temps: Vec<u32> = Vec::new();
+    let mut words: Vec<usize> = alloc::vec![this];
+    let mut temps: Vec<usize> = Vec::new();
+    // (Win64 passes a VARIANT as the address of a copy.)
+    let mut copies: Vec<Box<Variant>> = Vec::new();
     let mut fail = None;
     for (k, &ty) in e.4.iter().enumerate() {
         let a = arg(k);
@@ -198,7 +212,7 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
                 }
             },
             b'I' => match a.to_i32() {
-                Some(v) => words.push(v as u32),
+                Some(v) => words.push(v as u32 as usize),
                 None => {
                     fail = Some((DISP_E_TYPEMISMATCH, k));
                     break;
@@ -214,7 +228,13 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
             b'N' => words.push(a.unk()),
             _ => {
                 let v = a.deref();
-                words.extend_from_slice(&[word(&v), v.r2 as u32 | (v.r3 as u32) << 16, v.lo, v.hi]);
+                if PTR == 8 {
+                    copies.push(Box::new(v));
+                    words.push(&**copies.last().unwrap() as *const Variant as usize);
+                } else {
+                    let w = &v as *const Variant as *const usize;
+                    words.extend((0..4).map(|k| unsafe { *w.add(k) }));
+                }
             }
         }
     }
@@ -229,9 +249,9 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
     }
     let mut out = Variant::default();
     if !e.5.is_empty() {
-        words.push(&mut out as *mut Variant as u32);
+        words.push(&mut out as *mut Variant as usize);
     }
-    let hr = unsafe { rs2x_call_std(vfn(this, e.3), words.as_ptr(), words.len() as u32) };
+    let hr = unsafe { call_words(vfn(this, e.3), &words) };
     for b in temps {
         unsafe { SysFreeString(b) };
     }
@@ -245,7 +265,7 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
         Some(b'V') => out,
         Some(b'B') => Variant { vt: VT_BSTR, lo: word(&out), ..Default::default() },
         Some(b'I') => Variant { vt: VT_I4, lo: word(&out), ..Default::default() },
-        Some(b'Z') => Variant { vt: VT_BOOL, lo: out.vt as u32, ..Default::default() },
+        Some(b'Z') => Variant { vt: VT_BOOL, lo: out.vt as usize, ..Default::default() },
         Some(_) => {
             let p = word(&out);
             if p == 0 { Variant::null() } else { Variant { vt: VT_DISPATCH, lo: p, ..Default::default() } }

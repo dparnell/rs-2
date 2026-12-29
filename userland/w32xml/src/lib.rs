@@ -37,6 +37,7 @@ mod sax;
 mod schema;
 mod scoll;
 mod ser;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod xpath;
 mod xslt;
@@ -45,8 +46,19 @@ use alloc::vec::Vec;
 
 use com::*;
 
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
+}
+
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
@@ -122,11 +134,11 @@ static CACHE_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr()
 static SAX_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: SAX };
 
 /// A new DOMDocument (referenced once).
-pub fn new_document() -> u32 {
+pub fn new_document() -> usize {
     node_obj(new_doc(), 0)
 }
 
-unsafe extern "C" fn create_instance(this: *const Factory, outer: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "C" fn create_instance(this: *const Factory, outer: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -145,7 +157,7 @@ unsafe extern "C" fn create_instance(this: *const Factory, outer: u32, iid: *con
     r
 }
 
-unsafe extern "C" fn lock_server(_this: u32, _lock: i32) -> u32 {
+unsafe extern "C" fn lock_server(_this: usize, _lock: i32) -> u32 {
     S_OK
 }
 
@@ -159,7 +171,7 @@ static FACTORY_VTBL: Vtbl<5> = Vtbl([__x_qi, __x_addref, __x_release, __f_create
 /// DllGetClassObject: the class factory of a DOM document or XMLHTTP
 /// class.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -192,7 +204,7 @@ pub extern "stdcall" fn DllCanUnloadNow() -> u32 {
 
 unsafe extern "stdcall" {
     #[link_name = "W32ADV.RegCreateKeyExW"]
-    fn RegCreateKeyExW(key: u32, sub: *const u16, r: u32, class: u32, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    fn RegCreateKeyExW(key: u32, sub: *const u16, r: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegSetValueExW"]
     fn RegSetValueExW(key: u32, name: *const u16, r: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegCloseKey"]
@@ -212,8 +224,8 @@ fn set_key(path: &str, name: &str, value: &str) -> bool {
         return false;
     }
     let v = wz(value);
-    let r = unsafe { RegSetValueExW(k, wz(name).as_ptr(), 0, 1, v.as_ptr() as *const u8, (v.len() * 2) as u32) };
-    unsafe { RegCloseKey(k) };
+    let r = unsafe { RegSetValueExW(k as u32, wz(name).as_ptr(), 0, 1, v.as_ptr() as *const u8, (v.len() * 2) as u32) };
+    unsafe { RegCloseKey(k as u32) };
     r == 0
 }
 
@@ -245,4 +257,12 @@ pub extern "stdcall" fn DllRegisterServer() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DllUnregisterServer() -> u32 {
     S_OK
+}
+
+/// f64's `%` calls it; x64 Windows targets take it from the C library,
+/// which these DLLs do without.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+extern "C" fn fmod(a: f64, b: f64) -> f64 {
+    libm::fmod(a, b)
 }

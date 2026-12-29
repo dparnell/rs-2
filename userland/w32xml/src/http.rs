@@ -14,7 +14,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32SOCK.WSAStartup"]
     fn WSAStartup(ver: u32, data: *mut u8) -> i32;
     #[link_name = "W32SOCK.socket"]
-    fn socket(af: i32, ty: i32, proto: i32) -> u32;
+    fn socket(af: i32, ty: i32, proto: i32) -> usize;
     #[link_name = "W32SOCK.connect"]
     fn connect(s: u32, addr: *const u8, len: i32) -> i32;
     #[link_name = "W32SOCK.send"]
@@ -46,7 +46,7 @@ pub fn request(method: &str, url: &str, headers: &[(String, String)], body: &[u8
         Some(i) => (&hostport[..i], hostport[i + 1..].parse().ok()?),
         None => (hostport, 80u16),
     };
-    let mut wsa = [0u8; 400];
+    let mut wsa = [0u8; crate::at(400, 408)];
     unsafe { WSAStartup(0x202, wsa.as_mut_ptr()) };
     let dotted: Vec<u8> = host.split('.').filter_map(|p| p.parse().ok()).collect();
     let addr = if dotted.len() == 4 && host.split('.').count() == 4 {
@@ -60,7 +60,7 @@ pub fn request(method: &str, url: &str, headers: &[(String, String)], body: &[u8
         }
         // hostent: h_name, h_aliases, h_addrtype (short), h_length, h_addr_list.
         unsafe {
-        let list = *(he.add(12) as *const *const *const u8);
+        let list = *(he.add(crate::at(12, 24)) as *const *const *const u8);
         if list.is_null() || (*list).is_null() {
             return None;
         }
@@ -71,7 +71,7 @@ pub fn request(method: &str, url: &str, headers: &[(String, String)], body: &[u8
     sa[0] = 2;
     sa[2..4].copy_from_slice(&port.to_be_bytes());
     sa[4..8].copy_from_slice(&addr);
-    let s = unsafe { socket(2, 1, 6) };
+    let s = unsafe { socket(2, 1, 6) } as u32;
     if s == u32::MAX {
         return None;
     }
@@ -141,11 +141,11 @@ pub struct HttpObj {
     headers: Vec<(String, String)>,
     resp: Option<Response>,
     ready: i32,
-    onready: u32,
+    onready: usize,
 }
 
-pub fn new() -> u32 {
-    Box::into_raw(Box::new(HttpObj { h: Hdr { vtbl: HTTP_VTBL.0.as_ptr(), refs: 1, tag: T_HTTP }, method: String::new(), url: String::new(), headers: Vec::new(), resp: None, ready: 0, onready: 0 })) as u32
+pub fn new() -> usize {
+    Box::into_raw(Box::new(HttpObj { h: Hdr { vtbl: HTTP_VTBL.0.as_ptr(), refs: 1, tag: T_HTTP }, method: String::new(), url: String::new(), headers: Vec::new(), resp: None, ready: 0, onready: 0 })) as usize
 }
 
 pub unsafe fn free(p: *mut Hdr) {
@@ -166,7 +166,7 @@ fn pending() -> u32 {
     err(E_PENDING, "The data necessary to complete this operation is not yet available.")
 }
 
-unsafe extern "C" fn open(this: This, method: u32, url: u32, _async: Variant, _user: Variant, _pw: Variant) -> u32 {
+unsafe extern "C" fn open(this: This, method: usize, url: usize, _async: Variant, _user: Variant, _pw: Variant) -> u32 {
     let o = me(this);
     o.method = from_bstr(method).to_ascii_uppercase();
     o.url = from_bstr(url);
@@ -176,7 +176,7 @@ unsafe extern "C" fn open(this: This, method: u32, url: u32, _async: Variant, _u
     S_OK
 }
 
-unsafe extern "C" fn set_header(this: This, k: u32, v: u32) -> u32 {
+unsafe extern "C" fn set_header(this: This, k: usize, v: usize) -> u32 {
     let o = me(this);
     if o.ready != 1 {
         return err(E_UNEXPECTED, "This method cannot be called until the open method has been called.");
@@ -185,7 +185,7 @@ unsafe extern "C" fn set_header(this: This, k: u32, v: u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn get_header(this: This, k: u32, out: *mut u32) -> u32 {
+unsafe extern "C" fn get_header(this: This, k: usize, out: *mut usize) -> u32 {
     let o = me(this);
     let Some(r) = &o.resp else { return pending() };
     let want = from_bstr(k);
@@ -196,7 +196,7 @@ unsafe extern "C" fn get_header(this: This, k: u32, out: *mut u32) -> u32 {
     put_bstr(out, &v.unwrap_or_default())
 }
 
-unsafe extern "C" fn all_headers(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn all_headers(this: This, out: *mut usize) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &r.headers),
         None => pending(),
@@ -210,8 +210,7 @@ unsafe extern "C" fn send_m(this: This, body: Variant) -> u32 {
     }
     let v = body.deref();
     let data: Vec<u8> = if v.vt == VT_ARRAY | VT_UI1 && v.lo != 0 {
-        let sa = v.lo as *const u32;
-        unsafe { core::slice::from_raw_parts(*sa.add(3) as *const u8, *sa.add(4) as usize) }.to_vec()
+        unsafe { array_bytes(v.lo) }.to_vec()
     } else if let Some((d, n)) = node_of(v.unk()) {
         let d = unsafe { &*d };
         if n == 0 { crate::docm::saved_bytes(d) } else { crate::ser::xml(d, n, true).into_bytes() }
@@ -226,10 +225,10 @@ unsafe extern "C" fn send_m(this: This, body: Variant) -> u32 {
     o.resp = r;
     o.ready = 4;
     if o.onready != 0 {
-        let params = [0u32; 4];
+        let params = [0usize; 4];
         let null_iid = [0u8; 16];
         let cb = o.onready;
-        let invoke: unsafe extern "stdcall" fn(u32, i32, *const u8, u32, u32, *const u32, u32, u32, u32) -> u32 = unsafe { core::mem::transmute(vfn(cb, 6)) };
+        let invoke: unsafe extern "stdcall" fn(usize, i32, *const u8, u32, u32, *const usize, usize, usize, usize) -> u32 = unsafe { core::mem::transmute(vfn(cb, 6)) };
         add_ref(cb);
         unsafe { invoke(cb, 0, null_iid.as_ptr(), 0, 1, params.as_ptr(), 0, 0, 0) };
         release(cb);
@@ -254,14 +253,14 @@ unsafe extern "C" fn status(this: This, out: *mut i32) -> u32 {
     }
 }
 
-unsafe extern "C" fn status_text(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn status_text(this: This, out: *mut usize) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &r.status_text),
         None => pending(),
     }
 }
 
-unsafe extern "C" fn response_xml(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn response_xml(this: This, out: *mut usize) -> u32 {
     let o = me(this);
     let doc = crate::new_document();
     if let Some(r) = &o.resp {
@@ -272,7 +271,7 @@ unsafe extern "C" fn response_xml(this: This, out: *mut u32) -> u32 {
     put_obj(out, doc)
 }
 
-unsafe extern "C" fn response_text(this: This, out: *mut u32) -> u32 {
+unsafe extern "C" fn response_text(this: This, out: *mut usize) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &crate::enc::decode(&r.body)),
         None => pending(),
@@ -285,7 +284,7 @@ unsafe extern "C" fn response_body(this: This, out: *mut Variant) -> u32 {
     if sa == 0 {
         return E_OUTOFMEMORY;
     }
-    unsafe { core::ptr::copy_nonoverlapping(r.body.as_ptr(), *((sa + 12) as *const *mut u8), r.body.len()) };
+    unsafe { core::ptr::copy_nonoverlapping(r.body.as_ptr(), array_data(sa), r.body.len()) };
     put_var(out, Variant { vt: VT_ARRAY | VT_UI1, lo: sa, ..Default::default() })
 }
 
@@ -298,7 +297,7 @@ unsafe extern "C" fn ready_state(this: This, out: *mut i32) -> u32 {
     put_i32(out, me(this).ready)
 }
 
-unsafe extern "C" fn put_onready(this: This, cb: u32) -> u32 {
+unsafe extern "C" fn put_onready(this: This, cb: usize) -> u32 {
     let o = me(this);
     add_ref(cb);
     let old = core::mem::replace(&mut o.onready, cb);

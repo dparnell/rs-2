@@ -287,15 +287,13 @@ fn bad(t: &str, v: &str) -> String {
 fn bytes_var(b: &[u8]) -> Variant {
     let sa = unsafe { SafeArrayCreateVector(VT_UI1, 0, b.len() as u32) };
     if sa != 0 && !b.is_empty() {
-        let data = unsafe { *(sa as *const u32).add(3) } as *mut u8;
-        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), data, b.len()) };
+        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), array_data(sa), b.len()) };
     }
     Variant { vt: VT_ARRAY | VT_UI1, lo: sa, ..Default::default() }
 }
 
 fn f64_var(vt: u16, f: f64) -> Variant {
-    let b = f.to_bits();
-    Variant { vt, lo: b as u32, hi: (b >> 32) as u32, ..Default::default() }
+    Variant::long(vt, f.to_bits())
 }
 
 /// nodeTypedValue: `v` as a VARIANT of type `t`.
@@ -305,27 +303,25 @@ pub fn typed(t: &str, v: &str) -> Result<Variant, String> {
     }
     let w = v.trim();
     let n = || int(w).unwrap_or(0);
-    let var = |vt: u16, lo: u32, hi: u32| Variant { vt, lo, hi, ..Default::default() };
+    let var = |vt: u16, lo: u32| Variant { vt, lo: lo as usize, ..Default::default() };
     Ok(match t {
-        "int" | "i4" => var(VT_I4, n() as i32 as u32, 0),
-        "i1" => var(16, n() as i8 as u8 as u32, 0),
-        "i2" => var(2, n() as i16 as u16 as u32, 0),
+        "int" | "i4" => var(VT_I4, n() as i32 as u32),
+        "i1" => var(16, n() as i8 as u8 as u32),
+        "i2" => var(2, n() as i16 as u16 as u32),
         "i8" | "ui8" => {
-            let x = n() as i64 as u64;
-            var(if t == "i8" { 20 } else { 21 }, x as u32, (x >> 32) as u32)
+            Variant::long(if t == "i8" { 20 } else { 21 }, n() as i64 as u64)
         }
-        "ui1" => var(VT_UI1, n() as u32, 0),
-        "ui2" => var(18, n() as u32, 0),
-        "ui4" => var(19, n() as u32, 0),
+        "ui1" => var(VT_UI1, n() as u32),
+        "ui2" => var(18, n() as u32),
+        "ui4" => var(19, n() as u32),
         "float" | "r8" => f64_var(5, float(w).unwrap_or(0.0)),
-        "r4" => var(4, (float(w).unwrap_or(0.0) as f32).to_bits(), 0),
+        "r4" => var(4, (float(w).unwrap_or(0.0) as f32).to_bits()),
         "fixed.14.4" => {
-            let x = fixed(w).unwrap_or(0) as u64;
-            var(6, x as u32, (x >> 32) as u32)
+            Variant::long(6, fixed(w).unwrap_or(0) as u64)
         }
-        "boolean" => var(VT_BOOL, if matches!(w, "1" | "true") { 0xFFFF } else { 0 }, 0),
+        "boolean" => var(VT_BOOL, if matches!(w, "1" | "true") { 0xFFFF } else { 0 }),
         "date" | "time" | "time.tz" | "dateTime" | "dateTime.tz" => f64_var(7, ole_date(t, w).unwrap_or(0.0)),
-        "char" => var(18, v.chars().next().map(|c| c as u32).unwrap_or(0), 0),
+        "char" => var(18, v.chars().next().map(|c| c as u32).unwrap_or(0)),
         "bin.hex" => bytes_var(&unhex(w).unwrap_or_default()),
         "bin.base64" => bytes_var(&unbase64(w).unwrap_or_default()),
         _ => Variant::str(v),
@@ -362,11 +358,9 @@ pub fn text_of(t: &str, v: &Variant) -> Result<String, String> {
     let v = v.deref();
     let s = match t {
         "boolean" => String::from(if v.to_bool().ok_or_else(|| bad(t, "?"))? { "1" } else { "0" }),
-        "date" | "time" | "time.tz" | "dateTime" | "dateTime.tz" if v.vt == 7 => date_text(t, f64::from_bits(v.lo as u64 | (v.hi as u64) << 32)),
+        "date" | "time" | "time.tz" | "dateTime" | "dateTime.tz" if v.vt == 7 => date_text(t, f64::from_bits(v.val64())),
         "bin.hex" | "bin.base64" if v.vt == VT_ARRAY | VT_UI1 && v.lo != 0 => {
-            let sa = v.lo as *const u32;
-            let (data, count) = unsafe { (*sa.add(3), *sa.add(4)) };
-            let b = unsafe { core::slice::from_raw_parts(data as *const u8, count as usize) };
+            let b = unsafe { array_bytes(v.lo) };
             if t == "bin.hex" { b.iter().map(|x| format!("{x:02x}")).collect() } else { base64(b) }
         }
         _ => v.to_string().ok_or_else(|| bad(t, "?"))?,
