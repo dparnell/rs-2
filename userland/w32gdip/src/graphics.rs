@@ -608,14 +608,14 @@ pub extern "stdcall" fn GdipDeleteGraphics(g: *mut Graphics) -> Status {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetDC(g: *mut Graphics, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetDC(g: *mut Graphics, o: *mut usize) -> Status {
     let g = get!(g);
     let i = match g.dest {
-        Dest::Dc { hdc, .. } => return put(o, hdc),
+        Dest::Dc { hdc, .. } => return put(o, handle(hdc)),
         Dest::Image(i) => i,
     };
     if let Some((c, _)) = &g.lent {
-        return put(o, c.hdc);
+        return put(o, handle(c.hdc));
     }
     let Some(b) = (unsafe { (*i).bitmap() }) else { return NOT_IMPLEMENTED };
     let Some(mut c) = Canvas::new(b.w, b.h) else { return NO_MEMORY };
@@ -627,7 +627,7 @@ pub extern "stdcall" fn GdipGetDC(g: *mut Graphics, o: *mut u32) -> Status {
     let was = c.pixels().to_vec();
     let h = c.hdc;
     g.lent = Some((c, was));
-    put(o, h)
+    put(o, handle(h))
 }
 
 /// What GDI drew on a picture is there, opaque.
@@ -662,11 +662,11 @@ pub extern "stdcall" fn GdipFlush(g: *mut Graphics, _sync: u32) -> Status {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateHalftonePalette() -> u32 {
+pub extern "stdcall" fn GdipCreateHalftonePalette() -> usize {
     let p = wic::ops::fixed_palette(7, false);
     let mut l = alloc::vec![0x300u32 | (p.len() as u32) << 16];
     l.extend(p.iter().map(|c| (c >> 16 & 255) | c & 0xff00 | (c & 255) << 16));
-    unsafe { CreatePalette(l.as_ptr()) }
+    handle(unsafe { CreatePalette(l.as_ptr()) })
 }
 
 #[unsafe(no_mangle)]
@@ -1212,14 +1212,14 @@ pub extern "stdcall" fn GdipDrawImagePointRect(g: *mut Graphics, i: *mut Image, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipDrawImageRectRect(g: *mut Graphics, i: *mut Image, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, u: u32, a: *mut Attrs, _cb: u32, _data: u32) -> Status {
+pub extern "stdcall" fn GdipDrawImageRectRect(g: *mut Graphics, i: *mut Image, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, u: u32, a: *mut Attrs, _cb: usize, _data: usize) -> Status {
     let (g, i) = (get!(g), get!(i));
     let s = part(i, sx, sy, sw, sh, u);
     g.picture(i, s, &upright(rect(x, y, w, h)), unsafe { a.as_ref() })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipDrawImagePointsRect(g: *mut Graphics, i: *mut Image, p: *const PointF, n: i32, sx: f32, sy: f32, sw: f32, sh: f32, u: u32, a: *mut Attrs, _cb: u32, _data: u32) -> Status {
+pub extern "stdcall" fn GdipDrawImagePointsRect(g: *mut Graphics, i: *mut Image, p: *const PointF, n: i32, sx: f32, sy: f32, sw: f32, sh: f32, u: u32, a: *mut Attrs, _cb: usize, _data: usize) -> Status {
     let (g, i) = (get!(g), get!(i));
     let Some(p) = pts(p, n).filter(|_| n == 3) else { return INVALID };
     let s = part(i, sx, sy, sw, sh, u);

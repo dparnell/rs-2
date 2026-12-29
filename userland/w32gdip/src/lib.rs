@@ -31,12 +31,29 @@ mod metafile;
 mod path;
 mod pen;
 mod region;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod win;
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
 
 use alloc::alloc::{Layout, alloc, dealloc};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+
+/// The size of a pointer (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
+}
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
 
 pub type Status = u32;
 pub const OK: Status = 0;
@@ -196,61 +213,74 @@ pub fn screen_dpi() -> f64 {
 }
 
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
 
 // ---- Starting, memory ----
 
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn __w32t_GdiplusNotificationHook();
     fn __w32t_GdiplusNotificationUnhook();
 }
+#[cfg(target_arch = "x86_64")]
+use {GdiplusNotificationHook as __w32t_GdiplusNotificationHook, GdiplusNotificationUnhook as __w32t_GdiplusNotificationUnhook};
+
+/// GdiplusStartupInput.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StartupInput {
+    version: u32,
+    _debug: usize,
+    no_thread: i32,
+    _no_codecs: i32,
+}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdiplusStartup(token: *mut u32, input: *const u32, output: *mut u32) -> Status {
+pub extern "stdcall" fn GdiplusStartup(token: *mut usize, input: *const StartupInput, output: *mut usize) -> Status {
     if token.is_null() || input.is_null() {
         return INVALID;
     }
-    let i = many(input, 4).unwrap_or(&[0; 4]);
-    if i[0] != 1 && i[0] != 2 {
+    let i = unsafe { input.read_unaligned() };
+    if i.version != 1 && i.version != 2 {
         return 17;
     }
-    if i[2] != 0 {
+    if i.no_thread != 0 {
         // The program calls the hooks itself.
         if output.is_null() {
             return INVALID;
         }
         unsafe {
-            output.write_unaligned(__w32t_GdiplusNotificationHook as *const () as u32);
-            output.add(1).write_unaligned(__w32t_GdiplusNotificationUnhook as *const () as u32);
+            output.write_unaligned(__w32t_GdiplusNotificationHook as *const () as usize);
+            output.add(1).write_unaligned(__w32t_GdiplusNotificationUnhook as *const () as usize);
         }
     }
     put(token, 0x5253_3247)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdiplusShutdown(_token: u32) {}
+pub extern "stdcall" fn GdiplusShutdown(_token: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdiplusNotificationHook(token: *mut u32) -> Status {
+pub extern "stdcall" fn GdiplusNotificationHook(token: *mut usize) -> Status {
     put(token, 1)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdiplusNotificationUnhook(_token: u32) {}
+pub extern "stdcall" fn GdiplusNotificationUnhook(_token: usize) {}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipAlloc(n: u32) -> *mut u8 {
+pub extern "stdcall" fn GdipAlloc(n: usize) -> *mut u8 {
     // The size goes before it.
-    let Ok(l) = Layout::from_size_align(n as usize + 16, 16) else { return core::ptr::null_mut() };
+    let Ok(l) = Layout::from_size_align(n + 16, 16) else { return core::ptr::null_mut() };
     unsafe {
         let p = alloc(l);
         if p.is_null() {
             return p;
         }
-        *(p as *mut u32) = n;
+        *(p as *mut usize) = n;
         p.add(16)
     }
 }
@@ -260,12 +290,12 @@ pub extern "stdcall" fn GdipFree(p: *mut u8) {
     if !p.is_null() {
         unsafe {
             let p = p.sub(16);
-            dealloc(p, Layout::from_size_align_unchecked(*(p as *const u32) as usize + 16, 16));
+            dealloc(p, Layout::from_size_align_unchecked(*(p as *const usize) + 16, 16));
         }
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipTestControl(_c: u32, _p: u32) -> Status {
+pub extern "stdcall" fn GdipTestControl(_c: u32, _p: usize) -> Status {
     OK
 }

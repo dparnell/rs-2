@@ -200,6 +200,7 @@ pub struct Family {
     name: Vec<u16>,
 }
 
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     "__rs2_gdip_family:",
     "push ebp",
@@ -218,8 +219,13 @@ core::arch::global_asm!(
     "ret 16",
     f = sym family_found,
 );
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn __rs2_gdip_family();
+}
+#[cfg(target_arch = "x86_64")]
+extern "C" fn __rs2_gdip_family(lf: *const LogFont, _tm: usize, kind: u32, v: *mut Vec<Vec<u16>>) -> u32 {
+    family_found(lf, kind, v)
 }
 
 /// EnumFontFamiliesEx's: an ENUMLOGFONTEX, the kind of font, our list.
@@ -243,7 +249,7 @@ fn list() -> Vec<Vec<u16>> {
     let mut v: Vec<Vec<u16>> = Vec::new();
     unsafe {
         let dc = GetDC(0);
-        EnumFontFamiliesExW(dc, &LogFont::new(&[], 0, 0), __rs2_gdip_family as *const () as u32, &mut v as *mut _ as u32, 0);
+        EnumFontFamiliesExW(dc, &LogFont::new(&[], 0, 0), __rs2_gdip_family as *const () as usize, &mut v as *mut _ as usize, 0);
         ReleaseDC(0, dc);
     }
     v.sort_by_key(|n| lower(n));
