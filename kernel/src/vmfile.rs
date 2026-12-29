@@ -115,11 +115,15 @@ impl AddressSpace {
             }
             Ok(frames)
         })?;
+        // Other threads have changed the objects meanwhile, which the
+        // compiler does not expect of what `&mut self` stands for: from
+        // here on through a pointer it knows nothing about.
+        let s = unsafe { &mut *core::hint::black_box(self as *mut AddressSpace) };
         // The same object still, and the file as it was read?
-        let same = self.region_of(va).is_some_and(|(b, _, g)| b == base && Arc::ptr_eq(&f, &g)) && f.writes.load(Ordering::SeqCst) == writes;
+        let same = s.region_of(va).is_some_and(|(b, _, g)| b == base && Arc::ptr_eq(&f, &g)) && f.writes.load(Ordering::SeqCst) == writes;
         for (k, p) in got.into_iter().enumerate() {
             let at = va + k as u64 * PAGE64;
-            if !same || paging::entry(self.root, at).unwrap_or(0) != 0 || !paging::map(self.root, at, p, self.page_bits64(at)) {
+            if !same || paging::entry(s.root, at).unwrap_or(0) != 0 || !paging::map(s.root, at, p, s.page_bits64(at)) {
                 phys::free(p);
             }
         }
