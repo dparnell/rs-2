@@ -147,6 +147,37 @@ static void files(void)
         }
         check(found, "NtQueryDirectoryFile lists the file");
     }
+    {
+        typedef LONG (NTAPI *qproc)(HANDLE, ULONG, void *, ULONG, ULONG *);
+        typedef LONG (NTAPI *qsys)(ULONG, void *, ULONG, ULONG *);
+        HMODULE nt = GetModuleHandleA("NTDLL");
+        qproc qp = (qproc)(void *)GetProcAddress(nt, "ZwQueryInformationProcess");
+        qsys qs = (qsys)(void *)GetProcAddress(nt, "ZwQuerySystemInformation");
+        ULONG_PTR b[6] = {0};
+        ULONG got = 0;
+        int self = 0, names = 0;
+        char *list;
+        check(qp && qp(GetCurrentProcess(), 0, b, sizeof b, &got) == 0 && got == sizeof b && b[1] && b[4] == GetCurrentProcessId() && b[5], "ZwQueryInformationProcess: the PEB, the process's and its parent's id");
+        check(qs && qs(5, 0, 0, &got) == (LONG)0xC0000004 && got > 0, "ZwQuerySystemInformation says how much room the processes take");
+        list = malloc(got + 65536);
+        if (qs && qs(5, list, got + 65536, &got) == 0) {
+            char *p = list;
+            for (;;) {
+                /* ImageName at 56, then the priority and the two ids */
+                USHORT len = *(USHORT *)(p + 56);
+                WCHAR *name = *(WCHAR **)(p + 56 + sizeof(void *));
+                ULONG_PTR *id = (ULONG_PTR *)(p + (sizeof(void *) == 8 ? 80 : 68));
+                if (id[0] == GetCurrentProcessId())
+                    self = id[1] == b[5] && *(ULONG *)(p + 4) >= 1 && len >= 10 && !wcsnicmp(name, L"KERN", 4);
+                names += len != 0;
+                if (!*(ULONG *)p)
+                    break;
+                p += *(ULONG *)p;
+            }
+        }
+        check(self && names > 1, "... and lists them with their names and parents");
+        free(list);
+    }
     CloseHandle(d);
     check(SetFileInformationByHandle(h, FileDispositionInfo, &del, sizeof del), "SetFileInformationByHandle: delete at close");
     CloseHandle(h);

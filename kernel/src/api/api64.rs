@@ -158,7 +158,6 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
     (730, 0),          // Rs2SyncFile(pv, cb)
     (731, 0),          // Rs2UnmapFile(pv, cb)
-    (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

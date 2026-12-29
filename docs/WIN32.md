@@ -1195,6 +1195,10 @@ W32SHELL.DLL is SHELL32:
   or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
   drop from other programs (none comes), the notification area and
   change notifications accept what they are given.
+- Vista's file dialogs (filedlg.rs): IFileOpenDialog, IFileSaveDialog and
+  IFileDialogEvents stand on COMDLG32's dialogs, with folders to choose
+  (FOS_PICKFOLDERS), another text on the OK button, IShellItem and
+  IShellItemArray for what was chosen. FDLG32 and FDLG64 test them.
 - SHBrowseForFolder is a modal window (browse.rs) with the caller's
   title, a status line (BIF_STATUSTEXT), OK and Cancel and a tree of
   folders, My Computer's drives and their folders read as they are
