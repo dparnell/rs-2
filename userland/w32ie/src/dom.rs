@@ -21,18 +21,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::browser::Browser;
+use crate::browser::{Browser, DispParams};
 use crate::com::*;
 use crate::dom_gen as g;
-use crate::log;
+use crate::{log, PTR};
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.GetMessageW"]
-    fn GetMessageW(msg: *mut [u32; 8], h: u32, lo: u32, hi: u32) -> i32;
+    fn GetMessageW(msg: *mut [usize; 8], h: u32, lo: u32, hi: u32) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
-    fn DispatchMessageW(msg: *const [u32; 8]) -> u32;
+    fn DispatchMessageW(msg: *const [usize; 8]) -> usize;
     #[link_name = "W32USER.GetWindowThreadProcessId"]
-    fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32;
+    fn GetWindowThreadProcessId(h: u32, pid: usize) -> u32;
     #[link_name = "W32KERN.GetCurrentThreadId"]
     fn GetCurrentThreadId() -> u32;
 }
@@ -61,7 +61,7 @@ pub struct DomState {
     /// The page's number: objects of an older page are gone.
     pub page: u32,
     /// The objects here: (page, number, Obj).
-    objs: Vec<(u32, u32, u32)>,
+    objs: Vec<(u32, u32, usize)>,
     /// The program's objects (by number - 1; window.external is 0).
     hosts: Vec<Ref>,
     /// Answers come: (request, ok, value or message).
@@ -75,7 +75,7 @@ pub struct Obj {
     vtbls: [*const Fp; g::COUNT],
     refs: AtomicU32,
     /// The browser (AddRef'd).
-    browser: u32,
+    browser: usize,
     handle: u32,
     /// The page it is of (u32::MAX: the document and the window, which
     /// are the page's whichever page it is).
@@ -142,7 +142,7 @@ pub fn new_page(b: &Browser) {
 }
 
 /// An interface `iface` of the page's object `handle` (AddRef'd).
-pub fn object(b: &Browser, handle: u32, kind: &str, iface: usize) -> u32 {
+pub fn object(b: &Browser, handle: u32, kind: &str, iface: usize) -> usize {
     if handle == 0 && (iface == g::I_IDISPATCH || iface == g::I_IHTMLDOCUMENT2) {
         // The document is the Document object.
         return crate::document::get(b);
@@ -152,7 +152,7 @@ pub fn object(b: &Browser, handle: u32, kind: &str, iface: usize) -> u32 {
     if let Some(&(_, _, p)) = st.dom.objs.iter().find(|o| o.0 == page && o.1 == handle) {
         let o = unsafe { &*(p as *const Obj) };
         o.refs.fetch_add(1, Ordering::SeqCst);
-        return p + 4 * iface as u32;
+        return p + PTR * iface;
     }
     add_ref(b.unk());
     let kind = match handle {
@@ -161,15 +161,15 @@ pub fn object(b: &Browser, handle: u32, kind: &str, iface: usize) -> u32 {
         _ => kind,
     };
     let o = Box::new(Obj { vtbls: g::vtbls(), refs: AtomicU32::new(1), browser: b.unk(), handle, page, kind: String::from(kind) });
-    let p = Box::into_raw(o) as u32;
+    let p = Box::into_raw(o) as usize;
     st.dom.objs.push((page, handle, p));
-    p + 4 * iface as u32
+    p + PTR * iface
 }
 
 fn release_obj(o: &Obj) -> u32 {
     let n = o.refs.fetch_sub(1, Ordering::SeqCst) - 1;
     if n == 0 {
-        let p = o as *const Obj as u32;
+        let p = o as *const Obj as usize;
         let browser = o.browser;
         o.browser().st().dom.objs.retain(|x| x.2 != p);
         drop(unsafe { Box::from_raw(p as *mut Obj) });
@@ -179,13 +179,13 @@ fn release_obj(o: &Obj) -> u32 {
 }
 
 /// The Obj of an interface pointer of ours, and which interface.
-fn ours(p: u32) -> Option<(&'static Obj, usize)> {
+fn ours(p: usize) -> Option<(&'static Obj, usize)> {
     if p == 0 {
         return None;
     }
     let vt = unsafe { *(p as *const *const Fp) };
     let i = g::vtbls().iter().position(|&v| v == vt)?;
-    Some((unsafe { &*((p - 4 * i as u32) as *const Obj) }, i))
+    Some((unsafe { &*((p - PTR * i) as *const Obj) }, i))
 }
 
 /// Whether an object of the page's kind has the interface.
@@ -232,7 +232,7 @@ pub fn iface_of(iid: &Guid) -> Option<usize> {
     g::IIDS.iter().position(|i| i == iid).or_else(|| g::ALIASES.iter().find(|a| a.0 == *iid).map(|a| a.1))
 }
 
-fn qi(o: &Obj, iid: *const Guid, out: *mut u32) -> u32 {
+fn qi(o: &Obj, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -240,14 +240,14 @@ fn qi(o: &Obj, iid: *const Guid, out: *mut u32) -> u32 {
     if o.handle == 0 && iface_of(&gd).is_none_or(|i| i != g::I_IHTMLDOCUMENT3 && i != g::I_IHTMLDOMNODE) {
         // The Document's own (IHTMLDocument2, IPersistStreamInit...).
         let d = crate::document::get(o.browser());
-        let r = call(d, 0, &[iid as u32, out as u32]);
+        let r = call(d, 0, &[iid as usize, out as usize]);
         release(d);
         return r;
     }
     match iface_of(&gd) {
         Some(i) if has(&o.kind, i) => {
             o.refs.fetch_add(1, Ordering::SeqCst);
-            put(out, o as *const Obj as u32 + 4 * i as u32);
+            put(out, o as *const Obj as usize + PTR * i);
             S_OK
         }
         _ => {
@@ -265,7 +265,7 @@ fn qi(o: &Obj, iid: *const Guid, out: *mut u32) -> u32 {
 
 /// A program's object for the page: one of the page's own, else a host
 /// object.
-fn object_token(b: &Browser, p: u32) -> String {
+fn object_token(b: &Browser, p: usize) -> String {
     if p == 0 {
         return "n".into();
     }
@@ -303,7 +303,7 @@ pub fn token(b: &Browser, v: *const Variant) -> String {
         VT_BSTR => alloc::format!("s{}", show(&bstr_text(a.lo))),
         VT_DISPATCH | VT_UNKNOWN => object_token(b, a.lo),
         _ => match convert(&a, 5) {
-            Some(d) => alloc::format!("d{}", f64::from_bits(d.lo as u64 | (d.hi as u64) << 32)),
+            Some(d) => alloc::format!("d{}", d.as_f64()),
             None => match var_text(&a) {
                 Some(t) => alloc::format!("s{}", show(&t)),
                 None => "u".into(),
@@ -349,7 +349,7 @@ fn truth(t: &str) -> bool {
 
 /// An object value for the program as interface `iface` (0 if it is
 /// not one).
-fn object_out(b: &Browser, t: &str, iface: usize) -> u32 {
+fn object_out(b: &Browser, t: &str, iface: usize) -> usize {
     let (k, rest) = t.split_at(t.len().min(1));
     match k {
         "o" => {
@@ -378,11 +378,8 @@ pub fn variant(b: &Browser, t: &str) -> Variant {
         "b" => Variant::bool(rest == "1"),
         "d" => match rest.parse::<f64>() {
             // Whole numbers as VT_I4, as JScript gives them.
-            Ok(n) if n >= i32::MIN as f64 && n <= i32::MAX as f64 && (n as i32) as f64 == n => Variant::of(VT_I4, n as i32 as u32),
-            Ok(n) => {
-                let bits = n.to_bits();
-                Variant { vt: 5, r: [0; 3], lo: bits as u32, hi: (bits >> 32) as u32 }
-            }
+            Ok(n) if n >= i32::MIN as f64 && n <= i32::MAX as f64 && (n as i32) as f64 == n => Variant::i4(n as i32),
+            Ok(n) => Variant::r8(n),
             Err(_) => Variant::default(),
         },
         "s" => Variant::str(&w(rest)),
@@ -434,7 +431,8 @@ pub fn request(b: &Browser, page: u32, kind: u8, handle: u32, name: &str, args: 
         if !crate::view::connected(b) {
             return Err("WebRS2 has ended".into());
         }
-        let mut msg = [0u32; 8];
+        // (MSG is 28 bytes, 48 in Win64.)
+        let mut msg = [0usize; 8];
         if unsafe { GetMessageW(&mut msg, hwnd, crate::view::WM_LINE, crate::view::WM_LINE) } <= 0 {
             return Err("The page's window has gone".into());
         }
@@ -452,7 +450,7 @@ pub fn answered(b: &Browser, f: &[String]) {
 // ---- IDispatch ----
 
 /// GetIDsOfNames: every name has a DISPID.
-fn ids(names: *const u32, n: u32, out: *mut i32) -> u32 {
+fn ids(names: *const usize, n: u32, out: *mut i32) -> u32 {
     for i in 0..n as usize {
         let name = show(&wide(unsafe { *names.add(i) }));
         unsafe { out.add(i).write(dispid(&name)) };
@@ -462,11 +460,11 @@ fn ids(names: *const u32, n: u32, out: *mut i32) -> u32 {
 
 /// Invoke on the page's object `handle`.
 #[allow(clippy::too_many_arguments)]
-pub fn invoke(b: &Browser, page: u32, handle: u32, id: i32, flags: u32, params: *const [u32; 4], result: *mut Variant, exc: *mut u32) -> u32 {
+pub fn invoke(b: &Browser, page: u32, handle: u32, id: i32, flags: u32, params: *const DispParams, result: *mut Variant, exc: *mut ExcepInfo) -> u32 {
     let Some(name) = name_of(id) else { return DISP_E_MEMBERNOTFOUND };
-    let (vars, count) = if params.is_null() { (0, 0) } else { unsafe { ((*params)[0], (*params)[2]) } };
+    let (vars, count) = if params.is_null() { (core::ptr::null(), 0) } else { unsafe { ((*params).args as *const Variant, (*params).n as usize) } };
     // DISPPARAMS has the arguments last first.
-    let args: Vec<String> = (0..count).map(|i| token(b, (vars + (count - 1 - i) * 16) as *const Variant)).collect();
+    let args: Vec<String> = (0..count).map(|i| token(b, vars.wrapping_add(count - 1 - i))).collect();
     let kind = if flags & 0xC != 0 {
         2
     } else if flags & 3 == 3 {
@@ -483,14 +481,7 @@ pub fn invoke(b: &Browser, page: u32, handle: u32, id: i32, flags: u32, params: 
         }
         Err(e) => {
             if !exc.is_null() {
-                // EXCEPINFO: wCode, bstrSource, bstrDescription, bstrHelpFile,
-                // dwHelpContext, pvReserved, pfnDeferredFillIn, scode.
-                unsafe {
-                    core::ptr::write_bytes(exc, 0, 8);
-                    *exc.add(1) = bstr(&w("htmlfile"));
-                    *exc.add(2) = bstr(&w(&e));
-                    *exc.add(7) = E_FAIL;
-                }
+                unsafe { exc.write_unaligned(ExcepInfo { source: bstr(&w("htmlfile")), desc: bstr(&w(&e)), scode: E_FAIL, ..Default::default() }) };
             }
             DISP_E_EXCEPTION
         }
@@ -501,10 +492,26 @@ pub fn invoke(b: &Browser, page: u32, handle: u32, id: i32, flags: u32, params: 
 
 /// Every method of every interface (dom_gen.rs's thunks): `args` is the
 /// stack (this first), `code` the interface's number << 16 | the slot.
-pub extern "C" fn typed_call(args: *const u32, code: u32) -> u32 {
+#[cfg(target_arch = "x86")]
+pub extern "C" fn typed_call(args: *const usize, code: u32) -> u32 {
+    typed(args, code, core::ptr::null())
+}
+
+/// In x64 the first four arguments are in the stack's places for them, and
+/// `xmm` has the registers XMM1 to XMM3 (a float or double among the four
+/// is there).
+#[cfg(target_arch = "x86_64")]
+pub extern "C" fn typed_call(args: *const usize, code: u32, xmm: *const usize) -> u32 {
+    typed(args, code, xmm)
+}
+
+fn typed(args: *const usize, code: u32, xmm: *const usize) -> u32 {
+    const X64: bool = cfg!(target_arch = "x86_64");
     let iface = (code >> 16) as usize;
     let slot = (code & 0xFFFF) as usize;
     let a = |i: usize| unsafe { args.add(i).read_unaligned() };
+    // A float's or double's place.
+    let real = |i: usize| if X64 && i <= 3 { unsafe { xmm.add(i - 1).read() } } else { a(i) };
     let this = a(0);
     let (b, page, handle, o) = match ours(this) {
         Some((o, _)) => (o.browser(), o.page, o.handle, Some(o)),
@@ -515,16 +522,16 @@ pub extern "C" fn typed_call(args: *const u32, code: u32) -> u32 {
     };
     if let Some(o) = o {
         match slot {
-            0 => return qi(o, a(1) as *const Guid, a(2) as *mut u32),
+            0 => return qi(o, a(1) as *const Guid, a(2) as *mut usize),
             1 => return o.refs.fetch_add(1, Ordering::SeqCst) + 1,
             2 => return release_obj(o),
             3 => {
-                put(a(1) as *mut u32, 0);
+                put32(a(1) as *mut u32, 0);
                 return S_OK;
             }
             4 => return E_NOTIMPL,
-            5 => return ids(a(2) as *const u32, a(3), a(5) as *mut i32),
-            6 => return invoke(b, page, handle, a(1) as i32, a(4), a(5) as *const [u32; 4], a(6) as *mut Variant, a(7) as *mut u32),
+            5 => return ids(a(2) as *const usize, a(3) as u32, a(5) as *mut i32),
+            6 => return invoke(b, page, handle, a(1) as i32, a(4) as u32, a(5) as *const DispParams, a(6) as *mut Variant, a(7) as *mut ExcepInfo),
             _ => {}
         }
     }
@@ -536,30 +543,33 @@ pub extern "C" fn typed_call(args: *const u32, code: u32) -> u32 {
     }
     let mut p = 1usize;
     let mut ins: Vec<String> = Vec::new();
-    let mut out: Option<(u8, u32)> = None;
+    let mut out: Option<(u8, usize)> = None;
     for &k in s.params {
         match k {
             b'S' => ins.push(alloc::format!("s{}", show(&bstr_text(a(p))))),
-            b'V' => ins.push(token(b, unsafe { args.add(p) } as *const Variant)),
+            // (x64 has a VARIANT by value as a pointer to a copy.)
+            b'V' => ins.push(token(b, if X64 { a(p) } else { args.wrapping_add(p) as usize } as *const Variant)),
             b'B' => ins.push(alloc::format!("b{}", (a(p) as u16 != 0) as u8)),
             b'L' => ins.push(alloc::format!("d{}", a(p) as i32)),
-            b'F' => ins.push(alloc::format!("d{}", f32::from_bits(a(p)))),
-            b'D' => ins.push(alloc::format!("d{}", f64::from_bits(a(p) as u64 | (a(p + 1) as u64) << 32))),
+            b'F' => ins.push(alloc::format!("d{}", f32::from_bits(real(p) as u32))),
+            b'D' => ins.push(alloc::format!("d{}", f64::from_bits(if X64 { real(p) as u64 } else { a(p) as u64 | (a(p + 1) as u64) << 32 }))),
             b'A' => ins.push(alloc::format!("s{}", show(&crate::document::array_text(a(p))))),
             b'O' => ins.push(object_token(b, a(p))),
             b'X' => ins.push("u".into()),
             k => {
                 out = Some((k, a(p)));
-                // Cleared at its own size (a VARIANT_BOOL is 2 bytes).
+                // Cleared at its own size (a VARIANT_BOOL is 2 bytes, a
+                // BSTR or an object a pointer).
                 match k {
                     b'b' | b'h' => put16(a(p) as *mut u16, 0),
-                    _ => put(a(p) as *mut u32, 0),
+                    b's' | b'o' => put(a(p) as *mut usize, 0),
+                    _ => put32(a(p) as *mut u32, 0),
                 }
             }
         }
         p += match k {
-            b'V' => 4,
-            b'D' => 2,
+            b'V' if !X64 => 4,
+            b'D' if !X64 => 2,
             _ => 1,
         };
     }
@@ -582,14 +592,14 @@ pub extern "C" fn typed_call(args: *const u32, code: u32) -> u32 {
     }
     unsafe {
         match k {
-            b's' => *(ptr as *mut u32) = text(&r).map_or(0, |t| bstr(&w(&t))),
+            b's' => *(ptr as *mut usize) = text(&r).map_or(0, |t| bstr(&w(&t))),
             b'v' => (ptr as *mut Variant).write_unaligned(variant(b, &r)),
             b'b' => *(ptr as *mut u16) = if truth(&r) { 0xFFFF } else { 0 },
             b'l' => *(ptr as *mut i32) = number(&r).unwrap_or(0.0) as i32,
             b'h' => *(ptr as *mut i16) = number(&r).unwrap_or(0.0) as i16,
             b'f' => *(ptr as *mut f32) = number(&r).unwrap_or(0.0) as f32,
             b'd' => (ptr as *mut f64).write_unaligned(number(&r).unwrap_or(0.0)),
-            b'o' => *(ptr as *mut u32) = object_out(b, &r, s.out_iid as usize),
+            b'o' => *(ptr as *mut usize) = object_out(b, &r, s.out_iid as usize),
             _ => {}
         }
     }

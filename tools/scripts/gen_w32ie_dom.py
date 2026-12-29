@@ -3,8 +3,8 @@
 W32IE's page objects (docs/WIN32.md "The WebBrowser control").
 
 Reads the C vtables of MinGW-w64's mshtml.h. Every method of the listed
-interfaces gets a thunk that passes its arguments and a code (interface
-number << 16 | slot) to dom::typed_call, and a description: the DOM name
+interfaces gets a thunk (one for x86, one for x64) that passes its
+arguments and a code (interface number << 16 | slot) to dom::typed_call, and a description: the DOM name
 (get_X and put_X are the property X, other methods are called by their
 name) and the kinds of its parameters.
 
@@ -34,7 +34,7 @@ OUTS = {
     "BSTR *": "s", "VARIANT *": "v", "VARIANT_BOOL *": "b", "float *": "f", "double *": "d",
     "short *": "h", "SHORT *": "h", "USHORT *": "h",
 }
-SIZES = {"V": 16, "D": 8}
+SIZES = {"V": 16, "D": 8}  # x86's
 
 # The Document object (document.rs) is IHTMLDocument2 with these members
 # of its own; the rest go to the page like the others'.
@@ -66,7 +66,16 @@ def kind_of(t):
     return "X", None
 
 
-# IDispatch's methods (oaidl.h): their arguments are all 4 bytes.
+# x64: the argument registers go to their places on the stack, XMM1 to XMM3
+# to an array.
+X64_CALL = [
+    ".seh_proc __dom_call", "__dom_call:", "mov [rsp+8], rcx", "mov [rsp+16], rdx", "mov [rsp+24], r8", "mov [rsp+32], r9",
+    "sub rsp, 72", ".seh_stackalloc 72", ".seh_endprologue",
+    "movsd [rsp+40], xmm1", "movsd [rsp+48], xmm2", "movsd [rsp+56], xmm3",
+    "lea rcx, [rsp+80]", "mov edx, eax", "lea r8, [rsp+40]", "call {f}", "add rsp, 72", "ret", ".seh_endproc",
+]
+
+# IDispatch's methods (oaidl.h): their arguments are all 4 bytes (x86).
 IDISPATCH = [("QueryInterface", [("X", None)] * 2), ("AddRef", []), ("Release", []), ("GetTypeInfoCount", [("X", None)]),
              ("GetTypeInfo", [("X", None)] * 3), ("GetIDsOfNames", [("X", None)] * 5), ("Invoke", [("X", None)] * 8)]
 
@@ -124,6 +133,7 @@ def main():
     out.append("];")
     out.append("")
     asm = []
+    asm64 = ["    " + " ".join('"%s",' % x for x in X64_CALL)]
     decls = []
     vts = []
     for i, n in enumerate(names):
@@ -134,6 +144,7 @@ def main():
             nbytes = 4 + sum(SIZES.get(k, 4) for k, _ in kinds)
             t = "__dom_%d_%d" % (i, s)
             asm.append('    ".globl %s", "%s:", "push ebp", "mov ebp, esp", "and esp, -16", "sub esp, 8", "push %d", "lea eax, [ebp+8]", "push eax", "call {f}", "mov esp, ebp", "pop ebp", "ret %d",' % (t, t, i << 16 | s, nbytes))
+            asm64.append('    ".globl %s", "%s:", "mov eax, %d", "jmp __dom_call",' % (t, t, i << 16 | s))
             decls.append(t)
             entries.append(t)
             if s < 7:
@@ -165,11 +176,13 @@ def main():
             vts.append("pub static VT_DOC: Vtbl<%d> = Vtbl([%s]);" % (len(doc), ", ".join(doc)))
     out.append("pub static SLOTS: [&[Slot]; COUNT] = [%s];" % ", ".join("&SLOTS_%d" % i for i in range(len(names))))
     out.append("")
-    out.append("core::arch::global_asm!(")
-    out.extend(asm)
-    out.append("    f = sym crate::dom::typed_call,")
-    out.append(");")
-    out.append("")
+    for arch, lines in (("x86", asm), ("x86_64", asm64)):
+        out.append('#[cfg(target_arch = "%s")]' % arch)
+        out.append("core::arch::global_asm!(")
+        out.extend(lines)
+        out.append("    f = sym crate::dom::typed_call,")
+        out.append(");")
+        out.append("")
     out.append('unsafe extern "C" {')
     for d in decls:
         out.append("    fn %s();" % d)

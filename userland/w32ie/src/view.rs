@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::browser::{self, Browser, Rect, READYSTATE_COMPLETE, READYSTATE_LOADING};
 use crate::com::*;
-use crate::log;
+use crate::{log, PTR};
 
 #[derive(Default)]
 pub struct View {
@@ -33,57 +33,93 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.RegisterClassW"]
     fn RegisterClassW(wc: *const WndClass) -> u16;
     #[link_name = "W32USER.CreateWindowExW"]
-    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: u32, param: u32) -> u32;
+    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: usize, param: usize) -> usize;
     #[link_name = "W32USER.DestroyWindow"]
     fn DestroyWindow(h: u32) -> i32;
     #[link_name = "W32USER.DefWindowProcW"]
-    fn DefWindowProcW(h: u32, m: u32, w: u32, l: u32) -> u32;
+    fn DefWindowProcW(h: u32, m: u32, w: usize, l: usize) -> usize;
     #[link_name = "W32USER.PostMessageW"]
-    fn PostMessageW(h: u32, m: u32, w: u32, l: u32) -> i32;
-    #[link_name = "W32USER.SetWindowLongW"]
-    fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
-    #[link_name = "W32USER.GetWindowLongW"]
-    fn GetWindowLongW(h: u32, i: i32) -> u32;
+    fn PostMessageW(h: u32, m: u32, w: usize, l: usize) -> i32;
     #[link_name = "W32USER.MoveWindow"]
     fn MoveWindow(h: u32, x: i32, y: i32, w: i32, h2: i32, repaint: i32) -> i32;
     #[link_name = "W32USER.ShowWindow"]
     fn ShowWindow(h: u32, cmd: i32) -> i32;
     #[link_name = "W32USER.SetFocus"]
-    fn SetFocus(h: u32) -> u32;
+    fn SetFocus(h: u32) -> usize;
     #[link_name = "W32USER.BeginPaint"]
-    fn BeginPaint(h: u32, ps: *mut [u32; 16]) -> u32;
+    fn BeginPaint(h: u32, ps: *mut PaintStruct) -> usize;
     #[link_name = "W32USER.EndPaint"]
-    fn EndPaint(h: u32, ps: *const [u32; 16]) -> i32;
+    fn EndPaint(h: u32, ps: *const PaintStruct) -> i32;
     #[link_name = "W32USER.FillRect"]
     fn FillRect(hdc: u32, r: *const Rect, br: u32) -> i32;
     #[link_name = "W32USER.GetStockObject"]
-    fn GetStockObject(i: i32) -> u32;
+    fn GetStockObject(i: i32) -> usize;
     #[link_name = "W32USER.Rs2W32PmWindow"]
     fn Rs2W32PmWindow(h: u32, frame: u32) -> u32;
     #[link_name = "W32KERN.CreateThread"]
-    fn CreateThread(sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32;
+    fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, tid: *mut u32) -> usize;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.GetCurrentProcessId"]
     fn GetCurrentProcessId() -> u32;
 }
 
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "W32USER.SetWindowLongW"]
+    pub fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
+    #[link_name = "W32USER.GetWindowLongW"]
+    pub fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "stdcall" {
+    #[link_name = "W32USER.SetWindowLongPtrW"]
+    pub fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
+    #[link_name = "W32USER.GetWindowLongPtrW"]
+    pub fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+}
+
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2IeProc")]
     fn __w32t_Rs2IeProc();
 }
 
 #[repr(C)]
 struct WndClass {
     style: u32,
-    proc_: u32,
+    proc_: usize,
     cls_extra: i32,
     wnd_extra: i32,
-    hinst: u32,
-    icon: u32,
-    cursor: u32,
-    background: u32,
-    menu: u32,
-    name: u32,
+    hinst: usize,
+    icon: usize,
+    cursor: usize,
+    background: usize,
+    menu: usize,
+    name: usize,
+}
+
+/// PAINTSTRUCT.
+#[repr(C)]
+#[derive(Default)]
+struct PaintStruct {
+    hdc: usize,
+    erase: i32,
+    rc: Rect,
+    restore: i32,
+    update: i32,
+    reserved: [u8; 32],
+}
+
+/// OLEINPLACEFRAMEINFO.
+#[repr(C)]
+#[derive(Default)]
+struct FrameInfo {
+    cb: u32,
+    mdi: i32,
+    frame: usize,
+    accel: usize,
+    n_accel: u32,
 }
 
 const WS_CHILD: u32 = 0x4000_0000;
@@ -113,15 +149,15 @@ fn register() {
     let name = class_name();
     let wc = WndClass {
         style: 0,
-        proc_: __w32t_Rs2IeProc as *const () as usize as u32,
+        proc_: __w32t_Rs2IeProc as *const () as usize,
         cls_extra: 0,
-        wnd_extra: 4,
-        hinst: crate::HMOD.load(Ordering::Relaxed),
+        wnd_extra: PTR as i32,
+        hinst: crate::hmod(),
         icon: 0,
         cursor: 0,
         background: 0,
         menu: 0,
-        name: name.as_ptr() as u32,
+        name: name.as_ptr() as usize,
     };
     unsafe { RegisterClassW(&wc) };
 }
@@ -134,7 +170,7 @@ pub fn activate(b: &Browser, parent_hint: u32, pos_hint: Option<Rect>) -> u32 {
     }
     let site = b.st().site.clone();
     let ipsite = b.st().ipsite.clone().or_else(|| site.as_ref().and_then(|s| query(s.get(), &IID_IOLEINPLACESITE)));
-    let mut parent = 0u32;
+    let mut parent = 0usize;
     let mut pos = pos_hint.unwrap_or_default();
     if let Some(ip) = &ipsite {
         if call(ip.get(), 5, &[]) != S_OK {
@@ -142,17 +178,18 @@ pub fn activate(b: &Browser, parent_hint: u32, pos_hint: Option<Rect>) -> u32 {
             return E_FAIL;
         }
         call(ip.get(), 6, &[]);
-        call(ip.get(), 3, &[&mut parent as *mut u32 as u32]);
-        let (mut frame, mut doc) = (0u32, 0u32);
+        call(ip.get(), 3, &[&mut parent as *mut usize as usize]);
+        let (mut frame, mut doc) = (0usize, 0usize);
         let (mut p, mut clip) = (Rect::default(), Rect::default());
-        let mut fi = [20u32, 0, 0, 0, 0];
-        let r = call(ip.get(), 8, &[&mut frame as *mut u32 as u32, &mut doc as *mut u32 as u32, &mut p as *mut Rect as u32, &mut clip as *mut Rect as u32, fi.as_mut_ptr() as u32]);
+        let mut fi = FrameInfo { cb: size_of::<FrameInfo>() as u32, ..Default::default() };
+        let r = call(ip.get(), 8, &[&mut frame as *mut usize as usize, &mut doc as *mut usize as usize, &mut p as *mut Rect as usize, &mut clip as *mut Rect as usize, &mut fi as *mut FrameInfo as usize]);
         if !failed(r) && p.r > p.l {
             pos = p;
         }
         release(frame);
         release(doc);
     }
+    let mut parent = parent as u32;
     if parent == 0 {
         parent = parent_hint;
     }
@@ -163,12 +200,12 @@ pub fn activate(b: &Browser, parent_hint: u32, pos_hint: Option<Rect>) -> u32 {
     register();
     let visible = b.st().props.iter().find(|p| p.0 == 402).is_none_or(|p| p.1 != 0);
     let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | if visible { WS_VISIBLE } else { 0 };
-    let h = unsafe { CreateWindowExW(0, class_name().as_ptr(), core::ptr::null(), style, pos.l, pos.t, pos.r - pos.l, pos.b - pos.t, parent, 0, crate::HMOD.load(Ordering::Relaxed), 0) };
+    let h = unsafe { CreateWindowExW(0, class_name().as_ptr(), core::ptr::null(), style, pos.l, pos.t, pos.r - pos.l, pos.b - pos.t, parent, 0, crate::hmod(), 0) } as u32;
     log!("activate: window {h:#x} in {parent:#x} at {},{} {}x{}", pos.l, pos.t, pos.r - pos.l, pos.b - pos.t);
     if h == 0 {
         return E_FAIL;
     }
-    unsafe { SetWindowLongW(h, 0, b as *const Browser as u32) };
+    unsafe { SetWindowLongPtrW(h, 0, b as *const Browser as usize) };
     let st = b.st();
     st.ipsite = ipsite;
     st.view.hwnd = h;
@@ -186,10 +223,10 @@ pub fn ui_activate(b: &Browser) {
         st.ui_active = true;
         if let Some(ip) = st.ipsite.clone() {
             call(ip.get(), 7, &[]);
-            let (mut frame, mut doc) = (0u32, 0u32);
+            let (mut frame, mut doc) = (0usize, 0usize);
             let (mut p, mut clip) = (Rect::default(), Rect::default());
-            let mut fi = [20u32, 0, 0, 0, 0];
-            call(ip.get(), 8, &[&mut frame as *mut u32 as u32, &mut doc as *mut u32 as u32, &mut p as *mut Rect as u32, &mut clip as *mut Rect as u32, fi.as_mut_ptr() as u32]);
+            let mut fi = FrameInfo { cb: size_of::<FrameInfo>() as u32, ..Default::default() };
+            call(ip.get(), 8, &[&mut frame as *mut usize as usize, &mut doc as *mut usize as usize, &mut p as *mut Rect as usize, &mut clip as *mut Rect as usize, &mut fi as *mut FrameInfo as usize]);
             let frame = Ref::take(frame);
             release(doc);
             if let Some(f) = &frame {
@@ -223,7 +260,7 @@ pub fn deactivate(b: &Browser) {
     stop(b);
     if h != 0 {
         unsafe {
-            SetWindowLongW(h, 0, 0);
+            SetWindowLongPtrW(h, 0, 0);
             DestroyWindow(h);
         }
         b.st().view.hwnd = 0;
@@ -259,7 +296,7 @@ pub fn rect(b: &Browser) -> [i32; 4] {
 }
 
 pub fn fill_white(hdc: u32, r: Rect) {
-    unsafe { FillRect(hdc, &r, GetStockObject(0)) };
+    unsafe { FillRect(hdc, &r, GetStockObject(0) as u32) };
 }
 
 // ---- WebRS2 ----
@@ -322,10 +359,10 @@ fn start(b: &Browser) {
     }
     st.view.pipe = pipe;
     st.view.page = 0;
-    let arg = Box::into_raw(Box::new((pipe, st.view.hwnd))) as u32;
-    let t = unsafe { CreateThread(0, 0x10000, __iev_reader as *const () as usize as u32, arg, 0, core::ptr::null_mut()) };
+    let arg = Box::into_raw(Box::new((pipe, st.view.hwnd))) as usize;
+    let t = unsafe { CreateThread(0, 0x10000, __iev_reader as *const () as usize, arg, 0, core::ptr::null_mut()) };
     if t != 0 {
-        unsafe { CloseHandle(t) };
+        unsafe { CloseHandle(t as u32) };
     }
 }
 
@@ -407,7 +444,7 @@ pub fn send(b: &Browser, fields: &[&str]) {
     }
 }
 
-unsafe extern "C" fn reader(arg: u32) -> u32 {
+unsafe extern "C" fn reader(arg: usize) -> u32 {
     let (pipe, hwnd) = *unsafe { Box::from_raw(arg as *mut (u32, u32)) };
     if unsafe { os2::DosConnectNPipe(pipe) } == 0 {
         let mut pending: Vec<u8> = Vec::new();
@@ -421,14 +458,14 @@ unsafe extern "C" fn reader(arg: u32) -> u32 {
             while let Some(i) = pending.iter().position(|&c| c == b'\n') {
                 let line: Vec<u8> = pending.drain(..=i).take(i).collect();
                 let p = Box::into_raw(Box::new(line));
-                if unsafe { PostMessageW(hwnd, WM_LINE, pipe, p as u32) } == 0 {
+                if unsafe { PostMessageW(hwnd, WM_LINE, pipe as usize, p as usize) } == 0 {
                     drop(unsafe { Box::from_raw(p) });
                     return 0;
                 }
             }
         }
     }
-    unsafe { PostMessageW(hwnd, WM_LINE, pipe, 0) };
+    unsafe { PostMessageW(hwnd, WM_LINE, pipe as usize, 0) };
     0
 }
 
@@ -438,8 +475,8 @@ crate::com_thunks! {
 
 /// The control's window procedure.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
-    let p = unsafe { GetWindowLongW(h, 0) };
+pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
+    let p = unsafe { GetWindowLongPtrW(h, 0) };
     if p == 0 {
         if m == WM_LINE && lp != 0 {
             drop(unsafe { Box::from_raw(lp as *mut Vec<u8>) });
@@ -450,7 +487,7 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
     match m {
         WM_LINE => {
             let line = (lp != 0).then(|| *unsafe { Box::from_raw(lp as *mut Vec<u8>) });
-            if wp == b.st().view.pipe {
+            if wp as u32 == b.st().view.pipe {
                 match line {
                     Some(l) => {
                         let text = String::from_utf8_lossy(&l);
@@ -471,7 +508,7 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
             0
         }
         WM_SIZE => {
-            send(b, &["size", &alloc::format!("{}", lp & 0xFFFF), &alloc::format!("{}", lp >> 16)]);
+            send(b, &["size", &alloc::format!("{}", lp & 0xFFFF), &alloc::format!("{}", lp as u32 >> 16)]);
             0
         }
         WM_SETFOCUS => {
@@ -480,10 +517,9 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
         }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let mut ps = [0u32; 16];
-            let hdc = unsafe { BeginPaint(h, &mut ps) };
-            let r = Rect { l: ps[2] as i32, t: ps[3] as i32, r: ps[4] as i32, b: ps[5] as i32 };
-            fill_white(hdc, r);
+            let mut ps = PaintStruct::default();
+            let hdc = unsafe { BeginPaint(h, &mut ps) } as u32;
+            fill_white(hdc, ps.rc);
             unsafe { EndPaint(h, &ps) };
             0
         }
@@ -491,7 +527,7 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
             // The container's window went first.
             stop(b);
             b.st().view.hwnd = 0;
-            unsafe { SetWindowLongW(h, 0, 0) };
+            unsafe { SetWindowLongPtrW(h, 0, 0) };
             0
         }
         _ => unsafe { DefWindowProcW(h, m, wp, lp) },
@@ -583,8 +619,8 @@ fn on_line(b: &Browser, f: &[String]) {
             st.back = back;
             st.forward = fwd;
             // CommandStateChange(CSC_NAVIGATEBACK, CSC_NAVIGATEFORWARD).
-            browser::fire(b, 105, &[Variant::of(VT_I4, 2), Variant::bool(back)]);
-            browser::fire(b, 105, &[Variant::of(VT_I4, 1), Variant::bool(fwd)]);
+            browser::fire(b, 105, &[Variant::i4(2), Variant::bool(back)]);
+            browser::fire(b, 105, &[Variant::i4(1), Variant::bool(fwd)]);
         }
         _ => {}
     }
