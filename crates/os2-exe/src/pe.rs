@@ -1,5 +1,6 @@
-//! The Portable Executable format (PE32) of 32-bit Windows programs and
-//! DLLs, as rs2's Win32 layer loads them (docs/WIN32.md).
+//! The Portable Executable format of Windows programs and DLLs, 32-bit
+//! (PE32) and 64-bit (PE32+), as rs2's Win32 layer loads them
+//! (docs/WIN32.md, docs/WIN64.md).
 //!
 //! Only what a loader needs: the file and optional headers, the sections,
 //! the data directories, the import and export tables, base relocations
@@ -57,10 +58,12 @@ pub mod subsystem {
 }
 
 pub const MACHINE_I386: u16 = 0x014c;
+pub const MACHINE_AMD64: u16 = 0x8664;
 pub const MAGIC_PE32: u16 = 0x010b;
 pub const MAGIC_PE32_PLUS: u16 = 0x020b;
 
-/// The file header and the PE32 optional header.
+/// The file header and the optional header (PE32's or PE32+'s: addresses
+/// and sizes that are 64 bits in PE32+ are so here).
 #[derive(Debug, Clone, Default)]
 pub struct Header {
     pub machine: u16,
@@ -72,7 +75,7 @@ pub struct Header {
     pub linker: (u8, u8),
     pub code_size: u32,
     pub entry: u32,
-    pub image_base: u32,
+    pub image_base: u64,
     pub section_alignment: u32,
     pub file_alignment: u32,
     pub os_version: (u16, u16),
@@ -81,15 +84,20 @@ pub struct Header {
     pub headers_size: u32,
     pub subsystem: u16,
     pub dll_characteristics: u16,
-    pub stack_reserve: u32,
-    pub stack_commit: u32,
-    pub heap_reserve: u32,
-    pub heap_commit: u32,
+    pub stack_reserve: u64,
+    pub stack_commit: u64,
+    pub heap_reserve: u64,
+    pub heap_commit: u64,
     /// (RVA, size) of each data directory.
     pub dirs: Vec<(u32, u32)>,
 }
 
 impl Header {
+    /// A PE32+ image (64-bit).
+    pub fn is_plus(&self) -> bool {
+        self.magic == MAGIC_PE32_PLUS
+    }
+
     pub fn is_dll(&self) -> bool {
         self.characteristics & chars::DLL != 0
     }
@@ -164,10 +172,10 @@ pub struct Exports<'a> {
 /// cover).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tls {
-    pub start: u32,
-    pub end: u32,
-    pub index: u32,
-    pub callbacks: u32,
+    pub start: u64,
+    pub end: u64,
+    pub index: u64,
+    pub callbacks: u64,
     pub zero_fill: u32,
     pub characteristics: u32,
 }
@@ -179,6 +187,7 @@ pub mod reloc {
     pub const LOW: u8 = 2;
     pub const HIGHLOW: u8 = 3;
     pub const HIGHADJ: u8 = 4;
+    pub const DIR64: u8 = 10;
 }
 
 pub struct Module<'a> {
@@ -218,13 +227,16 @@ impl<'a> Module<'a> {
         };
         let o = f + 20;
         h.magic = r.u16(o)?;
-        if h.magic != MAGIC_PE32 {
-            return Err(Error::Unsupported("PE32+ image"));
-        }
+        let plus = match h.magic {
+            MAGIC_PE32 => false,
+            MAGIC_PE32_PLUS => true,
+            _ => return Err(Error::Unsupported("optional header")),
+        };
         h.linker = (r.u8(o + 2)?, r.u8(o + 3)?);
         h.code_size = r.u32(o + 4)?;
         h.entry = r.u32(o + 16)?;
-        h.image_base = r.u32(o + 28)?;
+        // PE32's BaseOfData and ImageBase are PE32+'s ImageBase.
+        h.image_base = if plus { r.u64(o + 24)? } else { r.u32(o + 28)? as u64 };
         h.section_alignment = r.u32(o + 32)?;
         h.file_alignment = r.u32(o + 36)?;
         h.os_version = (r.u16(o + 40)?, r.u16(o + 42)?);
@@ -233,16 +245,21 @@ impl<'a> Module<'a> {
         h.headers_size = r.u32(o + 60)?;
         h.subsystem = r.u16(o + 68)?;
         h.dll_characteristics = r.u16(o + 70)?;
-        h.stack_reserve = r.u32(o + 72)?;
-        h.stack_commit = r.u32(o + 76)?;
-        h.heap_reserve = r.u32(o + 80)?;
-        h.heap_commit = r.u32(o + 84)?;
-        let ndirs = (r.u32(o + 92)? as usize).min(16);
+        // The stack's and the heap's sizes, then LoaderFlags, the number of
+        // data directories and the directories.
+        let word = |i: usize| if plus { r.u64(o + 72 + i * 8) } else { r.u32(o + 72 + i * 4).map(u64::from) };
+        h.stack_reserve = word(0)?;
+        h.stack_commit = word(1)?;
+        h.heap_reserve = word(2)?;
+        h.heap_commit = word(3)?;
+        let d0 = if plus { 112 } else { 96 };
+        let ndirs = (r.u32(o + d0 - 4)? as usize).min(16);
         for i in 0..ndirs {
-            if 96 + i * 8 + 8 > h.optional_size as usize {
+            let d = d0 + i * 8;
+            if d + 8 > h.optional_size as usize {
                 break;
             }
-            h.dirs.push((r.u32(o + 96 + i * 8)?, r.u32(o + 100 + i * 8)?));
+            h.dirs.push((r.u32(o + d)?, r.u32(o + d + 4)?));
         }
         let mut sections = Vec::with_capacity(h.sections as usize);
         let s0 = o + h.optional_size as usize;
@@ -284,6 +301,16 @@ impl<'a> Module<'a> {
     fn u32_at(&self, rva: u32) -> Result<u32, Error> {
         let b = self.rva(rva, 4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64_at(&self, rva: u32) -> Result<u64, Error> {
+        let b = self.rva(rva, 8)?;
+        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+
+    /// An address-sized word of the image.
+    fn word_at(&self, rva: u32) -> Result<u64, Error> {
+        if self.header.is_plus() { self.u64_at(rva) } else { self.u32_at(rva).map(u64::from) }
     }
 
     fn u16_at(&self, rva: u32) -> Result<u16, Error> {
@@ -338,6 +365,7 @@ impl<'a> Module<'a> {
     pub fn imports(&self) -> Result<Vec<Import<'a>>, Error> {
         let mut v = Vec::new();
         let Some((mut at, _)) = self.header.dir(dir::IMPORT) else { return Ok(v) };
+        let (width, by_ordinal) = if self.header.is_plus() { (8, 1 << 63) } else { (4, 1 << 31) };
         loop {
             let ilt = self.u32_at(at)?;
             let name = self.u32_at(at + 12)?;
@@ -352,18 +380,19 @@ impl<'a> Module<'a> {
             let mut slot = iat;
             let mut entries = Vec::new();
             loop {
-                let e = self.u32_at(t)?;
+                let e = self.word_at(t)?;
                 if e == 0 {
                     break;
                 }
-                let by = if e & 0x8000_0000 != 0 {
+                let by = if e & by_ordinal != 0 {
                     ImportBy::Ordinal(e as u16)
                 } else {
-                    ImportBy::Name { hint: self.u16_at(e)?, name: self.str_at(e + 2)? }
+                    let n = e as u32 & 0x7fff_ffff;
+                    ImportBy::Name { hint: self.u16_at(n)?, name: self.str_at(n + 2)? }
                 };
                 entries.push((slot, by));
-                t += 4;
-                slot += 4;
+                t += width;
+                slot += width;
                 if entries.len() > 65536 {
                     return Err(Error::Invalid("import table"));
                 }
@@ -431,27 +460,34 @@ impl<'a> Module<'a> {
     /// The TLS directory.
     pub fn tls(&self) -> Result<Option<Tls>, Error> {
         let Some((at, _)) = self.header.dir(dir::TLS) else { return Ok(None) };
+        let w = if self.header.is_plus() { 8 } else { 4 };
         Ok(Some(Tls {
-            start: self.u32_at(at)?,
-            end: self.u32_at(at + 4)?,
-            index: self.u32_at(at + 8)?,
-            callbacks: self.u32_at(at + 12)?,
-            zero_fill: self.u32_at(at + 16)?,
-            characteristics: self.u32_at(at + 20)?,
+            start: self.word_at(at)?,
+            end: self.word_at(at + w)?,
+            index: self.word_at(at + 2 * w)?,
+            callbacks: self.word_at(at + 3 * w)?,
+            zero_fill: self.u32_at(at + 4 * w)?,
+            characteristics: self.u32_at(at + 4 * w + 4)?,
         }))
     }
 }
 
 /// Apply base relocations to an image laid out by [`Module::image`],
 /// moved by `delta` (new base - preferred base).
-pub fn relocate(img: &mut [u8], relocs: &[(u32, u8)], delta: u32) {
+pub fn relocate(img: &mut [u8], relocs: &[(u32, u8)], delta: u64) {
     let rd = |img: &[u8], at: usize| img.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     for &(rva, ty) in relocs {
         let at = rva as usize;
         match ty {
             reloc::HIGHLOW => {
                 if let Some(v) = rd(img, at) {
-                    img[at..at + 4].copy_from_slice(&v.wrapping_add(delta).to_le_bytes());
+                    img[at..at + 4].copy_from_slice(&v.wrapping_add(delta as u32).to_le_bytes());
+                }
+            }
+            reloc::DIR64 => {
+                if let Some(b) = img.get_mut(at..at + 8) {
+                    let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+                    b.copy_from_slice(&v.wrapping_add(delta).to_le_bytes());
                 }
             }
             reloc::HIGH => {
@@ -468,5 +504,113 @@ pub fn relocate(img: &mut [u8], relocs: &[(u32, u8)], delta: u32) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(b: &mut [u8], at: usize, v: &[u8]) {
+        b[at..at + v.len()].copy_from_slice(v);
+    }
+
+    /// An image of one section at RVA 0x1000 (file offset 0x200) with an
+    /// import by name and one by ordinal, a pointer to relocate and a TLS
+    /// directory. `plus`: PE32+.
+    fn image(plus: bool) -> Vec<u8> {
+        let mut b = alloc::vec![0u8; 0x600];
+        let w = if plus { 8usize } else { 4 };
+        put(&mut b, 0, b"PE\0\0");
+        put(&mut b, 4, &(if plus { MACHINE_AMD64 } else { MACHINE_I386 }).to_le_bytes());
+        put(&mut b, 6, &1u16.to_le_bytes());
+        let d0 = if plus { 112 } else { 96 };
+        put(&mut b, 20, &(d0 as u16 + 128).to_le_bytes());
+        let o = 24;
+        put(&mut b, o, &(if plus { MAGIC_PE32_PLUS } else { MAGIC_PE32 }).to_le_bytes());
+        put(&mut b, o + 16, &0x1234u32.to_le_bytes());
+        if plus {
+            put(&mut b, o + 24, &0x1_4000_0000u64.to_le_bytes());
+        } else {
+            put(&mut b, o + 28, &0x40_0000u32.to_le_bytes());
+        }
+        put(&mut b, o + 56, &0x2000u32.to_le_bytes());
+        put(&mut b, o + 60, &0x200u32.to_le_bytes());
+        for (i, v) in [0x20_0000u32, 0x1000, 0x10_0000, 0x2000].iter().enumerate() {
+            put(&mut b, o + 72 + i * w, &v.to_le_bytes());
+        }
+        put(&mut b, o + d0 - 4, &16u32.to_le_bytes());
+        let dir = |b: &mut [u8], i: usize, rva: u32, size: u32| {
+            put(b, o + d0 + i * 8, &rva.to_le_bytes());
+            put(b, o + d0 + i * 8 + 4, &size.to_le_bytes());
+        };
+        dir(&mut b, dir::IMPORT, 0x1000, 40);
+        dir(&mut b, dir::BASERELOC, 0x1200, 12);
+        dir(&mut b, dir::TLS, 0x1280, 40);
+        let s = o + d0 + 128;
+        put(&mut b, s, b".data");
+        for (i, v) in [0x400u32, 0x1000, 0x400, 0x200].iter().enumerate() {
+            put(&mut b, s + 8 + i * 4, &v.to_le_bytes());
+        }
+        let at = |rva: usize| rva - 0x1000 + 0x200;
+        put(&mut b, at(0x1000), &0x1040u32.to_le_bytes());
+        put(&mut b, at(0x100c), &0x1100u32.to_le_bytes());
+        put(&mut b, at(0x1010), &0x1080u32.to_le_bytes());
+        put(&mut b, at(0x1040), &0x1110u32.to_le_bytes());
+        // The flag for an import by number is the word's top bit.
+        put(&mut b, at(0x1040) + w, &7u32.to_le_bytes());
+        b[at(0x1040) + 2 * w - 1] = 0x80;
+        put(&mut b, at(0x1100), b"KERNEL32.dll\0");
+        put(&mut b, at(0x1110), b"\x05\0Sleep\0");
+        // One relocation, of the word at 0x1300.
+        put(&mut b, at(0x1200), &0x1000u32.to_le_bytes());
+        put(&mut b, at(0x1204), &12u32.to_le_bytes());
+        let ty = if plus { reloc::DIR64 } else { reloc::HIGHLOW } as u16;
+        put(&mut b, at(0x1208), &(ty << 12 | 0x300).to_le_bytes());
+        for i in 0..4 {
+            put(&mut b, at(0x1280) + i * w, &(0x100 * i as u32 + 1).to_le_bytes());
+        }
+        put(&mut b, at(0x1280) + 4 * w, &0x55u32.to_le_bytes());
+        b
+    }
+
+    fn check(plus: bool) {
+        let b = image(plus);
+        let m = Module::parse(&b, 0).unwrap();
+        let h = &m.header;
+        assert_eq!(h.is_plus(), plus);
+        assert_eq!(h.image_base, if plus { 0x1_4000_0000 } else { 0x40_0000 });
+        assert_eq!((h.entry, h.image_size), (0x1234, 0x2000));
+        assert_eq!((h.stack_reserve, h.stack_commit, h.heap_reserve, h.heap_commit), (0x20_0000, 0x1000, 0x10_0000, 0x2000));
+        let w = if plus { 8 } else { 4 };
+        let i = m.imports().unwrap();
+        assert_eq!(i.len(), 1);
+        assert_eq!(i[0].dll, b"KERNEL32.dll");
+        assert_eq!(i[0].entries, [(0x1080, ImportBy::Name { hint: 5, name: b"Sleep" }), (0x1080 + w, ImportBy::Ordinal(7))]);
+        let t = m.tls().unwrap().unwrap();
+        assert_eq!((t.start, t.end, t.index, t.callbacks, t.zero_fill), (1, 0x101, 0x201, 0x301, 0x55));
+    }
+
+    #[test]
+    fn pe32() {
+        check(false);
+    }
+
+    #[test]
+    fn pe32_plus() {
+        check(true);
+    }
+
+    #[test]
+    fn relocations() {
+        let b = image(true);
+        let m = Module::parse(&b, 0).unwrap();
+        let r = m.relocations().unwrap();
+        assert_eq!(r, [(0x1300, reloc::DIR64)]);
+        // From 0x140000000 down to 0x10000: the delta wraps.
+        let mut img = m.image().unwrap();
+        img[0x1300..0x1308].copy_from_slice(&0x1_4000_1000u64.to_le_bytes());
+        relocate(&mut img, &r, 0x1_0000u64.wrapping_sub(m.header.image_base));
+        assert_eq!(img[0x1300..0x1308], 0x1_1000u64.to_le_bytes());
     }
 }

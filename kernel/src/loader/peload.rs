@@ -142,7 +142,7 @@ pub fn load(
     let movable = (!h.relocs_stripped() && !relocs.is_empty()) || codeless;
 
     // The base.
-    let preferred = h.image_base;
+    let preferred = h.image_base as u32;
     let base = if dll {
         // A DLL that can move, asking for a base in the window kept for
         // those that cannot (vm::DLL_WINDOW), goes elsewhere: InstallShield
@@ -195,7 +195,7 @@ pub fn load(
         }
     };
     if base != preferred {
-        pe::relocate(&mut img, &relocs, base.wrapping_sub(preferred));
+        pe::relocate(&mut img, &relocs, base.wrapping_sub(preferred) as u64);
         // The image's own header says where it is (GetModuleHandle(NULL)
         // and the PE readers in C runtimes look).
         let at = header + 4 + 20 + 28;
@@ -538,5 +538,6 @@ fn forwarder(f: &[u8]) -> Export {
 pub fn stack_sizes(data: &[u8]) -> Option<(u32, u32)> {
     let Ok(os2_exe::Format::Pe { header }) = os2_exe::detect(data) else { return None };
     let m = pe::Module::parse(data, header).ok()?;
-    Some((m.header.stack_reserve, m.header.stack_commit))
+    let size = |v: u64| v.min(u32::MAX as u64) as u32;
+    Some((size(m.header.stack_reserve), size(m.header.stack_commit)))
 }
