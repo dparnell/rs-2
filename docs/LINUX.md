@@ -61,7 +61,26 @@ host): inodes, hard and symbolic links, owners, modes, sparse files.
   until written. This takes the place of overlayfs.
 - `/proc`, `/dev`, `/sys` (nearly empty) and `/dev/shm` are made for each
   container.
-- Volumes are file systems of their own, mounted where asked.
+- Volumes are file systems of their own, mounted where asked. One without a
+  name lives as long as its container.
+
+### Volumes with a name
+
+`-v pgdata:/var/lib/postgresql/data` is the file `VOLUMES\PGDATA.VOL` in
+DOCKER's directory. The volume's files are in memory while it is used (so it
+has to fit), and the `.VOL` file is a log of the changes
+(`crates/linux/src/log.rs`, `kernel/src/linux/volume.rs`):
+
+- `fsync`, `fdatasync`, `sync`, `msync` and O_DSYNC append what has changed,
+  with a checksum, and return when the disk has it. A thread does so every
+  second for the rest; a container's end and DosShutdown do too.
+- The first use after a start replays the log. A last record that was not
+  finished when the power failed is dropped: nobody was told it was written.
+- A log over 64 MB and three times what the volume holds is written anew
+  beside the old one, which goes when the new one is on the disk.
+
+Put the directory on HPFS or JFS and give it room (`SET DOCKER_ROOT=E:\DOCKER`):
+a PostgreSQL image is about 110 MB packed.
 
 ### Network
 
@@ -74,20 +93,52 @@ port 8080. Unix domain sockets are inside the container. IPv6 is refused
 
 `DOCKER.EXE` (`userland-std/docker`) is rs2's own program with the usual
 subcommands. It gets images from a registry over HTTPS, checks every digest,
-keeps the layers in `C:\RS2\DOCKER`, and has the kernel do the rest through
+keeps the layers in `\RS2\DOCKER` (or `DOCKER_ROOT`), and has the kernel do the rest through
 one call, `Rs2Linux` (RS2API 740). The real Docker daemon does not run: it
 needs cgroups, namespaces, overlayfs and netfilter from the kernel.
 
-## Stages
+```
+docker run hello-world
+docker run -it alpine sh
+docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=secret ^
+           -v pgdata:/var/lib/postgresql postgres:18-alpine
+docker exec -it pg psql -U postgres
+```
 
-- **Stage 0**: system call entry, ELF loader, `hello-world`.
-- **Stage 1**: fork, exec, signals, threads, files, pipes, terminals; the
-  Alpine shell and its tools.
-- **Stage 2**: sockets, epoll, shared memory, users; PostgreSQL 17 and 18
-  start, make their database and answer queries from outside.
-- **Stage 3**: volumes that survive a restart.
-- **Stage 4**: more images; `io_uring` (PostgreSQL 18 can use it, but does
-  not by default); limits.
+(PostgreSQL 17 and older keep their data in `/var/lib/postgresql/data`: name
+that directory with `-v`.)
+
+`run`, `create`, `start`, `stop`, `kill`, `rm`, `exec`, `ps`, `logs`, `wait`,
+`top`, `cp`, `pull`, `images`, `rmi` and `volume ls/rm` exist. `-it` gives the
+program this session as its terminal, with TELNET's emulation; Ctrl+P Ctrl+Q
+leaves it running. `docker trace 2` writes system calls rs2 does not have to
+the log, `docker trace 1` every call.
+
+## What works
+
+Tested in QEMU (`tests/docker`, 2026-12-30). Apart from `hello-world` the
+images were Docker Hub's, from a registry on the host:
+
+- `hello-world`, pulled from Docker Hub inside the VM.
+- `alpine`: the shell, its jobs, pipes and tools; `vi` on `-it`.
+- `postgres:17-alpine` (17.12) and `postgres:18-alpine` (18.7): initdb,
+  queries, parallel query, pgbench with 8 clients, VACUUM FULL, stop and
+  start, SCRAM logins from outside the VM (`run.sh`). No system call was
+  missing.
+- Power failures: QEMU killed while rows are added; every confirmed row was
+  there each time (`crash.sh`), also when the volume's file was being written
+  anew (`churn.sh`).
+
+## What is not there
+
+- Other images are untested; expect missing system calls.
+- Images (`linux/amd64` only) are unpacked into memory at each start of the
+  machine, and containers are gone after a restart: only named volumes and
+  the downloaded layers stay.
+- OS/2 directories as volumes (`-v C:\DATA:/data`), `docker build`,
+  networks, Compose, restart policies, the Docker API socket.
+- IPv6, `io_uring` (PostgreSQL 18 uses it only if told to), limits on
+  memory and processor time.
 
 ## Security
 

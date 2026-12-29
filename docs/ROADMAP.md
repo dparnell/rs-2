@@ -140,6 +140,13 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 - stage 3: ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
   registry COM classes and GetDateFormat/GetTimeFormat are done
 
+## Linux containers
+
+DOCKER.EXE and Linux's system calls in the kernel (docs/LINUX.md):
+PostgreSQL 17 and 18 work. Left: more images; images that need not be
+unpacked into memory at each start; OS/2 directories as volumes; limits on
+memory and processor time; IPv6; io_uring.
+
 ## Win64
 
 64-bit Windows (PE32+) programs, on the Win32 DLLs built for x86-64
