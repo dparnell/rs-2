@@ -204,25 +204,28 @@ fn deliver(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     s.next_sent = s.next_sent.wrapping_add(1).max(1);
     // The PM server never waits for an application.
     let reply = !s.is_server();
-    // SWPs in the sender's memory go to another process as a copy in
-    // the shared heap (the server's drag of OWL PAINT's palette sent its
-    // stack's address, and OWL's frame trapped reading it).
-    let swps = match msg {
-        WM_ADJUSTWINDOWPOS => 9,
-        WM_WINDOWPOSCHANGED => 18,
-        _ => 0,
+    // SWPs (mp1) and OWNERITEMs (mp2) in the sender's memory go to another
+    // process as a copy in the shared heap (the server's drag of OWL
+    // PAINT's palette sent its stack's address, and OWL's frame trapped
+    // reading it).
+    let (words, second) = match msg {
+        WM_ADJUSTWINDOWPOS => (9, false),
+        WM_WINDOWPOSCHANGED => (18, false),
+        crate::ctl::WM_DRAWITEM | crate::ctl::WM_MEASUREITEM => (size_of::<crate::ctl::OwnerItem>() / 4, true),
+        _ => (0, false),
     };
+    let at = if second { mp2 } else { mp1 };
     let mut copy: Option<alloc::vec::Vec<u32>> = None;
-    let mut sent_mp1 = mp1;
-    if swps != 0 && mp1 != 0 && s.queues.get(&q).is_some_and(|x| x.pid != pid()) {
-        let mut v: alloc::vec::Vec<u32> = (0..swps).map(|i| unsafe { (mp1 as *const u32).add(i).read_unaligned() }).collect();
-        sent_mp1 = v.as_mut_ptr() as u32;
+    let (mut sent_mp1, mut sent_mp2) = (mp1, mp2);
+    if words != 0 && at != 0 && s.queues.get(&q).is_some_and(|x| x.pid != pid()) {
+        let mut v: alloc::vec::Vec<u32> = (0..words).map(|i| unsafe { (at as *const u32).add(i).read_unaligned() }).collect();
+        *(if second { &mut sent_mp2 } else { &mut sent_mp1 }) = v.as_mut_ptr() as u32;
         copy = Some(v);
     }
     let own = if reply { None } else { copy.take() };
     let s = st();
     if let Some(queue) = s.queues.get_mut(&q) {
-        queue.sent.push_back(Sent { id, hwnd: h, msg, mp1: sent_mp1, mp2, from: mine, reply, own });
+        queue.sent.push_back(Sent { id, hwnd: h, msg, mp1: sent_mp1, mp2: sent_mp2, from: mine, reply, own });
         queue.msgs.arrived(now());
     }
     s.wake.insert(q);
@@ -236,7 +239,7 @@ fn deliver(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     }
     if let Some(v) = copy {
         for (i, w) in v.iter().enumerate() {
-            unsafe { (mp1 as *mut u32).add(i).write_unaligned(*w) };
+            unsafe { (at as *mut u32).add(i).write_unaligned(*w) };
         }
     }
     r

@@ -1,7 +1,7 @@
 # Win64
 
 All stages are done ("What stage 0 showed" and so on): 64-bit console and
-GUI programs run, 7-Zip's file manager and PuTTY among them, with OLE, MSI,
+GUI programs run, 7-Zip's file manager, PuTTY and Sublime Text 4 among them, with OLE, MSI,
 OpenGL and the other DLLs, AVX, and debuggers for them. This is for running
 64-bit Windows programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
@@ -467,6 +467,54 @@ Left out or not tried:
 - No real x64 debugger, game or other OpenGL program was tried, only the
   checks here.
 
+## Sublime Text 4
+
+Build 4215 (x64, `sublime_text_build_4215_x64.zip` from
+download.sublimetext.com, unpacked onto an HPFS disk) runs. It is a program
+of today: Visual C++ 2022, its own drawing, a crash reporter (Crashpad)
+and two plug-in hosts, processes with Python 3.8 and 3.14 that talk to it
+over named pipes. Tested in QEMU: opening, editing and saving a C file,
+find, the command palette, a folder, the menus and file dialogs, closing
+with changes, the Python console (`print(6*7)`), File - Exit. The two
+Pythons were also run alone: files, subprocesses, threads, sockets, SSL
+contexts, sqlite3, ctypes, mmap, the compression modules.
+
+What it needed that rs2 lacked:
+
+- The Vista and later KERNEL32: condition variables, InitOnce,
+  GetFileInformationByHandleEx, GetFinalPathNameByHandle, thread attribute
+  lists and more (`w32kern/src/vista.rs`); NtQueryDirectoryFile;
+  PathCchCombineEx; inet_pton; DWMAPI (there is no composition).
+- Overlapped named pipes (`w32kern/src/overlapped.rs`): a connect or read
+  is pending, ends at an event or a completion port, and can be cancelled.
+- Handles a child inherits by value: events, mutexes, semaphores,
+  processes and mappings, not only files.
+- TaskDialog and TaskDialogIndirect (`w32cctl/src/taskdlg.rs`).
+- Delete-on-close, which rs2 had ignored: temporary files stayed.
+- A heap that does not search its blocks: HeapFree and the DLLs' own
+  allocator took time by the number of blocks, which made starting slow.
+- The PEB's LoaderLock, and CreateFile for attributes only, which works
+  whoever has the file open.
+
+Found on the way, not Sublime's: a dialog as a program's first window call
+failed (the dialog class was not there yet), and the PM server sent
+programs WM_DRAWITEM with an address in its own stack (GUI32 crashed on it
+now and then).
+
+KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, 54 checks
+each.
+
+Open:
+
+- ReadDirectoryChangesW fails (ERROR_NOT_SUPPORTED): the editor and its
+  side bar do not see other programs' changes by themselves.
+- WSAIoctl gives no AcceptEx and ConnectEx, so Python's `asyncio` does not
+  load; no `platform.machine()`.
+- `__CxxFrameHandler4` only goes on to the next handler: a C++ exception
+  such code should catch itself ends the program.
+- UXTHEME's themes, the locale functions by name (GetLocaleInfoEx...) and
+  WININET are missing or stubs; Sublime does without them.
+
 ## Risks
 
 - **Unwinding** is unforgiving: one wrong unwind code shows as a crash
@@ -494,4 +542,4 @@ Left out or not tried:
 | Windows version reported | Windows 7 SP1 |
 | 32-bit programs told they are on 64-bit Windows | no, with a switch |
 | Where the DLLs ship | on the live ISO, since stage 2 |
-| Real programs to aim at | 7-Zip, PuTTY, Notepad++; others as wanted |
+| Real programs to aim at | 7-Zip, PuTTY, Sublime Text (done); Notepad++; others as wanted |
