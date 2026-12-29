@@ -13,6 +13,7 @@ use crate::doc::*;
 use crate::layout::{self, Fonts, Frame, Line, Look, twips};
 use crate::rtf;
 use crate::win::*;
+use crate::at;
 
 // Window messages.
 const WM_CREATE: u32 = 0x01;
@@ -271,7 +272,7 @@ mod tom;
 static mut CLIP: Option<(Vec<u16>, Vec<u8>)> = None;
 
 fn st(h: u32) -> Option<&'static mut Rich> {
-    let p = unsafe { GetWindowLongW(h, 0) } as *mut Rich;
+    let p = unsafe { GetWindowLongPtrW(h, 0) } as *mut Rich;
     (!p.is_null()).then(|| unsafe { &mut *p })
 }
 
@@ -283,11 +284,11 @@ fn sys(i: i32) -> u32 {
     unsafe { GetSysColor(i) }
 }
 
-fn lo(l: u32) -> i32 {
+fn lo(l: usize) -> i32 {
     l as u16 as i16 as i32
 }
 
-fn hi(l: u32) -> i32 {
+fn hi(l: usize) -> i32 {
     (l >> 16) as u16 as i16 as i32
 }
 
@@ -689,21 +690,24 @@ fn command(h: u32, code: u32) {
         return;
     }
     let id = unsafe { GetWindowLongW(h, GWL_ID) } & 0xffff;
-    unsafe { SendMessageW(parent, WM_COMMAND, code << 16 | id, h) };
+    unsafe { SendMessageW(parent, WM_COMMAND, (code << 16 | id) as usize, crate::handle(h)) };
 }
 
-fn notify(h: u32, code: u32, extra: &[u8]) -> u32 {
+/// WM_NOTIFY: an NMHDR and what follows it (packed to 4 bytes).
+fn notify(h: u32, code: u32, extra: &[u8]) -> usize {
     let parent = unsafe { GetParent(h) };
     if parent == 0 {
         return 0;
     }
-    let id = unsafe { GetWindowLongW(h, GWL_ID) };
-    let mut b = alloc::vec![0u8; 12 + extra.len()];
-    b[0..4].copy_from_slice(&h.to_le_bytes());
-    b[4..8].copy_from_slice(&id.to_le_bytes());
-    b[8..12].copy_from_slice(&code.to_le_bytes());
-    b[12..].copy_from_slice(extra);
-    unsafe { SendMessageW(parent, WM_NOTIFY, id, b.as_mut_ptr() as u32) }
+    let id = unsafe { GetWindowLongPtrW(h, GWL_ID) };
+    const HDR: usize = at(12, 24);
+    let mut b = alloc::vec![0u8; HDR + extra.len()];
+    let p = b.as_mut_ptr() as usize;
+    wrp(p, 0, crate::handle(h));
+    wrp(p, crate::PTR, id);
+    wr32(p, 2 * crate::PTR, code);
+    b[HDR..].copy_from_slice(extra);
+    unsafe { SendMessageW(parent, WM_NOTIFY, id, p) }
 }
 
 /// The notifications a message's changes call for, once it is done.
@@ -732,9 +736,17 @@ fn flush(h: u32) {
     }
 }
 
+/// A message in an MSGFILTER or ENPROTECTED.
+fn message(m: u32, w: usize, l: usize) -> Vec<u8> {
+    let mut e = m.to_le_bytes().to_vec();
+    e.extend_from_slice(&w.to_le_bytes());
+    e.extend_from_slice(&l.to_le_bytes());
+    e
+}
+
 /// Whether [a, b) may change: protected text asks the parent
 /// (EN_PROTECTED; nonzero refuses).
-fn may_change(h: u32, a: usize, b: usize, m: u32, w: u32, l: u32) -> bool {
+fn may_change(h: u32, a: usize, b: usize, m: u32, w: usize, l: usize) -> bool {
     let Some(t) = st(h) else { return false };
     if t.event_mask & ENM_PROTECTED == 0 {
         return true;
@@ -744,12 +756,9 @@ fn may_change(h: u32, a: usize, b: usize, m: u32, w: u32, l: u32) -> bool {
     if !hit {
         return true;
     }
-    let mut e = [0u8; 20];
-    e[0..4].copy_from_slice(&m.to_le_bytes());
-    e[4..8].copy_from_slice(&w.to_le_bytes());
-    e[8..12].copy_from_slice(&l.to_le_bytes());
-    e[12..16].copy_from_slice(&t.ext(a).to_le_bytes());
-    e[16..20].copy_from_slice(&t.ext(b).to_le_bytes());
+    let mut e = message(m, w, l);
+    e.extend_from_slice(&t.ext(a).to_le_bytes());
+    e.extend_from_slice(&t.ext(b).to_le_bytes());
     notify(h, EN_PROTECTED, &e) == 0
 }
 
@@ -959,7 +968,7 @@ fn copy(h: u32) {
     let s = t.text(a, b, true);
     let ends_mark = t.doc.text[b - 1] == CR;
     let r = rtf::write(&t.doc.slice(a, b), !ends_mark);
-    let g = unsafe { GlobalAlloc(0x42, 2 * s.len() as u32 + 2) };
+    let g = unsafe { GlobalAlloc(0x42, 2 * s.len() + 2) };
     if g == 0 {
         return;
     }
@@ -1025,7 +1034,7 @@ fn paste(h: u32) {
 // ---- Character and paragraph formats in and out ----
 
 /// Read a CHARFORMAT (A 60, W 92) or CHARFORMAT2 (A 84, W 116).
-fn read_cf(p: u32) -> Option<(CharFmt, u32)> {
+fn read_cf(p: usize) -> Option<(CharFmt, u32)> {
     if p == 0 {
         return None;
     }
@@ -1056,7 +1065,7 @@ fn read_cf(p: u32) -> Option<(CharFmt, u32)> {
     Some((f, mask))
 }
 
-fn write_cf(p: u32, f: &CharFmt, mask: u32) -> u32 {
+fn write_cf(p: usize, f: &CharFmt, mask: u32) -> usize {
     if p == 0 {
         return 0;
     }
@@ -1081,8 +1090,8 @@ fn write_cf(p: u32, f: &CharFmt, mask: u32) -> u32 {
     wr32(p, 20, f.color);
     wr8(p, 24, f.charset);
     wr8(p, 25, f.pitch);
-    for i in 0..32u32 {
-        let c = f.face.get(i as usize).copied().unwrap_or(0);
+    for i in 0..32 {
+        let c = f.face.get(i).copied().unwrap_or(0);
         if wide {
             wr16(p, 26 + 2 * i, if i == 31 { 0 } else { c });
         } else {
@@ -1097,10 +1106,10 @@ fn write_cf(p: u32, f: &CharFmt, mask: u32) -> u32 {
         wr32(p, o + 10, 0x409);
         wr8(p, o + 22, if f.effects & CFE_UNDERLINE != 0 { f.underline_type.max(1) } else { 0 });
     }
-    mask
+    mask as usize
 }
 
-fn read_pf(p: u32) -> Option<(ParaFmt, u32)> {
+fn read_pf(p: usize) -> Option<(ParaFmt, u32)> {
     if p == 0 {
         return None;
     }
@@ -1119,7 +1128,7 @@ fn read_pf(p: u32) -> Option<(ParaFmt, u32)> {
         right: rd32(p, 16) as i32,
         offset: rd32(p, 20) as i32,
         align: rd16(p, 24),
-        tabs: (0..n).map(|i| rd32(p, 28 + 4 * i as u32) as i32).collect(),
+        tabs: (0..n).map(|i| rd32(p, 28 + 4 * i) as i32).collect(),
         ..ParaFmt::default()
     };
     if size == 188 {
@@ -1134,7 +1143,7 @@ fn read_pf(p: u32) -> Option<(ParaFmt, u32)> {
     Some((f, mask))
 }
 
-fn write_pf(p: u32, f: &ParaFmt, mask: u32) -> u32 {
+fn write_pf(p: usize, f: &ParaFmt, mask: u32) -> usize {
     if p == 0 {
         return 0;
     }
@@ -1151,8 +1160,8 @@ fn write_pf(p: u32, f: &ParaFmt, mask: u32) -> u32 {
     wr32(p, 20, f.offset as u32);
     wr16(p, 24, f.align);
     wr16(p, 26, f.tabs.len().min(32) as u16);
-    for i in 0..32u32 {
-        wr32(p, 28 + 4 * i, f.tabs.get(i as usize).copied().unwrap_or(0) as u32);
+    for i in 0..32 {
+        wr32(p, 28 + 4 * i, f.tabs.get(i).copied().unwrap_or(0) as u32);
     }
     if size == 188 {
         wr32(p, 156, f.before as u32);
@@ -1160,10 +1169,10 @@ fn write_pf(p: u32, f: &ParaFmt, mask: u32) -> u32 {
         wr32(p, 164, f.line_spacing as u32);
         wr8(p, 170, f.rule);
     }
-    mask
+    mask as usize
 }
 
-fn get_char_format(h: u32, w: u32, l: u32) -> u32 {
+fn get_char_format(h: u32, w: usize, l: usize) -> usize {
     let Some(t) = st(h) else { return 0 };
     if w & 1 == 0 {
         let f = t.doc.cfs[t.default_cf as usize].clone();
@@ -1193,7 +1202,7 @@ fn char_format_of(t: &Rich, a: usize, b: usize) -> (CharFmt, u32) {
     (f, mask)
 }
 
-fn set_char_format(h: u32, w: u32, l: u32) -> u32 {
+fn set_char_format(h: u32, w: usize, l: usize) -> usize {
     let Some((f, mask)) = read_cf(l) else { return 0 };
     let Some(t) = st(h) else { return 0 };
     if w & 4 != 0 {
@@ -1264,7 +1273,7 @@ fn set_char_format(h: u32, w: u32, l: u32) -> u32 {
     1
 }
 
-fn get_para_format(h: u32, l: u32) -> u32 {
+fn get_para_format(h: u32, l: usize) -> usize {
     let Some(t) = st(h) else { return 0 };
     let (a, b) = t.sel();
     let (f, mask) = para_format_of(t, a, b);
@@ -1287,7 +1296,7 @@ fn para_format_of(t: &Rich, a: usize, b: usize) -> (ParaFmt, u32) {
     (f, mask)
 }
 
-fn set_para_format(h: u32, l: u32) -> u32 {
+fn set_para_format(h: u32, l: usize) -> usize {
     let Some((f, mask)) = read_pf(l) else { return 0 };
     let Some(t) = st(h) else { return 0 };
     let (a, b) = t.sel();
@@ -1299,26 +1308,26 @@ fn set_para_format(h: u32, l: u32) -> u32 {
 
 // ---- Streams ----
 
-type StreamCb = unsafe extern "stdcall" fn(u32, *mut u8, i32, *mut i32) -> u32;
+type StreamCb = unsafe extern "stdcall" fn(usize, *mut u8, i32, *mut i32) -> u32;
 
-fn stream_in(h: u32, w: u32, l: u32) -> u32 {
+fn stream_in(h: u32, w: u32, l: usize) -> usize {
     if l == 0 {
         return 0;
     }
-    let cookie = rd32(l, 0);
-    let cb = rd32(l, 8);
+    let cookie = rdp(l, 0);
+    let cb = rdp(l, at(8, 12));
     if cb == 0 {
         return 0;
     }
-    let f: StreamCb = unsafe { core::mem::transmute(cb as usize) };
+    let f: StreamCb = unsafe { core::mem::transmute(cb) };
     let mut data = Vec::new();
     let mut buf = alloc::vec![0u8; 4096];
-    wr32(l, 4, 0);
+    wr32(l, crate::PTR, 0);
     loop {
         let mut n: i32 = 0;
         let e = unsafe { f(cookie, buf.as_mut_ptr(), buf.len() as i32, &mut n) };
         if e != 0 {
-            wr32(l, 4, e);
+            wr32(l, crate::PTR, e);
             break;
         }
         if n <= 0 {
@@ -1356,20 +1365,20 @@ fn stream_in(h: u32, w: u32, l: u32) -> u32 {
             t.modified = false;
         }
     }
-    n as u32
+    n as usize
 }
 
-fn stream_out(h: u32, w: u32, l: u32) -> u32 {
+fn stream_out(h: u32, w: u32, l: usize) -> usize {
     if l == 0 {
         return 0;
     }
     let Some(t) = st(h) else { return 0 };
-    let cookie = rd32(l, 0);
-    let cb = rd32(l, 8);
+    let cookie = rdp(l, 0);
+    let cb = rdp(l, at(8, 12));
     if cb == 0 {
         return 0;
     }
-    let f: StreamCb = unsafe { core::mem::transmute(cb as usize) };
+    let f: StreamCb = unsafe { core::mem::transmute(cb) };
     let (a, b) = if w & SFF_SELECTION != 0 { t.sel() } else { (0, t.len()) };
     let data: Vec<u8> = if w & 3 == SF_TEXT || t.plain_mode && w & 3 != SF_TEXT && false {
         let s = t.text(a, b, true);
@@ -1378,7 +1387,7 @@ fn stream_out(h: u32, w: u32, l: u32) -> u32 {
         let frag = w & SFF_SELECTION != 0 && !(b > a && t.doc.text[b - 1] == CR) && b < t.len();
         rtf::write(&t.doc.slice(a, b), frag)
     };
-    wr32(l, 4, 0);
+    wr32(l, crate::PTR, 0);
     let mut off = 0;
     while off < data.len() {
         let k = (data.len() - off).min(4096);
@@ -1386,7 +1395,7 @@ fn stream_out(h: u32, w: u32, l: u32) -> u32 {
         let mut n: i32 = 0;
         let e = unsafe { f(cookie, chunk.as_mut_ptr(), k as i32, &mut n) };
         if e != 0 {
-            wr32(l, 4, e);
+            wr32(l, crate::PTR, e);
             break;
         }
         if n <= 0 {
@@ -1394,24 +1403,24 @@ fn stream_out(h: u32, w: u32, l: u32) -> u32 {
         }
         off += (n as usize).min(k);
     }
-    off as u32
+    off as usize
 }
 
 // ---- Printing (EM_FORMATRANGE) ----
 
-fn format_range(h: u32, w: u32, l: u32) -> u32 {
+fn format_range(h: u32, w: u32, l: usize) -> usize {
     if l == 0 {
         return 0;
     }
     let Some(t) = st(h) else { return 0 };
-    let hdc = rd32(l, 0);
+    let hdc = rdp(l, 0) as u32;
     if hdc == 0 {
         return 0;
     }
     let dpix = unsafe { GetDeviceCaps(hdc, 88) }.max(1);
     let dpiy = unsafe { GetDeviceCaps(hdc, 90) }.max(1);
-    let rc = Rect::new(rd32(l, 8) as i32, rd32(l, 12) as i32, rd32(l, 16) as i32, rd32(l, 20) as i32);
-    let (cmin, cmax) = (rd32(l, 40) as i32, rd32(l, 44) as i32);
+    let rc = unsafe { ((l + at(8, 16)) as *const Rect).read_unaligned() };
+    let (cmin, cmax) = (rd32(l, at(40, 48)) as i32, rd32(l, at(44, 52)) as i32);
     let from = t.int(cmin.max(0));
     let to = if cmax < 0 { t.len() } else { t.int(cmax) };
     let r = Rect::new(twips(rc.l, dpix), twips(rc.t, dpiy), twips(rc.r, dpix), twips(rc.b, dpiy));
@@ -1429,15 +1438,15 @@ fn format_range(h: u32, w: u32, l: u32) -> u32 {
     }
     // The bottom of what was laid out goes back in rc.
     let bottom = lines.last().map_or(0, |ln| ln.y + ln.h);
-    wr32(l, 20, (rc.t + bottom * 1440 / dpiy) as u32);
-    t.ext(end) as u32
+    wr32(l, at(20, 28), (rc.t + bottom * 1440 / dpiy) as u32);
+    t.ext(end) as usize
 }
 
 // ---- Painting ----
 
 fn paint(h: u32, given: u32) {
     let Some(t) = st(h) else { return };
-    let mut ps = [0u32; 16];
+    let mut ps: PaintStruct = [0; at(16, 9)];
     let hdc = if given != 0 { given } else { unsafe { BeginPaint(h, &mut ps) } };
     if hdc == 0 {
         return;
@@ -1640,7 +1649,7 @@ fn char_in(h: u32, c: u16) {
             }
         }
         13 | 10 => {
-            if style(h) & ES_MULTILINE != 0 && may_change(h, a, b, WM_CHAR, c as u32, 0) {
+            if style(h) & ES_MULTILINE != 0 && may_change(h, a, b, WM_CHAR, c as usize, 0) {
                 replace_sel_text(h, &[CR], false, true);
             }
         }
@@ -1651,14 +1660,14 @@ fn char_in(h: u32, c: u16) {
         }
         0..0x20 => {}
         _ => {
-            if may_change(h, a, b, WM_CHAR, c as u32, 0) {
+            if may_change(h, a, b, WM_CHAR, c as usize, 0) {
                 replace_sel_text(h, &[c], true, true);
             }
         }
     }
 }
 
-fn undo(h: u32) -> u32 {
+fn undo(h: u32) -> usize {
     let Some(t) = st(h) else { return 0 };
     let Some(s) = t.undo.pop() else { return 0 };
     let cur = t.snap();
@@ -1670,7 +1679,7 @@ fn undo(h: u32) -> u32 {
     1
 }
 
-fn redo(h: u32) -> u32 {
+fn redo(h: u32) -> usize {
     let Some(t) = st(h) else { return 0 };
     let Some(s) = t.redo.pop() else { return 0 };
     let cur = t.snap();
@@ -1705,26 +1714,26 @@ fn mouse_to(h: u32, x: i32, y: i32) {
 
 /// Text out of a message into a caller's buffer (A or W), with a NUL;
 /// `max` characters with the NUL. Returns the characters copied.
-fn put_str(buf: u32, max: usize, s: &[u16], wide: bool, nul: bool) -> u32 {
+fn put_str(buf: usize, max: usize, s: &[u16], wide: bool, nul: bool) -> usize {
     if buf == 0 || max == 0 {
         return 0;
     }
     let n = if nul { s.len().min(max - 1) } else { s.len().min(max) };
     for (i, &c) in s[..n].iter().enumerate() {
         if wide {
-            wr16(buf, 2 * i as u32, c);
+            wr16(buf, 2 * i, c);
         } else {
-            wr8(buf, i as u32, wide_to_ansi(c));
+            wr8(buf, i, wide_to_ansi(c));
         }
     }
     if nul {
         if wide {
-            wr16(buf, 2 * n as u32, 0);
+            wr16(buf, 2 * n, 0);
         } else {
-            wr8(buf, n as u32, 0);
+            wr8(buf, n, 0);
         }
     }
-    n as u32
+    n
 }
 
 /// The first (or, upwards, the last) place of `pat` inside [lo, hi).
@@ -1756,15 +1765,15 @@ fn find_in(t: &Rich, pat: &[u16], lo: usize, hi: usize, flags: u32, down: bool) 
     if down { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).find(|&i| is_at(i)) } else { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).rev().find(|&i| is_at(i)) }
 }
 
-fn find_text(h: u32, flags: u32, p: u32, wide: bool, ex: bool) -> u32 {
-    let Some(t) = st(h) else { return u32::MAX };
+fn find_text(h: u32, flags: u32, p: usize, wide: bool, ex: bool) -> usize {
+    let Some(t) = st(h) else { return usize::MAX };
     if p == 0 {
-        return u32::MAX;
+        return usize::MAX;
     }
     let (cmin, cmax) = (rd32(p, 0) as i32, rd32(p, 4) as i32);
-    let pat = plain_in(&read_str(rd32(p, 8), wide), true);
+    let pat = plain_in(&read_str(rdp(p, 8), wide), true);
     if pat.is_empty() {
-        return u32::MAX;
+        return usize::MAX;
     }
     let down = t.v1 || flags & FR_DOWN != 0;
     let lo_e = if down { cmin } else if cmax < 0 { 0 } else { cmax.min(cmin) };
@@ -1774,17 +1783,17 @@ fn find_text(h: u32, flags: u32, p: u32, wide: bool, ex: bool) -> u32 {
     let found = find_in(t, &pat, lo, hi, flags, down);
     let Some(i) = found else {
         if ex {
-            wr32(p, 12, u32::MAX);
-            wr32(p, 16, u32::MAX);
+            wr32(p, at(12, 16), u32::MAX);
+            wr32(p, at(16, 20), u32::MAX);
         }
-        return u32::MAX;
+        return usize::MAX;
     };
     let (a, b) = (t.ext(i), t.ext(i + pat.len()));
     if ex {
-        wr32(p, 12, a as u32);
-        wr32(p, 16, b as u32);
+        wr32(p, at(12, 16), a as u32);
+        wr32(p, at(16, 20), b as u32);
     }
-    a as u32
+    a as usize
 }
 
 fn line_index(t: &Rich, line: i32) -> i32 {
@@ -1811,7 +1820,7 @@ fn line_length(t: &Rich, cp: i32) -> i32 {
     len_of(&l)
 }
 
-fn get_line(t: &Rich, line: i32, buf: u32, wide: bool) -> u32 {
+fn get_line(t: &Rich, line: i32, buf: usize, wide: bool) -> usize {
     let Some(l) = t.lines.get(line.max(0) as usize).copied() else { return 0 };
     if buf == 0 {
         return 0;
@@ -1876,37 +1885,37 @@ fn new_state(h: u32, v1: bool) -> Rich {
     }
 }
 
-fn def(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
+fn def(h: u32, m: u32, w: usize, l: usize, wide: bool) -> usize {
     unsafe { if wide { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } }
 }
 
 /// RICHEDIT: RichEdit 1.0, ANSI.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2RichProc10(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2RichProc10(h: u32, m: u32, w: usize, l: usize) -> usize {
     proc_(h, m, w, l, true, false)
 }
 
 /// RichEdit20A.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2RichProcA(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2RichProcA(h: u32, m: u32, w: usize, l: usize) -> usize {
     proc_(h, m, w, l, false, false)
 }
 
 /// RichEdit20W.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2RichProcW(h: u32, m: u32, w: u32, l: u32) -> u32 {
+pub extern "stdcall" fn Rs2RichProcW(h: u32, m: u32, w: usize, l: usize) -> usize {
     proc_(h, m, w, l, false, true)
 }
 
-fn proc_(h: u32, m: u32, w: u32, l: u32, v1: bool, wide: bool) -> u32 {
+fn proc_(h: u32, m: u32, w: usize, l: usize, v1: bool, wide: bool) -> usize {
     if m == WM_NCCREATE {
         let t = Box::new(new_state(h, v1));
-        unsafe { SetWindowLongW(h, 0, Box::into_raw(t) as u32) };
+        unsafe { SetWindowLongPtrW(h, 0, Box::into_raw(t) as usize) };
         relayout(h);
         return def(h, m, w, l, wide);
     }
     if m == WM_NCDESTROY {
-        let p = unsafe { SetWindowLongW(h, 0, 0) } as *mut Rich;
+        let p = unsafe { SetWindowLongPtrW(h, 0, 0) } as *mut Rich;
         if !p.is_null() {
             tom::gone(unsafe { (*p).tom });
             drop(unsafe { Box::from_raw(p) });
@@ -1916,11 +1925,7 @@ fn proc_(h: u32, m: u32, w: u32, l: u32, v1: bool, wide: bool) -> u32 {
     let Some(t) = st(h) else { return def(h, m, w, l, wide) };
     // EN_MSGFILTER: the parent may see keys and mouse first.
     if (t.event_mask & ENM_KEYEVENTS != 0 && (WM_KEYDOWN..=0x108).contains(&m)) || (t.event_mask & ENM_MOUSEEVENTS != 0 && (WM_MOUSEMOVE..=0x20d).contains(&m)) {
-        let mut e = [0u8; 12];
-        e[0..4].copy_from_slice(&m.to_le_bytes());
-        e[4..8].copy_from_slice(&w.to_le_bytes());
-        e[8..12].copy_from_slice(&l.to_le_bytes());
-        if notify(h, EN_MSGFILTER, &e) != 0 {
+        if notify(h, EN_MSGFILTER, &message(m, w, l)) != 0 {
             return 0;
         }
     }
@@ -1929,12 +1934,12 @@ fn proc_(h: u32, m: u32, w: u32, l: u32, v1: bool, wide: bool) -> u32 {
     r
 }
 
-fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
+fn handle(h: u32, m: u32, w: usize, l: usize, wide: bool) -> usize {
     let Some(t) = st(h) else { return 0 };
     match m {
         WM_CREATE => {
             if l != 0 {
-                let name = rd32(l, 36);
+                let name = rdp(l, at(36, 56)); // lpszName
                 if name >> 16 != 0 {
                     let s = read_str(name, wide);
                     if !s.is_empty() {
@@ -1957,11 +1962,11 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             0
         }
         WM_PAINT => {
-            paint(h, w);
+            paint(h, w as u32);
             0
         }
         WM_PRINTCLIENT => {
-            paint(h, w);
+            paint(h, w as u32);
             0
         }
         WM_ERASEBKGND => 1,
@@ -1999,8 +2004,8 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             c
         }
         WM_SETFONT => {
-            t.font = w;
-            let f = cf_of_font(w, t.fonts.dpiy);
+            t.font = w as u32;
+            let f = cf_of_font(t.font, t.fonts.dpiy);
             let id = t.doc.cf_id(&f);
             t.default_cf = id;
             for c in t.doc.cf.iter_mut() {
@@ -2015,7 +2020,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             place_caret(h);
             0
         }
-        WM_GETFONT => t.font,
+        WM_GETFONT => crate::handle(t.font),
         WM_SETTEXT => {
             let s = read_str(l, wide);
             let mut bytes: Vec<u8> = Vec::new();
@@ -2031,11 +2036,11 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
         }
         WM_GETTEXT => {
             let s = t.text(0, t.len(), true);
-            put_str(l, w as usize, &s, wide, true)
+            put_str(l, w, &s, wide, true)
         }
-        WM_GETTEXTLENGTH => t.text(0, t.len(), true).len() as u32,
+        WM_GETTEXTLENGTH => t.text(0, t.len(), true).len() as usize,
         WM_KEYDOWN => {
-            if key_down(h, w) { 0 } else { def(h, m, w, l, wide) }
+            if key_down(h, w as u32) { 0 } else { def(h, m, w, l, wide) }
         }
         WM_CHAR => {
             let c = if wide { w as u16 } else { ansi_to_wide(w as u8) };
@@ -2191,8 +2196,8 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
         }
         WM_UNDO | EM_UNDO => undo(h),
         EM_REDO => redo(h),
-        EM_CANUNDO => !t.undo.is_empty() as u32,
-        EM_CANREDO => !t.redo.is_empty() as u32,
+        EM_CANUNDO => !t.undo.is_empty() as usize,
+        EM_CANREDO => !t.redo.is_empty() as usize,
         EM_GETUNDONAME | EM_GETREDONAME => 0,
         EM_EMPTYUNDOBUFFER => {
             t.undo.clear();
@@ -2204,7 +2209,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             0
         }
         EM_SETUNDOLIMIT => {
-            t.undo_limit = w as usize;
+            t.undo_limit = w;
             while t.undo.len() > t.undo_limit {
                 t.undo.remove(0);
             }
@@ -2219,7 +2224,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             if l != 0 {
                 wr32(l, 0, b);
             }
-            if a > 0xffff || b > 0xffff { u32::MAX } else { a | b << 16 }
+            if a > 0xffff || b > 0xffff { usize::MAX } else { (a | b << 16) as usize }
         }
         EM_SETSEL => {
             let (s, e) = (w as i32, l as i32);
@@ -2259,7 +2264,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
                 set_sel(h, a, b);
             }
             let Some(t) = st(h) else { return 0 };
-            t.ext(t.sel().1) as u32
+            t.ext(t.sel().1) as usize
         }
         EM_REPLACESEL => {
             let s = read_str(l, wide);
@@ -2277,16 +2282,16 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             }
             0
         }
-        EM_GETLINECOUNT => t.lines.len() as u32,
-        EM_LINEINDEX => line_index(t, w as i32) as u32,
-        EM_LINELENGTH => line_length(t, w as i32) as u32,
+        EM_GETLINECOUNT => t.lines.len() as usize,
+        EM_LINEINDEX => line_index(t, w as i32) as usize,
+        EM_LINELENGTH => line_length(t, w as i32) as usize,
         EM_GETLINE => get_line(t, w as i32, l, wide),
         EM_LINEFROMCHAR | EM_EXLINEFROMCHAR => {
             let cp = if m == EM_LINEFROMCHAR { w as i32 } else { l as i32 };
             let i = if cp < 0 { t.sel().0 } else { t.int(cp) };
-            t.line_of(i) as u32
+            t.line_of(i)
         }
-        EM_GETFIRSTVISIBLELINE => t.lines.partition_point(|ln| ln.y + ln.h <= t.yscroll) as u32,
+        EM_GETFIRSTVISIBLELINE => t.lines.partition_point(|ln| ln.y + ln.h <= t.yscroll) as usize,
         EM_LINESCROLL => {
             let k = t.lines.partition_point(|ln| ln.y + ln.h <= t.yscroll) as i32;
             let j = (k + l as i32).clamp(0, t.lines.len() as i32 - 1);
@@ -2302,15 +2307,15 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             }
             let Some(t) = st(h) else { return 0 };
             let after = t.lines.partition_point(|ln| ln.y + ln.h <= t.yscroll) as i32;
-            ((after - before) as u16 as u32) | 1 << 16
+            ((after - before) as u16 as usize) | 1 << 16
         }
         EM_SCROLLCARET => {
             scroll_caret(h);
             place_caret(h);
             0
         }
-        EM_GETTHUMB => t.yscroll as u32,
-        EM_GETMODIFY => t.modified as u32,
+        EM_GETTHUMB => t.yscroll as usize,
+        EM_GETMODIFY => t.modified as usize,
         EM_SETMODIFY => {
             t.modified = w != 0;
             0
@@ -2324,6 +2329,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             1
         }
         EM_SETOPTIONS => {
+            let l = l as u32;
             t.options = match w {
                 1 => l,
                 2 => t.options | l,
@@ -2334,15 +2340,15 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             let ro = t.options & ECO_READONLY != 0;
             let s = style(h);
             unsafe { SetWindowLongW(h, GWL_STYLE, if ro { s | ES_READONLY } else { s & !ES_READONLY }) };
-            st(h).map_or(0, |t| t.options)
+            st(h).map_or(0, |t| t.options as usize)
         }
-        EM_GETOPTIONS => t.options | if readonly(h) { ECO_READONLY } else { 0 },
+        EM_GETOPTIONS => (t.options | if readonly(h) { ECO_READONLY } else { 0 }) as usize,
         EM_LIMITTEXT | EM_EXLIMITTEXT => {
-            let v = if m == EM_LIMITTEXT { w } else { l };
+            let v = if m == EM_LIMITTEXT { w } else { l } as u32;
             t.limit = if v == 0 { 65536 } else { v as usize };
             0
         }
-        EM_GETLIMITTEXT => t.limit as u32,
+        EM_GETLIMITTEXT => t.limit as usize,
         EM_GETRECT => {
             let r = format_rect(h, t);
             if l != 0 {
@@ -2357,6 +2363,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             0
         }
         EM_SETMARGINS => {
+            let l = l as u32;
             if w & 1 != 0 {
                 t.margins.0 = if l & 0xffff == 0xffff { 2 } else { (l & 0xffff) as i32 };
             }
@@ -2367,7 +2374,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             invalidate(h);
             0
         }
-        EM_GETMARGINS => (t.margins.0 as u32 & 0xffff) | (t.margins.1 as u32) << 16,
+        EM_GETMARGINS => ((t.margins.0 as u32 & 0xffff) | (t.margins.1 as u32) << 16) as usize,
         EM_POSFROMCHAR => {
             if w >= 0x10000 {
                 // Rich edit: wParam a POINTL, lParam the character.
@@ -2379,25 +2386,25 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             } else {
                 let i = t.int(w as i32);
                 let (x, y, _) = pos_xy(h, i);
-                (x as u32 & 0xffff) | (y as u32) << 16
+                ((x as u32 & 0xffff) | (y as u32) << 16) as usize
             }
         }
         EM_CHARFROMPOS => {
             let (x, y) = if l >= 0x10000 { (rd32(l, 0) as i32, rd32(l, 4) as i32) } else { (lo(l), hi(l)) };
             let i = hit(h, x, y);
-            st(h).map_or(0, |t| t.ext(i) as u32)
+            st(h).map_or(0, |t| t.ext(i) as usize)
         }
         EM_GETCHARFORMAT => get_char_format(h, w, l),
         EM_SETCHARFORMAT => set_char_format(h, w, l),
         EM_GETPARAFORMAT => get_para_format(h, l),
         EM_SETPARAFORMAT => set_para_format(h, l),
-        EM_GETEVENTMASK => t.event_mask,
-        EM_SETEVENTMASK => core::mem::replace(&mut t.event_mask, l),
+        EM_GETEVENTMASK => t.event_mask as usize,
+        EM_SETEVENTMASK => core::mem::replace(&mut t.event_mask, l as u32) as usize,
         EM_SETBKGNDCOLOR => {
             let old = t.bk.unwrap_or_else(|| sys(COLOR_WINDOW));
-            t.bk = if w != 0 { None } else { Some(l & 0xff_ffff) };
+            t.bk = if w != 0 { None } else { Some(l as u32 & 0xff_ffff) };
             invalidate(h);
-            old
+            old as usize
         }
         EM_HIDESELECTION => {
             t.hide_sel = w != 0;
@@ -2421,7 +2428,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             let a = t.int(s.max(0));
             let b = if e < 0 { t.len() } else { t.int(e) };
             let txt = t.text(a, b.max(a), t.v1);
-            put_str(rd32(l, 8), txt.len() + 1, &txt, wide, true)
+            put_str(rdp(l, 8), txt.len() + 1, &txt, wide, true)
         }
         EM_GETTEXTEX => {
             if w == 0 || l == 0 {
@@ -2439,7 +2446,7 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
         EM_GETTEXTLENGTHEX => {
             let flags = if w != 0 { rd32(w, 0) } else { 0 };
             let cp = if w != 0 { rd32(w, 4) } else { 1200 };
-            let n = t.text(0, t.len(), flags & 1 != 0).len() as u32;
+            let n = t.text(0, t.len(), flags & 1 != 0).len();
             if flags & 16 != 0 && cp == 1200 { 2 * n } else { n }
         }
         EM_SETTEXTEX => {
@@ -2459,22 +2466,22 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             }
             1
         }
-        EM_FINDTEXT | EM_FINDTEXTEX => find_text(h, w, l, false, m == EM_FINDTEXTEX),
-        EM_FINDTEXTW | EM_FINDTEXTEXW => find_text(h, w, l, true, m == EM_FINDTEXTEXW),
+        EM_FINDTEXT | EM_FINDTEXTEX => find_text(h, w as u32, l, false, m == EM_FINDTEXTEX),
+        EM_FINDTEXTW | EM_FINDTEXTEXW => find_text(h, w as u32, l, true, m == EM_FINDTEXTEXW),
         EM_FINDWORDBREAK => {
             let i = t.int(l as i32);
             let r = match w {
                 0 | 4 | 6 => word_left(t, i),
                 1 | 5 | 7 => word_right(t, i),
-                2 => return (i < t.len() && class(t.doc.text[i]) != 1) as u32,
+                2 => return (i < t.len() && class(t.doc.text[i]) != 1) as usize,
                 3 => return if i < t.len() && class(t.doc.text[i]) == 0 { 1 } else { 0 },
                 _ => i,
             };
-            t.ext(r) as u32
+            t.ext(r) as usize
         }
-        EM_STREAMIN => stream_in(h, w, l),
-        EM_STREAMOUT => stream_out(h, w, l),
-        EM_FORMATRANGE => format_range(h, w, l),
+        EM_STREAMIN => stream_in(h, w as u32, l),
+        EM_STREAMOUT => stream_out(h, w as u32, l),
+        EM_FORMATRANGE => format_range(h, w as u32, l),
         EM_DISPLAYBAND => 0,
         EM_SETTARGETDEVICE => {
             t.target = match l {
@@ -2506,14 +2513,14 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
                 1
             }
         }
-        EM_CANPASTE => (unsafe { IsClipboardFormatAvailable(1) } != 0 || unsafe { IsClipboardFormatAvailable(13) } != 0) as u32,
+        EM_CANPASTE => (unsafe { IsClipboardFormatAvailable(1) } != 0 || unsafe { IsClipboardFormatAvailable(13) } != 0) as usize,
         EM_GETOLEINTERFACE => {
             // (RichEdit 1.0 has no Text Object Model.)
             let p = if l == 0 || t.v1 { 0 } else { tom::interface(h) };
             if l != 0 {
-                wr32(l, 0, p);
+                wrp(l, 0, p);
             }
-            (p != 0) as u32
+            (p != 0) as usize
         }
         EM_SETOLECALLBACK => 0,
         EM_GETSCROLLPOS => {

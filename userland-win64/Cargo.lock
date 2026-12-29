@@ -161,6 +161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32rich"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "w64build",
+]
+
+[[package]]
 name = "w32shell"
 version = "0.1.0"
 dependencies = [

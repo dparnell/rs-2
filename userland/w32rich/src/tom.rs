@@ -70,7 +70,26 @@ static RANGE_ARGS: [u8; 68] = [
     2, 2, 2, 5, 5, 5, 5, 4, 4, 2, // ITextSelection: 58 GetFlags .. 67 TypeText
 ];
 
+/// The arguments that are floats (bit i: argument i). Win64 passes those
+/// in XMM registers.
+#[cfg(target_arch = "x86_64")]
+fn floats(kind: u32, slot: u32) -> u32 {
+    match (kind, slot) {
+        // ITextDocument::SetDefaultTabStop
+        (K_DOC, 14) => 2,
+        // SetKerning, SetPosition, SetSize, SetSpacing
+        (K_FONT, 33 | 41 | 47 | 51) => 2,
+        // SetListTab, SetRightIndent, SetSpaceAfter, SetSpaceBefore,
+        // AddTab, DeleteTab; SetIndents; SetLineSpacing
+        (K_PARA, 33 | 41 | 45 | 47 | 51 | 53) => 2,
+        (K_PARA, 42) => 0xe,
+        (K_PARA, 43) => 4,
+        _ => 0,
+    }
+}
+
 const STUBS: usize = 68;
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     "__rs2_tom_stubs:",
     ".set rs2_tom_slot, 0",
@@ -99,13 +118,64 @@ core::arch::global_asm!(
     "jmp ecx",
     f = sym tom_call,
 );
+// The arguments go to their home slots, before those on the stack; the
+// floats among them to a table of their own.
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    "__rs2_tom_stubs:",
+    ".set rs2_tom_slot, 0",
+    ".rept 68",
+    ".byte 0xb8", // mov eax, slot
+    ".long rs2_tom_slot",
+    ".byte 0xe9", // jmp common
+    ".long __rs2_tom_common - . - 4",
+    ".set rs2_tom_slot, rs2_tom_slot + 1",
+    ".endr",
+    ".def __rs2_tom_common; .scl 3; .type 32; .endef",
+    ".seh_proc __rs2_tom_common",
+    "__rs2_tom_common:",
+    "sub rsp, 56",
+    ".seh_stackalloc 56",
+    ".seh_endprologue",
+    "mov [rsp+64], rcx",
+    "mov [rsp+72], rdx",
+    "mov [rsp+80], r8",
+    "mov [rsp+88], r9",
+    "movss [rsp+36], xmm1",
+    "movss [rsp+40], xmm2",
+    "movss [rsp+44], xmm3",
+    "mov ecx, eax",
+    "lea rdx, [rsp+64]",
+    "lea r8, [rsp+32]",
+    "call {f}",
+    "add rsp, 56",
+    "ret",
+    ".seh_endproc",
+    f = sym tom_call64,
+);
 unsafe extern "C" {
     fn __rs2_tom_stubs();
 }
 
+/// A method's arguments: `a[i]` a number (a float's bits), `a.p[i]` an
+/// address.
+struct Args {
+    n: [u32; 9],
+    p: [usize; 9],
+}
+
+impl core::ops::Index<usize> for Args {
+    type Output = u32;
+    fn index(&self, i: usize) -> &u32 {
+        &self.n[i]
+    }
+}
+
+const NO_ARGS: Args = Args { n: [0; 9], p: [0; 9] };
+
 #[repr(C)]
 struct Head {
-    vt: *const u32,
+    vt: *const usize,
     kind: u32,
     shared: *mut Shared,
     /// (The document's two interfaces count in `Shared`.)
@@ -119,7 +189,7 @@ pub struct Shared {
     refs: u32,
     /// The control; 0 once it is gone.
     h: u32,
-    vtable: [u32; STUBS],
+    vtable: [usize; STUBS],
 }
 
 /// The place in `Rich::ranges` that means the selection, and none.
@@ -144,17 +214,17 @@ struct Format {
 }
 
 /// EM_GETOLEINTERFACE: the control's IRichEditOle, with a reference.
-pub fn interface(h: u32) -> u32 {
+pub fn interface(h: u32) -> usize {
     let Some(t) = st(h) else { return 0 };
     if t.tom.is_null() {
         let head = |kind| Head { vt: core::ptr::null(), kind, shared: core::ptr::null_mut(), refs: 0 };
         let mut s = Box::new(Shared { ole: head(K_OLE), doc: head(K_DOC), refs: 1, h, vtable: [0; STUBS] });
         for (i, v) in s.vtable.iter_mut().enumerate() {
-            *v = __rs2_tom_stubs as *const () as usize as u32 + 10 * i as u32;
+            *v = __rs2_tom_stubs as *const () as usize + 10 * i;
         }
         let p = Box::into_raw(s);
         unsafe {
-            let vt = (&raw const (*p).vtable) as *const u32;
+            let vt = (&raw const (*p).vtable) as *const usize;
             for f in [&mut (*p).ole, &mut (*p).doc] {
                 f.vt = vt;
                 f.shared = p;
@@ -163,7 +233,7 @@ pub fn interface(h: u32) -> u32 {
         t.tom = p;
     }
     unsafe { (*t.tom).refs += 1 };
-    t.tom as u32
+    t.tom as usize
 }
 
 /// The control goes: its objects stay for who has them.
@@ -223,17 +293,17 @@ fn share_slot(h: u32, slot: usize) -> usize {
 fn head(s: *mut Shared, kind: u32) -> Head {
     unsafe {
         (*s).refs += 1;
-        Head { vt: (&raw const (*s).vtable) as *const u32, kind, shared: s, refs: 1 }
+        Head { vt: (&raw const (*s).vtable) as *const usize, kind, shared: s, refs: 1 }
     }
 }
 
-fn new_range(s: *mut Shared, r: (usize, usize)) -> u32 {
+fn new_range(s: *mut Shared, r: (usize, usize)) -> usize {
     let slot = new_slot(unsafe { (*s).h }, r);
-    Box::into_raw(Box::new(Range { head: head(s, K_RANGE), slot })) as u32
+    Box::into_raw(Box::new(Range { head: head(s, K_RANGE), slot })) as usize
 }
 
-fn new_format(s: *mut Shared, kind: u32, slot: usize, cf: CharFmt, pf: ParaFmt, mask: u32) -> u32 {
-    Box::into_raw(Box::new(Format { head: head(s, kind), slot, cf, pf, mask })) as u32
+fn new_format(s: *mut Shared, kind: u32, slot: usize, cf: CharFmt, pf: ParaFmt, mask: u32) -> usize {
+    Box::into_raw(Box::new(Format { head: head(s, kind), slot, cf, pf, mask })) as usize
 }
 
 /// Where a range is.
@@ -259,7 +329,7 @@ fn put(h: u32, slot: usize, a: usize, b: usize) {
     }
 }
 
-fn out(p: u32, v: i32) -> u32 {
+fn out(p: usize, v: i32) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -268,13 +338,20 @@ fn out(p: u32, v: i32) -> u32 {
 }
 
 /// An optional result (pDelta).
-fn opt(p: u32, v: i32) {
+fn opt(p: usize, v: i32) {
     if p != 0 {
         wr32(p, 0, v as u32);
     }
 }
 
-fn outf(p: u32, v: f32) -> u32 {
+/// No object, for an interface result.
+fn none(p: usize) {
+    if p != 0 {
+        wrp(p, 0, 0);
+    }
+}
+
+fn outf(p: usize, v: f32) -> u32 {
     out(p, v.to_bits() as i32)
 }
 
@@ -284,9 +361,9 @@ fn done(changed: bool) -> u32 {
 
 /// OLEAUT32's SysAllocStringLen, found when first needed (most programs
 /// with a rich edit never do).
-fn bstr(s: &[u16]) -> u32 {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static F: AtomicU32 = AtomicU32::new(0);
+fn bstr(s: &[u16]) -> usize {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static F: AtomicUsize = AtomicUsize::new(0);
     let mut f = F.load(Ordering::Relaxed);
     if f == 0 {
         let m = unsafe { LoadLibraryA(c"OLEAUT32.DLL".as_ptr() as *const u8) };
@@ -296,24 +373,24 @@ fn bstr(s: &[u16]) -> u32 {
         }
         F.store(f, Ordering::Relaxed);
     }
-    let f: unsafe extern "stdcall" fn(*const u16, u32) -> u32 = unsafe { core::mem::transmute(f as usize) };
+    let f: unsafe extern "stdcall" fn(*const u16, u32) -> usize = unsafe { core::mem::transmute(f) };
     unsafe { f(s.as_ptr(), s.len() as u32) }
 }
 
-fn out_bstr(p: u32, s: &[u16]) -> u32 {
+fn out_bstr(p: usize, s: &[u16]) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
     let b = if s.is_empty() { 0 } else { bstr(s) };
-    wr32(p, 0, b);
+    wrp(p, 0, b);
     if b == 0 { S_FALSE } else { S_OK }
 }
 
-fn read_bstr(p: u32) -> Vec<u16> {
+fn read_bstr(p: usize) -> Vec<u16> {
     if p == 0 {
         return Vec::new();
     }
-    let n = rd32(p - 4, 0) / 2;
+    let n = rd32(p - 4, 0) as usize / 2;
     (0..n).map(|i| rd16(p, 2 * i)).collect()
 }
 
@@ -553,14 +630,14 @@ fn step(t: &Rich, unit: u32, i: usize, count: i32, most: usize) -> Option<(usize
 
 /// MoveWhile and MoveUntil's set of characters: a string, or the C1_ bits
 /// of GetStringType.
-fn in_set(var: u32) -> Option<impl Fn(u16) -> bool> {
+fn in_set(var: usize) -> Option<impl Fn(u16) -> bool> {
     if var == 0 {
         return None;
     }
-    let (mut vt, mut v) = (rd16(var, 0), rd32(var, 8));
+    let (mut vt, mut v) = (rd16(var, 0), rdp(var, 8));
     if vt & 0x4000 != 0 && v != 0 {
         vt &= !0x4000;
-        v = if vt == 2 { rd16(v, 0) as u32 } else { rd32(v, 0) };
+        v = if vt == 2 { rd16(v, 0) as usize } else if vt == 8 { rdp(v, 0) } else { rd32(v, 0) as usize };
     }
     let set = match vt {
         8 => Some(read_bstr(v)),
@@ -586,7 +663,7 @@ fn in_set(var: u32) -> Option<impl Fn(u16) -> bool> {
                 (0x80, a.is_ascii_hexdigit() && !wide),
                 (0x100, up || low || wide),
             ];
-            bits.iter().any(|&(b, is)| is && v & b != 0)
+            bits.iter().any(|&(b, is)| is && v as u32 & b != 0)
         }
     })
 }
@@ -611,13 +688,30 @@ fn step_while(t: &Rich, i: usize, count: i32, set: &dyn Fn(u16) -> bool, until: 
 
 /// A method: `args` are the stack's. The result's upper half is the bytes
 /// to take off it.
-extern "C" fn tom_call(slot: u32, args: *const u32) -> u64 {
+#[cfg(target_arch = "x86")]
+extern "C" fn tom_call(slot: u32, args: *const usize) -> u64 {
+    call(slot, args, core::ptr::null())
+}
+
+/// `xmm`: arguments 0 to 3 as floats.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn tom_call64(slot: u32, args: *const usize, xmm: *const u32) -> u32 {
+    call(slot, args, xmm) as u32
+}
+
+#[cfg_attr(target_arch = "x86", allow(unused_variables))]
+fn call(slot: u32, args: *const usize, xmm: *const u32) -> u64 {
     let this = unsafe { *args } as *mut Head;
     let (kind, shared) = unsafe { ((*this).kind, (*this).shared) };
     let n = NARGS[kind as usize].get(slot as usize).copied().unwrap_or(1) as usize;
-    let mut a = [0u32; 9];
-    for (i, v) in a.iter_mut().enumerate().take(n).skip(1) {
-        *v = unsafe { *args.add(i) };
+    let mut a = NO_ARGS;
+    for i in 1..n {
+        a.p[i] = unsafe { *args.add(i) };
+        a.n[i] = a.p[i] as u32;
+        #[cfg(target_arch = "x86_64")]
+        if floats(kind, slot) & 1 << i != 0 {
+            a.n[i] = unsafe { *xmm.add(i) };
+        }
     }
     let pop = (n as u64 * 4) << 32;
     if slot < 3 {
@@ -625,7 +719,7 @@ extern "C" fn tom_call(slot: u32, args: *const u32) -> u64 {
     }
     let h = unsafe { (*shared).h };
     let r = if kind != K_OLE && slot < 7 {
-        if slot == 3 { out(a[1], 0) } else { E_NOTIMPL }
+        if slot == 3 { out(a.p[1], 0) } else { E_NOTIMPL }
     } else if h == 0 || st(h).is_none() {
         CO_E_RELEASED
     } else {
@@ -645,15 +739,15 @@ extern "C" fn tom_call(slot: u32, args: *const u32) -> u64 {
     pop | r as u64
 }
 
-fn unknown(this: *mut Head, slot: u32, a: &[u32; 9]) -> u32 {
+fn unknown(this: *mut Head, slot: u32, a: &Args) -> u32 {
     let (kind, shared) = unsafe { ((*this).kind, (*this).shared) };
     let of_doc = kind <= K_DOC;
     match slot {
         0 => {
-            if a[1] == 0 || a[2] == 0 {
+            if a.p[1] == 0 || a.p[2] == 0 {
                 return E_INVALIDARG;
             }
-            let iid = [rd32(a[1], 0), rd32(a[1], 4), rd32(a[1], 8), rd32(a[1], 12)];
+            let iid = [0, 4, 8, 12].map(|o| rd32(a.p[1], o));
             let com = |x: u32| iid == [x, 0, 0xc0, 0x4600_0000];
             // The TOM's, 8CC497C0 to C5-A1DF-11CE-8098-00AA0047BE5D.
             let tom = |x: u32| iid == [0x8cc4_97c0 + x, 0x11ce_a1df, 0xaa00_9880, 0x5dbe_4700];
@@ -680,7 +774,7 @@ fn unknown(this: *mut Head, slot: u32, a: &[u32; 9]) -> u32 {
                     core::ptr::null_mut()
                 }
             };
-            wr32(a[2], 0, p as u32);
+            wrp(a.p[2], 0, p as usize);
             if p.is_null() {
                 return E_NOINTERFACE;
             }
@@ -719,10 +813,10 @@ fn unknown(this: *mut Head, slot: u32, a: &[u32; 9]) -> u32 {
 }
 
 /// IRichEditOle: a text without objects.
-fn ole(slot: u32, a: &[u32; 9]) -> u32 {
+fn ole(slot: u32, a: &Args) -> u32 {
     match slot {
         3 => {
-            opt(a[1], 0);
+            none(a.p[1]);
             E_NOTIMPL
         }
         // GetObjectCount, GetLinkCount
@@ -731,29 +825,29 @@ fn ole(slot: u32, a: &[u32; 9]) -> u32 {
         6 | 8 | 11 | 12 | 13 | 14 => E_INVALIDARG,
         9 | 10 | 15 | 16 => S_OK,
         17 => {
-            opt(a[3], 0);
+            none(a.p[3]);
             E_NOTIMPL
         }
         _ => E_NOTIMPL,
     }
 }
 
-fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
+fn document(s: *mut Shared, h: u32, slot: u32, a: &Args) -> u32 {
     let Some(t) = st(h) else { return E_FAIL };
     match slot {
-        7 => out_bstr(a[1], &[]),
+        7 => out_bstr(a.p[1], &[]),
         8 => {
             let r = Box::new(Range { head: head(s, K_SEL), slot: SEL });
-            out_object(a[1], Box::into_raw(r) as u32)
+            out_object(a.p[1], Box::into_raw(r) as usize)
         }
-        9 => out(a[1], 1),
-        11 => out(a[1], if t.modified { 0 } else { TOM_TRUE }),
+        9 => out(a.p[1], 1),
+        11 => out(a.p[1], if t.modified { 0 } else { TOM_TRUE }),
         12 => {
             t.modified = a[1] == 0;
             S_OK
         }
         // The default tab stop, in points.
-        13 => outf(a[1], 36.0),
+        13 => outf(a.p[1], 36.0),
         14 => S_OK,
         15 => {
             let n = t.len();
@@ -770,7 +864,7 @@ fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             if t.freeze == 1 {
                 t.redraw = false;
             }
-            opt(a[1], t.freeze);
+            opt(a.p[1], t.freeze);
             S_OK
         }
         19 => {
@@ -781,7 +875,7 @@ fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
                     invalidate(h);
                 }
             }
-            opt(a[1], t.freeze);
+            opt(a.p[1], t.freeze);
             done(t.freeze == 0)
         }
         // Edits that are undone in one go.
@@ -812,7 +906,7 @@ fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
                     while k < n && (if slot == 22 { undo(h) } else { redo(h) }) != 0 {
                         k += 1;
                     }
-                    opt(a[2], k);
+                    opt(a.p[2], k);
                     done(k == n)
                 }
             }
@@ -823,18 +917,18 @@ fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             let (x, y) = (x.min(y), x.max(y));
             // (The caret can't be after the mark that ends the story.)
             let r = if x == y { (x.min(t.len()), x.min(t.len())) } else { (x, y) };
-            out_object(a[3], new_range(s, r))
+            out_object(a.p[3], new_range(s, r))
         }
         25 => {
             let mut p = [a[1] as i32, a[2] as i32];
             unsafe { ScreenToClient(h, &mut p) };
             let i = hit(h, p[0], p[1]);
-            out_object(a[3], new_range(s, (i, i)))
+            out_object(a.p[3], new_range(s, (i, i)))
         }
         // GetStoryRanges, Open, Save
         _ => {
             if slot == 10 {
-                opt(a[1], 0);
+                none(a.p[1]);
             }
             E_NOTIMPL
         }
@@ -842,25 +936,25 @@ fn document(s: *mut Shared, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
 }
 
 /// A new object to its caller, or let go again.
-fn out_object(p: u32, o: u32) -> u32 {
+fn out_object(p: usize, o: usize) -> u32 {
     if p == 0 {
-        unknown(o as *mut Head, 2, &[0; 9]);
+        unknown(o as *mut Head, 2, &NO_ARGS);
         return E_INVALIDARG;
     }
-    wr32(p, 0, o);
+    wrp(p, 0, o);
     S_OK
 }
 
 /// Another TOM object of this module's (an argument), by its kind.
-fn own(p: u32, kinds: &[u32]) -> Option<*mut Head> {
+fn own(p: usize, kinds: &[u32]) -> Option<*mut Head> {
     let o = p as *mut Head;
-    if p == 0 || unsafe { *(*o).vt } != __rs2_tom_stubs as *const () as usize as u32 {
+    if p == 0 || unsafe { *(*o).vt } != __rs2_tom_stubs as *const () as usize {
         return None;
     }
     kinds.contains(&unsafe { (*o).kind }).then_some(o)
 }
 
-fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[u32; 9]) -> u32 {
+fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &Args) -> u32 {
     let Some(t) = st(h) else { return E_FAIL };
     let n = t.len();
     let (x, y) = get(h, place);
@@ -870,10 +964,10 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             if y > n {
                 v.push(CR);
             }
-            out_bstr(a[1], &v)
+            out_bstr(a.p[1], &v)
         }
-        8 => replace(h, place, New::Text(&read_bstr(a[1]))),
-        9 => out(a[1], t.doc.text.get(x).copied().unwrap_or(CR) as i32),
+        8 => replace(h, place, New::Text(&read_bstr(a.p[1]))),
+        9 => out(a.p[1], t.doc.text.get(x).copied().unwrap_or(CR) as i32),
         10 => {
             let keep = new_slot(h, (x, (x + 1).min(n)));
             let r = replace(h, keep, New::Text(&[a[1] as u16]));
@@ -881,9 +975,9 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             r
         }
         // GetDuplicate, GetFormattedText
-        11 | 12 => out_object(a[1], new_range(s, (x, y))),
+        11 | 12 => out_object(a.p[1], new_range(s, (x, y))),
         13 => {
-            let Some(o) = own(a[1], &[K_RANGE, K_SEL]) else { return E_INVALIDARG };
+            let Some(o) = own(a.p[1], &[K_RANGE, K_SEL]) else { return E_INVALIDARG };
             let from = unsafe { &*(o as *mut Range) };
             let fh = unsafe { (*from.head.shared).h };
             let (fa, fb) = get(fh, from.slot);
@@ -891,8 +985,8 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             let d = ft.doc.slice(fa, fb);
             replace(h, place, New::Doc(&d))
         }
-        14 => out(a[1], x as i32),
-        16 => out(a[1], y as i32),
+        14 => out(a.p[1], x as i32),
+        16 => out(a.p[1], y as i32),
         15 | 17 => {
             let v = (a[1] as i32).clamp(0, n as i32 + 1) as usize;
             if slot == 15 { put(h, place, v, y.max(v)) } else { put(h, place, x.min(v), v) }
@@ -900,24 +994,24 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
         }
         18 | 20 => {
             let of = share_slot(h, place);
-            out_object(a[1], new_format(s, if slot == 18 { K_FONT } else { K_PARA }, of, CharFmt::default(), ParaFmt::default(), 0))
+            out_object(a.p[1], new_format(s, if slot == 18 { K_FONT } else { K_PARA }, of, CharFmt::default(), ParaFmt::default(), 0))
         }
-        19 => match own(a[1], &[K_FONT]) {
+        19 => match own(a.p[1], &[K_FONT]) {
             Some(o) => {
                 let (f, m) = font_of(unsafe { &*(o as *mut Format) });
                 set_font(h, place, &f, m)
             }
             None => E_INVALIDARG,
         },
-        21 => match own(a[1], &[K_PARA]) {
+        21 => match own(a.p[1], &[K_PARA]) {
             Some(o) => {
                 let (f, m) = para_of(unsafe { &*(o as *mut Format) });
                 set_para(h, place, &f, m)
             }
             None => E_INVALIDARG,
         },
-        22 => out(a[1], n as i32 + 1),
-        23 => out(a[1], 1), // tomMainTextStory
+        22 => out(a.p[1], n as i32 + 1),
+        23 => out(a.p[1], 1), // tomMainTextStory
         24 => {
             let p = if a[1] == 0 { y } else { x };
             put(h, place, p, p);
@@ -929,19 +1023,19 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             put(h, place, p, q);
             let (p, q) = get(h, place);
             let d = (q - p) as i32 - (y - x) as i32;
-            opt(a[2], d);
+            opt(a.p[2], d);
             done(d != 0)
         }
         // GetIndex
         26 => {
             if a[1] == 1 {
-                return out(a[2], x as i32 + 1);
+                return out(a.p[2], x as i32 + 1);
             }
             let (mut p, mut k) = (0, 1);
             loop {
                 let Some(q) = next(t, a[1], p) else { return E_INVALIDARG };
                 if q > x || q == p {
-                    return out(a[2], k);
+                    return out(a.p[2], k);
                 }
                 p = q;
                 k += 1;
@@ -975,15 +1069,15 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
         }
         // InRange, InStory, IsEqual
         29..=31 => {
-            let Some(o) = own(a[1], &[K_RANGE, K_SEL]) else {
-                opt(a[2], 0);
+            let Some(o) = own(a.p[1], &[K_RANGE, K_SEL]) else {
+                opt(a.p[2], 0);
                 return S_FALSE;
             };
             let o = unsafe { &*(o as *mut Range) };
             let same = core::ptr::eq(o.head.shared, s);
             let (p, q) = get(h, o.slot);
             let yes = same && (slot == 30 || (slot == 29 && p <= x && y <= q) || (slot == 31 && (p, q) == (x, y)));
-            opt(a[2], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[2], if yes { TOM_TRUE } else { 0 });
             done(yes)
         }
         32 => {
@@ -1000,7 +1094,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
                 put(h, place, if a[2] != 0 { x } else { p }, p);
                 get(h, place).1 as i32 - y as i32
             };
-            opt(a[3], d);
+            opt(a.p[3], d);
             done(d != 0)
         }
         // Move, MoveStart, MoveEnd
@@ -1021,12 +1115,12 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
                 36 => put(h, place, p, y.max(p)),
                 _ => put(h, place, x.min(p), p),
             }
-            opt(a[3], d + first);
+            opt(a.p[3], d + first);
             done(d + first != 0)
         }
         // MoveWhile, MoveStartWhile, MoveEndWhile and the Untils
         38..=43 => {
-            let Some(set) = in_set(a[1]) else { return E_INVALIDARG };
+            let Some(set) = in_set(a.p[1]) else { return E_INVALIDARG };
             let (which, until) = ((slot - 38) % 3, slot >= 41);
             let k = a[2] as i32;
             let from = if which == 2 || (which == 0 && k > 0) { y } else { x };
@@ -1039,13 +1133,13 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
                     _ => put(h, place, x.min(p), p),
                 }
             }
-            opt(a[3], d);
+            opt(a.p[3], d);
             done(d != 0)
         }
         // FindText, FindTextStart, FindTextEnd
         44..=46 => {
-            let pat = plain_in(&read_bstr(a[1]), true);
-            opt(a[4], 0);
+            let pat = plain_in(&read_bstr(a.p[1]), true);
+            opt(a.p[4], 0);
             if pat.is_empty() {
                 return S_FALSE;
             }
@@ -1069,18 +1163,18 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
                 45 => put(h, place, i, y.max(i)),
                 _ => put(h, place, x.min(e), e),
             }
-            opt(a[4], pat.len() as i32);
+            opt(a.p[4], pat.len() as i32);
             S_OK
         }
         // Delete
         47 => {
             let k = a[2] as i32;
             if x != y {
-                opt(a[3], 1);
+                opt(a.p[3], 1);
                 return replace(h, place, New::Text(&[]));
             }
             let Some((p, d)) = step(t, a[1], x, k, n) else { return E_INVALIDARG };
-            opt(a[3], d);
+            opt(a.p[3], d);
             if d == 0 {
                 return S_FALSE;
             }
@@ -1089,7 +1183,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
         }
         // Cut, Copy (to the clipboard; as a data object not)
         48 | 49 => {
-            if a[1] != 0 && rd16(a[1], 0) & 0x4000 != 0 {
+            if a.p[1] != 0 && rd16(a.p[1], 0) & 0x4000 != 0 {
                 return E_NOTIMPL;
             }
             if x == y {
@@ -1099,7 +1193,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             if slot == 48 { replace(h, place, New::Text(&[])) } else { S_OK }
         }
         50 => {
-            if a[1] != 0 && rd16(a[1], 0) & 0xff == 13 {
+            if a.p[1] != 0 && rd16(a.p[1], 0) & 0xff == 13 {
                 return E_NOTIMPL;
             }
             if readonly(h) {
@@ -1110,7 +1204,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
         }
         51 | 52 => {
             let yes = !readonly(h) && (slot == 52 || unsafe { IsClipboardFormatAvailable(1) != 0 || IsClipboardFormatAvailable(13) != 0 });
-            opt(a[if slot == 51 { 3 } else { 1 }], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[if slot == 51 { 3 } else { 1 }], if yes { TOM_TRUE } else { 0 });
             done(yes)
         }
         // ChangeCase
@@ -1155,8 +1249,8 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             let mut p = [px, py + if a[1] & 24 == 8 { ht } else if a[1] & 24 == 24 { ht * 4 / 5 } else { 0 }];
             let seen = p[0] >= c.l && p[0] <= c.r && py + ht > c.t && py < c.b;
             unsafe { ClientToScreen(h, &mut p) };
-            opt(a[2], p[0]);
-            opt(a[3], p[1]);
+            opt(a.p[2], p[0]);
+            opt(a.p[3], p[1]);
             done(seen)
         }
         55 => {
@@ -1177,7 +1271,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             S_OK
         }
         57 => {
-            opt(a[1], 0);
+            none(a.p[1]);
             S_FALSE
         }
         _ => {
@@ -1188,19 +1282,19 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
 }
 
 /// ITextSelection's own methods.
-fn selection(h: u32, slot: u32, a: &[u32; 9]) -> u32 {
+fn selection(h: u32, slot: u32, a: &Args) -> u32 {
     let Some(t) = st(h) else { return E_FAIL };
     let n = t.len();
     let (x, y) = t.sel();
     match slot {
         // tomSelStartActive 1, tomSelActive 8, tomSelReplace 16
-        58 => out(a[1], (t.active < t.anchor) as i32 | if t.focused { 8 } else { 0 } | 16),
+        58 => out(a.p[1], (t.active < t.anchor) as i32 | if t.focused { 8 } else { 0 } | 16),
         59 => {
             let (p, q) = if a[1] & 1 != 0 { (y, x) } else { (x, y) };
             set_sel(h, p, q);
             S_OK
         }
-        60 => out(a[1], if x == y { 1 } else { 2 }),
+        60 => out(a.p[1], if x == y { 1 } else { 2 }),
         // MoveLeft, MoveRight
         61 | 62 => {
             let sign = if slot == 61 { -1 } else { 1 };
@@ -1216,7 +1310,7 @@ fn selection(h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             set_sel(h, if extend { t.anchor } else { p }, p);
             scroll_caret(h);
             place_caret(h);
-            opt(a[4], (d + first) * sign);
+            opt(a.p[4], (d + first) * sign);
             done(d + first != 0)
         }
         // MoveUp, MoveDown: by lines, or by paragraphs
@@ -1240,7 +1334,7 @@ fn selection(h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             set_sel(h, if a[3] != 0 { t.anchor } else { p }, p);
             scroll_caret(h);
             place_caret(h);
-            opt(a[4], d.abs());
+            opt(a.p[4], d.abs());
             done(d != 0)
         }
         // HomeKey, EndKey: of the line, or the story
@@ -1256,14 +1350,14 @@ fn selection(h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             set_sel(h, if a[2] != 0 { t.anchor } else { p }, p);
             scroll_caret(h);
             place_caret(h);
-            opt(a[3], d);
+            opt(a.p[3], d);
             done(d != 0)
         }
         _ => {
             if readonly(h) || !may_change(h, x, y, WM_CHAR, 0, 0) {
                 return E_ACCESSDENIED;
             }
-            replace_sel_text(h, &read_bstr(a[1]), true, true);
+            replace_sel_text(h, &read_bstr(a.p[1]), true, true);
             S_OK
         }
     }
@@ -1338,30 +1432,30 @@ fn effect(slot: u32) -> Option<u32> {
     })
 }
 
-fn font(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
+fn font(o: &mut Format, h: u32, slot: u32, a: &Args) -> u32 {
     let (mut f, m) = font_of(o);
     // Getters are even from 12 on, each followed by its setter.
     let undef = |bit: u32, v: i32| if m & bit == bit { v } else { TOM_UNDEFINED };
     let undeff = |bit: u32, v: i32| if m & bit == bit { v as f32 / 20.0 } else { TOM_UNDEFINED as f32 };
     let mask = match slot {
-        7 => return out_object(a[1], new_format(o.head.shared, K_FONT, NONE, f, ParaFmt::default(), m)),
+        7 => return out_object(a.p[1], new_format(o.head.shared, K_FONT, NONE, f, ParaFmt::default(), m)),
         8 => {
-            let Some(p) = own(a[1], &[K_FONT]) else { return E_INVALIDARG };
+            let Some(p) = own(a.p[1], &[K_FONT]) else { return E_INVALIDARG };
             let (nf, nm) = font_of(unsafe { &*(p as *mut Format) });
             f = nf;
             nm
         }
         9 => {
             let yes = !readonly(h);
-            opt(a[1], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[1], if yes { TOM_TRUE } else { 0 });
             return done(yes);
         }
         10 => {
-            let yes = own(a[1], &[K_FONT]).is_some_and(|p| {
+            let yes = own(a.p[1], &[K_FONT]).is_some_and(|p| {
                 let (g, gm) = font_of(unsafe { &*(p as *mut Format) });
                 m == gm && f.agree(&g) & m == m
             });
-            opt(a[2], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[2], if yes { TOM_TRUE } else { 0 });
             return done(yes);
         }
         11 => {
@@ -1377,20 +1471,20 @@ fn font(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             f = t.doc.cfs[t.default_cf as usize].clone();
             CFM_ALL2
         }
-        18 => return out(a[1], undef(CFM_BACKCOLOR, if f.effects & CFE_AUTOBACKCOLOR != 0 { TOM_AUTOCOLOR } else { f.back as i32 })),
-        24 => return out(a[1], undef(CFM_COLOR, if f.effects & CFE_AUTOCOLOR != 0 { TOM_AUTOCOLOR } else { f.color as i32 })),
+        18 => return out(a.p[1], undef(CFM_BACKCOLOR, if f.effects & CFE_AUTOBACKCOLOR != 0 { TOM_AUTOCOLOR } else { f.back as i32 })),
+        24 => return out(a.p[1], undef(CFM_COLOR, if f.effects & CFE_AUTOCOLOR != 0 { TOM_AUTOCOLOR } else { f.color as i32 })),
         // Style, animation, kerning, spacing
-        12 | 16 => return out(a[1], 0),
-        32 | 50 => return outf(a[1], 0.0),
-        34 => return out(a[1], 0x409),
-        36 => return out_bstr(a[1], if m & CFM_FACE != 0 { &f.face } else { &[] }),
-        40 => return outf(a[1], undeff(CFM_OFFSET, f.offset)),
-        46 => return outf(a[1], undeff(CFM_SIZE, f.height)),
-        58 => return out(a[1], undef(CFE_UNDERLINE, if f.effects & CFE_UNDERLINE == 0 { 0 } else { f.underline_type.max(1) as i32 })),
-        60 => return out(a[1], undef(CFM_WEIGHT, f.weight as i32)),
+        12 | 16 => return out(a.p[1], 0),
+        32 | 50 => return outf(a.p[1], 0.0),
+        34 => return out(a.p[1], 0x409),
+        36 => return out_bstr(a.p[1], if m & CFM_FACE != 0 { &f.face } else { &[] }),
+        40 => return outf(a.p[1], undeff(CFM_OFFSET, f.offset)),
+        46 => return outf(a.p[1], undeff(CFM_SIZE, f.height)),
+        58 => return out(a.p[1], undef(CFE_UNDERLINE, if f.effects & CFE_UNDERLINE == 0 { 0 } else { f.underline_type.max(1) as i32 })),
+        60 => return out(a.p[1], undef(CFM_WEIGHT, f.weight as i32)),
         s if s % 2 == 0 && effect(s).is_some() => {
             let e = effect(s).unwrap_or(0);
-            return out(a[1], undef(e, if f.effects & e != 0 { TOM_TRUE } else { 0 }));
+            return out(a.p[1], undef(e, if f.effects & e != 0 { TOM_TRUE } else { 0 }));
         }
         _ => {
             let v = a[1] as i32;
@@ -1410,7 +1504,7 @@ fn font(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
                     CFM_COLOR
                 }
                 36 => {
-                    f.face = read_bstr(a[1]);
+                    f.face = read_bstr(a.p[1]);
                     CFM_FACE
                 }
                 40 => {
@@ -1478,30 +1572,30 @@ fn set_para(h: u32, slot: usize, f: &ParaFmt, mask: u32) -> u32 {
     S_OK
 }
 
-fn para(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
+fn para(o: &mut Format, h: u32, slot: u32, a: &Args) -> u32 {
     let (mut f, m) = para_of(o);
     let undef = |bit: u32, v: i32| if m & bit == bit { v } else { TOM_UNDEFINED };
     let undeff = |bit: u32, v: i32| if m & bit == bit { v as f32 / 20.0 } else { TOM_UNDEFINED as f32 };
     let points = |v: u32| (f32::from_bits(v) * 20.0) as i32;
     let mask = match slot {
-        7 => return out_object(a[1], new_format(o.head.shared, K_PARA, NONE, CharFmt::default(), f, m)),
+        7 => return out_object(a.p[1], new_format(o.head.shared, K_PARA, NONE, CharFmt::default(), f, m)),
         8 => {
-            let Some(p) = own(a[1], &[K_PARA]) else { return E_INVALIDARG };
+            let Some(p) = own(a.p[1], &[K_PARA]) else { return E_INVALIDARG };
             let (nf, nm) = para_of(unsafe { &*(p as *mut Format) });
             f = nf;
             nm
         }
         9 => {
             let yes = !readonly(h);
-            opt(a[1], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[1], if yes { TOM_TRUE } else { 0 });
             return done(yes);
         }
         10 => {
-            let yes = own(a[1], &[K_PARA]).is_some_and(|p| {
+            let yes = own(a.p[1], &[K_PARA]).is_some_and(|p| {
                 let (g, gm) = para_of(unsafe { &*(p as *mut Format) });
                 m == gm && f.agree(&g) & m == m
             });
-            opt(a[2], if yes { TOM_TRUE } else { 0 });
+            opt(a.p[2], if yes { TOM_TRUE } else { 0 });
             return done(yes);
         }
         11 => {
@@ -1513,7 +1607,7 @@ fn para(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             PFM_ALL2
         }
         // tomAlignLeft 0, Center 1, Right 2, Justify 3
-        14 => return out(a[1], undef(PFM_ALIGNMENT, match f.align { PFA_CENTER => 1, PFA_RIGHT => 2, PFA_JUSTIFY => 3, _ => 0 })),
+        14 => return out(a.p[1], undef(PFM_ALIGNMENT, match f.align { PFA_CENTER => 1, PFA_RIGHT => 2, PFA_JUSTIFY => 3, _ => 0 })),
         15 => {
             f.align = match a[1] {
                 0 => PFA_LEFT,
@@ -1525,16 +1619,16 @@ fn para(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             PFM_ALIGNMENT
         }
         // The first line's indent counts from the other lines'.
-        18 => return outf(a[1], undeff(PFM_OFFSET, -f.offset)),
-        23 => return outf(a[1], undeff(PFM_STARTINDENT | PFM_OFFSET, f.start + f.offset)),
-        24 => return outf(a[1], undeff(PFM_LINESPACING, f.line_spacing)),
-        25 => return out(a[1], undef(PFM_LINESPACING, f.rule as i32)),
-        34 => return out(a[1], undef(PFM_NUMBERING, f.numbering as i32)),
+        18 => return outf(a.p[1], undeff(PFM_OFFSET, -f.offset)),
+        23 => return outf(a.p[1], undeff(PFM_STARTINDENT | PFM_OFFSET, f.start + f.offset)),
+        24 => return outf(a.p[1], undeff(PFM_LINESPACING, f.line_spacing)),
+        25 => return out(a.p[1], undef(PFM_LINESPACING, f.rule as i32)),
+        34 => return out(a.p[1], undef(PFM_NUMBERING, f.numbering as i32)),
         35 => {
             f.numbering = a[1] as u16;
             PFM_NUMBERING
         }
-        40 => return outf(a[1], undeff(PFM_RIGHTINDENT, f.right)),
+        40 => return outf(a.p[1], undeff(PFM_RIGHTINDENT, f.right)),
         41 => {
             f.right = points(a[1]);
             PFM_RIGHTINDENT
@@ -1550,17 +1644,17 @@ fn para(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
             f.line_spacing = points(a[2]);
             PFM_LINESPACING
         }
-        44 => return outf(a[1], undeff(PFM_SPACEAFTER, f.after)),
+        44 => return outf(a.p[1], undeff(PFM_SPACEAFTER, f.after)),
         45 => {
             f.after = points(a[1]);
             PFM_SPACEAFTER
         }
-        46 => return outf(a[1], undeff(PFM_SPACEBEFORE, f.before)),
+        46 => return outf(a.p[1], undeff(PFM_SPACEBEFORE, f.before)),
         47 => {
             f.before = points(a[1]);
             PFM_SPACEBEFORE
         }
-        50 => return out(a[1], undef(PFM_TABSTOPS, f.tabs.len() as i32)),
+        50 => return out(a.p[1], undef(PFM_TABSTOPS, f.tabs.len() as i32)),
         51 | 53 => {
             let p = points(a[1]);
             f.tabs.retain(|&x| x & 0xff_ffff != p);
@@ -1577,18 +1671,18 @@ fn para(o: &mut Format, h: u32, slot: u32, a: &[u32; 9]) -> u32 {
         }
         54 => {
             let Some(&x) = f.tabs.get(a[1] as usize) else { return S_FALSE };
-            if a[2] != 0 {
-                outf(a[2], (x & 0xff_ffff) as f32 / 20.0);
+            if a.p[2] != 0 {
+                outf(a.p[2], (x & 0xff_ffff) as f32 / 20.0);
             }
-            opt(a[3], x >> 24 & 15);
-            opt(a[4], x >> 28 & 15);
+            opt(a.p[3], x >> 24 & 15);
+            opt(a.p[4], x >> 28 & 15);
             return S_OK;
         }
         // Tabs of the lists, in points
-        32 => return outf(a[1], 0.0),
+        32 => return outf(a.p[1], 0.0),
         // Style, hyphenation, keep together, lists' details, page breaks:
         // none, and not kept
-        12 | 16 | 19 | 21 | 26 | 28 | 30 | 36 | 38 | 48 => return out(a[1], 0),
+        12 | 16 | 19 | 21 | 26 | 28 | 30 | 36 | 38 | 48 => return out(a.p[1], 0),
         _ => return S_OK,
     };
     if o.slot == NONE {
