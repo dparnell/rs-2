@@ -180,6 +180,16 @@ in a loop (Go's asynchronous preemption). It may use a stack of its own
 but has to return; signals and further interrupts wait until it has.
 Without a handler nothing happens.
 
+RS2API 727, `ULONG Rs2SetExceptionStack(PVOID end)`, gives the calling
+thread's handlers a stack of their own, which ends at `end` (0: back to
+the interrupted code's): so they run even when the thread's stack is used
+up or its pages are protected, as with sigaltstack. A handler on it has to
+return; to go on elsewhere it changes the context. An exception inside a
+handler goes on below it on the same stack. RS2API 728, `ULONG
+Rs2SignalThread(TID tid)`, is Rs2InterruptThread that also ends a wait of
+the thread (ERROR_INTERRUPT), as pthread_kill does. SBCL finds its stack overflows
+that way (docs/LISP.md).
+
 The dispatch is the 32-bit one's: the kernel puts the records below the
 faulting stack pointer (past the red zone) and calls each handler in long
 mode, returning through the API gate; XCPT_CONTINUE_EXECUTION resumes

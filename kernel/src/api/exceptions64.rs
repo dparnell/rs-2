@@ -256,7 +256,10 @@ pub fn raise(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, fl
     t.xcpt.lock().retain(|d| d.stack > stack);
     let nested = !t.xcpt.lock().is_empty();
     let flags = flags | if nested { xcpt::EH_NESTED_CALL } else { 0 };
-    let Some((report, context)) = build_records(&mut sp, f, stack, code, flags, info, address) else { return false };
+    // (Rs2SetExceptionStack. A second one goes on where the first one is.)
+    let own = t.xcpt_stack.load(core::sync::atomic::Ordering::Relaxed);
+    let on = if own != 0 && !nested { own } else { stack };
+    let Some((report, context)) = build_records(&mut sp, f, on, code, flags, info, address) else { return false };
     let d = Dispatch { report, context, reg: head, unwind: None, code, stack: report.wrapping_sub(16), is64: true };
     call_handler(&mut sp, f, &d);
     drop(sp);

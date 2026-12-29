@@ -153,6 +153,8 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (724, 0),          // Rs2VmProtect(pv, cb, prot)
     (725, 0),          // Rs2VmDiscard(pv, cb)
     (726, 0),          // Rs2InterruptThread(tid)
+    (727, 0),          // Rs2SetExceptionStack(end)
+    (728, 0),          // Rs2SignalThread(tid)
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
@@ -760,6 +762,16 @@ pub fn vm_discard(c: &mut Ctx) -> u32 {
 /// it is raised are one. (How a garbage collector or a scheduler stops a
 /// thread that is in a loop: Go's asynchronous preemption.)
 pub fn interrupt_thread(c: &mut Ctx) -> u32 {
+    interrupt(c, false)
+}
+
+/// Rs2SignalThread(tid), RS2API 728: the same, but a wait of the thread
+/// ends too, with ERROR_INTERRUPT (pthread_kill).
+pub fn signal_thread(c: &mut Ctx) -> u32 {
+    interrupt(c, true)
+}
+
+fn interrupt(c: &mut Ctx, end_wait: bool) -> u32 {
     use core::sync::atomic::Ordering;
     let tid = c.arg(0);
     let t = c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead && !t.exit_requested()).cloned();
@@ -774,6 +786,23 @@ pub fn interrupt_thread(c: &mut Ctx) -> u32 {
             smp::kick(cpu);
         }
     }
+    if end_wait {
+        t.interrupt();
+        crate::task::sched::wake(&t);
+    }
+    0
+}
+
+/// Rs2SetExceptionStack(end), RS2API 727: the calling thread's 64-bit
+/// exception handlers run on the stack that ends at `end` (0: on the
+/// interrupted code's again), unless one is running already. They get
+/// there even when the thread's own stack is used up or protected, and
+/// have to return (sigaltstack).
+pub fn set_exception_stack(c: &mut Ctx) -> u32 {
+    if !c.process.is64() {
+        return err::INVALID_PARAMETER;
+    }
+    c.thread.xcpt_stack.store(c.arg64(0), core::sync::atomic::Ordering::Relaxed);
     0
 }
 
@@ -787,7 +816,12 @@ pub fn in_interrupt(t: &Thread) -> bool {
 /// On the way back to user mode: raise what Rs2InterruptThread asked for.
 pub fn deliver_interrupt(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
     use core::sync::atomic::Ordering;
-    if !t.async_xcpt.load(Ordering::Acquire) || !super::exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || in_interrupt(t) {
+    if !t.async_xcpt.load(Ordering::Acquire) {
+        return;
+    }
+    // (Rs2SignalThread's: the wait it was to end has ended.)
+    t.clear_interrupt();
+    if !super::exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || in_interrupt(t) {
         return;
     }
     t.async_xcpt.store(false, Ordering::Release);

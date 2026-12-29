@@ -153,6 +153,9 @@ pub struct Thread {
     /// Rs2InterruptThread asked for an exception at the next return to
     /// 64-bit code (api/api64.rs).
     pub async_xcpt: AtomicBool,
+    /// Where the thread's 64-bit exception handlers run (the end of that
+    /// stack; 0: below the interrupted code): Rs2SetExceptionStack.
+    pub xcpt_stack: AtomicU64,
     /// Watchpoints (debug register numbers, bits 0-3) the thread hit and
     /// has not reported to its debugger yet (api/debug.rs).
     pub watch_hits: AtomicU8,
@@ -234,6 +237,7 @@ impl Thread {
             must_complete: AtomicU32::new(0),
             fpu_cpu: AtomicU32::new(0),
             async_xcpt: AtomicBool::new(false),
+            xcpt_stack: AtomicU64::new(0),
             watch_hits: AtomicU8::new(0),
             win16_hi: crate::sync::SpinLock::new(alloc::vec::Vec::new()),
             exit_unwind: AtomicU8::new(0),

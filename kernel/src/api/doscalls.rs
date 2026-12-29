@@ -284,6 +284,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 724) => super::api64::vm_protect,
         (8, 725) => super::api64::vm_discard,
         (8, 726) => super::api64::interrupt_thread,
+        (8, 727) => super::api64::set_exception_stack,
+        (8, 728) => super::api64::signal_thread,
         (8, 732) => super::fslog::rs2_fs_changes,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
