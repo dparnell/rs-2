@@ -3169,6 +3169,29 @@ index 5da38ca..ce0ca26 100644
  #ifdef HAVE_NS
    mark_nsterm ();
  #endif
+diff --git a/src/atimer.c b/src/atimer.c
+index c87b936..d70e8c8 100644
+--- a/src/atimer.c
++++ b/src/atimer.c
+@@ -27,6 +27,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include "syssignal.h"
+ #include "systime.h"
+ #include "atimer.h"
++#ifdef RS2
++#include "rs2.h"
++#endif
+ #include <unistd.h>
+ 
+ #ifdef HAVE_TIMERFD
+@@ -353,6 +356,8 @@ set_alarm (void)
+ #ifdef HAVE_SETITIMER
+ 	  struct itimerval it = {.it_value = make_timeval (interval)};
+ 	  setitimer (ITIMER_REAL, &it, 0);
++#elif defined RS2
++	  rs2_set_alarm (interval);
+ #else
+ 	  alarm (max (interval.tv_sec, 1));
+ #endif
 diff --git a/src/callproc.c b/src/callproc.c
 index 7eb245f..864caa4 100644
 --- a/src/callproc.c
@@ -4237,7 +4260,7 @@ index e619991..3fa5958 100644
  					int, int, int, int);
  
 diff --git a/src/keyboard.c b/src/keyboard.c
-index b1d14ef..eda5f55 100644
+index b1d14ef..1ffdf9d 100644
 --- a/src/keyboard.c
 +++ b/src/keyboard.c
 @@ -90,6 +90,8 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
@@ -4249,6 +4272,19 @@ index b1d14ef..eda5f55 100644
  #else
  char const DEV_TTY[] = "/dev/tty";
  #endif
+@@ -8366,6 +8368,12 @@ handle_async_input (void)
+ void
+ process_pending_signals (void)
+ {
++#ifdef RS2
++  /* While input is blocked nothing could be done but to ask for the time,
++     at each step of Lisp.  UNBLOCK_INPUT comes here again.  */
++  if (input_blocked_p ())
++    return;
++#endif
+   pending_signals = false;
+   handle_async_input ();
+   do_pending_atimers ();
 diff --git a/src/lread.c b/src/lread.c
 index 219d64d..63427c7 100644
 --- a/src/lread.c
@@ -4474,10 +4510,10 @@ index 0000000..d2a04e4
 +  };
 diff --git a/src/pm_support.c b/src/pm_support.c
 new file mode 100644
-index 0000000..83952b3
+index 0000000..5f82511
 --- /dev/null
 +++ b/src/pm_support.c
-@@ -0,0 +1,3769 @@
+@@ -0,0 +1,3839 @@
 +/* Presentation Manager window system support for rs2.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -5734,6 +5770,41 @@ index 0000000..83952b3
 +		   s->w, s->h, SWP_MOVE | SWP_SIZE | SWP_SHOW);
 +}
 +
++/* The character that the key SCAN has without Ctrl and Alt, for PM gives
++   none with Alt.  */
++
++static int
++key_character (int scan, bool shift)
++{
++  static HFILE kbd;
++  static bool opened;
++  ULONG action, parm = 0, data;
++  /* A KBDTRANS: character, scan code, status, reserved, shift state, time,
++     and what the translation keeps.  */
++  UCHAR key[32];
++
++  if (!opened)
++    {
++      opened = true;
++      if (DosOpen ("KBD$", &kbd, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS,
++		   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL))
++	kbd = 0;
++    }
++  if (!kbd)
++    return 0;
++  memset (key, 0, sizeof key);
++  key[1] = scan;
++  key[4] = ((shift ? 2 : 0)
++	    | (WinGetKeyState (HWND_DESKTOP, VK_CAPSLOCK) & 1 ? 0x40 : 0));
++  data = sizeof key;
++  USHORT page = code_page;
++  parm = sizeof page;
++  if (DosDevIOCtl (kbd, 4, 0x79, &page, sizeof page, &parm,
++		   key, sizeof key, &data))
++    return 0;
++  return key[0] == 0xe0 && !key[1] ? 0 : key[0];
++}
++
 +static void
 +key_event (struct win *w, MPARAM mp1, MPARAM mp2)
 +{
@@ -5763,7 +5834,11 @@ index 0000000..83952b3
 +    }
 +  if (!e.keysym)
 +    {
-+      if (kc & (KC_DEADKEY | KC_INVALIDCOMP) || !c)
++      if (kc & (KC_DEADKEY | KC_INVALIDCOMP))
++	return;
++      if (!c && !(kc & KC_VIRTUALKEY) && kc & (KC_ALT | KC_CTRL))
++	c = key_character (CHAR4FROMMP (mp1), kc & KC_SHIFT);
++      if (!c)
 +	return;
 +      /* AltGr makes characters; it is not Meta.  */
 +      if (kc & KC_CHAR && WinGetKeyState (HWND_DESKTOP, VK_ALTGRAF) & 0x8000)
@@ -6459,15 +6534,32 @@ index 0000000..83952b3
 +/* The window has it.  */
 +void BView_emacs_delete (void *view) { }
 +
++/* It is not in <os2.h>.  */
++extern BOOL WinQueryDesktopWorkArea (HWND, PRECTL)
++  __asm__ ("PMWIN.WinQueryDesktopWorkArea");
++
++/* The part of the screen that windows are to be in, Y down.  */
++
++static struct rect
++work_area (void)
++{
++  RECTL r;
++  if (!WinQueryDesktopWorkArea (HWND_DESKTOP, &r))
++    return (struct rect) { 0, 0, screen_w, screen_h };
++  return (struct rect) { r.xLeft, screen_h - r.yTop,
++			 r.xRight, screen_h - r.yBottom };
++}
++
++/* Move the window, with its frame, to X (a) and Y (b).  */
++
 +static void
 +do_offset (void *arg)
 +{
 +  struct args *a = arg;
-+  RECTL r;
-+  /* A and B are the client area's place.  */
-+  frame_place (a->w, a->a, a->b, a->w->w, a->w->h, &r);
-+  WinSetWindowPos (a->w->frame, NULLHANDLE, r.xLeft, r.yBottom, 0, 0,
-+		   SWP_MOVE);
++  SWP swp;
++  WinQueryWindowPos (a->w->frame, &swp);
++  WinSetWindowPos (a->w->frame, NULLHANDLE, a->a, screen_h - a->b - swp.cy,
++		   0, 0, SWP_MOVE);
 +}
 +
 +void
@@ -6584,12 +6676,21 @@ index 0000000..83952b3
 +  on_pm (do_activate, w);
 +}
 +
++/* In the middle of the screen, and no larger than fits there.  */
++
 +static void
 +do_center (void *arg)
 +{
 +  struct win *w = arg;
-+  set_place (w, MAX (0, (screen_w - w->w) / 2), MAX (0, (screen_h - w->h) / 2),
-+	     w->w, w->h);
++  struct rect area = work_area ();
++  SWP swp;
++  WinQueryWindowPos (w->frame, &swp);
++  int cx = MIN (swp.cx, area.x1 - area.x0);
++  int cy = MIN (swp.cy, area.y1 - area.y0);
++  int y = area.y0 + (area.y1 - area.y0 - cy) / 2;
++  WinSetWindowPos (w->frame, NULLHANDLE,
++		   area.x0 + (area.x1 - area.x0 - cx) / 2,
++		   screen_h - y - cy, cx, cy, SWP_MOVE | SWP_SIZE);
 +}
 +
 +void BWindow_center_on_screen (void *w) { on_pm (do_center, w); }
@@ -7020,7 +7121,12 @@ index 0000000..83952b3
 +bool
 +be_get_explicit_workarea (int *x, int *y, int *w, int *h)
 +{
-+  return false;
++  struct rect r = work_area ();
++  *x = r.x0;
++  *y = r.y0;
++  *w = r.x1 - r.x0;
++  *h = r.y1 - r.y0;
++  return true;
 +}
 +
 +int be_get_display_planes (void) { return 24; }
@@ -8369,10 +8475,10 @@ index 383e56d..03b3d19 100644
  {
 diff --git a/src/rs2.c b/src/rs2.c
 new file mode 100644
-index 0000000..7700aab
+index 0000000..110aca7
 --- /dev/null
 +++ b/src/rs2.c
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,556 @@
 +/* System-dependent parts of Emacs for rs2, an OS/2 for x86-64.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -8410,6 +8516,7 @@ index 0000000..7700aab
 +#include <c-strcase.h>
 +
 +#include "lisp.h"
++#include "systime.h"
 +#include "keyboard.h"
 +#include "process.h"
 +#include "rs2.h"
@@ -8878,12 +8985,62 @@ index 0000000..7700aab
 +      __atomic_store_n (&input_noted, false, __ATOMIC_SEQ_CST);
 +    }
 +}
++
++
++
++/* A thread in place of the alarm signal.  */
++
++static pthread_mutex_t alarm_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t alarm_changed = PTHREAD_COND_INITIALIZER;
++static struct timespec alarm_time;
++static bool alarm_set;
++
++static void *
++alarm_thread (void *arg)
++{
++  pthread_mutex_lock (&alarm_lock);
++  for (;;)
++    if (!alarm_set)
++      pthread_cond_wait (&alarm_changed, &alarm_lock);
++    else
++      {
++	struct timespec now;
++	clock_gettime (CLOCK_REALTIME, &now);
++	if (timespec_cmp (now, alarm_time) < 0)
++	  pthread_cond_timedwait (&alarm_changed, &alarm_lock, &alarm_time);
++	else
++	  {
++	    alarm_set = false;
++	    pending_signals = true;
++	  }
++      }
++  return NULL;
++}
++
++void
++rs2_set_alarm (struct timespec interval)
++{
++  static bool started;
++  struct timespec now;
++
++  pthread_mutex_lock (&alarm_lock);
++  clock_gettime (CLOCK_REALTIME, &now);
++  alarm_time = timespec_add (now, interval);
++  alarm_set = true;
++  if (!started)
++    {
++      pthread_t thread;
++      started = !pthread_create (&thread, NULL, alarm_thread, NULL);
++    }
++  pthread_cond_signal (&alarm_changed);
++  pthread_mutex_unlock (&alarm_lock);
++}
 diff --git a/src/rs2.h b/src/rs2.h
 new file mode 100644
-index 0000000..a39448f
+index 0000000..c79e92c
 --- /dev/null
 +++ b/src/rs2.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,54 @@
 +/* System-dependent parts of Emacs for rs2: declarations.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -8906,6 +9063,7 @@ index 0000000..a39448f
 +#define EMACS_RS2_H
 +
 +#include <sys/types.h>
++#include <time.h>
 +
 +#ifndef MAXPATHLEN
 +# define MAXPATHLEN 1024
@@ -8929,6 +9087,9 @@ index 0000000..a39448f
 +extern void rs2_input_ready (void);
 +extern void rs2_input_init (void);
 +extern void rs2_input_taken (void);
++
++/* Set `pending_signals' after an interval, as SIGALRM would.  */
++extern void rs2_set_alarm (struct timespec);
 +
 +/* In process.c: a child has ended.  Any thread may call it.  */
 +extern void rs2_child_ended (void);
