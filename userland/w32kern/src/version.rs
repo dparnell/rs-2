@@ -175,6 +175,8 @@ fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => (6 << 16, 6001 << 16 | 17009, "6.0.6001.17009"),
         b"MSXML6" => (6 << 16 | 20, 1103 << 16, "6.20.1103.0"),
         b"GDIPLUS" => (5 << 16 | 1, 3102 << 16 | 5512, "5.1.3102.5512"),
+        // (Java's System.getProperty("os.version") is KERNEL32's.)
+        _ if cfg!(target_arch = "x86_64") => (6 << 16 | 1, 7601 << 16 | 17514, "6.1.7601.17514"),
         _ => (5 << 16 | 1, 2600 << 16, "5.1.2600.0"),
     };
     let name = alloc::string::String::from_utf8_lossy(base).to_ascii_lowercase() + ext;

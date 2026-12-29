@@ -33,6 +33,7 @@
 //! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
 //! | 452 | `Rs2W32FilePath(HFILE hf, PSZ pBuf, ULONG cb)`: the full path of the file a handle is of, or a named pipe's name, for GetFinalPathNameByHandle |
 //! | 453 | `Rs2W32PipePid(HFILE hf, ULONG fServer, PULONG pPid)`: the process at the server's or the client's end of a named pipe |
+//! | 454 | `Rs2W32NoAccess(ULONG addr, ULONG cb, ULONG fOn)`: committed pages below 4 GB the program may not touch at all (PAGE_NOACCESS), or may again |
 //! | 447 | `Rs2W32PostSem(ULONG pid, HEV hev)`: post an event semaphore of another Win32 process (W32KERN's DuplicateHandle wakes the waiters of an object it has made a shared one) |
 
 use alloc::boxed::Box;
@@ -631,6 +632,12 @@ pub fn module_exports(c: &mut Ctx) -> u32 {
 }
 
 /// Rs2W32AllocAt(addr, cb, fl)
+pub fn no_access(c: &mut Ctx) -> u32 {
+    let (addr, size, on) = (c.arg(0), c.arg(1), c.arg(2) != 0);
+    let r = c.space().set_no_access(addr, size, on);
+    r.map_or_else(|e| e.code(), |()| 0)
+}
+
 pub fn alloc_at(c: &mut Ctx) -> u32 {
     let (addr, size, flags) = (c.arg(0), c.arg(1), c.arg(2));
     if addr % vm::TILE != 0 || addr < vm::ARENA_START || size == 0 {

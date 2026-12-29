@@ -27,6 +27,13 @@ pub struct File {
     tmpfname: usize,
 }
 
+impl File {
+    /// Where `ptr`, `cnt` and `base` are.
+    pub unsafe fn places(f: *mut File) -> (usize, usize, usize) {
+        unsafe { (&raw mut (*f).ptr as usize, &raw mut (*f).cnt as usize, &raw mut (*f).base as usize) }
+    }
+}
+
 const EMPTY: File = File { ptr: 0, cnt: 0, base: 0, flag: 0, file: -1, charbuf: 0, bufsiz: 0, tmpfname: 0 };
 
 #[unsafe(no_mangle)]

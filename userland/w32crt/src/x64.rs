@@ -22,6 +22,12 @@
 //! So while a catch block runs, the function's own frame is still there
 //! with its old address, inside the `try`. `ACTIVE` knows the catch blocks
 //! running in each thread: such a frame's state is the one around the try.
+//!
+//! `__CxxFrameHandler4` (Visual C++ 2019's and later default on x64) is the
+//! same with other tables: numbers of one to five bytes, offsets from the
+//! function's start, destructors called without a funclet where they need
+//! none, and a `FuncInfo` of its own for each catch block. A catch block
+//! returns the index of the address to go on at, which is in the tables.
 
 use crate::k;
 use alloc::vec::Vec;
@@ -196,6 +202,71 @@ unsafe fn rdi(a: usize) -> i32 {
 struct Func {
     base: usize,
     at: usize,
+    v4: Option<V4>,
+}
+
+/// What a FuncInfo4 says (`__CxxFrameHandler4`'s), the maps' addresses 0
+/// if it has none.
+#[derive(Clone, Copy)]
+struct V4 {
+    header: u8,
+    unwind: usize,
+    tries: usize,
+    ip: usize,
+    /// In a catch block's: where its frame has the function's.
+    frame: u32,
+    /// The function's (or catch block's) start.
+    start: usize,
+}
+
+// FuncInfo4's header.
+const V4_CATCH: u8 = 1;
+const V4_SEPARATED: u8 = 2;
+const V4_BBT: u8 = 4;
+const V4_UNWIND: u8 = 8;
+const V4_TRY: u8 = 0x10;
+const V4_EHS: u8 = 0x20;
+const V4_NOEXCEPT: u8 = 0x40;
+
+/// Reads FuncInfo4's numbers: the low bits of the first byte say how many
+/// bytes one has.
+struct Packed(usize);
+
+impl Packed {
+    fn byte(&mut self) -> u8 {
+        self.0 += 1;
+        unsafe { *((self.0 - 1) as *const u8) }
+    }
+
+    fn uint(&mut self) -> u32 {
+        let n = match unsafe { *(self.0 as *const u8) }.trailing_ones() {
+            n @ 0..=3 => n as usize + 1,
+            _ => {
+                self.0 += 1;
+                return self.int();
+            }
+        };
+        let mut v = 0;
+        for i in 0..n {
+            v |= (self.byte() as u32) << (8 * i);
+        }
+        v >> n
+    }
+
+    /// (Offsets: four bytes.)
+    fn int(&mut self) -> u32 {
+        self.0 += 4;
+        rd32(self.0 - 4)
+    }
+}
+
+/// How a state is undone.
+#[derive(Clone, Copy)]
+enum Undo {
+    Nothing,
+    Funclet(u32),
+    /// A destructor, and where in the frame the object is (or its address).
+    Object { dtor: u32, at: u32, pointer: bool },
 }
 
 /// A try block: the states inside it, and up to `catch_high` those of its
@@ -220,15 +291,44 @@ struct Handler {
     funclet: u32,
     /// Where the funclet's frame has its function's.
     frame: u32,
+    /// Where the function goes on, for funclets that return an index.
+    go_on: [usize; 2],
 }
 
 const BY_REFERENCE: u32 = 8;
 
 impl Func {
     unsafe fn new(base: usize, data: *const u32) -> Option<Func> {
-        let f = Func { base, at: base + unsafe { data.read() } as usize };
+        let f = Func { base, at: base + unsafe { data.read() } as usize, v4: None };
         let magic = unsafe { rd(f.at) } & 0x1fff_ffff;
         (CXX_MAGIC..=CXX_MAGIC + 2).contains(&magic).then_some(f)
+    }
+
+    /// The FuncInfo4 of the function that starts at `start` (an offset).
+    unsafe fn new4(base: usize, data: *const u32, start: u32) -> Func {
+        let at = base + unsafe { data.read_unaligned() } as usize;
+        let mut p = Packed(at);
+        let header = p.byte();
+        if header & V4_BBT != 0 {
+            p.uint();
+        }
+        let unwind = if header & V4_UNWIND != 0 { base + p.int() as usize } else { 0 };
+        let tries = if header & V4_TRY != 0 { base + p.int() as usize } else { 0 };
+        let mut ip = p.int();
+        if header & V4_SEPARATED != 0 {
+            // A table of the function's pieces.
+            let mut q = Packed(base + ip as usize);
+            ip = 0;
+            for _ in 0..q.uint() {
+                let (piece, map) = (q.int(), q.int());
+                if piece == start {
+                    ip = map;
+                }
+            }
+        }
+        let frame = if header & V4_CATCH != 0 { p.uint() } else { 0 };
+        let ip = if ip == 0 { 0 } else { base + ip as usize };
+        Func { base, at, v4: Some(V4 { header, unwind, tries, ip, frame, start: base + start as usize }) }
     }
 
     fn field(&self, i: usize) -> u32 {
@@ -236,41 +336,86 @@ impl Func {
     }
 
     fn max_state(&self) -> i32 {
+        if let Some(v) = &self.v4 {
+            return if v.unwind == 0 { 0 } else { Packed(v.unwind).uint() as i32 };
+        }
         self.field(1) as i32
     }
 
     /// Compiled with /EHs: `catch (...)` does not take SEH exceptions.
     fn only_cxx(&self) -> bool {
+        if let Some(v) = &self.v4 {
+            return v.header & V4_EHS != 0;
+        }
         self.field(0) & 0x1fff_ffff >= MAGIC_FLAGS && self.field(9) & 1 != 0
     }
 
-    /// The state around `state`, and the funclet that undoes it.
-    fn outer(&self, state: i32) -> (i32, u32) {
+    /// The state around `state`, and what undoes it.
+    fn outer(&self, state: i32) -> (i32, Undo) {
+        if let Some(v) = &self.v4 {
+            return v.outer(state);
+        }
         let e = self.base + self.field(2) as usize + state as usize * 8;
-        unsafe { (rdi(e), rd(e + 4)) }
+        let action = rd32(e + 4);
+        (rd32(e) as i32, if action == 0 { Undo::Nothing } else { Undo::Funclet(action) })
     }
 
-    fn tries(&self) -> impl Iterator<Item = Try> + '_ {
-        let map = self.base + self.field(4) as usize;
-        (0..self.field(3) as usize).map(move |i| {
-            let t = map + i * 20;
-            unsafe { Try { low: rdi(t), high: rdi(t + 4), catch_high: rdi(t + 8), n: rd(t + 12), handlers: self.base + rd(t + 16) as usize } }
-        })
-    }
-
-    fn handlers(&self, t: &Try) -> impl Iterator<Item = Handler> + use<> {
-        let (at, base) = (t.handlers, self.base);
-        (0..t.n as usize).map(move |i| {
-            let h = at + i * 20;
-            unsafe {
-                let ty = rd(h + 4) as usize;
-                Handler { adjectives: rd(h), ty: if ty == 0 { 0 } else { base + ty }, object: rdi(h + 8), funclet: rd(h + 12), frame: rd(h + 16) }
+    fn tries(&self) -> Vec<Try> {
+        if let Some(v) = &self.v4 {
+            if v.tries == 0 {
+                return Vec::new();
             }
-        })
+            let mut p = Packed(v.tries);
+            return (0..p.uint())
+                .map(|_| {
+                    let (low, high, catch_high) = (p.uint() as i32, p.uint() as i32, p.uint() as i32);
+                    let handlers = self.base + p.int() as usize;
+                    Try { low, high, catch_high, n: Packed(handlers).uint(), handlers }
+                })
+                .collect();
+        }
+        let map = self.base + self.field(4) as usize;
+        (0..self.field(3) as usize)
+            .map(|i| {
+                let t = map + i * 20;
+                unsafe { Try { low: rdi(t), high: rdi(t + 4), catch_high: rdi(t + 8), n: rd(t + 12), handlers: self.base + rd(t + 16) as usize } }
+            })
+            .collect()
+    }
+
+    fn handlers(&self, t: &Try) -> Vec<Handler> {
+        let (at, base) = (t.handlers, self.base);
+        let image = |rva: u32| if rva == 0 { 0 } else { base + rva as usize };
+        if let Some(v) = &self.v4 {
+            let mut p = Packed(at);
+            return (0..p.uint())
+                .map(|_| {
+                    let h = p.byte();
+                    let adjectives = if h & 1 != 0 { p.uint() } else { 0 };
+                    let ty = if h & 2 != 0 { image(p.int()) } else { 0 };
+                    let object = if h & 4 != 0 { p.uint() as i32 } else { 0 };
+                    let funclet = p.int();
+                    let mut go_on = [0; 2];
+                    for g in go_on.iter_mut().take((h >> 4 & 3) as usize) {
+                        *g = if h & 8 != 0 { image(p.int()) } else { v.start + p.uint() as usize };
+                    }
+                    Handler { adjectives, ty, object, funclet, frame: 0, go_on }
+                })
+                .collect();
+        }
+        (0..t.n as usize)
+            .map(|i| {
+                let h = at + i * 20;
+                unsafe { Handler { adjectives: rd(h), ty: image(rd(h + 4)), object: rdi(h + 8), funclet: rd(h + 12), frame: rd(h + 16), go_on: [0; 2] } }
+            })
+            .collect()
     }
 
     /// The state the code at `pc` is in.
     fn state_at(&self, pc: usize) -> i32 {
+        if let Some(v) = &self.v4 {
+            return v.state_at(pc);
+        }
         let map = self.base + self.field(6) as usize;
         let rva = (pc - self.base) as u32;
         let mut state = -1;
@@ -279,6 +424,71 @@ impl Func {
                 break;
             }
             state = rd32(map + i * 8 + 4) as i32;
+        }
+        state
+    }
+}
+
+impl V4 {
+    /// (An entry says how far before it the entry of the state around it
+    /// is; what is before the first is no state.)
+    fn outer(&self, state: i32) -> (i32, Undo) {
+        if self.unwind == 0 || state < 0 {
+            return (-1, Undo::Nothing);
+        }
+        let mut p = Packed(self.unwind);
+        if state as u32 >= p.uint() {
+            return (-1, Undo::Nothing);
+        }
+        let first = p.0;
+        for i in 0..=state {
+            let at = p.0;
+            let v = p.uint();
+            let undo = match v & 3 {
+                0 => Undo::Nothing,
+                3 => Undo::Funclet(p.int()),
+                k => Undo::Object { dtor: p.int(), at: p.uint(), pointer: k == 2 },
+            };
+            if i == state {
+                let to = at - (v >> 2) as usize;
+                return (Self::index(first, to), undo);
+            }
+        }
+        (-1, Undo::Nothing)
+    }
+
+    /// Which entry of the map whose entries begin at `first` is at `to`.
+    fn index(first: usize, to: usize) -> i32 {
+        if to < first {
+            return -1;
+        }
+        let (mut p, mut i) = (Packed(first), 0);
+        while p.0 < to {
+            match p.uint() & 3 {
+                0 => {}
+                3 => p.0 += 4,
+                _ => {
+                    p.0 += 4;
+                    p.uint();
+                }
+            }
+            i += 1;
+        }
+        i
+    }
+
+    fn state_at(&self, pc: usize) -> i32 {
+        let mut state = -1;
+        if self.ip != 0 {
+            let mut p = Packed(self.ip);
+            let mut at = self.start;
+            for _ in 0..p.uint() {
+                at += p.uint() as usize;
+                if at > pc {
+                    break;
+                }
+                state = p.uint() as i32 - 1;
+            }
         }
         state
     }
@@ -403,10 +613,17 @@ unsafe fn frame_of(func: Func, frame: usize, d: &Dispatcher) -> Frame {
     let begin = unsafe { (*d.function)[0] };
     let mut catch_of = None;
     let mut function = frame;
-    for t in func.tries() {
-        if let Some(h) = func.handlers(&t).find(|h| h.funclet == begin) {
-            function = unsafe { *((frame + h.frame as usize) as *const usize) };
-            catch_of = Some(t);
+    if let Some(v) = &func.v4 {
+        // (A catch block's own tables: all states in them are its.)
+        if v.header & V4_CATCH != 0 {
+            function = unsafe { *((frame + v.frame as usize) as *const usize) };
+        }
+    } else {
+        for t in func.tries() {
+            if let Some(h) = func.handlers(&t).iter().find(|h| h.funclet == begin) {
+                function = unsafe { *((frame + h.frame as usize) as *const usize) };
+                catch_of = Some(t);
+            }
         }
     }
     let state = match active(|a| a.frame == frame) {
@@ -428,8 +645,16 @@ impl Frame {
         let mut state = self.state;
         while self.inside(state) && state > to {
             let (next, action) = self.func.outer(state);
-            if action != 0 {
-                crate::call(self.func.base + action as usize, 0, self.function, 0, 0);
+            match action {
+                Undo::Nothing => {}
+                Undo::Funclet(f) => {
+                    crate::call(self.func.base + f as usize, 0, self.function, 0, 0);
+                }
+                Undo::Object { dtor, at, pointer } => {
+                    let o = self.function + at as usize;
+                    let o = if pointer { unsafe { *(o as *const usize) } } else { o };
+                    crate::call(self.func.base + dtor as usize, o, self.function, 0, 0);
+                }
             }
             state = next;
         }
@@ -481,9 +706,24 @@ unsafe fn copy_object(h: &Handler, ct: usize, obj: usize, base: usize, frame: us
 /// `__CxxFrameHandler3`: the handler of functions Visual C++ compiled.
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn __CxxFrameHandler3(rec: *mut Record, frame: usize, _cx: *mut c_void, d: *mut Dispatcher) -> i32 {
+    match unsafe { Func::new((*d).base, (*d).data) } {
+        Some(func) => unsafe { handle(func, rec, frame, d) },
+        None => CONTINUE_SEARCH,
+    }
+}
+
+/// `__CxxFrameHandler4`: the same with FuncInfo4's tables.
+#[unsafe(no_mangle)]
+unsafe extern "C-unwind" fn __CxxFrameHandler4(rec: *mut Record, frame: usize, _cx: *mut c_void, d: *mut Dispatcher) -> i32 {
+    unsafe {
+        let func = Func::new4((*d).base, (*d).data, (*(*d).function)[0]);
+        handle(func, rec, frame, d)
+    }
+}
+
+unsafe extern "C-unwind" fn handle(func: Func, rec: *mut Record, frame: usize, d: *mut Dispatcher) -> i32 {
     unsafe {
         let (r, d) = (&*rec, &*d);
-        let Some(func) = Func::new(d.base, d.data) else { return CONTINUE_SEARCH };
         let f = frame_of(func, frame, d);
         if r.flags & UNWINDING != 0 {
             let caught = r.code == STATUS_UNWIND_CONSOLIDATE && r.nparams == 15 && r.info[0] == call_catch as *const () as usize;
@@ -516,7 +756,7 @@ unsafe extern "C-unwind" fn __CxxFrameHandler3(rec: *mut Record, frame: usize, _
                 copy_object(&h, ct, obj, base, f.function);
                 let mut rec = Record { code: STATUS_UNWIND_CONSOLIDATE, flags: NONCONTINUABLE, record: rec, address: d.pc, nparams: 15, info: [0; 15] };
                 let (outside, _) = func.outer(t.low);
-                rec.info[..9].copy_from_slice(&[
+                rec.info[..11].copy_from_slice(&[
                     call_catch as *const () as usize,
                     f.function,
                     func.base + h.funclet as usize,
@@ -526,10 +766,15 @@ unsafe extern "C-unwind" fn __CxxFrameHandler3(rec: *mut Record, frame: usize, _
                     base,
                     f.own,
                     outside as usize,
+                    h.go_on[0],
+                    h.go_on[1],
                 ]);
                 let mut cx = Context([0; 0x4d0]);
                 RtlUnwindEx(frame, d.pc, &mut rec, 0, &mut cx, core::ptr::null_mut());
             }
+        }
+        if cxx && func.v4.is_some_and(|v| v.header & V4_NOEXCEPT != 0) {
+            crate::vc14::terminate();
         }
         CONTINUE_SEARCH
     }
@@ -545,8 +790,16 @@ unsafe extern "C-unwind" fn call_catch(rec: *const Record) -> usize {
         let funclet: unsafe extern "C-unwind" fn(usize, usize) -> usize = core::mem::transmute(i[2]);
         let on = funclet(i[2], i[1]);
         leave(|b| b.frame == a.frame, 0);
-        on
+        // (FuncInfo4's catch blocks return an index.)
+        if on < 2 && i[9 + on] != 0 { i[9 + on] } else { on }
     }
+}
+
+/// Unwind to a `__try`'s frame, to go on at `ip`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn _local_unwind(frame: usize, ip: usize) {
+    let mut cx = Context([0; 0x4d0]);
+    unsafe { RtlUnwindEx(frame, ip, core::ptr::null_mut(), 0, &mut cx, core::ptr::null_mut()) };
 }
 
 /// Older names of the same handler.
@@ -558,14 +811,6 @@ unsafe extern "C-unwind" fn __CxxFrameHandler(rec: *mut Record, frame: usize, cx
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn __CxxFrameHandler2(rec: *mut Record, frame: usize, cx: *mut c_void, d: *mut Dispatcher) -> i32 {
     unsafe { __CxxFrameHandler3(rec, frame, cx, d) }
-}
-
-/// The handler of Visual C++ 2019's own, compressed tables (/d2FH4): they
-/// are not read, so such a function catches nothing and its objects are
-/// not destroyed when an exception passes. (Python's DLL has one.)
-#[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn __CxxFrameHandler4(_rec: *mut Record, _frame: usize, _cx: *mut c_void, _d: *mut Dispatcher) -> i32 {
-    CONTINUE_SEARCH
 }
 
 /// `__current_exception()`: where the address of the exception's record

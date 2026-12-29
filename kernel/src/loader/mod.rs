@@ -1360,6 +1360,10 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
     ("BCRYPT", "W32ADV"),
+    ("BCRYPTPRIMITIVES", "W32ADV"),
+    ("NCRYPT", "W32STUB"),
+    ("WINSCARD", "W32STUB"),
+    ("DBGENG", "W32STUB"),
     ("DWMAPI", "W32USER"),
     ("PROPSYS", STUB_DLL),
     ("OLEDLG", STUB_DLL),

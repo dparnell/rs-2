@@ -47,11 +47,20 @@ fn load_name(path: &str, dll: &str) -> String {
         }
         return mapped;
     }
-    let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
+    let own = path.to_ascii_uppercase().contains("\\DLL64\\");
+    // The one the process has, wherever it came from (Java's jvm.dll is in
+    // a directory of its own, and java.dll imports it by name).
+    if let Some(m) = super::find_in_process(&mapped).filter(|m| !own && m.format == Format::Pe64) {
+        return if m.specific { m.path.clone() } else { mapped };
+    }
+    let folder = |p: &str| String::from(&p[..p.rfind('\\').map_or(0, |i| i + 1)]);
     let file = if dll.contains('.') { dll.to_string() } else { alloc::format!("{dll}.DLL") };
-    let f = alloc::format!("{dir}{file}");
-    if !dir.is_empty() && !path.to_ascii_uppercase().contains("\\DLL64\\") && crate::fs::exists(&f) {
-        return f;
+    let program = crate::task::sched::current_opt().and_then(|t| t.process()).map(|p| p.exe()).filter(|m| m.format == Format::Pe64);
+    for dir in [Some(folder(path)), program.map(|m| folder(&m.path))].into_iter().flatten() {
+        let f = alloc::format!("{dir}{file}");
+        if !own && !dir.is_empty() && crate::fs::exists(&f) {
+            return f;
+        }
     }
     // Not along the LIBPATH: in the system directory, the Windows
     // directory and along the PATH, as peload does for 32-bit programs.

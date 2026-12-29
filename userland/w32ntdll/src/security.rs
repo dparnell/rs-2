@@ -166,3 +166,73 @@ pub extern "stdcall" fn RtlNtStatusToDosError(s: u32) -> u32 {
         _ => 317, // ERROR_MR_MID_NOT_FOUND
     }
 }
+
+// ---- Files, as Rust's library reads and writes them ----
+
+unsafe fn transfer(ok: u32, n: u32, iosb: *mut usize) -> u32 {
+    // (End of file: STATUS_END_OF_FILE; a closed pipe: STATUS_PIPE_BROKEN.)
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.GetLastError"]
+        fn GetLastError() -> u32;
+    }
+    let status = if ok == STATUS_SUCCESS {
+        ok
+    } else {
+        match unsafe { GetLastError() } {
+            38 => 0xc000_0011,
+            109 | 232 | 233 => 0xc000_014b,
+            997 => 0x103,
+            5 => 0xc000_0022,
+            6 => STATUS_INVALID_HANDLE,
+            112 => 0xc000_007f,
+            _ => STATUS_UNSUCCESSFUL,
+        }
+    };
+    unsafe {
+        *iosb.cast::<u32>() = status;
+        *iosb.add(1) = n as usize;
+    }
+    status
+}
+
+/// An OVERLAPPED's place in the file, for calls that give one.
+unsafe fn place(offset: *const u64) -> [usize; 4] {
+    let mut ov = [0usize; 4];
+    if !offset.is_null() {
+        // (Offset and OffsetHigh, after Internal and InternalHigh.)
+        unsafe { ov.as_mut_ptr().add(2).cast::<u64>().write_unaligned(*offset) };
+    }
+    ov
+}
+
+/// NtReadFile without an event or procedure call: at the end of a file no
+/// bytes and STATUS_END_OF_FILE.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtReadFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    let mut got = 0u32;
+    let mut ov = unsafe { place(offset) };
+    let (g, o) = (&raw mut got as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
+    let r = adv!("W32KERN", "ReadFile", (h: u32, buf: usize, n: u32, g: usize, o: usize));
+    if r == STATUS_SUCCESS && got == 0 && n != 0 {
+        unsafe {
+            *iosb.cast::<u32>() = 0xc000_0011;
+            *iosb.add(1) = 0;
+        }
+        return 0xc000_0011;
+    }
+    unsafe { transfer(r, got, iosb) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtWriteFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    let mut put = 0u32;
+    let mut ov = unsafe { place(offset) };
+    let (p, o) = (&raw mut put as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
+    let r = adv!("W32KERN", "WriteFile", (h: u32, buf: usize, n: u32, p: usize, o: usize));
+    unsafe { transfer(r, put, iosb) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlDllShutdownInProgress() -> u8 {
+    0
+}
