@@ -125,6 +125,9 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
     (452, 0b10),       // Rs2W32FilePath(hf, pBuf, cb)
     (453, 0b100),      // Rs2W32PipePid(hf, fServer, pPid)
+    (460, 0),          // Rs2W64Reserve(ppv, addr, cb, fl): any address
+    (461, 0),          // Rs2W64QueryMem(addr, pInfo): any address
+    (462, 0),          // Rs2W32NoAccess(addr, cb): any address
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
     (300, 0),          // Rs2AudioQuery(pulDevices) (api/audio.rs: any address)
     (301, 0),          // Rs2AudioOpen(rate, channels, bits, phStream)

@@ -67,6 +67,7 @@ mod time;
 mod toolhelp;
 mod version;
 mod vista;
+mod waitaddr;
 #[cfg(target_arch = "x86")]
 mod thunks;
 #[path = "../../w32ntdll/src/pe.rs"]

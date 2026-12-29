@@ -102,6 +102,25 @@ pub fn init() {
     // GetTimeZoneInformation then. OS/2 programs started from here get it.
     let sys = os2::zone::query().tz;
     let tz = env.iter().position(|e| key_of(e).eq_ignore_ascii_case(b"TZ") && !sys.is_empty() && e[3..].trim_ascii() == sys.as_bytes()).map(|i| env.remove(i));
+    // Windows always sets these; programs look there without asking
+    // SHGetFolderPath (SBCL's ASDF). Its folders, w32shell/src/pidl.rs.
+    let of = |env: &[Vec<u8>], n: &[u8]| env.iter().find(|e| key_of(e).eq_ignore_ascii_case(n)).map(|e| e[key_of(e).len() + 1..].to_vec());
+    let user = of(&env, b"USERPROFILE").filter(|v| !v.is_empty());
+    let all = user.as_ref().map(|p| {
+        let n = p.iter().rposition(|&c| c == b'\\').filter(|&i| i > 2).unwrap_or(p.len().min(2));
+        [&p[..n], b"\\All Users"].concat()
+    });
+    let user = user.unwrap_or_else(|| crate::misc::windows_path(of(&env, b"WINDIR").or_else(|| of(&env, b"SystemRoot"))));
+    let all = all.unwrap_or_else(|| user.clone());
+    for (n, base, sub) in [
+        (&b"APPDATA"[..], &user, &b"\\Application Data"[..]),
+        (b"LOCALAPPDATA", &user, b"\\Local Settings\\Application Data"),
+        (b"ALLUSERSPROFILE", &all, b""),
+    ] {
+        if of(&env, n).is_none() {
+            env.push([n, b"=", base, sub].concat());
+        }
+    }
     // A session started maximized or minimized (STARTDATA PgmControl:
     // the desktop starts shortcuts so) is SW_SHOWMAXIMIZED or
     // SW_SHOWMINNOACTIVE; taking it keeps PMWIN from applying it again.

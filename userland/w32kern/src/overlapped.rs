@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::file::{overlapped_done, OV_EVENT};
+use crate::file::{overlapped_at_once, overlapped_done, OV_EVENT};
 use crate::handles;
 use crate::{err, fail, win_error, Global, FALSE, TRUE};
 
@@ -146,7 +146,7 @@ fn submit(mut r: Request, count: *mut u32) -> i32 {
     if !count.is_null() {
         unsafe { *count = n };
     }
-    unsafe { overlapped_done(hf, ov, rc, n) };
+    unsafe { overlapped_at_once(hf, ov, rc, n) };
     if rc == 0 { TRUE } else { fail(win_error(rc), FALSE) }
 }
 

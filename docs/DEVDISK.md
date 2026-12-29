@@ -1,9 +1,9 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 500 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 600 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
-programs there in Rust, C, C++, Go, Zig, Fortran, Python, Lua and Pascal, and
-to build rs2 itself, with GNU Emacs to write them in. Nothing
+programs there in Rust, C, C++, Go, Zig, Fortran, Python, Lua, Pascal and
+Common Lisp, and to build rs2 itself, with GNU Emacs to write them in. Nothing
 on it is needed to run rs2; the compilers are not rs2's code, so they are
 not on the live ISO.
 
@@ -28,6 +28,7 @@ userland64/lua/build.sh
 userland64/zig/build.sh
 userland64/fpc/build.sh
 userland64/emacs/build.sh              (then tests/lang64/emacs.sh, for a quicker first start)
+userland64/sbcl/build.sh
 userland64/devdisk/build.sh [ISO]      (work/rs2-dev.iso)
 ```
 
@@ -58,7 +59,7 @@ one is kept as CONFIG.DEV):
 
 | Setting | Gets |
 | --- | --- |
-| `SET PATH` | at the end `C:\RS2DEV\sdk\bin`, and `go\bin`, `python\bin`, `lua\bin`, `zig`, `fpc\bin\os2` and `emacs\bin` there |
+| `SET PATH` | at the end `C:\RS2DEV\sdk\bin`, and `go\bin`, `python\bin`, `lua\bin`, `zig`, `fpc\bin\os2`, `sbcl` and `emacs\bin` there |
 | `LIBPATH` | at the end `C:\RS2DEV\sdk\bin`, and `python\bin`, `lua\bin` and `fpc\dll` there |
 | `SET CARGO_HOME` | `C:\RS2DEV\cargo` (its config.toml: no network, no git) |
 | `SET TMPDIR` | `C:\RS2DEV\tmp`, if it is not set already |
@@ -82,6 +83,7 @@ remove everything, delete the directory and take those entries out.
 | `zig` | Zig and its standard library's sources ([ZIG.md](ZIG.md)) |
 | `fpc` | Free Pascal, which makes 32-bit programs ([PASCAL.md](PASCAL.md)) |
 | `emacs` | GNU Emacs ([EMACS.md](EMACS.md)); SETUP puts it into the Developer folder |
+| `sbcl` | Common Lisp, a 64-bit Windows program ([LISP.md](LISP.md)) |
 | `samples` | text, PM and DLL programs in each language, and REXX ones (REXX is a part of rs2: [REXX.md](REXX.md)); `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
 | `docs`, `licenses` | |
 | `src` | rs2's sources with their dependencies (optional); `BUILD.CMD` makes the live ISO |

@@ -34,5 +34,8 @@ zig build-exe -OReleaseSmall pmhello.zig
 cd @DIR@\samples\lua
 echo Lua (a module in C)
 clang -O2 -shared -I @DIR@\lua\include os2info.c @DIR@\lua\lib\LUA55.DLL -o OS2INFO.DLL
+cd @DIR@\samples\lisp
+echo Common Lisp
+sbcl --script build.lisp
 rem Python's and REXX's samples are run as they are.
 cd @DIR@\samples

@@ -9,6 +9,7 @@ rs2 developer disk, installed in @DIR@
   lua          Lua; include and lib are for C programs
   zig          Zig, with its standard library's sources
   fpc          Free Pascal, which makes 32-bit OS/2 programs
+  sbcl         Common Lisp (a 64-bit Windows program)
   emacs        GNU Emacs: bin, lisp, etc, info
   samples      programs in each language; BUILD.CMD there builds them all
   docs         the 64-bit API, the C and C++ libraries, std, self-hosting
@@ -63,6 +64,12 @@ Free Pascal:
   fpc hello.pas
   fpc -Sd hello.pas            Delphi's language
 
+Common Lisp:
+
+  sbcl                         the prompt; (exit) leaves it
+  sbcl --script hello.lisp
+  sbcl --script build.lisp     makes HELLO.EXE (in samples\lisp)
+
 GNU Emacs (its first start takes some seconds longer):
 
   emacs hello.c                in a window
@@ -70,7 +77,7 @@ GNU Emacs (its first start takes some seconds longer):
   emacsw                       a window, from an icon
 
 docs has a text about each: PYTHON.md, LUA.md, ZIG.md, FORTRAN.md, PASCAL.md,
-EMACS.md.
+LISP.md, EMACS.md.
 
 Rust programs that call the OS/2 API name the os2 crate in Cargo.toml:
 
