@@ -57,6 +57,7 @@ const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
+const SWP_NOSIZE: u32 = 1;
 const INDENT_PELS: i32 = 10;
 
 #[derive(Clone, Default)]
@@ -77,6 +78,9 @@ struct ComboEx {
     font: u32,
     ex: u32,
     unicode_notify: bool,
+    /// The height it was given, with the list: the combo box's. Its own
+    /// is the field's (fit).
+    total: i32,
 }
 
 fn st(h: u32) -> Option<&'static mut ComboEx> {
@@ -307,11 +311,45 @@ fn set_heights(h: u32) {
     }
 }
 
+/// The combo box `cx` wide in the window, and the window's height that
+/// takes: the field alone, whatever height was asked for, but for a combo
+/// box with its list always in view (7-Zip puts one made 620 high into a
+/// rebar as high as the window is then).
+fn fit(h: u32, cx: i32) -> Option<i32> {
+    let t = st(h)?;
+    if t.combo == 0 {
+        return None;
+    }
+    let mut r = Rect::default();
+    unsafe {
+        SetWindowPos(t.combo, 0, 0, 0, cx, t.total, 0x16); // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        GetWindowRect(t.combo, &mut r);
+    }
+    (style(h) & 3 != 1).then_some(r.h()) // CBS_SIMPLE
+}
+
+/// The window's borders: (both sides, top and bottom).
+fn borders(h: u32) -> (i32, i32) {
+    let mut r = Rect::default();
+    unsafe { GetWindowRect(h, &mut r) };
+    let c = client(h);
+    (r.w() - c.w(), r.h() - c.h())
+}
+
+/// As high as the field is now.
+fn refit(h: u32) {
+    let c = client(h);
+    if let Some(cy) = fit(h, c.w()) {
+        let (bx, by) = borders(h);
+        unsafe { SetWindowPos(h, 0, 0, 0, c.w() + bx, cy + by, 0x16) };
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -> usize {
     match m {
         WM_NCCREATE => {
-            set_state(h, ComboEx { combo: 0, items: Vec::new(), images: 0, font: 0, ex: 0, unicode_notify: false });
+            set_state(h, ComboEx { combo: 0, items: Vec::new(), images: 0, font: 0, ex: 0, unicode_notify: false, total: 0 });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         WM_NCDESTROY => {
@@ -339,21 +377,36 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -
             if let Some(t) = st(h) {
                 t.combo = combo;
                 t.unicode_notify = f == 2;
+                t.total = total.max(c.h());
             }
             set_heights(h);
+            refit(h);
             return 0;
         }
         _ => {}
     }
     let Some(t) = st(h) else { return unsafe { DefWindowProcW(h, m, w, l) } };
     match m {
-        WM_SIZE => {
-            if t.combo != 0 {
-                let c = client(h);
+        // WINDOWPOS: cy (at 20, or 28) is the field's height; a greater one
+        // asked for is the list's.
+        WM_WINDOWPOSCHANGING => {
+            let o = at(20, 28);
+            if t.combo != 0 && rd32(l, o + 4) & SWP_NOSIZE == 0 {
+                let (bx, by) = borders(h);
+                let cy = rd32(l, o) as i32 - by;
                 let mut r = Rect::default();
                 unsafe { GetWindowRect(t.combo, &mut r) };
-                unsafe { SetWindowPos(t.combo, 0, 0, 0, c.w(), r.h().max(c.h()), 0x16) }; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                if cy > r.h() || style(h) & 3 == 1 {
+                    t.total = cy;
+                }
+                if let Some(cy) = fit(h, rd32(l, o - 4) as i32 - bx) {
+                    wr32(l, o, (cy + by) as u32);
+                }
             }
+            0
+        }
+        WM_SIZE => {
+            fit(h, client(h).w());
             0
         }
         WM_ERASEBKGND => 1,
@@ -367,6 +420,7 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: usize, l: usize) -
             let combo = t.combo;
             unsafe { SendMessageW(combo, WM_SETFONT, w, l) };
             set_heights(h);
+            refit(h);
             0
         }
         WM_GETFONT => crate::handle(t.font),

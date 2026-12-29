@@ -835,7 +835,9 @@ fn paint_static(h: u16, hdc: u16) {
             let mut fmt = match k {
                 SS_CENTER => gdi::DT_CENTER | gdi::DT_WORDBREAK,
                 SS_RIGHT => gdi::DT_RIGHT | gdi::DT_WORDBREAK,
-                SS_SIMPLE | SS_LEFTNOWORDWRAP => gdi::DT_SINGLELINE,
+                SS_SIMPLE => gdi::DT_SINGLELINE,
+                // (Its line ends count: 7-Zip's Copy lists the files so.)
+                SS_LEFTNOWORDWRAP => 0,
                 _ => gdi::DT_WORDBREAK,
             } | gdi::DT_EXPANDTABS;
             if st & SS_NOPREFIX != 0 {

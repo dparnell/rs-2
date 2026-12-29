@@ -404,6 +404,23 @@ static void controls(void)
     check(tb && SendMessageA(tb, TB_BUTTONCOUNT, 0, 0) == 2 && SendMessageA(tb, TB_GETBUTTON, 0, (LPARAM)&g) && g.idCommand == 100 && g.dwData == (DWORD_PTR)WIDE, "CreateToolbarEx: a button's data");
     check(SendMessageA(tb, TB_COMMANDTOINDEX, 101, 0) == 1 && (int)SendMessageA(tb, TB_COMMANDTOINDEX, 9, 0) == -1, "... TB_COMMANDTOINDEX");
     DestroyWindow(on);
+    HWND on2 = CreateWindowA("STATIC", "", WS_POPUP, 0, 0, 200, 100, 0, 0, 0, 0);
+
+    HWND cx = CreateWindowExA(0, "ComboBoxEx32", 0, WS_BORDER | WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | CBS_AUTOHSCROLL, 0, 0, 100, 620, on2, 0, 0, 0);
+    RECT cr;
+    GetWindowRect(cx, &cr);
+    check(cx && cr.bottom - cr.top > 10 && cr.bottom - cr.top < 40, "ComboBoxEx32: made 620 high, one line high");
+    int high = cr.bottom - cr.top;
+    SetWindowPos(cx, 0, 0, 0, 150, 300, SWP_NOMOVE | SWP_NOZORDER);
+    GetWindowRect(cx, &cr);
+    check(cr.right - cr.left == 150 && cr.bottom - cr.top == high, "... resized: wider, no higher");
+    COMBOBOXEXITEMA ci;
+    memset(&ci, 0, sizeof ci);
+    ci.mask = CBEIF_TEXT | CBEIF_LPARAM; ci.pszText = "entry"; ci.lParam = WIDE;
+    check(SendMessageA(cx, CBEM_INSERTITEMA, 0, (LPARAM)&ci) == 0, "... an item");
+    ci.lParam = 0; ci.pszText = t; ci.cchTextMax = sizeof t;
+    check(SendMessageA(cx, CBEM_GETITEMA, 0, (LPARAM)&ci) && ci.lParam == WIDE && !strcmp(t, "entry"), "... its text and lParam");
+    DestroyWindow(on2);
 
     /* A property sheet with a dialog template of its own. */
     struct { DLGTEMPLATE d; WORD menu, class, title; } dlg = { { DS_CONTROL | WS_CHILD, 0, 0, 0, 0, 100, 50 }, 0, 0, 0 };
