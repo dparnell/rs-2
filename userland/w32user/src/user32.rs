@@ -3674,7 +3674,7 @@ pub extern "stdcall" fn TranslateAcceleratorW(h: u32, a: u32, p: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateCaret(h: u32, bm: u32, cx: i32, cy: i32) -> i32 {
-    crate::caret::create(hw(h), bm == 1, cx, cy);
+    crate::caret::create(hw(h), bm, cx, cy);
     1
 }
 

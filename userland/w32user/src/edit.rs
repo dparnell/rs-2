@@ -863,7 +863,7 @@ pub fn proc_(h: u16, m: u16, wp: usize, lp: usize) -> usize {
             if let Some(e) = ed(h) {
                 e.focus = true;
             }
-            caret::create(h, false, 2, lh);
+            caret::create(h, 0, 2, lh);
             place_caret(h);
             caret::show(h, true);
             invalidate(h, None);
