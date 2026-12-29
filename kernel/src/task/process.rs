@@ -199,6 +199,13 @@ pub struct Process {
     pub w32: AtomicU32,
     /// W32NTDLL's exception dispatcher (Rs2W32Init), 0 until set.
     pub w32_dispatch: AtomicU32,
+    /// A Win64 program (docs/WIN64.md): its Win64 area, the PEB in the
+    /// first page, then two pages for each thread's TEB (0: not Win64).
+    /// Its dispatcher is `w32_dispatch` too.
+    pub w64: AtomicU32,
+    /// The selectors of its TEBs, for GS (thread ID, selector). Threads
+    /// with a used ID get the same again.
+    pub w64_gs: SpinLock<Vec<(u32, u16)>>,
     /// A 32-bit program that loaded 64-bit DLLs (Rs2LoadModule64): it has
     /// the 64-bit PIB and TIBs too.
     pub host64: AtomicBool,
@@ -206,6 +213,36 @@ pub struct Process {
 
 /// The Win32 area of a Win32 process: the PEB, then a TEB per thread.
 pub const W32_AREA: u32 = (info::MAX_THREADS + 1) * vm::PAGE;
+
+/// The Win64 area of a Win64 process.
+pub const W64_AREA: u32 = (1 + 2 * info::MAX_THREADS) * vm::PAGE;
+
+/// The TEB of thread `tid` in the Win64 area at `w64`. (Two pages: the
+/// TLS slots begin at 0x1480.)
+pub fn teb64(w64: u32, tid: u32) -> u32 {
+    w64 + vm::PAGE * (2 * tid - 1)
+}
+
+/// The 64-bit PEB's fields.
+pub mod peb64 {
+    pub const BEING_DEBUGGED: u32 = 0x02;
+    pub const IMAGE_BASE: u32 = 0x10;
+    pub const NUMBER_OF_PROCESSORS: u32 = 0xb8;
+    /// Major, minor version, build (and in the high word the service
+    /// pack), platform.
+    pub const OS_MAJOR: u32 = 0x118;
+}
+
+/// The 64-bit TEB's fields.
+pub mod teb64 {
+    pub const STACK_BASE: u32 = 0x08;
+    pub const STACK_LIMIT: u32 = 0x10;
+    pub const SELF: u32 = 0x30;
+    pub const CLIENT_PID: u32 = 0x40;
+    pub const CLIENT_TID: u32 = 0x48;
+    pub const PEB: u32 = 0x60;
+    pub const DEALLOCATION_STACK: u32 = 0x1478;
+}
 
 /// PEB fields rs2's kernel fills in (the rest is W32NTDLL's).
 pub mod peb {
@@ -362,7 +399,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
     let pib = [pid, ppid, exe.hmte as u32, env + cmd_off, env, 0, exe_type(&exe, p.session)];
     write_u32s(&mut space, info + info::PIB, &pib);
 
-    let is64 = exe.format == loader::Format::Elf64;
+    let is64 = exe.format.is64();
+    let is_w64 = exe.format == loader::Format::Pe64;
     // A Win32 program: its PEB, and its stack's sizes from its header.
     let is_w32 = exe.format == loader::Format::Pe;
     let mut w32 = 0;
@@ -383,6 +421,20 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
             w32_stack = (reserve, commit);
         }
     }
+    let mut w64 = 0;
+    if is_w64 {
+        w64 = space.alloc(W64_AREA, pag::READ | pag::WRITE, SegKind::Data, None).map_err(|e| e.code())?;
+        space.set_mem(w64, vm::PAGE, pag::COMMIT | pag::READ | pag::WRITE).map_err(|e| e.code())?;
+        let base = exe.objects.first().map_or(0, |o| o.base);
+        write_u64s(&mut space, w64 + peb64::IMAGE_BASE, &[base as u64]);
+        write_u32s(&mut space, w64 + peb64::NUMBER_OF_PROCESSORS, &[crate::smp::online_count()]);
+        // Windows 7, build 7601, Service Pack 1.
+        write_u32s(&mut space, w64 + peb64::OS_MAJOR, &[6, 1, 0x100 << 16 | 7601, 2]);
+        space.poke_bytes(w64 + peb64::BEING_DEBUGGED, &[p.traced as u8]);
+        if let Some((reserve, commit)) = exe.image.as_deref().and_then(loader::peload::stack_sizes) {
+            w32_stack = (reserve, commit);
+        }
+    }
     if is64 {
         // PIB: pid, ppid, hmte, (pad), command line, environment,
         // status, type.
@@ -395,7 +447,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
     }
 
     // Stack.
-    let (stack_flat, stack_sel, stack_off) = if is64 {
+    let (stack_flat, stack_sel, stack_off) = if is64 && !is_w64 {
         // 64-bit programs: 4 MB (STACK64), growing down from a committed top page
         // over a guard page.
         let size = STACK64;
@@ -403,7 +455,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         let _ = space.set_mem(base + size - vm::PAGE, vm::PAGE, pag::COMMIT | pag::READ | pag::WRITE);
         let _ = space.set_mem(base + size - 2 * vm::PAGE, vm::PAGE, pag::COMMIT | pag::GUARD | pag::READ | pag::WRITE);
         (base + size, 0, 0)
-    } else if is_w32 {
+    } else if is_w32 || is_w64 {
         // Reserved as the program asks, the committed part at the top,
         // then a guard page: the stack grows down through it.
         let reserve = w32_stack.0.clamp(0x1_0000, 0x1000_0000).next_multiple_of(vm::TILE);
@@ -449,6 +501,27 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
             frame.rsi = 0;
             frame.rax = 0;
         }
+    } else if is_w64 {
+        // The 64-bit W32NTDLL's Rs2W64Start(entry, image base, PEB) in
+        // RCX, RDX, R8 (docs/WIN64.md), called from the exit stub: above
+        // the return address is the callee's room for four arguments.
+        let ntdll = exe.imports.iter().find(|m| m.name == loader::peload::NTDLL).cloned();
+        let Some(st) = ntdll.and_then(|m| m.resolve_name("Rs2W64Start", 0).ok()) else {
+            crate::trace!("exec: {}: the 64-bit W32NTDLL has no Rs2W64Start", p.path);
+            return Err(loader::err::PROC_NOT_FOUND);
+        };
+        let sp = ((stack_flat - 64) & !15) - 8;
+        write_u64s(&mut space, sp, &[loader::gate::slot_address(0, 0) as u64]);
+        frame.cs = crate::arch::gdt::USER_CS64 as u64;
+        frame.rip = st.flat as u64;
+        frame.ss = USER_DS as u64;
+        frame.ds = USER_DS as u64;
+        frame.es = USER_DS as u64;
+        frame.fs = TIB_SEL as u64;
+        frame.rsp = sp as u64;
+        frame.rcx = start.entry.flat as u64;
+        frame.rdx = exe.objects.first().map_or(0, |o| o.base) as u64;
+        frame.r8 = w64 as u64;
     } else if is64 {
         // _start(hmod, 0, env, cmdline) in RDI, RSI, RDX, RCX, called
         // from the exit stub: RSP + 8 is 16-byte aligned (System V).
@@ -568,11 +641,16 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         dr7: AtomicU32::new(0),
         w32: AtomicU32::new(w32),
         w32_dispatch: AtomicU32::new(0),
+        w64: AtomicU32::new(w64),
+        w64_gs: SpinLock::new(Vec::new()),
         host64: AtomicBool::new(false),
     });
     AddressSpace::settle(&proc.space);
-    let stack_bottom = if is64 { stack_flat - STACK64 } else if is_w32 { w32_stack.1 } else { stack_flat.saturating_sub(start.stack.flat.min(0x10000).max(0x1000)) };
+    let stack_bottom = if is64 && !is_w64 { stack_flat - STACK64 } else if is_w32 || is_w64 { w32_stack.1 } else { stack_flat.saturating_sub(start.stack.flat.min(0x10000).max(0x1000)) };
     let t = proc.new_thread(frame, stack_bottom, stack_flat)?;
+    if is_w64 {
+        write_u64s(&mut proc.space.lock(), teb64(w64, t.tid) + teb64::DEALLOCATION_STACK, &[w32_stack.0 as u64]);
+    }
     {
         let mut sp = proc.space.lock();
         write_linfoseg(&proc, &mut sp, &start, &exe, &t, env, cmd_off);
@@ -709,7 +787,38 @@ impl Process {
                 write_tib64(&mut sp, tid, stack_bottom, stack_top, tib2, t.id);
             }
         }
+        let w64 = self.w64.load(Ordering::Relaxed);
+        if w64 != 0 {
+            self.new_teb64(&t, w64, stack_bottom, stack_top)?;
+        }
         Ok(t)
+    }
+
+    /// Make the 64-bit TEB of a new thread, and the selector its GS holds.
+    fn new_teb64(&self, t: &Thread, w64: u32, stack_bottom: u32, stack_top: u32) -> Result<(), u32> {
+        let teb = teb64(w64, t.tid);
+        let mut sp = self.space.lock();
+        sp.set_mem(teb, 2 * vm::PAGE, pag::COMMIT | pag::READ | pag::WRITE).map_err(|e| e.code())?;
+        sp.poke_bytes(teb, &[0u8; vm::PAGE as usize]);
+        sp.poke_bytes(teb + vm::PAGE, &[0u8; vm::PAGE as usize]);
+        write_u64s(&mut sp, teb + teb64::STACK_BASE, &[stack_top as u64, stack_bottom as u64]);
+        write_u64s(&mut sp, teb + teb64::SELF, &[teb as u64]);
+        write_u64s(&mut sp, teb + teb64::CLIENT_PID, &[self.pid as u64, t.tid as u64]);
+        write_u64s(&mut sp, teb + teb64::PEB, &[w64 as u64]);
+        write_u64s(&mut sp, teb + teb64::DEALLOCATION_STACK, &[stack_bottom as u64]);
+        let mut known = self.w64_gs.lock();
+        let sel = match known.iter().find(|k| k.0 == t.tid) {
+            Some(k) => k.1,
+            None => {
+                let sel = sp.alias(teb, 0xffff, SegKind::Data).map_err(|e| e.code())?;
+                // Writable (alias() makes it read-only).
+                sp.ldt[(sel >> 3) as usize] |= 1 << 41;
+                known.push((t.tid, sel));
+                sel
+            }
+        };
+        t.user_frame().gs = sel as u64;
+        Ok(())
     }
 
     /// A thread ends by itself (DosExit EXIT_THREAD, its function
@@ -763,7 +872,7 @@ impl Process {
 
     /// A 64-bit program (docs/API64.md).
     pub fn is64(&self) -> bool {
-        self.exe().format == loader::Format::Elf64
+        self.exe().format.is64()
     }
 
     pub fn main_thread(&self) -> Option<Arc<Thread>> {

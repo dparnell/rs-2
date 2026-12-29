@@ -82,6 +82,10 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (217, 0b1011),     // Rs2NetResolve(name, addrs, max, count)
     (4, 0b1),          // Rs2DebugTrace(psz): a line on the serial port
     (421, 0),          // Rs2Win16Selector(op, sel, value): no pointers but op 11's
+    (433, 0b1),        // Rs2W32Modules(pBuf, cMax)
+    (448, 0b1),        // Rs2W64Init(pfnDispatcher) (api/win64.rs)
+    (449, 0),          // Rs2W64Continue(pContext): any address
+    (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
     (300, 0),          // Rs2AudioQuery(pulDevices) (api/audio.rs: any address)
     (301, 0),          // Rs2AudioOpen(rate, channels, bits, phStream)
@@ -370,7 +374,7 @@ fn dos_load_module64(c: &mut Ctx) -> u32 {
     let loading = crate::loader::lock();
     let used = super::module::in_use_handles(&c.process);
     let m = match crate::loader::load_global64(&name) {
-        Ok(m) if m.format == crate::loader::Format::Elf64 => m,
+        Ok(m) if m.format.is64() => m,
         _ => {
             drop(loading);
             return super::module::dos_load_module(c);
@@ -423,7 +427,7 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
     let loading = crate::loader::lock();
     let used = super::module::in_use_handles(&c.process);
     let m = match crate::loader::load_global64(&name) {
-        Ok(m) if m.format == crate::loader::Format::Elf64 => m,
+        Ok(m) if m.format.is64() => m,
         Ok(_) => return crate::loader::err::BAD_EXE_FORMAT,
         Err(e) => {
             if fail != 0 && cbfail > 0 {

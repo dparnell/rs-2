@@ -27,7 +27,7 @@ use os2_exe::pe;
 use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
 use crate::vm::{self, pag, AddressSpace, SegKind, PAGE, TILE};
 
-fn s(b: &[u8]) -> String {
+pub(super) fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
@@ -524,7 +524,7 @@ fn crt(imports: &mut Imports, name: &str) -> Result<Target, u32> {
 }
 
 /// A forwarder, "DLL.Name" or "DLL.#12", to a module of Win32's names.
-fn forwarder(f: &[u8]) -> Export {
+pub(super) fn forwarder(f: &[u8]) -> Export {
     let f = s(f);
     let Some((dll, what)) = f.rsplit_once('.') else { return Export::None };
     let module = super::win32_import(dll);

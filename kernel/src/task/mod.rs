@@ -167,6 +167,7 @@ pub fn user_exception(f: &mut TrapFrame) {
                     // 64-bit code: the stack grows without asking its
                     // exception handlers first (docs/API64.md).
                     if guard_default(&p, addr as u32, write) {
+                        crate::api::win64::stack_grew(&p, &t, addr as u32);
                         return;
                     }
                 }

@@ -117,7 +117,7 @@ pub fn init(c: &mut Ctx) -> u32 {
 }
 
 /// The NT code and parameters of a CPU exception.
-fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
+pub(super) fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
     use status::*;
     match f.vector {
         0 => (INTEGER_DIVIDE_BY_ZERO, Vec::new()),
@@ -142,7 +142,7 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
 }
 
 /// The OS/2 code for an NT code (the default action's report).
-fn os2_code(code: u32) -> u32 {
+pub(super) fn os2_code(code: u32) -> u32 {
     use status::*;
     match code {
         INTEGER_DIVIDE_BY_ZERO => xcpt::INTEGER_DIVIDE_BY_ZERO,
@@ -302,7 +302,7 @@ fn save_context(f: &TrapFrame) -> Vec<u8> {
 }
 
 /// The current thread's FPU and SSE registers (the kernel uses neither).
-fn live_fpu() -> Box<FpuState> {
+pub(super) fn live_fpu() -> Box<FpuState> {
     let mut fx = Box::new(FpuState([0; 512]));
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack)) };
     fx
@@ -338,7 +338,7 @@ fn load_float(b: &[u8], fx: &mut FpuState) -> bool {
 
 /// A user-mode selector, or `dflt` for one that is not (a context must
 /// not make the kernel's IRET fault).
-fn user_sel(v: u32, dflt: u16) -> u64 {
+pub(super) fn user_sel(v: u32, dflt: u16) -> u64 {
     if v & 3 == 3 && v <= 0xffff { v as u64 } else { dflt as u64 }
 }
 
@@ -523,7 +523,7 @@ pub fn modules(p: &Process) -> Vec<Arc<Module>> {
         for d in m.deps() {
             walk(&d, out, seen);
         }
-        if m.format == Format::Pe {
+        if matches!(m.format, Format::Pe | Format::Pe64) {
             out.push(m.clone());
         }
     }
