@@ -564,6 +564,21 @@ pub extern "stdcall" fn AllocConsole() -> i32 {
     TRUE
 }
 
+/// AttachConsole(process or -1): a console program has one already (its
+/// session's screen), a PM program's session has none to give.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AttachConsole(_pid: u32) -> i32 {
+    fail(if pm_program() { err::INVALID_HANDLE } else { err::ACCESS_DENIED }, FALSE)
+}
+
+fn pm_program() -> bool {
+    let (mut tib, mut pib) = (core::ptr::null_mut(), core::ptr::null_mut());
+    unsafe {
+        os2::DosGetInfoBlocks(&mut tib, &mut pib);
+        (*pib).ultype == 3
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FreeConsole() -> i32 {
     TRUE

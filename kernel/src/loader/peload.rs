@@ -360,6 +360,9 @@ pub fn load(
     } else {
         let sp = space.as_deref_mut().unwrap();
         sp.alloc(size, prot | pag::COMMIT, SegKind::Data, Some(base)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+        if !streamed.is_empty() {
+            real_section_table(path, &mut img);
+        }
         if !sp.poke_bytes(base, &img) {
             return Err(err::NOT_ENOUGH_MEMORY);
         }
@@ -426,8 +429,30 @@ pub(super) fn streamed_sections(path: &str, m: &pe::Module) -> Vec<(u32, u32, u3
     out
 }
 
+/// The section table in the image as it is in the file: load_module_file
+/// changed where the data is. (GraalVM's programs look there to map their
+/// heap from the file.)
+fn real_section_table(path: &str, img: &mut [u8]) {
+    let mut h = alloc::vec![0u8; (64 << 10).min(img.len())];
+    let Ok(n) = crate::fs::read_at(path, 0, &mut h) else { return };
+    h.truncate(n);
+    let u16_at = |o: usize| h.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let pe = h.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
+    let table = pe + 24 + u16_at(pe + 20);
+    for i in 0..u16_at(pe + 6) {
+        // SizeOfRawData, PointerToRawData.
+        let f = table + 40 * i + 16;
+        if let (Some(to), Some(from)) = (img.get_mut(f..f + 8), h.get(f..f + 8)) {
+            to.copy_from_slice(from);
+        }
+    }
+}
+
 /// Those sections into the whole image.
 pub(super) fn fill_streamed(path: &str, streamed: &[(u32, u32, u32)], img: &mut [u8]) -> Result<(), u32> {
+    if !streamed.is_empty() {
+        real_section_table(path, img);
+    }
     for &(rva, at, raw) in streamed {
         let end = (rva as usize + raw as usize).min(img.len());
         let mut b = img.get_mut(rva as usize..end).unwrap_or(&mut []);

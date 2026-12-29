@@ -27,6 +27,17 @@ int main(void)
             printf("big FAILED: data of page %d\n", i), fails++;
             break;
         }
-    printf("big done: %d failure(s) in 2 checks\n", fails);
+    /* The section table says where the data is in the file. */
+    {
+        char *base = (char *)GetModuleHandleA(0);
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+        IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+        for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+            if (!(s[i].Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) && (!s[i].SizeOfRawData || !s[i].PointerToRawData)) {
+                printf("big FAILED: the header of section %d\n", i), fails++;
+                break;
+            }
+    }
+    printf("big done: %d failure(s) in 3 checks\n", fails);
     return fails;
 }
