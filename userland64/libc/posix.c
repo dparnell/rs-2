@@ -42,6 +42,15 @@ locale_t uselocale(locale_t l) { (void)l; return &c_locale; }
 int clock_gettime(clockid_t c, struct timespec *ts) {
     if (c == CLOCK_REALTIME)
         return timespec_get(ts, TIME_UTC) ? 0 : -1;
+    if (c == CLOCK_PROCESS_CPUTIME_ID) {
+        struct rusage r;
+        if (getrusage(RUSAGE_SELF, &r))
+            return -1;
+        long us = r.ru_utime.tv_usec + r.ru_stime.tv_usec;
+        ts->tv_sec = r.ru_utime.tv_sec + r.ru_stime.tv_sec + us / 1000000;
+        ts->tv_nsec = us % 1000000 * 1000;
+        return 0;
+    }
     if (c != CLOCK_MONOTONIC) {
         errno = EINVAL;
         return -1;

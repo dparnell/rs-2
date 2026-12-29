@@ -1,0 +1,1363 @@
+diff --git a/make-config.sh b/make-config.sh
+index 3780e37..e4d66f5 100755
+--- a/make-config.sh
++++ b/make-config.sh
+@@ -400,6 +400,9 @@ remove_dir_safely() {
+     fi
+ }
+ 
++# Cross-building for another system: SBCL_OS names it.
++sbcl_os=${SBCL_OS:-$sbcl_os}
++
+ echo //entering make-config.sh
+ 
+ echo //ensuring the existence of output/ directory
+@@ -535,7 +538,7 @@ else
+     case $sbcl_arch in
+         x86|x86-64)
+             case $sbcl_os in
+-                linux|darwin)
++                linux|darwin|rs2)
+                     WITH_FEATURES="$WITH_FEATURES :sb-thread"
+             esac
+     esac
+@@ -631,6 +634,12 @@ case "$sbcl_os" in
+             link_or_copy linux-os.h target-os.h
+         fi
+         ;;
++    rs2)
++        printf ' :unix :rs2 :elf :sb-thread :sb-safepoint :sb-futex :os-provides-dlopen :os-provides-posix-spawn' >> $ltf
++        link_or_copy Config.$sbcl_arch-rs2 Config
++        link_or_copy $sbcl_arch-rs2-os.h target-arch-os.h
++        link_or_copy rs2-os.h target-os.h
++        ;;
+     haiku)
+         printf ' :unix :haiku :elf :int4-breakpoints' >> $ltf
+         link_or_copy Config.$sbcl_arch-haiku Config
+@@ -825,6 +834,7 @@ if [ "$sbcl_os" = darwin -a  "$sbcl_arch" = arm64 ]
+ then
+     # Launching new executables is pretty slow on macOS, but this configuration is pretty uniform
+     echo ' :little-endian :os-provides-dlopen :os-provides-dladdr' >> $ltf
++    if [ "$sbcl_os" = rs2 ]; then sed -i.bak 's/ :os-provides-dladdr//' $ltf; rm -f $ltf.bak; fi
+     echo ' :os-provides-posix-spawn' >> $ltf
+ else
+     # Use a little C program to try to guess the endianness.  Ware
+diff --git a/src/code/rs2-os.lisp b/src/code/rs2-os.lisp
+new file mode 100644
+index 0000000..4db755d
+--- /dev/null
++++ b/src/code/rs2-os.lisp
+@@ -0,0 +1,21 @@
++;;;; OS interface functions for SBCL under rs2 (64-bit OS/2)
++
++(in-package "SB-SYS")
++
++(defun software-type ()
++  "Return a string describing the supporting software."
++  "OS/2")
++
++;;; Return system time, user time and number of page faults.
++(defun get-system-info ()
++  (multiple-value-bind (err? utime stime maxrss ixrss idrss
++                             isrss minflt majflt)
++                       (sb-unix:unix-getrusage sb-unix:rusage_self)
++    (declare (ignore maxrss ixrss idrss isrss minflt))
++    (unless err?
++      (simple-perror "Unix system call getrusage() failed" :errno utime))
++    (values utime stime majflt)))
++
++;;; support for CL:MACHINE-VERSION defined OAOO elsewhere
++(defun get-machine-version ()
++  nil)
+diff --git a/src/code/target-signal.lisp b/src/code/target-signal.lisp
+index e6eb1d7..5698d00 100644
+--- a/src/code/target-signal.lisp
++++ b/src/code/target-signal.lisp
+@@ -158,7 +158,7 @@
+                       (sap-int (sb-vm:context-pc context))))))))
+ 
+ (define-signal-handler sigill-handler "illegal instruction")
+-#-(or linux android haiku)
++#-(or linux android haiku rs2)
+ (define-signal-handler sigemt-handler "SIGEMT")
+ (define-signal-handler sigbus-handler "bus error")
+ #-(or linux android)
+@@ -230,7 +230,7 @@
+   (%install-handler sigint #'sigint-handler)
+   (%install-handler sigterm #'sigterm-handler)
+   (%install-handler sigill #'sigill-handler)
+-  #-(or linux android haiku) (%install-handler sigemt #'sigemt-handler)
++  #-(or linux android haiku rs2) (%install-handler sigemt #'sigemt-handler)
+   (%install-handler sigfpe #'sb-vm:sigfpe-handler)
+   (if (/= (extern-alien "install_sig_memory_fault_handler" int) 0)
+       (%install-handler sigbus #'sigbus-handler)
+diff --git a/src/code/target-thread.lisp b/src/code/target-thread.lisp
+index a3dec6f..04ab486 100644
+--- a/src/code/target-thread.lisp
++++ b/src/code/target-thread.lisp
+@@ -11,7 +11,7 @@
+ 
+ (in-package "SB-THREAD")
+ 
+-#+(or linux win32 freebsd darwin openbsd)
++#+(or linux win32 freebsd darwin openbsd rs2)
+ (defmacro my-kernel-thread-id () `(thread-os-tid *current-thread*))
+ 
+ ;;; CAS Lock
+diff --git a/src/code/unix-foreign-load.lisp b/src/code/unix-foreign-load.lisp
+index 0927c93..82d6501 100644
+--- a/src/code/unix-foreign-load.lisp
++++ b/src/code/unix-foreign-load.lisp
+@@ -21,8 +21,8 @@
+ (define-alien-routine dlerror c-string)
+ 
+ (define-alien-routine
+-    #-openbsd dlsym
+-    #+openbsd ("os_dlsym" dlsym)
++    #-(or openbsd rs2) dlsym
++    #+(or openbsd rs2) ("os_dlsym" dlsym)
+     system-area-pointer
+   (handle system-area-pointer)
+   (symbol c-string)))
+diff --git a/src/code/unix.lisp b/src/code/unix.lisp
+index 19f6ca8..1d7af10 100644
+--- a/src/code/unix.lisp
++++ b/src/code/unix.lisp
+@@ -415,16 +415,16 @@ corresponds to NAME, or NIL if there is none. See `getenv(3)`."
+   ;;
+   ;; Signal an error at compile-time, since it's needed for the
+   ;; runtime to start up
+-  #-(or android linux openbsd freebsd netbsd sunos darwin dragonfly haiku)
++  #-(or android linux openbsd freebsd netbsd sunos darwin dragonfly haiku rs2)
+   #.(error "POSIX-GETCWD is not implemented.")
+   (or
+-   #+(or linux openbsd freebsd netbsd sunos darwin dragonfly haiku)
++   #+(or linux openbsd freebsd netbsd sunos darwin dragonfly haiku rs2)
+    (newcharstar-string (alien-funcall (extern-alien "getcwd"
+                                                     (function (* char)
+                                                               (* char)
+                                                               size-t))
+                                       nil
+-                                      #+(or linux openbsd freebsd netbsd darwin dragonfly haiku) 0
++                                      #+(or linux openbsd freebsd netbsd darwin dragonfly haiku rs2) 0
+                                       #+(or sunos) 1025))
+    #+android
+    (with-alien ((ptr (array char #.path-max)))
+diff --git a/src/cold/base-target-features.lisp-expr b/src/cold/base-target-features.lisp-expr
+index 892b921..f57ca14 100644
+--- a/src/cold/base-target-features.lisp-expr
++++ b/src/cold/base-target-features.lisp-expr
+@@ -477,6 +477,7 @@
+  (:linux :auto :retain t)
+  (:netbsd :auto :retain t)
+  (:openbsd :auto :retain t)
++ (:rs2 :auto :retain t)
+  (:sunos :auto :retain t)
+  (:win32 :auto :retain t)
+ 
+diff --git a/src/cold/build-order.lisp-expr b/src/cold/build-order.lisp-expr
+index 046c212..b46a56b 100644
+--- a/src/cold/build-order.lisp-expr
++++ b/src/cold/build-order.lisp-expr
+@@ -502,6 +502,7 @@
+  #+bsd   ("src/code/bsd-os"   :not-host)
+  #+(and linux (not android)) ("src/code/linux-os" :not-host)
+  #+haiku ("src/code/haiku-os" :not-host)
++ #+rs2 ("src/code/rs2-os" :not-host)
+  #+win32 ("src/code/win32-os" :not-host)
+ 
+  ("src/code/share-vm" :not-host)
+@@ -555,8 +556,8 @@
+  ("src/code/target-defstruct"  :not-host)
+  ("src/code/target-stream"     :not-host) ; needs WHITESPACEP from "code/reader"
+  ("src/code/target-pathname"   :not-host)
+- #-win32 ("src/code/unix-pathname"     :not-host)
+- #+win32 ("src/code/win32-pathname"    :not-host)
++ #-(or win32 rs2) ("src/code/unix-pathname"     :not-host)
++ #+(or win32 rs2) ("src/code/win32-pathname"    :not-host)
+  ("src/code/filesys"           :not-host) ; needs HOST from "code/pathname"
+ 
+  ("src/code/target-misc"       :not-host) ; dribble-stream, used by "save"
+diff --git a/src/cold/shared.lisp b/src/cold/shared.lisp
+index d0b3bfb..b0c4ee7 100644
+--- a/src/cold/shared.lisp
++++ b/src/cold/shared.lisp
+@@ -357,7 +357,7 @@
+         ;; using your stack, which must not be freed.
+         ;; :OS-THREAD-STACK avoids this by letting pthread_create use its own stack of size
+         ;; PTHREAD_STACK_MIN for startup/exit, but immediately switches to our stack.
+-        (when (target-featurep '(:and (:or (:and :darwin (:not (:or :ppc :x86))) :openbsd)
++        (when (target-featurep '(:and (:or (:and :darwin (:not (:or :ppc :x86))) :openbsd :rs2)
+                                       :sb-thread))
+           (push :os-thread-stack sb-xc:*features*))
+         (when (target-featurep '(:and :sb-thread :x86-64))
+@@ -433,7 +433,7 @@
+           "The selected architecture requires :SB-THREAD")
+          ("(and gencgc cheneygc)"
+           ":GENCGC and :CHENEYGC are incompatible")
+-         ("(and sb-safepoint (not (and (or arm64 x86 x86-64) (or darwin linux win32))))"
++         ("(and sb-safepoint (not (and (or arm64 x86 x86-64) (or darwin linux rs2 win32))))"
+           ":SB-SAFEPOINT not supported on selected arch/OS")
+          ("(not (or elf mach-o win32))"
+           "No execute object file format feature defined")
+diff --git a/src/compiler/generic/genesis.lisp b/src/compiler/generic/genesis.lisp
+index b78dcf1..3f1e5e2 100644
+--- a/src/compiler/generic/genesis.lisp
++++ b/src/compiler/generic/genesis.lisp
+@@ -3160,7 +3160,7 @@ Legal values for OFFSET are -4, -8, -12, ..."
+               :arm :arm64 :loongarch64 :mips :ppc :ppc64 :riscv :sparc :x86 :x86-64
+               ;; Operating system and OS families
+               :android :darwin :dragonfly :freebsd :gnu-kfreebsd :haiku
+-              :linux :netbsd :openbsd :sunos :win32
++              :linux :netbsd :openbsd :rs2 :sunos :win32
+               :bsd :unix
+               ;; Object file format
+               :elf :mach-o
+diff --git a/src/compiler/x86-64/parms.lisp b/src/compiler/x86-64/parms.lisp
+index 3a56e59..28627be 100644
+--- a/src/compiler/x86-64/parms.lisp
++++ b/src/compiler/x86-64/parms.lisp
+@@ -131,7 +131,16 @@
+ ;;; The default dynamic space size is lower on OpenBSD to allow SBCL to
+ ;;; run under the default 1G data size limit.
+ 
+-#-(or linux darwin)
++#+rs2 ; all of it above 4 GB
++(gc-space-setup #x0800000000
++                     :read-only-space-size 0
++                     :fixedobj-space-start #x20000000
++                     :fixedobj-space-size #.(* 60 1024 1024)
++                     :text-space-size #.(* 130 1024 1024)
++                     :text-space-start #x0c00000000
++                     :dynamic-space-start #x1000000000)
++
++#-(or linux darwin rs2)
+ (gc-space-setup #x50000000
+                      :read-only-space-size 0
+                      :fixedobj-space-start #x20000000
+diff --git a/src/runtime/Config.x86-64-rs2 b/src/runtime/Config.x86-64-rs2
+new file mode 100644
+index 0000000..9ef7773
+--- /dev/null
++++ b/src/runtime/Config.x86-64-rs2
+@@ -0,0 +1,15 @@
++# -*- makefile -*- for the C-level run-time support for SBCL on rs2
++# (64-bit OS/2 programs; https://github.com/dparnell/rs-2)
++
++TARGET = sbcl.exe
++ASSEM_SRC = x86-64-assem.S
++ARCH_SRC = x86-64-arch.c
++OS_SRC = rs2-os.c x86-64-rs2-os.c rs2-util.c
++OS_LIBS =
++LINKFLAGS =
++CFLAGS += -fno-omit-frame-pointer -Wno-unused-function
++DISABLE_PIE = no
++GC_SRC = fullcgc.c gencgc.c traceroot.c
++ifdef LISP_FEATURE_IMMOBILE_SPACE
++  GC_SRC += immobile-space.c
++endif
+diff --git a/src/runtime/GNUmakefile b/src/runtime/GNUmakefile
+index a5165a6..3aa0c82 100644
+--- a/src/runtime/GNUmakefile
++++ b/src/runtime/GNUmakefile
+@@ -80,7 +80,10 @@ COMMON_SRC = alloc.c arena.c backtrace.c breakpoint.c coalesce.c	\
+ 	var-io.c vars.c wrap.c
+ 
+ ifndef LISP_FEATURE_WIN32
+-COMMON_SRC += run-program.c sprof.c
++COMMON_SRC += sprof.c
++ifndef LISP_FEATURE_RS2 # rs2-util.c has it
++COMMON_SRC += run-program.c
++endif
+ endif
+ ifdef LISP_FEATURE_LARGEFILE
+ COMMON_SRC += largefile.c
+@@ -109,6 +112,16 @@ ldb: $(LIBSBCL)
+ 	$(CC) $(LINKFLAGS) -o ldb standalone-monitor.o standalone-interr.o \
+ 		$(LDB_OBJS) $(LIBS)
+ 
++ifdef LISP_FEATURE_RS2
++# What Lisp may look up by name in the program itself.
++LIBS += rs2-symbols.o
++$(TARGET): rs2-symbols.o
++rs2-symbols.c: $(OBJS)
++	$(NM) -g --defined-only $(OBJS) | awk 'NF == 3 && $$3 ~ /^[A-Za-z_][A-Za-z0-9_]*$$/ && !seen[$$3]++ \
++	  { d = d "extern char x_" $$3 "[] __asm__(\"" $$3 "\");\n"; t = t "    {\"" $$3 "\", x_" $$3 "},\n" } \
++	  END { printf "%sconst struct { const char *name; void *address; } rs2_symbols[] = {\n%s    {0, 0}\n};\n", d, t }' > $@
++endif
++
+ $(TARGET): $(LIBSBCL)
+ 	$(CC) ${LINKFLAGS} -o $@ $(USE_LIBSBCL) $(LIBS)
+ 	$(SBCL_PAXCTL) $@
+diff --git a/src/runtime/interrupt.c b/src/runtime/interrupt.c
+index 54debd8..2136e6a 100644
+--- a/src/runtime/interrupt.c
++++ b/src/runtime/interrupt.c
+@@ -343,7 +343,7 @@ static void sigaddset_deferrable(sigset_t *s) {
+ #endif
+ #ifdef SIGIO
+     sigaddset(s, SIGIO);
+-#else
++#elif defined SIGPOLL
+     sigaddset(s, SIGPOLL);
+ #endif
+ #ifndef LISP_FEATURE_BACKTRACE_ON_SIGNAL
+@@ -1304,7 +1304,7 @@ interrupt_handle_now_handler(int signal, siginfo_t *info, void *void_context)
+ {
+     SAVE_ERRNO(signal,context,void_context);
+     if ((signal == SIGILL) || (signal == SIGBUS)
+-#if !(defined LISP_FEATURE_LINUX || defined LISP_FEATURE_ANDROID || defined LISP_FEATURE_HAIKU)
++#if !(defined LISP_FEATURE_LINUX || defined LISP_FEATURE_ANDROID || defined LISP_FEATURE_HAIKU || defined LISP_FEATURE_RS2)
+         || (signal == SIGEMT)
+ #endif
+         )
+diff --git a/src/runtime/os-common.c b/src/runtime/os-common.c
+index a9fae20..acfc386 100644
+--- a/src/runtime/os-common.c
++++ b/src/runtime/os-common.c
+@@ -208,6 +208,10 @@ void *os_dlsym_default(char *name);
+ void *
+ os_dlsym_default(char *name)
+ {
++#ifdef LISP_FEATURE_RS2
++    extern void *os_dlsym(void *, const char *);
++    return os_dlsym(0, name);
++#endif
+     void *frob = dlsym(RTLD_DEFAULT, name);
+     return frob;
+ }
+@@ -284,7 +288,7 @@ bool gc_managed_heap_space_p(lispobj addr)
+     return 0;
+ }
+ 
+-#ifndef LISP_FEATURE_WIN32
++#if !defined LISP_FEATURE_WIN32 && !defined LISP_FEATURE_RS2
+ 
+ #if defined LISP_FEATURE_MIPS
+ #include <sys/utsname.h>
+@@ -630,7 +634,9 @@ int sbcl_mprotect(void* addr, size_t length, int prot) {
+ }
+ #endif
+ 
+-#ifdef LISP_FEATURE_ELF
++#if defined LISP_FEATURE_RS2 // cores are at the end of programs, not in sections
++off_t search_for_elf_core(int __attribute__((unused)) fd) { return 0; }
++#elif defined LISP_FEATURE_ELF
+ #if defined LISP_FEATURE_SUNOS && defined LISP_FEATURE_X86_64
+ #define ELF_TARGET_AMD64
+ #endif
+diff --git a/src/runtime/rs2-os.c b/src/runtime/rs2-os.c
+new file mode 100644
+index 0000000..e2f8229
+--- /dev/null
++++ b/src/runtime/rs2-os.c
+@@ -0,0 +1,551 @@
++/* rs2: 64-bit OS/2 programs (docs/API64.md, docs/LIBC64.md of rs2).
++ *
++ * Signals. SBCL wants Unix's: handlers that get the interrupted context,
++ * may change it, run Lisp and may be left by a throw; masks per thread; and
++ * signals sent to a thread. Each thread that uses them has an exception
++ * handler, which runs on a small stack of its own (so also when the thread's
++ * is used up). It copies the context to the thread's stack, or to its
++ * alternate one, and sends the thread to a trampoline there that calls the
++ * signal's handler. So the system is done with the exception by then. When
++ * the handler returns, another exception puts the context back. */
++#include <stdio.h>
++#include <errno.h>
++#include <limits.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include "os.h"
++#include "interr.h"
++#include "interrupt.h"
++#include "arch.h"
++#include "thread.h"
++#include "globals.h"
++#include "gc.h"
++#undef sigaction
++#undef raise
++#undef kill
++
++/* From os2.h, whose types would clash with SBCL's. */
++typedef unsigned int ULONG;
++struct xrec { ULONG num, flags; void *nested, *addr; ULONG n, pad; unsigned long info[4]; };
++struct xreg { struct xreg *prev; ULONG (*fn)(struct xrec*, struct xreg*, struct rs2_context*, void*); };
++struct tib2 { ULONG tid; };
++struct tib { void *chain, *stack, *limit; struct tib2 *tib2; };
++extern ULONG DosSetExceptionHandler(struct xreg*) __asm__("DOSCALLS.354");
++extern ULONG DosUnsetExceptionHandler(struct xreg*) __asm__("DOSCALLS.355");
++extern ULONG DosRaiseException(struct xrec*) __asm__("DOSCALLS.356");
++extern ULONG DosAcknowledgeSignalException(ULONG) __asm__("DOSCALLS.418");
++extern ULONG DosSetSignalExceptionFocus(ULONG, ULONG*) __asm__("DOSCALLS.378");
++extern ULONG DosSleep(ULONG) __asm__("DOSCALLS.229");
++extern ULONG DosQueryModuleName(ULONG, ULONG, char*) __asm__("DOSCALLS.320");
++extern ULONG DosSetMem(void*, ULONG, ULONG) __asm__("DOSCALLS.305");
++extern ULONG Rs2VmMap(void**, void*, size_t, ULONG, ULONG) __asm__("RS2API.722");
++extern ULONG Rs2VmUnmap(void*, size_t) __asm__("RS2API.723");
++extern ULONG Rs2VmProtect(void*, size_t, ULONG) __asm__("RS2API.724");
++extern ULONG Rs2SetExceptionStack(void*) __asm__("RS2API.727");
++extern ULONG Rs2SignalThread(ULONG) __asm__("RS2API.728");
++extern int __rs2_wait(const volatile void*, unsigned long long, int, long);
++extern int __rs2_wake(const volatile void*, int);
++extern ULONG rs2_tid(void);
++
++#define X_SEARCH 0
++#define X_CONTINUE 0xffffffff
++#define X_SIGRETURN 0x20534247 /* rs2_sigreturn's own */
++#define X_INTERRUPT 0x4001F001 /* Rs2SignalThread's */
++#define BIT(s) (1UL << (s))
++#define REDZONE 128
++#define CONTEXT_BYTES offsetof(struct rs2_context, ext)
++
++struct sigthread {
++    struct xreg reg;            /* first: the handler gets its address */
++    struct sigthread *next;
++    pthread_t thread;
++    ULONG tid;
++    volatile sigset_t mask, pending;
++    char *alt; size_t altsize;
++    char stack[24576] __attribute__((aligned(64)));
++};
++static struct sigthread *threads;
++static pthread_mutex_t threads_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_key_t key;
++static pthread_once_t once = PTHREAD_ONCE_INIT;
++static struct sigaction actions[NSIG];
++static volatile sigset_t process_pending; /* for whichever thread takes them */
++static volatile int arrivals;             /* sigwait waits for it to change */
++
++/* ---- a signal's handler is called ---- */
++
++void rs2_sigtramp(void), rs2_sigreturn(os_context_t*);
++asm(".text\n.globl rs2_sigtramp\nrs2_sigtramp:\n"
++    "  mov %rdx, %rbx\n"
++    "  call *%rcx\n"
++    "  mov %rbx, %rdi\n"
++    "  call rs2_sigreturn\n"
++    "  ud2\n");
++
++static void copy_context(struct rs2_context *to, const struct rs2_context *from)
++{
++    ULONG ext = from->flags & 0x40;
++    if (ext) { // the area is aligned, so its place depends on the context's
++        int at = ((int*)from->ext)[4], len = ((int*)from->ext)[5];
++        int *ex = (int*)to->ext;
++        char *base = (char*)to->ext;
++        int here = (int)((((unsigned long)base + 24 + 63) & ~63UL) - (unsigned long)base);
++        memmove(base + here, from->ext + at, len);
++        ex[0] = ex[2] = -(int)CONTEXT_BYTES;
++        ex[1] = (int)CONTEXT_BYTES + here + len;
++        ex[3] = (int)CONTEXT_BYTES;
++        ex[4] = here; ex[5] = len;
++    }
++    memcpy(to, from, CONTEXT_BYTES);
++}
++
++/* The context goes on in the handler of `sig`. False: there is none. */
++static int enter_handler(struct sigthread *t, int sig, siginfo_t *info, struct rs2_context *c)
++{
++    struct sigaction *a = &actions[sig];
++    if (a->sa_handler == SIG_DFL || a->sa_handler == SIG_IGN) return 0;
++    unsigned long sp = c->rsp - REDZONE;
++    if ((a->sa_flags & SA_ONSTACK) && t->alt &&
++        !(c->rsp > (unsigned long)t->alt && c->rsp <= (unsigned long)t->alt + t->altsize))
++        sp = (unsigned long)t->alt + t->altsize;
++    os_context_t *uc = (void*)((sp - sizeof *uc) & ~63UL);
++    copy_context(&uc->mc, c);
++    uc->uc_sigmask = t->mask;
++    uc->info = *info;
++    t->mask |= a->sa_mask | (a->sa_flags & SA_NODEFER ? 0 : BIT(sig));
++    c->rdi = sig;
++    c->rsi = (unsigned long)&uc->info;
++    c->rdx = (unsigned long)uc;
++    c->rcx = (unsigned long)a->sa_sigaction;
++    c->rsp = (unsigned long)uc - 64;
++    c->rbp = 0;
++    c->rip = (unsigned long)rs2_sigtramp;
++    c->rflags &= ~0x500UL;      // direction and trap flags
++    // C code's floating-point modes, and no exception waiting
++    *(unsigned short*)c->fxsave = 0x37f;
++    *(unsigned short*)(c->fxsave + 2) = 0;
++    *(unsigned int*)(c->fxsave + 24) = 0x1f80;
++    return 1;
++}
++
++static void arrived(void) { __sync_fetch_and_add(&arrivals, 1); __rs2_wake(&arrivals, INT_MAX); }
++
++/* A signal for the process: a thread that does not block it, or sigwait. */
++static void send_process(int sig)
++{
++    struct sigthread *t;
++    // An exception may have come while this very thread holds the lock.
++    if (pthread_mutex_trylock(&threads_lock)) {
++        __sync_fetch_and_or(&process_pending, BIT(sig));
++        arrived();
++        return;
++    }
++    for (t = threads; t && (t->mask & BIT(sig)); t = t->next) ;
++    if (t) {
++        __sync_fetch_and_or(&t->pending, BIT(sig));
++        Rs2SignalThread(t->tid);
++    } else __sync_fetch_and_or(&process_pending, BIT(sig));
++    pthread_mutex_unlock(&threads_lock);
++    arrived();
++}
++
++/* The signals that wait and are not blocked, one on top of the other. */
++static void deliver_pending(struct sigthread *t, struct rs2_context *c)
++{
++    sigset_t now;
++    while ((now = t->pending & ~t->mask)) {
++        int sig = __builtin_ctzl(now);
++        __sync_fetch_and_and(&t->pending, ~BIT(sig));
++        siginfo_t info = { .si_signo = sig };
++        if (enter_handler(t, sig, &info, c) || actions[sig].sa_handler == SIG_IGN) continue;
++        if (sig == SIGURG || sig == SIGCHLD || sig == SIGWINCH || sig == SIGCONT) continue;
++        _exit(128 + sig);
++    }
++}
++
++static int fp_code(struct rs2_context *c)
++{
++    unsigned int m = *(unsigned int*)(c->fxsave + 24);
++    unsigned short cw = *(unsigned short*)c->fxsave, sw = *(unsigned short*)(c->fxsave + 2);
++    unsigned int e = (m & ~(m >> 7) & 0x3f) | (sw & ~cw & 0x3f);
++    return e & 1 ? FPE_FLTINV : e & 4 ? FPE_FLTDIV : e & 8 ? FPE_FLTOVF
++        : e & 16 ? FPE_FLTUND : e & 32 ? FPE_FLTRES : FPE_FLTINV;
++}
++
++static ULONG on_exception(struct xrec *r, struct xreg *reg, struct rs2_context *c, void __attribute__((unused)) *x)
++{
++    struct sigthread *t = (void*)reg;
++    siginfo_t info = { .si_addr = (void*)c->rip };
++    int sig = 0;
++    if (r->flags & 6) return X_SEARCH; // unwinding
++    switch (r->num) {
++    case X_SIGRETURN: {
++        os_context_t *uc = (void*)r->info[0];
++        copy_context(c, &uc->mc);
++        t->mask = uc->uc_sigmask;
++        deliver_pending(t, c);
++        return X_CONTINUE;
++    }
++    case X_INTERRUPT:
++        deliver_pending(t, c);
++        return X_CONTINUE;
++    case 0xC0010003: // XCPT_SIGNAL
++        sig = r->info[0] == 3 ? SIGTERM : SIGINT;
++        if (actions[sig].sa_handler == SIG_DFL) return X_SEARCH;
++        DosAcknowledgeSignalException((ULONG)r->info[0]);
++        send_process(sig);
++        deliver_pending(t, c);
++        return X_CONTINUE;
++    case 0xC0000005: sig = SIGSEGV; info.si_addr = (void*)(r->info[1] == ~0UL ? 0 : r->info[1]); break;
++    case 0xC000001C: case 0xC000009D: sig = SIGILL; break;
++    case 0xC000009F: case 0xC00000A0: sig = SIGTRAP; break;
++    case 0xC000009B: sig = SIGFPE; info.si_code = FPE_INTDIV; break;
++    case 0xC000009C: sig = SIGFPE; info.si_code = FPE_INTOVF; break;
++    default:
++        if (r->num < 0xC0000094 || r->num > 0xC000009A) return X_SEARCH;
++        sig = SIGFPE;
++        info.si_code = fp_code(c);
++    }
++    info.si_signo = sig;
++    return enter_handler(t, sig, &info, c) ? X_CONTINUE : X_SEARCH;
++}
++
++void rs2_sigreturn(os_context_t *uc)
++{
++    struct xrec r = { .num = X_SIGRETURN, .n = 1, .info = { (unsigned long)uc } };
++    DosRaiseException(&r);
++    lose("sigreturn");
++}
++
++/* ---- threads ---- */
++
++static void forget(void *p)
++{
++    struct sigthread *t = p;
++    pthread_mutex_lock(&threads_lock);
++    for (struct sigthread **q = &threads; *q; q = &(*q)->next)
++        if (*q == t) { *q = t->next; break; }
++    pthread_mutex_unlock(&threads_lock);
++    DosUnsetExceptionHandler(&t->reg);
++    Rs2SetExceptionStack(0);
++    free(t);
++}
++static void make_key(void) { pthread_key_create(&key, forget); }
++
++static struct sigthread *self(void)
++{
++    pthread_once(&once, make_key);
++    struct sigthread *t = pthread_getspecific(key);
++    if (t) return t;
++    if (!(t = aligned_alloc(64, sizeof *t))) lose("no memory for a thread's signals");
++    memset(t, 0, sizeof *t);
++    t->reg.fn = on_exception;
++    t->thread = pthread_self();
++    t->tid = rs2_tid();
++    pthread_setspecific(key, t);
++    Rs2SetExceptionStack(t->stack + sizeof t->stack);
++    DosSetExceptionHandler(&t->reg);
++    pthread_mutex_lock(&threads_lock);
++    t->next = threads;
++    threads = t;
++    pthread_mutex_unlock(&threads_lock);
++    return t;
++}
++
++int rs2_sigmask(int how, const sigset_t *s, sigset_t *old)
++{
++    struct sigthread *t = self();
++    if (old) *old = t->mask;
++    if (!s) return 0;
++    if (how == SIG_BLOCK) __sync_fetch_and_or(&t->mask, *s);
++    else if (how == SIG_UNBLOCK) __sync_fetch_and_and(&t->mask, ~*s);
++    else __atomic_store_n(&t->mask, *s, __ATOMIC_SEQ_CST);
++    sigset_t mine = process_pending & ~t->mask;
++    if (mine) {
++        __sync_fetch_and_or(&t->pending, __sync_fetch_and_and(&process_pending, ~mine) & mine);
++    }
++    if (t->pending & ~t->mask) Rs2SignalThread(t->tid);
++    return 0;
++}
++int rs2_sigpending(sigset_t *s) { *s = self()->pending | process_pending; return 0; }
++
++int rs2_sigwait(const sigset_t *set, int *sig)
++{
++    struct sigthread *t = self();
++    for (;;) {
++        int seen = arrivals;
++        sigset_t now = (t->pending | process_pending) & *set;
++        if (now) {
++            int s = __builtin_ctzl(now);
++            if ((__sync_fetch_and_and(&t->pending, ~BIT(s)) | __sync_fetch_and_and(&process_pending, ~BIT(s))) & BIT(s)) {
++                *sig = s;
++                return 0;
++            }
++            continue;
++        }
++        __rs2_wait(&arrivals, (unsigned int)seen, 4, -1);
++    }
++}
++
++int rs2_sigaltstack(const stack_t *s, stack_t *old)
++{
++    struct sigthread *t = self();
++    if (old) { old->ss_sp = t->alt; old->ss_size = t->altsize; old->ss_flags = 0; }
++    if (s) { t->alt = s->ss_sp; t->altsize = s->ss_size; }
++    return 0;
++}
++
++int rs2_sigaction(int sig, const struct sigaction *a, struct sigaction *old)
++{
++    if (sig <= 0 || sig >= NSIG || sig == SIGKILL || sig == SIGSTOP) { errno = EINVAL; return -1; }
++    self();
++    if (old) *old = actions[sig];
++    if (a) {
++        actions[sig] = *a;
++        if (sig == SIGINT && a->sa_handler != SIG_DFL) {
++            static int focus;
++            ULONG n;
++            if (!focus++) DosSetSignalExceptionFocus(1, &n);
++        }
++    }
++    return 0;
++}
++
++int rs2_thread_kill(pthread_t thread, int sig)
++{
++    int r = ESRCH;
++    pthread_mutex_lock(&threads_lock);
++    for (struct sigthread *t = threads; t; t = t->next)
++        if (pthread_equal(t->thread, thread)) {
++            r = 0;
++            if (sig) {
++                __sync_fetch_and_or(&t->pending, BIT(sig));
++                if (!(t->mask & BIT(sig))) Rs2SignalThread(t->tid);
++            }
++            break;
++        }
++    pthread_mutex_unlock(&threads_lock);
++    if (!r && sig) arrived();
++    return r;
++}
++int rs2_kill(pid_t pid, int sig)
++{
++    if (pid != getpid()) return kill(pid, sig);
++    if (sig > 0 && sig < NSIG && sig != SIGKILL && (actions[sig].sa_handler != SIG_DFL)) { send_process(sig); return 0; }
++    return sig ? kill(pid, sig) : 0;
++}
++int killpg(pid_t pid, int sig) { return rs2_kill(pid, sig); } // no groups
++int rs2_raise(int sig) { self(); return rs2_thread_kill(pthread_self(), sig); }
++
++/* ---- the interval timer: a thread that sends SIGALRM ---- */
++
++static pthread_mutex_t timer_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t timer_cond = PTHREAD_COND_INITIALIZER;
++static long timer_at, timer_every; // microseconds; 0: off
++
++static long now_us(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_REALTIME, &t);
++    return t.tv_sec * 1000000L + t.tv_nsec / 1000;
++}
++
++static void *timer_thread(void __attribute__((unused)) *x)
++{
++    pthread_mutex_lock(&timer_lock);
++    for (;;) {
++        long now = now_us();
++        if (!timer_at) pthread_cond_wait(&timer_cond, &timer_lock);
++        else if (timer_at > now) {
++            struct timespec t = { timer_at / 1000000, timer_at % 1000000 * 1000 };
++            pthread_cond_timedwait(&timer_cond, &timer_lock, &t);
++        } else {
++            timer_at = timer_every ? now + timer_every : 0;
++            pthread_mutex_unlock(&timer_lock);
++            send_process(SIGALRM);
++            pthread_mutex_lock(&timer_lock);
++        }
++    }
++    return 0;
++}
++
++static void timer_value(struct itimerval *v)
++{
++    long left = timer_at ? timer_at - now_us() : 0;
++    if (timer_at && left < 1) left = 1;
++    v->it_value.tv_sec = left / 1000000; v->it_value.tv_usec = left % 1000000;
++    v->it_interval.tv_sec = timer_every / 1000000; v->it_interval.tv_usec = timer_every % 1000000;
++}
++
++int rs2_getitimer(int which, struct itimerval *v)
++{
++    if (which != ITIMER_REAL) { errno = EINVAL; return -1; }
++    pthread_mutex_lock(&timer_lock);
++    timer_value(v);
++    pthread_mutex_unlock(&timer_lock);
++    return 0;
++}
++
++int rs2_setitimer(int which, const struct itimerval *v, struct itimerval *old)
++{
++    static int started;
++    if (which != ITIMER_REAL) { errno = EINVAL; return -1; }
++    pthread_mutex_lock(&timer_lock);
++    if (old) timer_value(old);
++    long us = v->it_value.tv_sec * 1000000L + v->it_value.tv_usec;
++    timer_every = v->it_interval.tv_sec * 1000000L + v->it_interval.tv_usec;
++    timer_at = us ? now_us() + us : 0;
++    if (us && !started) {
++        pthread_t th;
++        started = !pthread_create(&th, 0, timer_thread, 0);
++        if (started) pthread_detach(th);
++    }
++    pthread_cond_signal(&timer_cond);
++    pthread_mutex_unlock(&timer_lock);
++    return 0;
++}
++
++/* ---- memory ---- */
++
++static ULONG pag(int prot)
++{
++    return (prot & PROT_READ ? 1 : 0) | (prot & PROT_WRITE ? 2 : 0) | (prot & PROT_EXEC ? 4 : 0);
++}
++
++void *rs2_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t __attribute__((unused)) off)
++{
++    void *p = 0;
++    if (fd > 0 || Rs2VmMap(&p, addr, len, pag(prot), !!(flags & MAP_FIXED))) { errno = ENOMEM; return MAP_FAILED; }
++    return p;
++}
++
++int rs2_munmap(void *addr, size_t len)
++{
++    if (Rs2VmUnmap(addr, len)) { errno = EINVAL; return -1; }
++    return 0;
++}
++
++int rs2_mprotect(void *addr, size_t len, int prot)
++{
++    // (Below 4 GB: the stack the system gave a thread, which has a guard
++    // page of its own.)
++    if ((unsigned long)addr >> 32 == 0) return 0;
++    if (Rs2VmProtect(addr, len, pag(prot))) { errno = EINVAL; return -1; }
++    return 0;
++}
++
++os_vm_address_t os_alloc_gc_space(int __attribute__((unused)) space_id, int attributes,
++                                  os_vm_address_t addr, os_vm_size_t len)
++{
++    int prot = attributes & IS_GUARD_PAGE ? OS_VM_PROT_NONE : OS_VM_PROT_ALL;
++    void *p = 0;
++    // The address is a wish: what is there already is left alone.
++    ULONG rc = Rs2VmMap(&p, addr, len, pag(prot), 0);
++    if (rc) {
++        fprintf(stderr, "Rs2VmMap: error %u for %lu bytes at %p\n", rc, (unsigned long)len, addr);
++        return 0;
++    }
++    if (addr && p != addr && !(attributes & MOVABLE)) {
++        fprintf(stderr, "Rs2VmMap: wanted %lu bytes at %p, got them at %p\n", (unsigned long)len, addr, p);
++        Rs2VmUnmap(p, len);
++        return 0;
++    }
++    return p;
++}
++
++/* The space is there already (or, without an address, is made). */
++void *load_core_bytes(int fd, os_vm_offset_t offset, os_vm_address_t addr, os_vm_size_t len,
++                      int __attribute__((unused)) space_id)
++{
++    if (!addr && !(addr = os_alloc_gc_space(0, MOVABLE, 0, len))) lose("load_core_bytes: no memory");
++    if (lseek(fd, offset, SEEK_SET) < 0) lose("load_core_bytes: lseek: %s", strerror(errno));
++    for (size_t n = 0; n < len;) {
++        size_t want = len - n > 1 << 24 ? 1 << 24 : len - n;
++        ssize_t k = read(fd, addr + n, want);
++        if (k < 0) lose("load_core_bytes: read: %s", strerror(errno));
++        if (!k) break; // the last page may be short
++        n += k;
++    }
++    return addr;
++}
++
++/* ---- locks ---- */
++
++int futex_wait(int *word, int old, long sec, unsigned long usec)
++{
++    long ms = sec < 0 ? -1 : sec > 2000000 ? 2000000000L : sec * 1000 + (long)((usec + 999) / 1000);
++    int r = __rs2_wait(word, (unsigned int)old, 4, ms);
++    return r == ETIMEDOUT ? 1 : r == EAGAIN ? 2 : 0;
++}
++int futex_wake(int *word, int n) { __rs2_wake(word, n); return 0; }
++
++void os_sem_init(os_sem_t *s, unsigned int v) { s->count = v; }
++void os_sem_destroy(os_sem_t __attribute__((unused)) *s) {}
++void os_sem_post(os_sem_t *s) { __sync_fetch_and_add(&s->count, 1); __rs2_wake(&s->count, 1); }
++void os_sem_wait(os_sem_t *s)
++{
++    for (;;) {
++        int v = __atomic_load_n(&s->count, __ATOMIC_SEQ_CST);
++        if (v > 0) { if (__sync_bool_compare_and_swap(&s->count, v, v - 1)) return; }
++        else __rs2_wait(&s->count, (unsigned int)v, 4, -1);
++    }
++}
++
++/* ---- the rest ---- */
++
++/* A program's own functions are not exported: rs2-symbols.c, which the
++ * makefile writes, lists them. With them, Lisp gets this file's signals. */
++extern const struct { const char *name; void *address; } rs2_symbols[];
++void *os_dlsym(void *handle, const char *name)
++{
++    static const char *const ours[][2] = {
++        {"sigaction", "rs2_sigaction"}, {"sigprocmask", "rs2_sigmask"},
++        {"pthread_sigmask", "rs2_sigmask"}, {"sigpending", "rs2_sigpending"},
++        {"pthread_kill", "rs2_thread_kill"}, {"raise", "rs2_raise"}, {"kill", "rs2_kill"}, {"sigwait", "rs2_sigwait"},
++        {"setitimer", "rs2_setitimer"}, {"getitimer", "rs2_getitimer"},
++    };
++    static void *self;
++    if (!self) self = dlopen(0, RTLD_NOW);
++    if (!handle || handle == self) {
++        const char *n = name;
++        for (unsigned i = 0; i < sizeof ours / sizeof *ours; i++)
++            if (!strcmp(name, ours[i][0])) n = ours[i][1];
++        for (int i = 0; rs2_symbols[i].name; i++)
++            if (!strcmp(n, rs2_symbols[i].name)) return rs2_symbols[i].address;
++        // nearly all the rest is the C library's
++        static void *libc;
++        void *p;
++        if (!libc) libc = dlopen("LIBC64", RTLD_NOW);
++        if (libc && (p = dlsym(libc, name))) return p;
++        handle = 0;
++    }
++    return dlsym(handle, name);
++}
++
++int sb_GetTID(void) { return (int)rs2_tid(); }
++
++char *os_get_runtime_executable_path(void)
++{
++    extern char *_rs2_exe_name(void);
++    return _rs2_exe_name();
++}
++
++void os_init(void) { self(); }
++
++static void sigsegv_handler(int signal, siginfo_t *info, os_context_t *context)
++{
++    os_vm_address_t addr = arch_get_bad_addr(signal, info, context);
++    if (gencgc_handle_wp_violation(context, addr)) return;
++#ifdef LISP_FEATURE_SB_SAFEPOINT
++    if (handle_safepoint_violation(context, addr)) return;
++#endif
++#ifdef LISP_FEATURE_TLS_LOAD_INDIRECT
++    if (handle_tls_deref_trap(context, addr)) return;
++#endif
++    handle_guard_or_memfault(signal, info, context, addr);
++}
++
++void os_install_interrupt_handlers(void)
++{
++    ll_install_handler(SIGSEGV, sigsegv_handler);
++}
+diff --git a/src/runtime/rs2-os.h b/src/runtime/rs2-os.h
+new file mode 100644
+index 0000000..e6004f5
+--- /dev/null
++++ b/src/runtime/rs2-os.h
+@@ -0,0 +1,94 @@
++#ifndef _RS2_OS_H
++#define _RS2_OS_H
++
++#include <stdlib.h>
++#include <sys/types.h>
++#include <sys/mman.h>
++#include <sys/param.h>
++#include <signal.h>
++#include <string.h>
++#include <sys/time.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <pthread.h>
++
++/* Signal numbers that rs2's C library has no names for. */
++#ifndef SIGCONT
++#define SIGCONT 18
++#define SIGSTOP 19
++#define SIGTSTP 20
++#define SIGTTIN 22
++#define SIGURG 23
++#define SIGVTALRM 26
++#define SIGPROF 27
++#define SIGWINCH 28
++#define SIGTTOU 29
++#endif
++#ifndef FPE_INTDIV
++#define FPE_INTDIV 1
++#define FPE_INTOVF 2
++#define FPE_FLTDIV 3
++#define FPE_FLTOVF 4
++#define FPE_FLTUND 5
++#define FPE_FLTRES 6
++#define FPE_FLTINV 7
++#define FPE_FLTSUB 8
++#endif
++#ifndef SIGSTKSZ
++#define SIGSTKSZ 8192
++typedef struct { void *ss_sp; int ss_flags; size_t ss_size; } stack_t;
++#endif
++#ifndef ITIMER_REAL
++#define ITIMER_REAL 0
++#define ITIMER_VIRTUAL 1
++#define ITIMER_PROF 2
++struct itimerval { struct timeval it_interval, it_value; };
++#endif
++
++/* The C library's signals cannot be blocked, have no context and stay in
++ * the thread that raises them. These (rs2-os.c) are as Unix has them. */
++int rs2_sigaction(int, const struct sigaction *, struct sigaction *);
++int rs2_sigmask(int, const sigset_t *, sigset_t *);
++int rs2_sigpending(sigset_t *);
++int rs2_sigaltstack(const stack_t *, stack_t *);
++int rs2_thread_kill(pthread_t, int);
++int rs2_raise(int);
++int rs2_kill(pid_t, int);
++int rs2_sigwait(const sigset_t *, int *);
++int rs2_setitimer(int, const struct itimerval *, struct itimerval *);
++int rs2_getitimer(int, struct itimerval *);
++#define sigaction(a,b,c) rs2_sigaction(a,b,c)
++#define sigprocmask(a,b,c) rs2_sigmask(a,b,c)
++#define pthread_sigmask(a,b,c) rs2_sigmask(a,b,c)
++#define sigpending(a) rs2_sigpending(a)
++#define sigaltstack(a,b) rs2_sigaltstack(a,b)
++#define pthread_kill(a,b) rs2_thread_kill(a,b)
++#define raise(a) rs2_raise(a)
++#define kill(a,b) rs2_kill(a,b)
++#define sigwait(a,b) rs2_sigwait(a,b)
++#define setitimer(a,b,c) rs2_setitimer(a,b,c)
++#define getitimer(a,b) rs2_getitimer(a,b)
++
++/* Memory: Rs2VmMap and its relatives. */
++void *rs2_mmap(void *, size_t, int, int, int, off_t);
++int rs2_munmap(void *, size_t);
++int rs2_mprotect(void *, size_t, int);
++#define sbcl_mmap(a,l,p,f,d,o) rs2_mmap(a,l,p,f,d,o)
++#define sbcl_munmap(a,l) rs2_munmap(a,l)
++#define sbcl_mprotect(a,l,p) rs2_mprotect(a,l,p)
++
++typedef struct { int count; } os_sem_t;
++#define CANNOT_USE_POSIX_SEM_T
++
++typedef char *os_vm_address_t;
++typedef size_t os_vm_size_t;
++typedef off_t os_vm_offset_t;
++typedef int os_vm_prot_t;
++
++#include "target-arch-os.h"
++#include "target-arch.h"
++
++#define SIG_MEMORY_FAULT SIGSEGV
++#define SIG_STOP_FOR_GC (SIGUSR2)
++
++#endif
+diff --git a/src/runtime/rs2-util.c b/src/runtime/rs2-util.c
+new file mode 100644
+index 0000000..3f7d0cc
+--- /dev/null
++++ b/src/runtime/rs2-util.c
+@@ -0,0 +1,88 @@
++/* What needs os2.h, whose types clash with SBCL's. */
++#include <os2.h>
++#include <string.h>
++#include <stdlib.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <unistd.h>
++#include <sys/stat.h>
++
++ULONG rs2_tid(void) {
++    PTIB tib;
++    PPIB pib;
++    DosGetInfoBlocks(&tib, &pib);
++    return tib->tib_ptib2->tib2_ultid;
++}
++char *_rs2_exe_name(void) {
++    PTIB tib;
++    PPIB pib;
++    char b[260];
++    DosGetInfoBlocks(&tib, &pib);
++    return DosQueryModuleName(pib->pib_hmte, sizeof b, b) ? 0 : strdup(b);
++}
++/* The stack the system gave this thread. */
++void rs2_stack_range(void **start, void **end) {
++    PTIB tib;
++    PPIB pib;
++    DosGetInfoBlocks(&tib, &pib);
++    char *a = tib->tib_pstack, *b = tib->tib_pstacklimit;
++    *start = a < b ? a : b;
++    *end = a < b ? b : a;
++}
++
++/* run-program: there is no fork, posix_spawn does it all. What the child is
++ * not to have (its parent's ends of the pipes) is closed on exec. */
++int pspawn(char *program, char *argv[], int in, int out, int err, int search,
++           char *envp[], char *pty, char *pwd, int *keep) {
++    pid_t pid;
++    posix_spawn_file_actions_t a;
++    (void)pty;
++    (void)keep;
++    for (int fd = 3; fd < 256; fd++) {
++        int fl = fcntl(fd, F_GETFD);
++        if (fl >= 0 && !(fl & FD_CLOEXEC))
++            fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
++    }
++    struct stat st;
++    if (pwd && (stat(pwd, &st) || !S_ISDIR(st.st_mode))) {
++        errno = ENOENT;
++        return -3;
++    }
++    posix_spawn_file_actions_init(&a);
++    if (pwd)
++        posix_spawn_file_actions_addchdir_np(&a, pwd);
++    if (in >= 0)
++        posix_spawn_file_actions_adddup2(&a, in, 0);
++    if (out >= 0)
++        posix_spawn_file_actions_adddup2(&a, out, 1);
++    if (err >= 0)
++        posix_spawn_file_actions_adddup2(&a, err, 2);
++    int r = (search ? posix_spawnp : posix_spawn)(&pid, program, &a, 0, argv, envp);
++    posix_spawn_file_actions_destroy(&a);
++    if (r) {
++        errno = r;
++        return -2;
++    }
++    return pid;
++}
++int spawn(char *program, char *argv[], int in, int out, int err, int search,
++          char *envp[], char *pty, int channel[2], char *pwd, int *keep, int nkeep) {
++    (void)nkeep;
++    int r = pspawn(program, argv, in, out, err, search, envp, pty, pwd, keep), e = errno;
++    if (r < 0) {
++        close(channel[0]);
++        close(channel[1]);
++    }
++    errno = e;
++    return r;
++}
++int wait_for_exec(int pid, int channel[2]) {
++    int e = errno;
++    if (pid >= 0) {
++        close(channel[0]);
++        close(channel[1]);
++    }
++    errno = e;
++    return pid;
++}
+diff --git a/src/runtime/run-program.c b/src/runtime/run-program.c
+index f8fe290..40317ce 100644
+--- a/src/runtime/run-program.c
++++ b/src/runtime/run-program.c
+@@ -32,7 +32,7 @@
+ #include <termios.h>
+ #include <errno.h>
+ #include <dirent.h>
+-#ifndef __HAIKU__
++#if !defined __HAIKU__ && !defined LISP_FEATURE_RS2
+ #include <sys/syscall.h>
+ #endif
+ 
+diff --git a/src/runtime/runtime.c b/src/runtime/runtime.c
+index d21fbab..d43bf40 100644
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -20,8 +20,10 @@
+ #include <ctype.h>
+ #include <stdarg.h>
+ #ifndef LISP_FEATURE_WIN32
++#ifndef LISP_FEATURE_RS2
+ #include <libgen.h>
+ #endif
++#endif
+ #include <sys/types.h>
+ #ifndef LISP_FEATURE_WIN32
+ #include <sys/wait.h>
+@@ -191,7 +193,7 @@ pathf(char *buffer, const char *fmt, ...)
+  * inaccessible. But it does make for longer & uglier pathnames if
+  * symlink targets start with dot-slash or dot-dot-slash. Non-static
+  * because Lisp calls this in homedir search. */
+-#ifndef LISP_FEATURE_WIN32
++#if !defined LISP_FEATURE_WIN32 && !defined LISP_FEATURE_RS2
+ /* Destructively tidy a pathname: coalesce consecutive slashes & remove
+  * dot components. Don't remove dotdot, since we don't know what a
+  * predecessor component means. This is meant to help sb_destpath()
+@@ -331,7 +333,12 @@ maybe_absolutize(const char *path, char *buffer) {
+         return copied_string(buffer);
+     }
+ 
+-#ifndef LISP_FEATURE_WIN32
++#ifdef LISP_FEATURE_RS2
++    extern char *_fullpath(char *, const char *, size_t);
++    if (path[1] == ':' || !_fullpath(buffer, path, PATHSZ))
++        return NULL;
++    return buffer;
++#elif !defined LISP_FEATURE_WIN32
+     if (path[0] == '/')
+         return NULL;
+     if (!getcwd(buffer, PATHSZ))
+@@ -480,7 +487,7 @@ search_for_core ()
+ }
+ 
+ /* Try to find the path to an executable from argv[0]. */
+-#ifdef LISP_FEATURE_WIN32
++#if defined LISP_FEATURE_WIN32 || defined LISP_FEATURE_RS2 // the system tells
+ maybe_static char *
+ search_for_executable(const char *argv0, char *buffer)
+ {
+@@ -602,7 +609,7 @@ char *dir_name(char *path) {
+ 
+     char* result;
+     char slashchar =
+-#ifdef LISP_FEATURE_WIN32
++#if defined LISP_FEATURE_WIN32 || defined LISP_FEATURE_RS2
+         '\\';
+ #else
+     '/';
+diff --git a/src/runtime/save.c b/src/runtime/save.c
+index a490130..6c27d07 100644
+--- a/src/runtime/save.c
++++ b/src/runtime/save.c
+@@ -924,7 +924,7 @@ gc_and_save(char *filename, int core_format, char *runtime, bool purify,
+     save_to_filehandle(file, filename, lisp_init_function,
+                        prepend_runtime, save_runtime_options,
+                        compressed ? compression_level : COMPRESSION_LEVEL_NONE);
+-#ifdef LISP_FEATURE_ELF
++#if defined LISP_FEATURE_ELF && !defined LISP_FEATURE_RS2
+     if (elf_object) {
+         file = fopen(filename, "r"); // reopen it for reading
+         unlink(filename);
+diff --git a/src/runtime/sys_mmap.inc b/src/runtime/sys_mmap.inc
+index 6313d28..5781158 100644
+--- a/src/runtime/sys_mmap.inc
++++ b/src/runtime/sys_mmap.inc
+@@ -45,8 +45,10 @@ static inline int sbcl_munmap(void* addr, size_t length) {
+ 
+ #else
+ 
++#ifndef LISP_FEATURE_RS2 // rs2-os.h has them
+ #define sbcl_mmap mmap
+ #define sbcl_munmap munmap
+ #define sbcl_mprotect mprotect
++#endif
+ 
+ #endif
+diff --git a/src/runtime/thread.c b/src/runtime/thread.c
+index 51631cc..3256fbf 100644
+--- a/src/runtime/thread.c
++++ b/src/runtime/thread.c
+@@ -767,6 +767,11 @@ static void attach_os_thread(init_thread_data *scribble)
+     thr_stksegment(&stack);
+     stack_size = stack.ss_size;
+     stack_addr = (void*)((size_t)stack.ss_sp - stack_size);
++# elif defined LISP_FEATURE_RS2
++    void *stack_end;
++    extern void rs2_stack_range(void **, void **);
++    rs2_stack_range(&stack_addr, &stack_end);
++    stack_size = (char*)stack_end - (char*)stack_addr;
+ # elif defined(LISP_FEATURE_DARWIN)
+     stack_size = pthread_get_stacksize_np(th->os_thread);
+     stack_addr = (char*)pthread_get_stackaddr_np(th->os_thread) - stack_size;
+diff --git a/src/runtime/x86-64-arch.c b/src/runtime/x86-64-arch.c
+index 961fcc3..6b40e19 100644
+--- a/src/runtime/x86-64-arch.c
++++ b/src/runtime/x86-64-arch.c
+@@ -265,6 +265,8 @@ void visit_context_registers(void (*proc)(os_context_register_t, void*),
+ #   define CONTEXT_FLAGS(c) c->sc_rflags
+ #elif defined __NetBSD__
+ #   define CONTEXT_FLAGS(c) CONTEXT_SLOT(c,RFLAGS)
++#elif defined LISP_FEATURE_RS2
++#   define CONTEXT_FLAGS(c) c->mc.rflags
+ #elif defined _WIN64
+ #   define CONTEXT_FLAGS(c) c->win32_context->EFlags
+ #else
+diff --git a/src/runtime/x86-64-assem.S b/src/runtime/x86-64-assem.S
+index f8fac5e..fae9c50 100644
+--- a/src/runtime/x86-64-assem.S
++++ b/src/runtime/x86-64-assem.S
+@@ -24,7 +24,7 @@
+ #include "genesis/thread.h"
+ 
+ /* Minimize conditionalization for different OS naming schemes. */
+-#if defined __linux__  || defined LISP_FEATURE_HAIKU || defined LISP_FEATURE_FREEBSD || \
++#if defined __linux__  || defined LISP_FEATURE_HAIKU || defined LISP_FEATURE_RS2 || defined LISP_FEATURE_FREEBSD || \
+    defined __OpenBSD__ || defined __NetBSD__ || defined __sun || defined _WIN64 || defined __DragonFly__
+ #define GNAME(var) var
+ #else
+@@ -33,7 +33,7 @@
+ 
+ // Produce position-independent code.
+ // macOS does not like the general way we do this, so do something different.
+-#if defined(LISP_FEATURE_DARWIN) || defined(LISP_FEATURE_WIN32)
++#if defined(LISP_FEATURE_DARWIN) || defined(LISP_FEATURE_WIN32) || defined(LISP_FEATURE_RS2)
+ #define LOAD_PIC_VAR(x,dest) mov GNAME(x)(%rip), dest
+ #define LOAD_PIC_UINT(x,reg) mov GNAME(x)(%rip), %e##reg
+ #else
+@@ -43,7 +43,7 @@
+ 
+ /* Get the right type of alignment. Linux, FreeBSD and OpenBSD
+  * want alignment in bytes. */
+-#if defined(__linux__) || defined(LISP_FEATURE_FREEBSD) || defined(__OpenBSD__) || defined __NetBSD__ || defined(__sun) || defined _WIN64 || defined(__DragonFly__)
++#if defined(__linux__) || defined(LISP_FEATURE_RS2) || defined(LISP_FEATURE_FREEBSD) || defined(__OpenBSD__) || defined __NetBSD__ || defined(__sun) || defined _WIN64 || defined(__DragonFly__)
+ #define align_16byte	16
+ #else
+ #define	align_16byte	4
+diff --git a/src/runtime/x86-64-rs2-os.c b/src/runtime/x86-64-rs2-os.c
+new file mode 100644
+index 0000000..9e001b4
+--- /dev/null
++++ b/src/runtime/x86-64-rs2-os.c
+@@ -0,0 +1,64 @@
++/* Contexts of interrupted code on rs2. */
++#include <stddef.h>
++#include "os.h"
++#include "arch.h"
++#include "thread.h"
++#include "interr.h"
++#include "lispregs.h"
++
++int arch_os_thread_init(struct thread __attribute__((unused)) *thread) { return 1; }
++int arch_os_thread_cleanup(struct thread __attribute__((unused)) *thread) { return 1; }
++
++os_context_register_t *os_context_register_addr(os_context_t *c, int reg)
++{
++#define O(r) offsetof(os_context_t, mc.r)
++    static const unsigned short at[16] = {
++        O(rax), O(rcx), O(rdx), O(rbx), O(rsp), O(rbp), O(rsi), O(rdi),
++        O(r8), O(r9), O(r10), O(r11), O(r12), O(r13), O(r14), O(r15),
++    };
++#undef O
++    return reg >= 0 && reg < 16 ? (os_context_register_t*)((char*)c + at[reg]) : 0;
++}
++
++os_context_register_t *os_context_sp_addr(os_context_t *c) { return &c->mc.rsp; }
++os_context_register_t *os_context_fp_addr(os_context_t *c) { return &c->mc.rbp; }
++sigset_t *os_context_sigmask_addr(os_context_t *c) { return &c->uc_sigmask; }
++
++void visit_context_registers(void (*p)(os_context_register_t,void*), os_context_t *c, void *arg)
++{
++    p(c->mc.rip, arg);
++    for (unsigned long *r = &c->mc.rax; r <= &c->mc.r15; r++) p(*r, arg);
++}
++
++unsigned int os_context_fp_control(os_context_t *c)
++{
++    // the exception masks as enable bits, as arch_get_fp_modes has them
++    return *(unsigned int*)(c->mc.fxsave + 24) ^ (0x3F << 7);
++}
++
++void os_restore_fp_control(os_context_t *c)
++{
++    unsigned int mxcsr = *(unsigned int*)(c->mc.fxsave + 24) & ~0x3F;
++    unsigned short cw = *(unsigned short*)c->mc.fxsave;
++    asm ("ldmxcsr %0" : : "m" (mxcsr));
++    asm ("fnclex; fldcw %0" : : "m" (cw));
++}
++
++os_context_register_t *os_context_float_register_addr(os_context_t *c, int i)
++{
++    return (os_context_register_t*)(c->mc.fxsave + 160 + 16*i);
++}
++
++/* The upper half, where the extended state (kernel/src/api/xstate.rs) has it. */
++os_context_register_t *os_context_ymm_register_addr(os_context_t *c, int i)
++{
++    static unsigned long none[4];
++    if (!(c->mc.flags & 0x40)) return none;
++    return (os_context_register_t*)(c->mc.ext + ((int*)c->mc.ext)[4] + 64 + 16*i);
++}
++unsigned int *os_context_zmm_register_addr(os_context_t __attribute__((unused)) *c, int __attribute__((unused)) i)
++{
++    return 0; // no AVX-512 on rs2
++}
++
++void os_flush_icache(os_vm_address_t __attribute__((unused)) a, os_vm_size_t __attribute__((unused)) n) {}
+diff --git a/src/runtime/x86-64-rs2-os.h b/src/runtime/x86-64-rs2-os.h
+new file mode 100644
+index 0000000..02c7938
+--- /dev/null
++++ b/src/runtime/x86-64-rs2-os.h
+@@ -0,0 +1,31 @@
++#ifndef _X86_64_RS2_OS_H
++#define _X86_64_RS2_OS_H
++
++#include <signal.h>
++
++/* The kernel's CONTEXTRECORD (bsexcpt.h), whose names would clash here,
++ * with what may follow it: the upper halves of the YMM registers. */
++struct rs2_context {
++    unsigned int flags, reserved;
++    unsigned long rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;
++    unsigned long r8, r9, r10, r11, r12, r13, r14, r15;
++    unsigned long rip, rflags;
++    unsigned int segs[6], reserved2[4];
++    unsigned char fxsave[512];
++    unsigned char ext[448];
++} __attribute__((aligned(16)));
++
++typedef struct {
++    struct rs2_context mc;
++    sigset_t uc_sigmask;
++    siginfo_t info;
++} os_context_t;
++typedef unsigned long os_context_register_t;
++
++unsigned int os_context_fp_control(os_context_t *context);
++#define RESTORE_FP_CONTROL_FROM_CONTEXT
++void os_restore_fp_control(os_context_t *context);
++
++#define OS_CONTEXT_PC(context) (context)->mc.rip
++
++#endif
