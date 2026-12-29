@@ -7,6 +7,7 @@
        (setq failed (1+ failed))
        (princ (format "FAIL %s: %S, not %S\n" ,name got want)))))
 
+(defvar emacs (expand-file-name invocation-name invocation-directory))
 (setq default-directory "e:/tmp/")
 (check "system-type" 'rs2 system-type)
 (check "expand" "e:/tmp/a/b" (expand-file-name "a\\b"))
@@ -34,11 +35,11 @@
 (check "non-ASCII name" '("Grüße.txt")
        (progn (with-temp-file "e:/tmp/Grüße.txt" (insert "x")) (directory-files "e:/tmp" nil "\\`Gr")))
 (check "save twice, backup" '(t "b\n")
-       (let ((f "e:/tmp/bak.txt") (inhibit-message t))
+       (let ((f (progn (make-directory "e:/keep" t) "e:/keep/bak.txt")) (inhibit-message t))
          (with-current-buffer (find-file-noselect f)
            (insert "a\n") (save-buffer) (erase-buffer) (insert "b\n") (set-buffer-modified-p t)
            (setq buffer-backed-up nil) (save-buffer) (kill-buffer))
-         (list (file-exists-p "e:/tmp/bak.txt~") (with-temp-buffer (insert-file-contents f) (buffer-string)))))
+         (list (file-exists-p "e:/keep/bak.txt~") (with-temp-buffer (insert-file-contents f) (buffer-string)))))
 (check "lock file" t (let ((create-lockfiles t)) (find-file-noselect "e:/tmp/lk.txt") (with-current-buffer "lk.txt" (insert "z") (prog1 (eq (file-locked-p "e:/tmp/lk.txt") t) (set-buffer-modified-p nil) (kill-buffer)))))
 (check "make-temp-file" t (file-exists-p (make-temp-file "em")))
 (check "mkdir -p" t (progn (make-directory "e:/tmp/d1/d2/d3" t) (file-directory-p "e:/tmp/d1/d2/d3")))
@@ -47,7 +48,7 @@
 
 (check "shell-command" "hello\n" (shell-command-to-string "echo hello"))
 (check "shell quoting" "\"a b\"\n" (shell-command-to-string (concat "echo " (shell-quote-argument "a b"))))
-(check "exit code" 3 (call-process shell-file-name nil nil nil shell-command-switch "exit 3"))
+(check "exit code" 3 (call-process emacs nil nil nil "--batch" "--eval" "(kill-emacs 3)"))
 (check "executable-find" "c:/os2/cmd.exe" (downcase (or (executable-find "cmd") "")))
 (check "region through a program" "a\nb\nc\n"
        (with-temp-buffer (insert "c\na\nb\n") (call-process-region (point-min) (point-max) "sort" t t) (buffer-string)))
@@ -55,7 +56,7 @@
 (check "environment" "zz\n" (let ((process-environment (cons "EMV=zz" process-environment))) (shell-command-to-string "echo %EMV%")))
 
 (let* ((out "") (done nil)
-       (p (make-process :name "a" :command (list shell-file-name "/C" "echo one&echo two&exit 5")
+       (p (make-process :name "a" :command (list emacs "--batch" "--eval" "(progn (princ \"one\\ntwo\\n\") (kill-emacs 5))")
                         :filter (lambda (_ s) (setq out (concat out s)))
                         :sentinel (lambda (_ s) (setq done s)))))
   (with-timeout (10 nil) (while (not done) (accept-process-output nil 0.1)))
