@@ -1,6 +1,6 @@
 # Win64
 
-A plan; nothing of it is built yet. It is for running 64-bit Windows
+Stage 0 is done ("What stage 0 showed"); the rest is a plan. It is for running 64-bit Windows
 programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
@@ -50,18 +50,21 @@ the UEFI target, which has the same object format and calling convention:
 | `.pdata` and `.xdata`, which exceptions need to pass through a frame | none | written by the compiler |
 | Calls to the kernel and PMWIN (System V) | `extern "C"` | `extern "sysv64"` |
 
-To be shown by stage 0:
+Stage 0 showed that this works; the ELF fallback is not needed:
 
 - The sources import by names such as `W32KERN.CreateFileA` and
-  `DOSCALLS.291`, which `elf2lx` resolves. A PE link needs import
-  libraries for them, made from the names the objects use.
-- The PE loader has to bind imports of kernel modules (the gate stubs)
-  and of the ELF PMWIN.
-- The target has to be added with rustup, here and in the CI workflow.
-  It is not installed yet.
-
-If this fails, the fallback is ELF with the ABI rewritten to `win64` and
-unwind tables made from `.eh_frame` by a tool of ours.
+  `DOSCALLS.291`, which `elf2lx` resolves for the 32-bit build. For a PE
+  link, `userland-win64/w64rt/build.rs` scans the sources for them and
+  writes import libraries (the `ar_archive_writer` crate; no MinGW).
+  `raw-dylib` cannot do it: it refuses `extern "sysv64"`.
+- `rust-lld` links, with empty archives in place of the MinGW libraries
+  the target always names.
+- Imports of kernel modules (the gate stubs) bind by ordinal. Those of
+  the ELF PMWIN use the same path, but nothing has tried it yet.
+- The target has to be added with
+  `rustup target add x86_64-pc-windows-gnullvm`. Without it a development
+  image goes without the DLLs. The CI workflow does not have it yet:
+  distribution builds leave them out until stage 2.
 
 The warning is a debt: `extern "stdcall"` has to become an ABI that is
 right for both builds before rustc makes it an error. `extern "system"`
@@ -210,6 +213,35 @@ through:
 
 Steps 1 and 5 are where the design can turn out wrong, so nothing of the
 large DLLs is touched before step 6 works.
+
+### What stage 0 showed
+
+`C:\RS2\HELLO64W.EXE` (userland/win32test/hello64w.cpp and hello64s.c,
+built with x86_64-w64-mingw32-g++ and clang) prints, catches C++ and
+structured exceptions, CPU ones included, and ends with code 3.
+`HELLO64W crash` is an exception nobody handles.
+
+```
+cargo xtask run --headless --timeout 30 --init "RS2\HELLO64W.EXE"
+```
+
+- The kernel's part: `loader/peload64.rs`, `api/win64.rs` (RS2API 448 to
+  450), and the PEB and TEBs in `task/process.rs`.
+- The unwinder is a crate of its own with host tests, `crates/winunwind`.
+- The DLLs in `userland-win64/` are small ones for this program only.
+  Stage 1 replaces them with the 64-bit builds of `userland/w32*`. A
+  function that is not implemented says so in the serial log and fails.
+- **The dispatcher needs a machine frame.** An unwind starts in the
+  handler and has to cross from the dispatcher into the interrupted code.
+  `rs2_w64_dispatch` pushes the exception's RIP, RSP and saved registers
+  and describes them with `.seh_pushframe`.
+- GCC's `__thread` goes through winpthreads, so even a small program
+  needs events and DuplicateHandle.
+
+Not done in stage 0: a second thread in a Win64 process (its TEB is made,
+but there is no CreateThread to try it with), vectored handlers, nested
+exceptions and collided unwinds, programs without relocations, and
+Visual C++ programs.
 
 ## Risks
 
