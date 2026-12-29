@@ -1101,6 +1101,7 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
             } else {
                 let n = if name == "+" { String::new() } else { se.format(Some(&*host), &name) };
                 host.reg_delete_value(root, &key, &n);
+                remove_empty_keys(host, root, &key);
             }
         }
     }
@@ -1121,6 +1122,27 @@ fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
         }
     }
     ERROR_SUCCESS
+}
+
+/// A key whose last value was removed goes, and those above it that are
+/// empty then, as with Windows Installer; not the ones Windows has itself.
+fn remove_empty_keys(host: &mut dyn Host, root: u32, key: &str) {
+    const OWN: [&str; 6] = ["classes", "clsid", "interface", "typelib", "appid", "microsoft"];
+    let mut key = key.trim_matches('\\');
+    loop {
+        let parts: Vec<String> = key.split('\\').map(|p| p.to_ascii_lowercase()).collect();
+        let vendors = match parts[0].as_str() {
+            "software" => &parts[1..],
+            _ if root & 0xf == 0 => &parts[..],
+            _ => return,
+        };
+        if vendors.iter().all(|p| OWN.contains(&p.as_str())) || !host.reg_enum(root, key, false).is_empty() || !host.reg_enum(root, key, true).is_empty() {
+            return;
+        }
+        host.reg_delete_key(root, key);
+        let Some(i) = key.rfind('\\') else { return };
+        key = &key[..i];
+    }
 }
 
 fn write_ini(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {

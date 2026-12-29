@@ -9,12 +9,14 @@
  *              /l[*][v] LOGFILE, /norestart, /promptrestart
  *
  * A package for x64 is MSIEX64.EXE's (this program built for x64): MSIEXEC
- * gives it the command.
+ * gives it the command. MSIEX64 gives MSIEXEC a 32-bit package (with
+ * 32-bit custom action DLLs, which only a 32-bit program can load).
  *
  * Without /q the package's own dialogs show (full UI, as on Windows).
  * Exits with the install's result (0, 1602 cancelled, 1603 failed...). */
 #include <windows.h>
 #include <msi.h>
+#include <msiquery.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -24,7 +26,7 @@ static void usage(void)
     printf("usage: MSIEXEC /i|/x|/f PACKAGE [/q[n|b|r|f]] [/l*v LOG] [PROPERTY=VALUE ...]\n");
 }
 
-/* MSIEX64 with this command line; its exit code. */
+/* The other width's program with this command line; its exit code. */
 static UINT hand_over(void)
 {
     static char line[16384];
@@ -38,7 +40,7 @@ static UINT hand_over(void)
     } else {
         rest += strcspn(rest, " \t");
     }
-    snprintf(line, sizeof line, "MSIEX64.EXE%s", rest);
+    snprintf(line, sizeof line, "%s%s", sizeof(void *) == 4 ? "MSIEX64.EXE" : "MSIEXEC.EXE", rest);
     if (CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
         WaitForSingleObject(pi.hProcess, INFINITE);
         GetExitCodeProcess(pi.hProcess, &code);
@@ -46,6 +48,21 @@ static UINT hand_over(void)
         CloseHandle(pi.hProcess);
     }
     return code;
+}
+
+/* Whether a package's Template says a 32-bit platform. */
+static int package32(const char *package)
+{
+    char b[64] = "x64";
+    DWORD n = sizeof b;
+    UINT ty;
+    MSIHANDLE h;
+    if (MsiGetSummaryInformationA(0, package, 0, &h) == ERROR_SUCCESS) {
+        if (MsiSummaryInfoGetPropertyA(h, 7 /* PID_TEMPLATE */, &ty, NULL, NULL, b, &n) != ERROR_SUCCESS)
+            strcpy(b, "x64");
+        MsiCloseHandle(h);
+    }
+    return _strnicmp(b, "x64", 3) && _strnicmp(b, "AMD64", 5);
 }
 
 int main(int argc, char **argv)
@@ -107,6 +124,8 @@ int main(int argc, char **argv)
         FreeLibrary(h);
         return SUCCEEDED(hr) ? 0 : 1603;
     }
+    if (sizeof(void *) == 8 && package[0] != '{' && package32(package))
+        return (int)hand_over();
     MsiSetInternalUI(ui, NULL);
     if (log) MsiEnableLogA(logmode, log, 0);
     UINT r;
