@@ -148,6 +148,8 @@ unsafe fn put(p: &[u8], addr: *mut u8, len: *mut i32) -> i32 {
     if (unsafe { *len } as usize) < n {
         return fail(WSAEFAULT);
     }
+    // (All of it: Java takes the path up to its NUL, whatever the length.)
+    unsafe { core::ptr::write_bytes(addr, 0, (*len as usize).min(2 + PATH)) };
     wr16(addr as usize, 0, AF_UNIX as u16);
     if n > 2 {
         unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), addr.add(2), p.len()) };
