@@ -42,14 +42,14 @@ struct Browse {
     info: [u8; BWINFO],
 }
 
-pub fn new() -> u32 {
+pub fn new() -> usize {
     let mut info = [0; BWINFO];
     info[0] = BWINFO as u8;
-    Box::into_raw(Box::new(Browse { vtbl: BROWSE_VTBL.0.as_ptr(), refs: 1, items: Vec::new(), cur: 0, next_id: 1, open: Vec::new(), info })) as u32
+    Box::into_raw(Box::new(Browse { vtbl: BROWSE_VTBL.0.as_ptr(), refs: 1, items: Vec::new(), cur: 0, next_id: 1, open: Vec::new(), info })) as usize
 }
 
 /// HlinkOnRenameDocument: the stack's items of `old` are `new`'s now.
-pub fn rename(b: u32, old: u32, new: u32) {
+pub fn rename(b: usize, old: usize, new: usize) {
     if b == 0 || unsafe { *(b as *const *const Fp) } != BROWSE_VTBL.0.as_ptr() {
         return;
     }
@@ -74,7 +74,7 @@ fn at(b: &Browse, id: u32) -> Option<usize> {
     (i < n).then_some(i)
 }
 
-unsafe extern "C" fn qi(this: *mut Browse, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn qi(this: *mut Browse, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -84,7 +84,7 @@ unsafe extern "C" fn qi(this: *mut Browse, iid: *const Guid, o: *mut u32) -> u32
         return E_NOINTERFACE;
     }
     unsafe { (*this).refs += 1 };
-    put(o, this as u32);
+    put(o, this as usize);
     S_OK
 }
 
@@ -104,7 +104,7 @@ unsafe extern "C" fn unref(this: *mut Browse) -> u32 {
     }
 }
 
-unsafe extern "C" fn register(this: &mut Browse, _reserved: u32, unk: u32, mk: u32, cookie: *mut u32) -> u32 {
+unsafe extern "C" fn register(this: &mut Browse, _reserved: u32, unk: usize, mk: usize, cookie: *mut u32) -> u32 {
     let Some(o) = Ref::of(unk) else { return E_INVALIDARG };
     let id = this.next_id;
     this.next_id += 1;
@@ -113,7 +113,7 @@ unsafe extern "C" fn register(this: &mut Browse, _reserved: u32, unk: u32, mk: u
     S_OK
 }
 
-unsafe extern "C" fn get_object(this: &mut Browse, mk: u32, _root: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn get_object(this: &mut Browse, mk: usize, _root: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -149,7 +149,7 @@ unsafe extern "C" fn get_info(this: &mut Browse, p: *mut u8) -> u32 {
     S_OK
 }
 
-fn item(mk: u32, loc: u32, name: u32) -> link::Data {
+fn item(mk: usize, loc: usize, name: usize) -> link::Data {
     link::Data { target: Ref::of(mk), location: wide_some(loc), friendly: wide_some(name), ..Default::default() }
 }
 
@@ -161,7 +161,7 @@ fn push(b: &mut Browse, d: link::Data) -> u32 {
     id
 }
 
-unsafe extern "C" fn set_initial(this: &mut Browse, mk: u32, loc: u32, name: u32) -> u32 {
+unsafe extern "C" fn set_initial(this: &mut Browse, mk: usize, loc: usize, name: usize) -> u32 {
     if !this.items.is_empty() {
         return CO_E_ALREADYINITIALIZED;
     }
@@ -169,7 +169,7 @@ unsafe extern "C" fn set_initial(this: &mut Browse, mk: u32, loc: u32, name: u32
     S_OK
 }
 
-unsafe extern "C" fn on_navigate(this: &mut Browse, fl: u32, mk: u32, loc: u32, name: u32, id: *mut u32) -> u32 {
+unsafe extern "C" fn on_navigate(this: &mut Browse, fl: u32, mk: usize, loc: usize, name: usize, id: *mut u32) -> u32 {
     let d = item(mk, loc, name);
     if tracing() {
         trace(format_args!("OnNavigateHlink {fl:#x} {} # {} {}", show(&name_of(mk)), show(&d.location), show(&d.friendly)));
@@ -207,14 +207,14 @@ unsafe extern "C" fn on_navigate(this: &mut Browse, fl: u32, mk: u32, loc: u32, 
     S_OK
 }
 
-unsafe extern "C" fn update(this: &mut Browse, id: u32, mk: u32, loc: u32, name: u32) -> u32 {
+unsafe extern "C" fn update(this: &mut Browse, id: u32, mk: usize, loc: usize, name: usize) -> u32 {
     let Some(i) = at(this, id) else { return E_INVALIDARG };
     let old = core::mem::replace(&mut this.items[i].d, item(mk, loc, name));
     drop(old);
     S_OK
 }
 
-unsafe extern "C" fn enum_stack(this: &mut Browse, _reserved: u32, how: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn enum_stack(this: &mut Browse, _reserved: u32, how: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -225,8 +225,8 @@ unsafe extern "C" fn enum_stack(this: &mut Browse, _reserved: u32, how: u32, o: 
 
 fn name(d: &link::Data, how: u32) -> Option<Wide> {
     let l = link::new(d.clone(), 0, 0);
-    let mut p = 0u32;
-    call(l, 10, &[how | 2, &mut p as *mut u32 as u32]);
+    let mut p = 0usize;
+    call(l, 10, &[(how | 2) as usize, &mut p as *mut usize as usize]);
     let s = wide(p);
     task_free(p);
     release(l);
@@ -239,7 +239,7 @@ unsafe extern "C" fn query_hlink(this: &mut Browse, what: u32, id: u32) -> u32 {
     if yes { S_OK } else { S_FALSE }
 }
 
-unsafe extern "C" fn get_hlink(this: &mut Browse, id: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn get_hlink(this: &mut Browse, id: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -258,7 +258,7 @@ unsafe extern "C" fn set_current(this: &mut Browse, id: u32) -> u32 {
     }
 }
 
-unsafe extern "C" fn clone(this: &mut Browse, outer: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn clone(this: &mut Browse, outer: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -279,7 +279,7 @@ unsafe extern "C" fn clone(this: &mut Browse, outer: u32, iid: *const Guid, o: *
 }
 
 unsafe extern "C" fn close(this: *mut Browse, _reserved: u32) -> u32 {
-    let me = Ref::of(this as u32);
+    let me = Ref::of(this as usize);
     let (open, items) = unsafe { (core::mem::take(&mut (*this).open), core::mem::take(&mut (*this).items)) };
     unsafe { (*this).cur = 0 };
     drop(open);
@@ -325,11 +325,11 @@ struct Enum {
     at: usize,
 }
 
-fn new_enum(v: Vec<Entry>, at: usize) -> u32 {
-    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, v, at })) as u32
+fn new_enum(v: Vec<Entry>, at: usize) -> usize {
+    Box::into_raw(Box::new(Enum { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, v, at })) as usize
 }
 
-unsafe extern "C" fn e_qi(this: *mut Enum, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_qi(this: *mut Enum, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -339,7 +339,7 @@ unsafe extern "C" fn e_qi(this: *mut Enum, iid: *const Guid, o: *mut u32) -> u32
         return E_NOINTERFACE;
     }
     unsafe { (*this).refs += 1 };
-    put(o, this as u32);
+    put(o, this as usize);
     S_OK
 }
 
@@ -360,7 +360,7 @@ unsafe extern "C" fn e_release(this: *mut Enum) -> u32 {
 }
 
 /// Next: HLITEMs (its HLID and its name, in the task allocator).
-unsafe extern "C" fn e_next(this: &mut Enum, n: u32, p: *mut u32, got: *mut u32) -> u32 {
+unsafe extern "C" fn e_next(this: &mut Enum, n: u32, p: *mut usize, got: *mut u32) -> u32 {
     if p.is_null() {
         return E_POINTER;
     }
@@ -368,7 +368,7 @@ unsafe extern "C" fn e_next(this: &mut Enum, n: u32, p: *mut u32, got: *mut u32)
     while k < n && this.at < this.v.len() {
         let (id, s) = &this.v[this.at];
         unsafe {
-            put(p.add(2 * k as usize), *id);
+            put(p.add(2 * k as usize), *id as usize);
             put(p.add(2 * k as usize + 1), task_str(s.as_deref()));
         }
         this.at += 1;
@@ -389,7 +389,7 @@ unsafe extern "C" fn e_reset(this: &mut Enum) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn e_clone(this: &mut Enum, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_clone(this: &mut Enum, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }

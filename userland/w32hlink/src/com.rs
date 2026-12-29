@@ -13,6 +13,7 @@ unsafe impl<const N: usize> Sync for Vtbl<N> {}
 /// entries. Windows programs call with the stack 4-byte aligned and Rust
 /// code wants 16: each thunk realigns it, copies the arguments (`this`
 /// included), calls the Rust function (cdecl) and returns as stdcall.
+#[cfg(target_arch = "x86")]
 #[macro_export]
 macro_rules! com_thunks {
     ($($t:ident => $f:path, $n:expr;)*) => {
@@ -40,6 +41,26 @@ macro_rules! com_thunks {
                 f = sym $f,
                 n = const $n,
                 w = const ($n / 4),
+            );
+        )*
+        unsafe extern "C" {
+            $( pub fn $t(); )*
+        }
+    };
+}
+
+/// In Win64 a function can be called as it is; the thunk is its other name.
+/// (`$n` counts the 32-bit stack's bytes.)
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! com_thunks {
+    ($($t:ident => $f:path, $n:expr;)*) => {
+        $(
+            core::arch::global_asm!(
+                concat!(".globl ", stringify!($t)),
+                concat!(stringify!($t), ":"),
+                "jmp {f}",
+                f = sym $f,
             );
         )*
         unsafe extern "C" {
@@ -97,15 +118,15 @@ pub const CLSID_FILEMONIKER: Guid = ole(0x303);
 
 unsafe extern "stdcall" {
     #[link_name = "W32OLE.CoTaskMemAlloc"]
-    fn CoTaskMemAlloc(n: u32) -> *mut u8;
+    fn CoTaskMemAlloc(n: usize) -> *mut u8;
     #[link_name = "W32OLE.CoTaskMemFree"]
-    fn CoTaskMemFree(p: u32);
+    fn CoTaskMemFree(p: usize);
     #[link_name = "W32OLE.CreateBindCtx"]
-    fn CreateBindCtx(reserved: u32, o: *mut u32) -> u32;
+    fn CreateBindCtx(reserved: usize, o: *mut usize) -> u32;
     #[link_name = "W32OLE.CreateFileMoniker"]
-    fn CreateFileMoniker(path: *const u16, o: *mut u32) -> u32;
+    fn CreateFileMoniker(path: *const u16, o: *mut usize) -> u32;
     #[link_name = "W32OLE.CreateURLMoniker"]
-    fn CreateURLMoniker(ctx: u32, url: *const u16, o: *mut u32) -> u32;
+    fn CreateURLMoniker(ctx: usize, url: *const u16, o: *mut usize) -> u32;
     #[link_name = "W32KERN.OutputDebugStringA"]
     fn OutputDebugStringA(s: *const u8);
 }
@@ -131,65 +152,65 @@ pub fn trace(a: core::fmt::Arguments) {
 // ---- Other objects ----
 
 /// Method `slot` of a COM object with `args` (`obj` goes first); EAX.
-pub fn call(obj: u32, slot: usize, args: &[u32]) -> u32 {
+pub fn call(obj: usize, slot: usize, args: &[usize]) -> u32 {
     use core::mem::transmute as t;
     unsafe {
-        let f = *(*(obj as *const *const u32)).add(slot) as usize;
+        let f = *(*(obj as *const *const usize)).add(slot);
         let a = |i: usize| args[i];
         type S<A> = A;
         match args.len() {
-            0 => t::<_, S<extern "stdcall" fn(u32) -> u32>>(f)(obj),
-            1 => t::<_, S<extern "stdcall" fn(u32, u32) -> u32>>(f)(obj, a(0)),
-            2 => t::<_, S<extern "stdcall" fn(u32, u32, u32) -> u32>>(f)(obj, a(0), a(1)),
-            3 => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2)),
-            4 => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
-            5 => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
-            _ => t::<_, S<extern "stdcall" fn(u32, u32, u32, u32, u32, u32, u32) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5)),
+            0 => t::<_, S<extern "stdcall" fn(usize) -> u32>>(f)(obj),
+            1 => t::<_, S<extern "stdcall" fn(usize, usize) -> u32>>(f)(obj, a(0)),
+            2 => t::<_, S<extern "stdcall" fn(usize, usize, usize) -> u32>>(f)(obj, a(0), a(1)),
+            3 => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2)),
+            4 => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3)),
+            5 => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4)),
+            _ => t::<_, S<extern "stdcall" fn(usize, usize, usize, usize, usize, usize, usize) -> u32>>(f)(obj, a(0), a(1), a(2), a(3), a(4), a(5)),
         }
     }
 }
 
-pub fn add_ref(o: u32) {
+pub fn add_ref(o: usize) {
     if o != 0 {
         call(o, 1, &[]);
     }
 }
 
-pub fn release(o: u32) {
+pub fn release(o: usize) {
     if o != 0 {
         call(o, 2, &[]);
     }
 }
 
-pub fn query(o: u32, iid: &Guid) -> Option<u32> {
+pub fn query(o: usize, iid: &Guid) -> Option<usize> {
     if o == 0 {
         return None;
     }
-    let mut v = 0u32;
-    let r = call(o, 0, &[iid as *const Guid as u32, &mut v as *mut u32 as u32]);
+    let mut v = 0usize;
+    let r = call(o, 0, &[iid as *const Guid as usize, &mut v as *mut usize as usize]);
     (!failed(r) && v != 0).then_some(v)
 }
 
 /// A reference held: AddRef'd when cloned or taken, released when dropped.
-pub struct Ref(u32);
+pub struct Ref(usize);
 
 impl Ref {
     /// One of the caller's, AddRef'd (null: none).
-    pub fn of(o: u32) -> Option<Ref> {
+    pub fn of(o: usize) -> Option<Ref> {
         (o != 0).then(|| {
             add_ref(o);
             Ref(o)
         })
     }
     /// One handed over.
-    pub fn take(o: u32) -> Option<Ref> {
+    pub fn take(o: usize) -> Option<Ref> {
         (o != 0).then_some(Ref(o))
     }
-    pub fn get(&self) -> u32 {
+    pub fn get(&self) -> usize {
         self.0
     }
     /// The reference to hand out.
-    pub fn give(self) -> u32 {
+    pub fn give(self) -> usize {
         let o = self.0;
         core::mem::forget(self);
         o
@@ -210,7 +231,7 @@ impl Drop for Ref {
 }
 
 /// `o`'s value for an out parameter: a reference of the caller's, or 0.
-pub fn give(o: &Option<Ref>) -> u32 {
+pub fn give(o: &Option<Ref>) -> usize {
     o.clone().map_or(0, Ref::give)
 }
 
@@ -218,7 +239,7 @@ pub fn give(o: &Option<Ref>) -> u32 {
 
 pub type Wide = Vec<u16>;
 
-pub fn wide(p: u32) -> Option<Wide> {
+pub fn wide(p: usize) -> Option<Wide> {
     if p == 0 {
         return None;
     }
@@ -231,7 +252,7 @@ pub fn wide(p: u32) -> Option<Wide> {
 }
 
 /// `wide`, with an empty string none.
-pub fn wide_some(p: u32) -> Option<Wide> {
+pub fn wide_some(p: usize) -> Option<Wide> {
     wide(p).filter(|s| !s.is_empty())
 }
 
@@ -246,26 +267,26 @@ pub fn show(s: &Option<Wide>) -> alloc::string::String {
 }
 
 /// A string in the task allocator (none: null).
-pub fn task_str(s: Option<&[u16]>) -> u32 {
+pub fn task_str(s: Option<&[u16]>) -> usize {
     let Some(s) = s else { return 0 };
-    let p = unsafe { CoTaskMemAlloc(2 * (s.len() as u32 + 1)) } as *mut u16;
+    let p = unsafe { CoTaskMemAlloc(2 * (s.len() + 1)) } as *mut u16;
     if !p.is_null() {
         unsafe {
             core::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len());
             *p.add(s.len()) = 0;
         }
     }
-    p as u32
+    p as usize
 }
 
-pub fn task_free(p: u32) {
+pub fn task_free(p: usize) {
     if p != 0 {
         unsafe { CoTaskMemFree(p) };
     }
 }
 
 /// Write an out parameter, if there is one.
-pub fn put(p: *mut u32, v: u32) {
+pub fn put<T>(p: *mut T, v: T) {
     if !p.is_null() {
         unsafe { p.write_unaligned(v) };
     }
@@ -283,13 +304,13 @@ const MK_GETDISPLAYNAME: usize = 20;
 const MK_GETCLASSID: usize = 3;
 
 /// A moniker's display name.
-pub fn name_of(mk: u32) -> Option<Wide> {
+pub fn name_of(mk: usize) -> Option<Wide> {
     if mk == 0 {
         return None;
     }
     let bc = bind_ctx()?;
-    let mut p = 0u32;
-    let r = call(mk, MK_GETDISPLAYNAME, &[bc.get(), 0, &mut p as *mut u32 as u32]);
+    let mut p = 0usize;
+    let r = call(mk, MK_GETDISPLAYNAME, &[bc.get(), 0, &mut p as *mut usize as usize]);
     if failed(r) {
         return None;
     }
@@ -298,9 +319,9 @@ pub fn name_of(mk: u32) -> Option<Wide> {
     s
 }
 
-pub fn class_of(mk: u32) -> Guid {
+pub fn class_of(mk: usize) -> Guid {
     let mut g = [0u8; 16];
-    call(mk, MK_GETCLASSID, &[g.as_mut_ptr() as u32]);
+    call(mk, MK_GETCLASSID, &[g.as_mut_ptr() as usize]);
     g
 }
 
@@ -337,7 +358,7 @@ pub fn moniker_of(s: &[u16]) -> Option<Ref> {
 }
 
 /// Whether two monikers (0: none) have the same name, case ignored.
-pub fn same(a: u32, b: u32) -> bool {
+pub fn same(a: usize, b: usize) -> bool {
     let key = |m| name_of(m).map(|s| s.iter().map(|&c| if c < 128 { (c as u8).to_ascii_lowercase() as u16 } else { c }).collect::<Wide>());
     a == b || (a != 0 && b != 0 && key(a) == key(b))
 }
@@ -345,14 +366,14 @@ pub fn same(a: u32, b: u32) -> bool {
 // ---- Streams ----
 
 /// IStream::Read of exactly `n` bytes.
-pub fn read(stm: u32, n: usize) -> Option<Vec<u8>> {
+pub fn read(stm: usize, n: usize) -> Option<Vec<u8>> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).ok()?;
     v.resize(n, 0u8);
     let mut at = 0;
     while at < n {
         let mut got = 0u32;
-        let r = call(stm, 3, &[v[at..].as_mut_ptr() as u32, (n - at) as u32, &mut got as *mut u32 as u32]);
+        let r = call(stm, 3, &[v[at..].as_mut_ptr() as usize, n - at, &mut got as *mut u32 as usize]);
         if failed(r) || got == 0 {
             return None;
         }
@@ -361,11 +382,11 @@ pub fn read(stm: u32, n: usize) -> Option<Vec<u8>> {
     Some(v)
 }
 
-pub fn read32(stm: u32) -> Option<u32> {
+pub fn read32(stm: usize) -> Option<u32> {
     read(stm, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-pub fn write(stm: u32, b: &[u8]) -> u32 {
+pub fn write(stm: usize, b: &[u8]) -> u32 {
     let mut n = 0u32;
-    call(stm, 4, &[b.as_ptr() as u32, b.len() as u32, &mut n as *mut u32 as u32])
+    call(stm, 4, &[b.as_ptr() as usize, b.len(), &mut n as *mut u32 as usize])
 }

@@ -130,6 +130,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32hlink"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "w64build",
+]
+
+[[package]]
 name = "w32kern"
 version = "0.1.0"
 dependencies = [
