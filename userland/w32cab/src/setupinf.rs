@@ -63,6 +63,16 @@ unsafe extern "stdcall" {
     fn RegCloseKey(key: usize) -> u32;
 }
 
+/// The sections of this processor's own files.
+#[cfg(target_arch = "x86")]
+const DISK_FILES: &[u8] = b"SourceDisksFiles.x86";
+#[cfg(target_arch = "x86")]
+const DISK_NAMES: &[u8] = b"SourceDisksNames.x86";
+#[cfg(target_arch = "x86_64")]
+const DISK_FILES: &[u8] = b"SourceDisksFiles.amd64";
+#[cfg(target_arch = "x86_64")]
+const DISK_NAMES: &[u8] = b"SourceDisksNames.amd64";
+
 const INVALID_HANDLE_VALUE: usize = usize::MAX;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INVALID_HANDLE: u32 = 6;
@@ -865,10 +875,10 @@ fn dest_dir(inf: &Hinf, section: &[u8]) -> Vec<u8> {
 /// `[SourceDisksNames]`, the subdirectory from `[SourceDisksFiles]`.
 fn source_of(inf: &Hinf, root: &[u8], file: &[u8]) -> Vec<u8> {
     let mut dir = root.to_vec();
-    if let Some(line) = keyed(inf, &[b"SourceDisksFiles.x86", b"SourceDisksFiles"], file) {
+    if let Some(line) = keyed(inf, &[DISK_FILES, b"SourceDisksFiles"], file) {
         let f: Vec<Vec<u8>> = line.fields.iter().map(|x| inf.subst(x)).collect();
         if let Some(disk) = f.first().filter(|d| !d.is_empty()) {
-            if let Some(dl) = keyed(inf, &[b"SourceDisksNames.x86", b"SourceDisksNames"], disk) {
+            if let Some(dl) = keyed(inf, &[DISK_NAMES, b"SourceDisksNames"], disk) {
                 let df: Vec<Vec<u8>> = dl.fields.iter().map(|x| inf.subst(x)).collect();
                 if let Some(path) = df.get(3).filter(|p| !p.is_empty()) {
                     dir = join(&dir, path);

@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 
 use cab::{Cabinet, Source};
 
+use crate::at;
+
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileA"]
     fn CreateFileA(name: *const u8, access: u32, share: u32, sa: usize, disp: u32, flags: u32, template: usize) -> usize;
@@ -37,7 +39,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetProcessHeap"]
     fn GetProcessHeap() -> usize;
     #[link_name = "W32KERN.HeapAlloc"]
-    fn HeapAlloc(heap: usize, flags: u32, n: u32) -> *mut u8;
+    fn HeapAlloc(heap: usize, flags: u32, n: usize) -> *mut u8;
     #[link_name = "W32KERN.HeapFree"]
     fn HeapFree(heap: usize, flags: u32, p: *mut u8) -> i32;
 }
@@ -51,11 +53,11 @@ const EXTRACT_EXTRACTFILES: i32 = 2;
 const S_FILESIZE: usize = 0;
 const S_ERROR: usize = 4;
 const S_FILELIST: usize = 16;
-const S_FILECOUNT: usize = 20;
-const S_OPERATION: usize = 24;
-const S_DESTINATION: usize = 28;
-const S_CURRENTFILE: usize = 288;
-const S_FILTERLIST: usize = 808;
+const S_FILECOUNT: usize = at(20, 24);
+const S_OPERATION: usize = at(24, 28);
+const S_DESTINATION: usize = at(28, 32);
+const S_CURRENTFILE: usize = at(288, 292);
+const S_FILTERLIST: usize = at(808, 816);
 
 /// FILELIST: FileName, next, DoExtract.
 #[repr(C)]
@@ -125,8 +127,8 @@ fn make_dirs(path: &[u8]) {
 unsafe fn add_node(session: *mut u8, name: &[u8]) {
     let heap = unsafe { GetProcessHeap() };
     // HEAP_ZERO_MEMORY
-    let node = unsafe { HeapAlloc(heap, 8, core::mem::size_of::<FileList>() as u32) } as *mut FileList;
-    let s = unsafe { HeapAlloc(heap, 0, name.len() as u32 + 1) };
+    let node = unsafe { HeapAlloc(heap, 8, core::mem::size_of::<FileList>()) } as *mut FileList;
+    let s = unsafe { HeapAlloc(heap, 0, name.len() + 1) };
     if node.is_null() || s.is_null() {
         return;
     }

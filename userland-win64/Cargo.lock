@@ -21,6 +21,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cab"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "cfb"
 version = "0.1.0"
 
@@ -33,6 +40,10 @@ dependencies = [
 
 [[package]]
 name = "gpi"
+version = "0.1.0"
+
+[[package]]
+name = "inflate"
 version = "0.1.0"
 
 [[package]]
@@ -79,6 +90,10 @@ name = "rs2crypto"
 version = "0.1.0"
 
 [[package]]
+name = "setupinf"
+version = "0.1.0"
+
+[[package]]
 name = "sfntname"
 version = "0.1.0"
 
@@ -109,6 +124,16 @@ dependencies = [
  "cryptoapi",
  "os2",
  "rs2crypto",
+ "w64build",
+]
+
+[[package]]
+name = "w32cab"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "os2",
+ "setupinf",
  "w64build",
 ]
 
