@@ -21,6 +21,7 @@ mod dialog;
 mod host;
 mod install;
 mod stubs;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod ui;
 mod win;
@@ -32,6 +33,23 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use msi::{Database, Record, Session, View};
+
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// A pointer's size.
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset or size in the 32-bit and in the 64-bit form of a structure
+/// (docs/WIN64.md).
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
+}
+
+/// A kernel or USER handle as a program gets it: sign-extended.
+pub fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
 
 pub static HMOD: AtomicU32 = AtomicU32::new(0);
 

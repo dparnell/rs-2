@@ -59,6 +59,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "msi"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "cfb",
+]
+
+[[package]]
 name = "object"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -163,6 +171,17 @@ dependencies = [
  "sfntname",
  "szdd",
  "timezone",
+ "w64build",
+]
+
+[[package]]
+name = "w32msi"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "msi",
+ "os2",
+ "shlink",
  "w64build",
 ]
 

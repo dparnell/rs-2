@@ -1,13 +1,15 @@
 //! What W32MSI uses of KERNEL32 (W32KERN), ADVAPI32 (W32ADV), USER32
 //! (W32USER) and SHELL32 (W32SHELL).
 
+use crate::{at, PTR};
+
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, tmpl: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32;
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.WriteFile"]
-    pub fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32;
+    pub fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.SetFilePointer"]
     pub fn SetFilePointer(h: u32, lo: i32, hi: *mut i32, how: u32) -> u32;
     #[link_name = "W32KERN.GetFileSize"]
@@ -15,7 +17,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.CreateDirectoryW"]
-    pub fn CreateDirectoryW(name: *const u16, sa: u32) -> i32;
+    pub fn CreateDirectoryW(name: *const u16, sa: usize) -> i32;
     #[link_name = "W32KERN.DeleteFileW"]
     pub fn DeleteFileW(name: *const u16) -> i32;
     #[link_name = "W32KERN.RemoveDirectoryA"]
@@ -55,15 +57,13 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.VerQueryValueW"]
     pub fn VerQueryValueW(data: *const u8, sub: *const u16, out: *mut *const u8, n: *mut u32) -> i32;
     #[link_name = "W32KERN.LoadLibraryW"]
-    pub fn LoadLibraryW(name: *const u16) -> u32;
+    pub fn LoadLibraryW(name: *const u16) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    pub fn GetProcAddress(h: u32, name: *const u8) -> usize;
+    pub fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    pub fn FreeLibrary(h: u32) -> i32;
+    pub fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32KERN.CreateProcessW"]
-    pub fn CreateProcessW(app: *const u16, cmd: *mut u16, psa: u32, tsa: u32, inherit: i32, flags: u32, env: u32, dir: *const u16, si: *const u32, pi: *mut [u32; 4]) -> i32;
-    #[link_name = "W32KERN.WaitForSingleObject"]
-    pub fn WaitForSingleObject(h: u32, ms: u32) -> u32;
+    pub fn CreateProcessW(app: *const u16, cmd: *mut u16, psa: usize, tsa: usize, inherit: i32, flags: u32, env: usize, dir: *const u16, si: *const usize, pi: *mut [usize; 4]) -> i32;
     #[link_name = "W32KERN.GetExitCodeProcess"]
     pub fn GetExitCodeProcess(h: u32, code: *mut u32) -> i32;
     #[link_name = "W32KERN.GetTempPathW"]
@@ -75,7 +75,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetComputerNameW"]
     pub fn GetComputerNameW(buf: *mut u16, n: *mut u32) -> i32;
     #[link_name = "W32KERN.GlobalMemoryStatus"]
-    pub fn GlobalMemoryStatus(ms: *mut [u32; 8]);
+    pub fn GlobalMemoryStatus(ms: *mut [usize; at(32, 56) / PTR]);
     #[link_name = "W32KERN.GetLocalTime"]
     pub fn GetLocalTime(st: *mut [u16; 8]);
     #[link_name = "W32KERN.GetLastError"]
@@ -88,27 +88,27 @@ unsafe extern "stdcall" {
     pub fn GetFullPathNameW(name: *const u16, n: u32, buf: *mut u16, part: *mut *mut u16) -> u32;
 
     #[link_name = "W32ADV.OpenSCManagerW"]
-    pub fn OpenSCManagerW(machine: u32, db: u32, access: u32) -> u32;
+    pub fn OpenSCManagerW(machine: usize, db: usize, access: u32) -> u32;
     #[link_name = "W32ADV.OpenServiceW"]
     pub fn OpenServiceW(scm: u32, name: *const u16, access: u32) -> u32;
     #[link_name = "W32ADV.StartServiceW"]
-    pub fn StartServiceW(h: u32, n: u32, args: u32) -> i32;
+    pub fn StartServiceW(h: u32, n: u32, args: usize) -> i32;
     #[link_name = "W32ADV.ControlService"]
     pub fn ControlService(h: u32, control: u32, status: *mut u32) -> i32;
     #[link_name = "W32ADV.CloseServiceHandle"]
     pub fn CloseServiceHandle(h: u32) -> i32;
     #[link_name = "W32ADV.RegCreateKeyExW"]
-    pub fn RegCreateKeyExW(root: u32, sub: *const u16, res: u32, class: u32, opts: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    pub fn RegCreateKeyExW(root: u32, sub: *const u16, res: u32, class: usize, opts: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegOpenKeyExW"]
-    pub fn RegOpenKeyExW(root: u32, sub: *const u16, opts: u32, sam: u32, out: *mut u32) -> u32;
+    pub fn RegOpenKeyExW(root: u32, sub: *const u16, opts: u32, sam: u32, out: *mut usize) -> u32;
     #[link_name = "W32ADV.RegSetValueExW"]
     pub fn RegSetValueExW(k: u32, name: *const u16, res: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "W32ADV.RegQueryValueExW"]
-    pub fn RegQueryValueExW(k: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    pub fn RegQueryValueExW(k: u32, name: *const u16, res: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "W32ADV.RegEnumKeyExW"]
-    pub fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, class: u32, cn: u32, ft: u32) -> u32;
+    pub fn RegEnumKeyExW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, class: usize, cn: usize, ft: usize) -> u32;
     #[link_name = "W32ADV.RegEnumValueW"]
-    pub fn RegEnumValueW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, ty: u32, data: u32, dn: u32) -> u32;
+    pub fn RegEnumValueW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, ty: usize, data: usize, dn: usize) -> u32;
     #[link_name = "W32ADV.RegDeleteValueW"]
     pub fn RegDeleteValueW(k: u32, name: *const u16) -> u32;
     #[link_name = "W32ADV.RegDeleteKeyW"]

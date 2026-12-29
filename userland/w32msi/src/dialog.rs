@@ -36,31 +36,51 @@ struct Rect {
     b: i32,
 }
 
+/// MSG and PAINTSTRUCT: only USER looks in them.
+type Msg = [usize; at(28, 48) / PTR];
+const MSG0: Msg = [0; at(28, 48) / PTR];
+type PaintStruct = [usize; at(64, 72) / PTR];
+
+#[repr(C)]
+struct WndClassW {
+    style: u32,
+    proc_: usize,
+    cls_extra: i32,
+    wnd_extra: i32,
+    hinst: usize,
+    icon: usize,
+    cursor: usize,
+    background: usize,
+    menu: usize,
+    name: *const u16,
+}
+
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "x86_64", link_name = "Rs2MsiDialogProc")]
     fn __w32t_Rs2MsiDialogProc();
 }
 
 unsafe extern "stdcall" {
     #[link_name = "W32USER.RegisterClassW"]
-    fn RegisterClassW(wc: *const u32) -> u32;
+    fn RegisterClassW(wc: *const WndClassW) -> u32;
     #[link_name = "W32USER.CreateWindowExW"]
-    fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: u32, param: u32) -> u32;
+    fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u32, menu: u32, hinst: usize, param: usize) -> u32;
     #[link_name = "W32USER.DestroyWindow"]
     fn DestroyWindow(h: u32) -> i32;
     #[link_name = "W32USER.DefWindowProcW"]
-    fn DefWindowProcW(h: u32, m: u32, wp: u32, lp: u32) -> u32;
+    fn DefWindowProcW(h: u32, m: u32, wp: usize, lp: usize) -> usize;
     #[link_name = "W32USER.GetMessageW"]
-    fn GetMessageW(m: *mut [u32; 7], h: u32, a: u32, b: u32) -> i32;
+    fn GetMessageW(m: *mut Msg, h: u32, a: u32, b: u32) -> i32;
     #[link_name = "W32USER.PeekMessageW"]
-    fn PeekMessageW(m: *mut [u32; 7], h: u32, a: u32, b: u32, rm: u32) -> i32;
+    fn PeekMessageW(m: *mut Msg, h: u32, a: u32, b: u32, rm: u32) -> i32;
     #[link_name = "W32USER.MsgWaitForMultipleObjects"]
-    fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, ms: u32, mask: u32) -> u32;
+    fn MsgWaitForMultipleObjects(n: u32, hs: *const usize, all: i32, ms: u32, mask: u32) -> u32;
     #[link_name = "W32USER.TranslateMessage"]
-    fn TranslateMessage(m: *const [u32; 7]) -> i32;
+    fn TranslateMessage(m: *const Msg) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
-    fn DispatchMessageW(m: *const [u32; 7]) -> u32;
+    fn DispatchMessageW(m: *const Msg) -> u32;
     #[link_name = "W32USER.IsDialogMessageW"]
-    fn IsDialogMessageW(h: u32, m: *const [u32; 7]) -> i32;
+    fn IsDialogMessageW(h: u32, m: *const Msg) -> i32;
     #[link_name = "W32USER.ShowWindow"]
     fn ShowWindow(h: u32, cmd: i32) -> i32;
     #[link_name = "W32USER.EnableWindow"]
@@ -70,11 +90,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.GetWindowTextW"]
     fn GetWindowTextW(h: u32, s: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.SendMessageW"]
-    fn SendMessageW(h: u32, m: u32, wp: u32, lp: u32) -> u32;
+    fn SendMessageW(h: u32, m: u32, wp: usize, lp: usize) -> usize;
     #[link_name = "W32USER.BeginPaint"]
-    fn BeginPaint(h: u32, ps: *mut [u32; 16]) -> u32;
+    fn BeginPaint(h: u32, ps: *mut PaintStruct) -> u32;
     #[link_name = "W32USER.EndPaint"]
-    fn EndPaint(h: u32, ps: *const [u32; 16]) -> i32;
+    fn EndPaint(h: u32, ps: *const PaintStruct) -> i32;
     #[link_name = "W32USER.InvalidateRect"]
     fn InvalidateRect(h: u32, r: *const Rect, erase: i32) -> i32;
     #[link_name = "W32USER.StretchDIBits"]
@@ -120,11 +140,19 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.SetForegroundWindow"]
     fn SetForegroundWindow(h: u32) -> i32;
     #[link_name = "W32USER.LoadCursorW"]
-    fn LoadCursorW(h: u32, id: u32) -> u32;
+    fn LoadCursorW(h: usize, id: usize) -> u32;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32USER.GetWindowLongW"]
-    fn GetWindowLongW(h: u32, i: i32) -> u32;
+    fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.GetWindowLongPtrW"]
+    fn GetWindowLongPtrW(h: u32, i: i32) -> usize;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32USER.SetWindowLongW"]
-    fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
+    fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32USER.SetWindowLongPtrW"]
+    fn SetWindowLongPtrW(h: u32, i: i32, v: usize) -> usize;
 }
 
 const WM_CLOSE: u32 = 0x10;
@@ -377,8 +405,19 @@ fn class() {
     }
     let name = wz("RS2MsiDialog");
     let cursor = unsafe { LoadCursorW(0, 32512) };
-    let wc: [u32; 10] = [0, __w32t_Rs2MsiDialogProc as *const () as u32, 0, 4, HMOD.load(core::sync::atomic::Ordering::Relaxed), 0, cursor, 0, 0, name.as_ptr() as u32];
-    unsafe { RegisterClassW(wc.as_ptr()) };
+    let wc = WndClassW {
+        style: 0,
+        proc_: __w32t_Rs2MsiDialogProc as *const () as usize,
+        cls_extra: 0,
+        wnd_extra: PTR as i32,
+        hinst: HMOD.load(core::sync::atomic::Ordering::Relaxed) as usize,
+        icon: 0,
+        cursor: handle(cursor),
+        background: 0,
+        menu: 0,
+        name: name.as_ptr(),
+    };
+    unsafe { RegisterClassW(&wc) };
     core::mem::forget(name);
 }
 
@@ -389,16 +428,16 @@ fn dl<'a>(p: *mut Dlg) -> &'a mut Dlg {
 }
 
 fn dlg_of(h: u32) -> *mut Dlg {
-    unsafe { GetWindowLongW(h, 0) as *mut Dlg }
+    unsafe { GetWindowLongPtrW(h, 0) as *mut Dlg }
 }
 
 /// The dialogs' window procedure (registered through its stack-aligning
 /// thunk, __w32t_Rs2MsiDialogProc).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: usize, lp: usize) -> usize {
     match m {
         WM_COMMAND => {
-            UI.with(|u| u.pending.push((h, wp & 0xffff, wp >> 16, lp)));
+            UI.with(|u| u.pending.push((h, wp as u32 & 0xffff, wp as u32 >> 16, lp as u32)));
             0
         }
         WM_CLOSE => {
@@ -411,13 +450,13 @@ pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: u32, lp: u32
                 return 0;
             }
             match dl(d).default {
-                Some(i) => 0x534b_0000 | (1000 + i as u32),
+                Some(i) => 0x534b_0000 | (1000 + i),
                 None => 0,
             }
         }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let mut ps = [0u32; 16];
+            let mut ps = [0usize; at(64, 72) / PTR];
             let hdc = unsafe { BeginPaint(h, &mut ps) };
             let d = dlg_of(h);
             if !d.is_null() {
@@ -427,8 +466,8 @@ pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: u32, lp: u32
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            unsafe { SetBkMode(wp, 1) };
-            unsafe { GetSysColorBrush(15) }
+            unsafe { SetBkMode(wp as u32, 1) };
+            handle(unsafe { GetSysColorBrush(15) })
         }
         _ => unsafe { DefWindowProcW(h, m, wp, lp) },
     }
@@ -584,9 +623,9 @@ fn win_text(h: u32) -> String {
 }
 
 fn child(ex: u32, class: &str, text: &str, style: u32, r: &Rect, parent: u32, id: u32, font: u32) -> u32 {
-    let h = unsafe { CreateWindowExW(ex, wz(class).as_ptr(), wz(text).as_ptr(), WS_CHILD | style, r.l, r.t, r.r - r.l, r.b - r.t, parent, id, HMOD.load(core::sync::atomic::Ordering::Relaxed), 0) };
+    let h = unsafe { CreateWindowExW(ex, wz(class).as_ptr(), wz(text).as_ptr(), WS_CHILD | style, r.l, r.t, r.r - r.l, r.b - r.t, parent, id, HMOD.load(core::sync::atomic::Ordering::Relaxed) as usize, 0) };
     if h != 0 && font != 0 {
-        unsafe { SendMessageW(h, WM_SETFONT, font, 0) };
+        unsafe { SendMessageW(h, WM_SETFONT, handle(font), 0) };
     }
     h
 }
@@ -699,7 +738,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
         Some((cx, cy)) => ((cx - ww / 2).clamp(0, (sw - ww).max(0)), (cy - wh / 2).clamp(0, (sh - wh).max(0))),
         None => ((sw - ww).max(0) * int(&drow, "HCentering").clamp(0, 100) / 100, (sh - wh).max(0) * int(&drow, "VCentering").clamp(0, 100) / 100),
     };
-    let hwnd = unsafe { CreateWindowExW(0, wz("RS2MsiDialog").as_ptr(), wz(&title).as_ptr(), style, x, y, ww, wh, owner, 0, HMOD.load(core::sync::atomic::Ordering::Relaxed), 0) };
+    let hwnd = unsafe { CreateWindowExW(0, wz("RS2MsiDialog").as_ptr(), wz(&title).as_ptr(), style, x, y, ww, wh, owner, 0, HMOD.load(core::sync::atomic::Ordering::Relaxed) as usize, 0) };
     if hwnd == 0 {
         host.log(&format!("dialog {}: no window", name));
         return None;
@@ -751,7 +790,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
                 if cattr & A_ICON != 0 {
                     if let Some(b) = binary(sid, &fmt(sid, host, &text)) {
                         let ic = icon_from(&b, 16);
-                        unsafe { SendMessageW(c.hwnd, 0xf7, 1, ic) }; // BM_SETIMAGE, IMAGE_ICON
+                        unsafe { SendMessageW(c.hwnd, 0xf7, 1, handle(ic)) }; // BM_SETIMAGE, IMAGE_ICON
                     }
                 }
             }
@@ -771,7 +810,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
                 }
                 c.hwnd = child(WS_EX_CLIENTEDGE, "EDIT", "", s, &rect, hwnd, id, cfont);
                 if limit > 0 {
-                    unsafe { SendMessageW(c.hwnd, EM_LIMITTEXT, limit, 0) };
+                    unsafe { SendMessageW(c.hwnd, EM_LIMITTEXT, limit as usize, 0) };
                 }
             }
             "MaskedEdit" => {
@@ -814,7 +853,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
                     let pr = Rect { l: x, t: rect.t, r: x + wpx, b: rect.b };
                     if k != '\0' {
                         let eh = child(WS_EX_CLIENTEDGE, "EDIT", "", 0x80 | WS_TABSTOP | vis | dis | if k == '^' || k == '`' { 8 } else { 0 }, &pr, hwnd, id, cfont);
-                        unsafe { SendMessageW(eh, EM_LIMITTEXT, n as u32, 0) };
+                        unsafe { SendMessageW(eh, EM_LIMITTEXT, n, 0) };
                         c.parts.push(eh);
                         c.mask.push((k as u8, n));
                     } else {
@@ -872,7 +911,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
                 items.sort_by_key(|r| int(r, "Order"));
                 for it in &items {
                     let t = fmt(sid, host, if col(it, "Text").is_empty() { col(it, "Value") } else { col(it, "Text") });
-                    unsafe { SendMessageW(c.hwnd, if combo { CB_ADDSTRING } else { LB_ADDSTRING }, 0, wz(&t).as_ptr() as u32) };
+                    unsafe { SendMessageW(c.hwnd, if combo { CB_ADDSTRING } else { LB_ADDSTRING }, 0, wz(&t).as_ptr() as usize) };
                     c.values.push(col(it, "Value").to_string());
                 }
             }
@@ -903,7 +942,7 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
         }
     }
     let p = Box::into_raw(d);
-    unsafe { SetWindowLongW(hwnd, 0, p as u32) };
+    unsafe { SetWindowLongPtrW(hwnd, 0, p as usize) };
     refresh(sid, host, p);
     conditions(sid, host, p);
     unsafe {
@@ -966,7 +1005,7 @@ fn destroy(p: *mut Dlg) {
     });
     let d = unsafe { Box::from_raw(p) };
     unsafe {
-        SetWindowLongW(d.hwnd, 0, 0);
+        SetWindowLongPtrW(d.hwnd, 0, 0);
         DestroyWindow(d.hwnd);
     }
 }
@@ -1006,17 +1045,17 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                 }
             },
             "CheckBox" => unsafe {
-                SendMessageW(hwnd, BM_SETCHECK, !v.is_empty() as u32, 0);
+                SendMessageW(hwnd, BM_SETCHECK, !v.is_empty() as usize, 0);
             },
             "RadioButtonGroup" => unsafe {
                 let c = &dl(p).ctls[i];
                 for (k, &b) in c.parts.iter().enumerate() {
-                    SendMessageW(b, BM_SETCHECK, (c.values[k] == v) as u32, 0);
+                    SendMessageW(b, BM_SETCHECK, (c.values[k] == v) as usize, 0);
                 }
             },
             "ListBox" | "ComboBox" | "ListView" => unsafe {
                 let c = &dl(p).ctls[i];
-                let sel = c.values.iter().position(|x| *x == v).map(|x| x as u32).unwrap_or(0xffff_ffff);
+                let sel = c.values.iter().position(|x| *x == v).unwrap_or(usize::MAX);
                 SendMessageW(hwnd, if ty == "ComboBox" { CB_SETCURSEL } else { LB_SETCURSEL }, sel, 0);
             },
             "SelectionTree" => {
@@ -1031,13 +1070,13 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                         line.push_str("    ");
                     }
                     line.push_str(&format!("{} {}", mark, fmt(sid, host, title)));
-                    unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, wz(&line).as_ptr() as u32) };
+                    unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, wz(&line).as_ptr() as usize) };
                     names.push(f.clone());
                 }
                 // The first feature is selected when the dialog comes up.
-                let sel = if sel == 0xffff_ffff { 0 } else { sel };
+                let sel = if sel as i32 == -1 { 0 } else { sel };
                 unsafe { SendMessageW(hwnd, LB_SETCURSEL, sel, 0) };
-                let f = names.get(sel as usize).cloned();
+                let f = names.get(sel).cloned();
                 dl(p).ctls[i].values = names;
                 if let Some(f) = f {
                     selected(sid, host, p, &prop, &f);
@@ -1048,11 +1087,11 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                 let vols = volumes(dl(p).ctls[i].attr);
                 SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
                 for d in &vols {
-                    SendMessageW(hwnd, CB_ADDSTRING, 0, wz(d).as_ptr() as u32);
+                    SendMessageW(hwnd, CB_ADDSTRING, 0, wz(d).as_ptr() as usize);
                 }
                 let sel = vols.iter().position(|d| v.len() >= 2 && d[..2].eq_ignore_ascii_case(&v[..2]));
                 match sel {
-                    Some(k) => SendMessageW(hwnd, CB_SETCURSEL, k as u32, 0),
+                    Some(k) => SendMessageW(hwnd, CB_SETCURSEL, k, 0),
                     // No drive chosen yet: the first, and the property says so.
                     None if !vols.is_empty() && !prop.is_empty() => {
                         SendMessageW(hwnd, CB_SETCURSEL, 0, 0);
@@ -1066,7 +1105,7 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
             "DirectoryCombo" => unsafe {
                 let v = dir_value(sid, &prop);
                 SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
-                SendMessageW(hwnd, CB_ADDSTRING, 0, wz(&v).as_ptr() as u32);
+                SendMessageW(hwnd, CB_ADDSTRING, 0, wz(&v).as_ptr() as usize);
                 SendMessageW(hwnd, CB_SETCURSEL, 0, 0);
             },
             "DirectoryList" => {
@@ -1074,7 +1113,7 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                 let subs = subdirs(&v);
                 unsafe { SendMessageW(hwnd, LB_RESETCONTENT, 0, 0) };
                 for s in &subs {
-                    unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, wz(s).as_ptr() as u32) };
+                    unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, wz(s).as_ptr() as usize) };
                 }
                 dl(p).ctls[i].values = subs;
             }
@@ -1082,7 +1121,7 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                 let v = dir_value(sid, "TARGETDIR");
                 let drive: String = v.chars().take(2).collect();
                 SendMessageW(hwnd, LB_RESETCONTENT, 0, 0);
-                SendMessageW(hwnd, LB_ADDSTRING, 0, wz(&format!("{}\\", drive)).as_ptr() as u32);
+                SendMessageW(hwnd, LB_ADDSTRING, 0, wz(&format!("{}\\", drive)).as_ptr() as usize);
             },
             "Text" | "GroupBox" => {
                 // Texts that show properties follow them (unless an event
@@ -1230,7 +1269,7 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
         }
         "ListBox" | "ComboBox" | "ListView" | "VolumeSelectCombo" if code == 1 => {
             let (h, combo) = (dl(p).ctls[i].hwnd, ty == "ComboBox" || ty == "VolumeSelectCombo");
-            let sel = unsafe { SendMessageW(h, if combo { CB_GETCURSEL } else { LB_GETCURSEL }, 0, 0) } as usize;
+            let sel = unsafe { SendMessageW(h, if combo { CB_GETCURSEL } else { LB_GETCURSEL }, 0, 0) };
             let v = dl(p).ctls[i].values.get(sel).cloned();
             if let (Some(v), false) = (v, prop.is_empty()) {
                 set(sid, host, &prop, &v);
@@ -1239,7 +1278,7 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
         }
         "SelectionTree" if code == 1 || code == 2 => {
             let h = dl(p).ctls[i].hwnd;
-            let sel = unsafe { SendMessageW(h, LB_GETCURSEL, 0, 0) } as usize;
+            let sel = unsafe { SendMessageW(h, LB_GETCURSEL, 0, 0) };
             let Some(f) = dl(p).ctls[i].values.get(sel).cloned() else { return false };
             if code == 2 {
                 let on = feature_on(sid, &f);
@@ -1255,7 +1294,7 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
         }
         "DirectoryList" if code == 2 => {
             let h = dl(p).ctls[i].hwnd;
-            let sel = unsafe { SendMessageW(h, LB_GETCURSEL, 0, 0) } as usize;
+            let sel = unsafe { SendMessageW(h, LB_GETCURSEL, 0, 0) };
             if let Some(n) = dl(p).ctls[i].values.get(sel).cloned() {
                 let cur = dir_value(sid, &prop);
                 let new = format!("{}\\{}\\", cur.trim_end_matches('\\'), n);
@@ -1462,10 +1501,10 @@ fn spawn(sid: u32, host: &mut Win32Host, parent: *mut Dlg, name: &str) -> End {
 pub fn wait_pumping(h: u32) {
     loop {
         // 1: messages came in (QS_ALLINPUT | QS_SENDMESSAGE).
-        if unsafe { MsgWaitForMultipleObjects(1, &h, 0, 0xFFFF_FFFF, 0x04FF) } != 1 {
+        if unsafe { MsgWaitForMultipleObjects(1, &handle(h), 0, 0xFFFF_FFFF, 0x04FF) } != 1 {
             return;
         }
-        let mut m = [0u32; 7];
+        let mut m = MSG0;
         while unsafe { PeekMessageW(&mut m, 0, 0, 0, 1) } != 0 {
             unsafe {
                 TranslateMessage(&m);
@@ -1478,7 +1517,7 @@ pub fn wait_pumping(h: u32) {
 /// The modal loop of one dialog.
 fn run_loop(sid: u32, host: &mut Win32Host, p: *mut Dlg) -> End {
     loop {
-        let mut m = [0u32; 7];
+        let mut m = MSG0;
         if unsafe { GetMessageW(&mut m, 0, 0, 0) } <= 0 {
             return End::Exit;
         }
@@ -1557,7 +1596,7 @@ pub fn run(sid: u32, name: &str, host: &mut Win32Host) -> u32 {
 /// session is busy: only painting, and Cancel).
 pub fn pump() -> bool {
     let mut cancel = false;
-    let mut m = [0u32; 7];
+    let mut m = MSG0;
     while unsafe { PeekMessageW(&mut m, 0, 0, 0, 1) } != 0 {
         let top = UI.with(|u| u.open.last().copied());
         let used = top.is_some_and(|d| unsafe { IsDialogMessageW(dl(d).hwnd, &m) } != 0);

@@ -16,13 +16,13 @@ use crate::*;
 
 const INVALID: u32 = 0xFFFF_FFFF;
 
-/// A file read in pieces (cabinets).
 unsafe extern "C" {
     /// One transaction for what follows (userland/registry).
     #[link_name = "REGISTRY.Rs2RegBatch"]
     fn Rs2RegBatch(on: u32) -> u32;
 }
 
+/// A file read in pieces (cabinets).
 struct WinFile(u32);
 
 impl cab::Source for WinFile {
@@ -326,11 +326,12 @@ impl Host for Win32Host {
                 self.reg_batch(true);
             }
         }
-        let mut k = 0u32;
+        let mut key_out = 0usize;
         let mut disp = 0u32;
-        if unsafe { RegCreateKeyExW(root, wz(key).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut k, &mut disp) } != 0 {
+        if unsafe { RegCreateKeyExW(root, wz(key).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut key_out, &mut disp) } != 0 {
             return false;
         }
+        let k = key_out as u32;
         let ok = match val {
             None => true,
             Some(v) => {
@@ -357,10 +358,11 @@ impl Host for Win32Host {
     }
 
     fn reg_delete_value(&mut self, root: u32, key: &str, name: &str) -> bool {
-        let mut k = 0u32;
-        if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0xF003F, &mut k) } != 0 {
+        let mut key_out = 0usize;
+        if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0xF003F, &mut key_out) } != 0 {
             return false;
         }
+        let k = key_out as u32;
         let r = unsafe { RegDeleteValueW(k, wz(name).as_ptr()) };
         unsafe { RegCloseKey(k) };
         r == 0
@@ -453,14 +455,14 @@ impl Host for Win32Host {
         if f == 0 {
             return false;
         }
-        let f: unsafe extern "stdcall" fn(*const u16, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
-        let mut tl = 0u32;
+        let f: unsafe extern "stdcall" fn(*const u16, u32, *mut usize) -> u32 = unsafe { core::mem::transmute(f) };
+        let mut tl = 0usize;
         let r = unsafe { f(wz(path).as_ptr(), 1, &mut tl) };
         if r == 0 && tl != 0 {
             // ITypeLib::Release.
             unsafe {
-                let vt = *(tl as *const u32);
-                let rel: unsafe extern "stdcall" fn(u32) -> u32 = core::mem::transmute(*((vt + 8) as *const u32));
+                let vt = *(tl as *const usize);
+                let rel: unsafe extern "stdcall" fn(usize) -> u32 = core::mem::transmute(*((vt + PTR * 2) as *const usize));
                 rel(tl);
             }
         }
@@ -491,10 +493,11 @@ pub fn env(name: &str) -> Option<String> {
 }
 
 pub fn reg_get(root: u32, key: &str, name: &str) -> Option<RegVal> {
-    let mut k = 0u32;
-    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut k) } != 0 {
+    let mut key_out = 0usize;
+    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut key_out) } != 0 {
         return None;
     }
+    let k = key_out as u32;
     let n = wz(name);
     let np = if name.is_empty() { core::ptr::null() } else { n.as_ptr() };
     let mut ty = 0u32;
@@ -528,10 +531,11 @@ pub fn reg_get(root: u32, key: &str, name: &str) -> Option<RegVal> {
 
 pub fn reg_enum(root: u32, key: &str, subkeys: bool) -> Vec<String> {
     let mut out = Vec::new();
-    let mut k = 0u32;
-    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut k) } != 0 {
+    let mut key_out = 0usize;
+    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut key_out) } != 0 {
         return out;
     }
+    let k = key_out as u32;
     let mut i = 0;
     loop {
         let mut buf = [0u16; 512];
@@ -625,11 +629,14 @@ pub fn system_props() -> Vec<(String, String)> {
     add("ColorBits", "32".into());
     add("ScreenX", unsafe { GetSystemMetrics(0) }.to_string());
     add("ScreenY", unsafe { GetSystemMetrics(1) }.to_string());
-    let mut ms = [0u32; 8];
-    ms[0] = 32;
+    // MEMORYSTATUS: two DWORDs (its size first), then the sizes: the
+    // memory's, free, the page file's, free, the address space's, free.
+    let mut ms = [0usize; at(32, 56) / PTR];
+    ms[0] = at(32, 56);
     unsafe { GlobalMemoryStatus(&mut ms) };
-    add("PhysicalMemory", (ms[2] / (1024 * 1024)).max(32).to_string());
-    add("VirtualMemory", (ms[6] / (1024 * 1024)).to_string());
+    let first = 8 / PTR;
+    add("PhysicalMemory", (ms[first] / (1024 * 1024)).max(32).to_string());
+    add("VirtualMemory", (ms[first + 4] / (1024 * 1024)).to_string());
     let mut cn = [0u16; 64];
     let mut cl = 64u32;
     unsafe { GetComputerNameW(cn.as_mut_ptr(), &mut cl) };
