@@ -5,6 +5,7 @@
  * exception handler sends the thread to a trampoline), so it may return
  * or longjmp out. */
 #include "libc.h"
+#include <pthread.h>
 #include <signal.h>
 #include <string.h>
 #include <stdlib.h>
@@ -134,5 +135,13 @@ int sigprocmask(int how, const sigset_t *__restrict s, sigset_t *__restrict old)
     if (old)
         *old = 0;
     return 0;
+}
+/* A signal runs on the thread that raises it, so no other can be sent one. */
+int pthread_kill(pthread_t t, int sig) {
+    if (!sig)
+        return 0;
+    if (!pthread_equal(t, pthread_self()))
+        return ENOTSUP;
+    return raise(sig) ? errno : 0;
 }
 int pthread_sigmask(int how, const sigset_t *__restrict s, sigset_t *__restrict old) { return sigprocmask(how, s, old); }

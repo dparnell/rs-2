@@ -1,5 +1,9 @@
 /* Locale handles, clocks and the POSIX file calls libc++ uses. */
 #include "libc.h"
+#include <grp.h>
+#include <langinfo.h>
+#include <utime.h>
+#include <sys/time.h>
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
@@ -253,6 +257,11 @@ uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
+int getgroups(int n, gid_t *g) {
+    if (n)
+        *g = 0;
+    return 1;
+}
 unsigned alarm(unsigned s) { (void)s; return 0; }
 pid_t setsid(void) { return none(EPERM); }
 /* (Files have no owners.) */
@@ -306,6 +315,25 @@ struct passwd *getpwnam(const char *n) {
     return 0;
 }
 
+struct group *getgrgid(gid_t g) {
+    static char name[] = "users", none_[] = "";
+    static char *members[2];
+    static struct group gr = {name, none_, 0, members};
+    if (g) {
+        errno = ENOENT;
+        return 0;
+    }
+    members[0] = getpwuid(0)->pw_name;
+    return &gr;
+}
+struct group *getgrnam(const char *n) {
+    struct group *g = getgrgid(0);
+    if (!strcmp(g->gr_name, n))
+        return g;
+    errno = ENOENT;
+    return 0;
+}
+
 int getrlimit(int what, struct rlimit *r) {
     r->rlim_cur = r->rlim_max = what == RLIMIT_STACK ? 4 << 20 : what == RLIMIT_NOFILE ? 4096 : RLIM_INFINITY;
     if (what == RLIMIT_CORE)
@@ -335,10 +363,7 @@ int ioctl(int fd, unsigned long req, ...) {
     if (req == FIONBIO)
         return fcntl(fd, F_SETFL, *(int *)arg ? O_NONBLOCK : 0);
     if (req == TIOCGWINSZ && isatty(fd)) {
-        struct winsize *w = arg;
-        memset(w, 0, sizeof *w);
-        w->ws_row = 25;
-        w->ws_col = 80;
+        _rs2_tty_size(arg);
         return 0;
     }
     return none(ENOTTY);
@@ -587,4 +612,26 @@ char *realpath(const char *__restrict path, char *__restrict buf) {
     if (access(path, F_OK))
         return 0;
     return full(path, buf, 261);
+}
+
+int utime(const char *p, const struct utimbuf *t) {
+    if (!t)
+        return utimes(p, 0);
+    struct timeval tv[2] = {{t->actime, 0}, {t->modtime, 0}};
+    return utimes(p, tv);
+}
+
+/* The C locale's items. */
+char *nl_langinfo(nl_item i) {
+    static const char *const s[] = {
+        [CODESET] = "ANSI_X3.4-1968", [RADIXCHAR] = ".", [THOUSEP] = "", [CRNCYSTR] = "-",
+        [D_T_FMT] = "%a %b %e %H:%M:%S %Y", [D_FMT] = "%m/%d/%y", [T_FMT] = "%H:%M:%S", [T_FMT_AMPM] = "%I:%M:%S %p",
+        [AM_STR] = "AM", [PM_STR] = "PM", [YESEXPR] = "^[yY]", [NOEXPR] = "^[nN]",
+        [DAY_1] = "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        [ABDAY_1] = "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+        [MON_1] = "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+        "November", "December",
+        [ABMON_1] = "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    };
+    return (char *)(i >= 0 && (size_t)i < sizeof s / sizeof *s && s[i] ? s[i] : "");
 }

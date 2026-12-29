@@ -68,6 +68,8 @@ int sigaddset(sigset_t *, int);
 int sigdelset(sigset_t *, int);
 int sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *__restrict, sigset_t *__restrict);
+struct _rs2_pthread;
+int pthread_kill(struct _rs2_pthread *, int);
 int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 _RS2_END
 #endif

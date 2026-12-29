@@ -394,8 +394,17 @@ pid_t fork(void) {
 
 #include <signal.h>
 int kill(pid_t pid, int sig) {
-    if (sig == 0)
+    /* A negative number: a process and those it started. */
+    int tree = pid < 0 && pid != -1;
+    if (tree)
+        pid = -pid;
+    if (sig == 0) {
+        if (DosVerifyPidTid((PID)pid, 1)) {
+            errno = ESRCH;
+            return -1;
+        }
         return 0;
+    }
     if (pid == getpid())
         return raise(sig);
     /* SIGINT and SIGBREAK reach the process's handlers; these end it; there
@@ -405,7 +414,7 @@ int kill(pid_t pid, int sig) {
         return -1;
     }
     APIRET rc = sig == SIGINT || sig == SIGBREAK ? DosSendSignalException((PID)pid, sig == SIGINT ? XCPT_SIGNAL_INTR : XCPT_SIGNAL_BREAK)
-                                                 : DosKillProcess(DKP_PROCESS, (PID)pid);
+                                                 : DosKillProcess(tree ? DKP_PROCESSTREE : DKP_PROCESS, (PID)pid);
     if (rc) {
         errno = ESRCH;
         return -1;

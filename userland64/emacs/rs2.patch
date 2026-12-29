@@ -1,0 +1,3284 @@
+diff --git a/Makefile.in b/Makefile.in
+index 04c21fc..7a0b574 100644
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -477,6 +477,9 @@ epaths-force:
+ 	  -e 's;\(#define.*PATH_X_DEFAULTS\).*$$;\1 "${x_default_search_path}";'	\
+ 	  -e 's;\(#define.*PATH_GAME\).*$$;\1 $(PATH_GAME);'				\
+ 	  -e 's;\(#define.*PATH_DOC\).*$$;\1 "${etcdocdir}";') &&			\
++	case '${configuration}' in \
++	  *-rs2) sh ${srcdir}/build-aux/rs2-epaths epaths.h.$$$$;; \
++	esac; \
+ 	${srcdir}/build-aux/move-if-change epaths.h.$$$$ src/epaths.h
+ 
+ # The w32 build needs a slightly different editing, and it uses
+diff --git a/build-aux/config.sub b/build-aux/config.sub
+index 3d35cde..c092154 100755
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2019,6 +2019,7 @@ case $os in
+ 	| gnu* \
+ 	| go32* \
+ 	| haiku* \
++	| rs2* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+diff --git a/build-aux/rs2-epaths b/build-aux/rs2-epaths
+new file mode 100644
+index 0000000..55d5b73
+--- /dev/null
++++ b/build-aux/rs2-epaths
+@@ -0,0 +1,7 @@
++#!/bin/sh
++# epaths.h of a relocatable Emacs: names under its own directory (rs2.c)
++f=$1
++sed -e '/define PATH_LOADSEARCH/s|".*"|"%emacs_dir%/lisp"|' -e '/define PATH_REL_LOADSEARCH/s|".*"|""|' \
++ -e '/define PATH_SITELOADSEARCH/s|".*"|"%emacs_dir%/site-lisp"|' -e '/define PATH_DUMPLOADSEARCH/s|".*"|"%emacs_dir%/lisp"|' \
++ -e '/define PATH_EXEC/s|".*"|"%emacs_dir%/bin"|' -e '/define PATH_DATA/s|".*"|"%emacs_dir%/etc"|' -e '/define PATH_DOC/s|".*"|"%emacs_dir%/etc"|' \
++ -e '/define PATH_INFO/s|".*"|"%emacs_dir%/info"|' -e '/define PATH_GAME/s|(.*|"%emacs_dir%/games"|' $f > $f.new && mv $f.new $f
+diff --git a/configure b/configure
+index ed30e2d..73f17bb 100755
+--- a/configure
++++ b/configure
+@@ -9207,6 +9207,11 @@ case "${canonical}" in
+     opsys=haiku
+   ;;
+ 
++  ## rs2, an OS/2 for x86-64
++  *-rs2 )
++    opsys=rs2
++  ;;
++
+   ## Intel 386 machines where we don't care about the manufacturer.
+   i[3456]86-*-* )
+     case "${canonical}" in
+@@ -14726,6 +14731,9 @@ case $opsys in
+   freebsd | dragonfly )
+     SYSTEM_TYPE=berkeley-unix
+     ;;
++  rs2 )
++    SYSTEM_TYPE=rs2
++    ;;
+   gnu-linux | gnu-kfreebsd )
+     ;;
+   hpux10-20 | hpux11 )
+@@ -16668,6 +16676,10 @@ ac_compiler_gnu=$ac_cv_c_compiler_gnu
+ fi
+ 
+ HAVE_BE_APP=no
++if test "${opsys}" = "rs2" && test "${with_be_app}" = "yes"; then
++  # The Haiku port's code, on Presentation Manager (pm_support.c).
++  HAVE_BE_APP=yes
++fi
+ if test "${opsys}" = "haiku" && test "${with_be_app}" = "yes"; then
+          ac_ext=cpp
+ ac_cpp='$CXXCPP $CPPFLAGS'
+@@ -17377,6 +17389,9 @@ HAIKU_CFLAGS=
+ if test "$opsys" = "haiku"; then
+   HAIKU_OBJ="$HAIKU_OBJ haiku.o"
+ fi
++if test "$opsys" = "rs2"; then
++  HAIKU_OBJ="$HAIKU_OBJ rs2.o"
++fi
+ 
+ if test "${HAVE_BE_APP}" = "yes"; then
+ 
+@@ -17398,6 +17413,11 @@ printf "%s\n" "#define HAVE_NATIVE_IMAGE_API 1" >>confdefs.h
+      NATIVE_IMAGE_API="yes (haiku)"
+      HAIKU_OBJ="$HAIKU_OBJ haikuimage.o"
+   fi
++  if test "$opsys" = rs2; then
++    HAIKU_OBJ="rs2.o haikufns.o haikuterm.o haikumenu.o haikuselect.o haiku_io.o pm_support.o sfnt.o sfntfont.o sfntfont-pm.o"
++    HAIKU_CXX_OBJ=
++    HAIKU_LIBS=
++  fi
+ fi
+ 
+ 
+@@ -28268,7 +28288,7 @@ fi
+ 
+ ### Dynamic library support
+ case $opsys in
+-  cygwin|mingw32) DYNAMIC_LIB_SUFFIX=".dll" ;;
++  cygwin|mingw32|rs2) DYNAMIC_LIB_SUFFIX=".dll" ;;
+   darwin) DYNAMIC_LIB_SUFFIX=".dylib" ;;
+   *) DYNAMIC_LIB_SUFFIX=".so" ;;
+ esac
+@@ -32553,7 +32573,7 @@ if test ${emacs_cv_tputs_lib+y}
+ then :
+   printf %s "(cached) " >&6
+ else case e in #(
+-  e) if test "${opsys}" = "mingw32" || test x"$REALLY_ANDROID" = "xyes"; then
++  e) if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2" || test x"$REALLY_ANDROID" = "xyes"; then
+   emacs_cv_tputs_lib='none required'
+ else
+   # curses precedes termcap because of AIX (Bug#9736#35) and OpenIndiana.
+@@ -32704,7 +32724,7 @@ printf "%s\n" "$emacs_cv_freebsd_terminfo" >&6; }
+   # The case condition is a concatenation of both $opsys and
+   # $REALLY_ANDROID.  Only disable termcap if building a GUI program.
+   # (bug#65340)
+-  mingw32 | androidyes)
++  mingw32 | rs2 | androidyes)
+     TERMINFO=no
+     LIBS_TERMCAP=
+     ;;
+@@ -32732,6 +32752,7 @@ printf "%s\n" "$emacs_cv_freebsd_terminfo" >&6; }
+ esac
+ 
+ TERMCAP_OBJ=tparam.o
++test $opsys = rs2 && TERMCAP_OBJ="tparam.o termcap.o"
+ if test $TERMINFO = yes; then
+ 
+ printf "%s\n" "#define TERMINFO 1" >>confdefs.h
+@@ -34471,7 +34492,7 @@ printf "%s\n" "#define AMPERSAND_FULL_NAME 1" >>confdefs.h
+ fi
+ 
+ ## Note: PTYs are broken on darwin <6.  Use at your own risk.
+-if test "${opsys}" != "mingw32"; then
++if test "${opsys}" != "mingw32" && test "${opsys}" != "rs2"; then
+ 
+ printf "%s\n" "#define HAVE_PTYS 1" >>confdefs.h
+ 
+@@ -34484,7 +34505,7 @@ printf "%s\n" "#define HAVE_SOCKETS 1" >>confdefs.h
+ 
+ 
+ 
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+   printf "%s\n" "#define NULL_DEVICE \"NUL:\"" >>confdefs.h
+ 
+ else
+@@ -34492,7 +34513,7 @@ else
+ 
+ fi
+ 
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+   SEPCHAR=';'
+ else
+   SEPCHAR=':'
+@@ -34510,7 +34531,7 @@ printf "%s\n" "#define subprocesses 1" >>confdefs.h
+ printf "%s\n" "#define DIRECTORY_SEP '/'" >>confdefs.h
+ 
+ 
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+ 
+ printf "%s\n" "#define IS_DEVICE_SEP(_c_) ((_c_) == ':')" >>confdefs.h
+ 
+@@ -34776,6 +34797,10 @@ printf "%s\n" "#define UNIX98_PTYS 1" >>confdefs.h
+ 
+     ;;
+ 
++  rs2)
++    # No pseudo terminals that are streams of bytes.
++    ;;
++
+   haiku*)
+     printf "%s\n" "#define FIRST_PTY_LETTER 's'" >>confdefs.h
+ 
+diff --git a/configure.ac b/configure.ac
+index 4433d29..e25423c 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -1521,6 +1521,11 @@ case "${canonical}" in
+     opsys=haiku
+   ;;
+ 
++  ## rs2, an OS/2 for x86-64
++  *-rs2 )
++    opsys=rs2
++  ;;
++
+   ## Intel 386 machines where we don't care about the manufacturer.
+   i[3456]86-*-* )
+     case "${canonical}" in
+@@ -2386,6 +2391,9 @@ case $opsys in
+   freebsd | dragonfly )
+     SYSTEM_TYPE=berkeley-unix
+     ;;
++  rs2 )
++    SYSTEM_TYPE=rs2
++    ;;
+   gnu-linux | gnu-kfreebsd )
+     ;;
+   hpux10-20 | hpux11 )
+@@ -2984,6 +2992,10 @@ if test "${HAVE_NS}" = yes; then
+ fi
+ 
+ HAVE_BE_APP=no
++if test "${opsys}" = "rs2" && test "${with_be_app}" = "yes"; then
++  # The Haiku port's code, on Presentation Manager (pm_support.c).
++  HAVE_BE_APP=yes
++fi
+ if test "${opsys}" = "haiku" && test "${with_be_app}" = "yes"; then
+    dnl Only GCC is supported.  Clang might work, but it's
+    dnl not reliable, so don't check for it here.
+@@ -3135,6 +3147,9 @@ HAIKU_CFLAGS=
+ if test "$opsys" = "haiku"; then
+   HAIKU_OBJ="$HAIKU_OBJ haiku.o"
+ fi
++if test "$opsys" = "rs2"; then
++  HAIKU_OBJ="$HAIKU_OBJ rs2.o"
++fi
+ 
+ if test "${HAVE_BE_APP}" = "yes"; then
+   AC_DEFINE([HAVE_HAIKU], [1],
+@@ -3154,6 +3169,11 @@ if test "${HAVE_BE_APP}" = "yes"; then
+      NATIVE_IMAGE_API="yes (haiku)"
+      HAIKU_OBJ="$HAIKU_OBJ haikuimage.o"
+   fi
++  if test "$opsys" = rs2; then
++    HAIKU_OBJ="rs2.o haikufns.o haikuterm.o haikumenu.o haikuselect.o haiku_io.o pm_support.o sfnt.o sfntfont.o sfntfont-pm.o"
++    HAIKU_CXX_OBJ=
++    HAIKU_LIBS=
++  fi
+ fi
+ 
+ AC_SUBST([HAIKU_LIBS])
+@@ -5024,7 +5044,7 @@ AC_SUBST([LIBZ])
+ 
+ ### Dynamic library support
+ case $opsys in
+-  cygwin|mingw32) DYNAMIC_LIB_SUFFIX=".dll" ;;
++  cygwin|mingw32|rs2) DYNAMIC_LIB_SUFFIX=".dll" ;;
+   darwin) DYNAMIC_LIB_SUFFIX=".dylib" ;;
+   *) DYNAMIC_LIB_SUFFIX=".so" ;;
+ esac
+@@ -6110,7 +6130,7 @@ AC_DEFUN([tputs_link_source], [
+ # than to expect to find it in ncurses.
+ # Also we need tputs and friends to be able to build at all.
+ AC_CACHE_CHECK([for library containing tputs], [emacs_cv_tputs_lib],
+-[if test "${opsys}" = "mingw32" || test x"$REALLY_ANDROID" = "xyes"; then
++[if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2" || test x"$REALLY_ANDROID" = "xyes"; then
+   emacs_cv_tputs_lib='none required'
+ else
+   # curses precedes termcap because of AIX (Bug#9736#35) and OpenIndiana.
+@@ -6180,7 +6200,7 @@ fail;
+   # The case condition is a concatenation of both $opsys and
+   # $REALLY_ANDROID.  Only disable termcap if building a GUI program.
+   # (bug#65340)
+-  mingw32 | androidyes)
++  mingw32 | rs2 | androidyes)
+     TERMINFO=no
+     LIBS_TERMCAP=
+     ;;
+@@ -6208,6 +6228,7 @@ fail;
+ esac
+ 
+ TERMCAP_OBJ=tparam.o
++test $opsys = rs2 && TERMCAP_OBJ="tparam.o termcap.o"
+ if test $TERMINFO = yes; then
+   AC_DEFINE([TERMINFO], [1],
+     [Define to 1 if you use terminfo instead of termcap.])
+@@ -6473,7 +6494,7 @@ fi
+ dnl Everybody supports this, except MS.
+ dnl Seems like the kind of thing we should be testing for, though.
+ ## Note: PTYs are broken on darwin <6.  Use at your own risk.
+-if test "${opsys}" != "mingw32"; then
++if test "${opsys}" != "mingw32" && test "${opsys}" != "rs2"; then
+   AC_DEFINE([HAVE_PTYS], [1], [Define if the system supports pty devices.])
+ fi
+ 
+@@ -6487,13 +6508,13 @@ AH_TEMPLATE([INTERNAL_TERMINAL],
+ 
+ AH_TEMPLATE([NULL_DEVICE], [Name of the file to open to get
+   a null file, or a data sink.])
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+   AC_DEFINE([NULL_DEVICE], ["NUL:"])
+ else
+   AC_DEFINE([NULL_DEVICE], ["/dev/null"])
+ fi
+ 
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+   SEPCHAR=';'
+ else
+   SEPCHAR=':'
+@@ -6517,7 +6538,7 @@ AC_DEFINE([subprocesses], [1], [Define to enable asynchronous subprocesses.])
+ AC_DEFINE([DIRECTORY_SEP], ['/'],
+   [Character that separates directories in a file name.])
+ 
+-if test "${opsys}" = "mingw32"; then
++if test "${opsys}" = "mingw32" || test "${opsys}" = "rs2"; then
+   AC_DEFINE([IS_DEVICE_SEP(_c_)], [((_c_) == ':')],
+     [Returns true if character is a device separator.])
+ 
+@@ -6798,6 +6819,10 @@ case $opsys in
+       [{ char *ptsname (int), *ptyname; int grantpt_result; sigset_t blocked; sigemptyset (&blocked); sigaddset (&blocked, SIGCHLD); pthread_sigmask (SIG_BLOCK, &blocked, 0); grantpt_result = grantpt (fd); pthread_sigmask (SIG_UNBLOCK, &blocked, 0); if (grantpt_result == -1) fatal("could not grant slave pty"); if (unlockpt(fd) == -1) fatal("could not unlock slave pty"); if (!(ptyname = ptsname(fd))) fatal ("could not enable slave pty"); snprintf (pty_name, PTY_NAME_SIZE, "%s", ptyname); }])
+     ;;
+ 
++  rs2)
++    # No pseudo terminals that are streams of bytes.
++    ;;
++
+   haiku*)
+     AC_DEFINE([FIRST_PTY_LETTER], ['s'])
+     AC_DEFINE([PTY_NAME_SPRINTF], [])
+diff --git a/lib/binary-io.h b/lib/binary-io.h
+index 37eb3c4..1ff0a73 100644
+--- a/lib/binary-io.h
++++ b/lib/binary-io.h
+@@ -36,7 +36,7 @@ _GL_INLINE_HEADER_BEGIN
+ #endif
+ 
+ #if O_BINARY
+-# if defined __EMX__ || defined __DJGPP__ || defined __CYGWIN__
++# if defined __EMX__ || defined __DJGPP__ || defined __CYGWIN__ || defined __RS2__
+ #  include <io.h> /* declares setmode() */
+ #  define __gl_setmode setmode
+ # else
+diff --git a/lisp/bindings.el b/lisp/bindings.el
+index 1dcf824..e62e2be 100644
+--- a/lisp/bindings.el
++++ b/lisp/bindings.el
+@@ -978,7 +978,7 @@ okay.  See `mode-line-format'.")
+ ;; making it more likely you will get a unique match.
+ (setq completion-ignored-extensions
+       (append
+-       (cond ((memq system-type '(ms-dos windows-nt))
++       (cond ((memq system-type '(ms-dos windows-nt rs2))
+               '(".o" "~" ".bin" ".bak" ".obj" ".map" ".ico" ".pif" ".lnk"
+                 ".a" ".ln" ".blg" ".bbl" ".dll" ".drv" ".vxd" ".386"))
+ 	     (t
+@@ -1018,7 +1018,7 @@ okay.  See `mode-line-format'.")
+ ;; Suffixes used for executables.
+ (setq exec-suffixes
+       (cond
+-       ((memq system-type '(ms-dos windows-nt))
++       ((memq system-type '(ms-dos windows-nt rs2))
+ 	'(".exe" ".com" ".bat" ".cmd" ".btm" ""))
+        (t
+ 	'(""))))
+diff --git a/lisp/cedet/cedet-files.el b/lisp/cedet/cedet-files.el
+index 14e2da8..fa6e5c1 100644
+--- a/lisp/cedet/cedet-files.el
++++ b/lisp/cedet/cedet-files.el
+@@ -40,7 +40,7 @@ to the file's truename, and dodging platform tricks."
+     (when (file-directory-p file)
+       (setq file (file-name-as-directory file)))
+     ;; Handle Windows Special cases
+-    (when (or (memq system-type '(windows-nt ms-dos)) testmode)
++    (when (or (memq system-type '(windows-nt ms-dos rs2)) testmode)
+       ;; Replace any invalid file-name characters (for the
+       ;; case of backing up remote files).
+       (when (not testmode)
+@@ -74,7 +74,7 @@ specific conversions during tests."
+     (setq file (string-replace "//" "!" file))
+ 
+     ;; Handle Windows special cases
+-    (when (or (memq system-type '(windows-nt ms-dos)) testmode)
++    (when (or (memq system-type '(windows-nt ms-dos rs2)) testmode)
+ 
+       ;; Handle drive letters from DOSish file names.
+       (when (string-match "^/drive_\\([a-z]\\)/" file)
+diff --git a/lisp/cedet/semantic/symref/grep.el b/lisp/cedet/semantic/symref/grep.el
+index 2c55364..c28293d 100644
+--- a/lisp/cedet/semantic/symref/grep.el
++++ b/lisp/cedet/semantic/symref/grep.el
+@@ -111,7 +111,7 @@ PATTERN is the pattern used by Grep."
+   (let* ((semantic-symref-grep-flags flags)
+          (grep-expand-keywords semantic-symref-grep-expand-keywords)
+ 	 (cmd (grep-expand-template
+-               (if (memq system-type '(windows-nt ms-dos))
++               (if (memq system-type '(windows-nt ms-dos rs2))
+                    ;; FIXME: Is this still needed?
+                    ;; grep-find uses '--color=always' on MS-Windows
+                    ;; because it wants the colorized output, to show
+diff --git a/lisp/comint.el b/lisp/comint.el
+index e5418f4..47b30ba 100644
+--- a/lisp/comint.el
++++ b/lisp/comint.el
+@@ -3268,7 +3268,7 @@ This is used by Comint's and shell's completion functions, and by shell's
+ directory tracking functions.")
+ 
+ (defvar comint-file-name-chars
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       "~/A-Za-z0-9_^$!#%&{}@`'.,:()-"
+     "[]~/A-Za-z0-9+@:_.$#%,={}-")
+   "String of characters valid in a file name.
+@@ -3321,7 +3321,7 @@ inside of a \"[...]\" (see `skip-chars-forward'), plus all non-ASCII characters.
+ Supports additional environment variable syntax of the command
+ interpreter (e.g., the percent notation of cmd.exe on Windows)."
+   (let ((name (substitute-in-file-name filename)))
+-    (if (memq system-type '(ms-dos windows-nt))
++    (if (memq system-type '(ms-dos windows-nt rs2))
+ 	(let (env-var-name
+ 	      env-var-val)
+ 	  (save-match-data
+@@ -3343,7 +3343,7 @@ See `comint-word'."
+          (re (concat
+               "\\$\\(?:\\([[:alpha:]][[:alnum:]]*\\)"
+               "\\|{\\(?1:[^{}]+\\)}\\)"
+-              (when (memq system-type '(ms-dos windows-nt))
++              (when (memq system-type '(ms-dos windows-nt rs2))
+                 "\\|%\\(?1:[^\\/]*\\)%")
+               (when comint-file-name-quote-list
+                 "\\|\\\\\\(.\\)")))
+diff --git a/lisp/cus-start.el b/lisp/cus-start.el
+index bf5b331..e8206a1 100644
+--- a/lisp/cus-start.el
++++ b/lisp/cus-start.el
+@@ -208,11 +208,11 @@ Leaving \"Default\" unchecked is equivalent with specifying a default of
+ 	     ;; simpler to just use #ifdefs in coding.c.
+ 	     (eol-mnemonic-unix mule string nil
+ 				:standard
+-				(if (memq system-type '(ms-dos windows-nt))
++				(if (memq system-type '(ms-dos windows-nt rs2))
+ 				    "(Unix)" ":"))
+ 	     (eol-mnemonic-dos mule string nil
+ 			       :standard
+-			       (if (memq system-type '(ms-dos windows-nt))
++			       (if (memq system-type '(ms-dos windows-nt rs2))
+ 				   "\\" "(DOS)"))
+ 	     (eol-mnemonic-mac mule string nil
+ 			       :standard "(Mac)")
+@@ -289,7 +289,7 @@ Leaving \"Default\" unchecked is equivalent with specifying a default of
+ 	       ;; more robustly (cf set_local_socket in emacsclient.c).
+ 	       ;; It could be used elsewhere, eg Fcall_process_region,
+ 	       ;; server-socket-dir.  See bug#7135.
+-	       (cond ((memq system-type '(ms-dos windows-nt))
++	       (cond ((memq system-type '(ms-dos windows-nt rs2))
+ 		      (or (getenv "TEMP") (getenv "TMPDIR") (getenv "TMP")
+ 			  "c:/temp"))
+ 		     ((eq system-type 'darwin)
+diff --git a/lisp/dired-aux.el b/lisp/dired-aux.el
+index 47cc721..52f1eff 100644
+--- a/lisp/dired-aux.el
++++ b/lisp/dired-aux.el
+@@ -551,7 +551,7 @@ type \\<minibuffer-local-completion-map>\\[next-history-element] \
+ to pull the file attributes
+ of the file at point into the minibuffer."
+   (interactive "P" dired-mode)
+-  (if (and (memq system-type '(ms-dos windows-nt))
++  (if (and (memq system-type '(ms-dos windows-nt rs2))
+            (not (file-remote-p default-directory)))
+       (error "chgrp not supported on this system"))
+   (dired-do-chxxx "Group" "chgrp" 'chgrp arg))
+@@ -564,7 +564,7 @@ type \\<minibuffer-local-completion-map>\\[next-history-element] \
+ to pull the file attributes
+ of the file at point into the minibuffer."
+   (interactive "P" dired-mode)
+-  (if (and (memq system-type '(ms-dos windows-nt))
++  (if (and (memq system-type '(ms-dos windows-nt rs2))
+            (not (file-remote-p default-directory)))
+       (error "chown not supported on this system"))
+   (dired-do-chxxx "Owner" dired-chown-program 'chown arg))
+@@ -1442,7 +1442,7 @@ This excludes `dired-guess-shell-alist-user' and
+     "xdg-open")
+    ((memq system-type '(gnu/linux darwin))
+     "open")
+-   ((memq system-type '(windows-nt ms-dos))
++   ((memq system-type '(windows-nt ms-dos rs2))
+     "start")
+    ((eq system-type 'cygwin)
+     "cygstart")
+diff --git a/lisp/dired.el b/lisp/dired.el
+index 61d2791..2cd827d 100644
+--- a/lisp/dired.el
++++ b/lisp/dired.el
+@@ -1981,7 +1981,7 @@ see `dired-use-ls-dired' for more details.")
+          ((eq dired-free-space 'first)
+           (goto-char beg)
+           (when (and (looking-at
+-                      (if (memq system-type '(windows-nt ms-dos))
++                      (if (memq system-type '(windows-nt ms-dos rs2))
+                           " *[A-Za-z]:/"
+                         " */"))
+                      (progn
+@@ -2154,7 +2154,7 @@ mouse-2: visit this file in other window"
+   (save-excursion
+     (goto-char (point-min))
+     (while (re-search-forward
+-            (if (memq system-type '(windows-nt ms-dos))
++            (if (memq system-type '(windows-nt ms-dos rs2))
+                 "^  \\([a-zA-Z]:/\\|//\\)"
+               "^  /")
+             nil t 1)
+@@ -2751,10 +2751,10 @@ Do so according to the former subdir alist OLD-SUBDIR-ALIST."
+     ["Change Mode..." dired-do-chmod
+      :help "Change mode (attributes) of marked files"]
+     ["Change Group..." dired-do-chgrp
+-     :visible (not (memq system-type '(ms-dos windows-nt)))
++     :visible (not (memq system-type '(ms-dos windows-nt rs2)))
+      :help "Change the group of marked files"]
+     ["Change Owner..." dired-do-chown
+-     :visible (not (memq system-type '(ms-dos windows-nt)))
++     :visible (not (memq system-type '(ms-dos windows-nt rs2)))
+      :help "Change the owner of marked files"]
+     ["Isearch Files..." dired-do-isearch
+      :help "Incrementally search marked files for string"]
+diff --git a/lisp/dirtrack.el b/lisp/dirtrack.el
+index 89fd6e2..690005e 100644
+--- a/lisp/dirtrack.el
++++ b/lisp/dirtrack.el
+@@ -138,14 +138,14 @@ Second is a number, the regexp group to match."
+   :type  'string)
+ 
+ (defcustom dirtrack-directory-function
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       'dirtrack-windows-directory-function
+     'file-name-as-directory)
+   "Function to apply to the prompt directory for comparison purposes."
+   :type  'function)
+ 
+ (defcustom dirtrack-canonicalize-function
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       'downcase 'identity)
+   "Function to apply to the default directory for comparison purposes."
+   :type  'function)
+diff --git a/lisp/doc-view.el b/lisp/doc-view.el
+index 4e28dd4..4342467 100644
+--- a/lisp/doc-view.el
++++ b/lisp/doc-view.el
+@@ -167,7 +167,7 @@ are available (see Info node `(emacs)Document View')."
+ 
+ (defcustom doc-view-ghostscript-program
+   (cond
+-   ((memq system-type '(windows-nt ms-dos))
++   ((memq system-type '(windows-nt ms-dos rs2))
+     (cond
+      ;; Windows Ghostscript
+      ((executable-find "gswin64c") "gswin64c")
+diff --git a/lisp/dos-w32.el b/lisp/dos-w32.el
+index 47295ea..5abe5bd 100644
+--- a/lisp/dos-w32.el
++++ b/lisp/dos-w32.el
+@@ -29,7 +29,7 @@
+ ;;; Code:
+ 
+ ;; Use ";" instead of ":" as a path separator (from files.el).
+-(when (memq system-type '(ms-dos windows-nt))
++(when (memq system-type '(ms-dos windows-nt rs2))
+   (setq path-separator ";")
+   (push 'file-name-history minibuffer-history-case-insensitive-variables)
+   ;; Set the null device (for compile.el).
+@@ -193,7 +193,7 @@ the directory prefix corresponding to the filesystem.")
+ (defun w32-untranslated-canonical-name (filename)
+   "Return FILENAME in a canonicalized form for use with the functions
+ dealing with untranslated filesystems."
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       ;; The canonical form for DOS/W32 is with A-Z downcased and all
+       ;; directory separators changed to directory-sep-char.
+       (let ((name
+@@ -408,7 +408,7 @@ indicates a specific program should be invoked."
+ ;; then requests to print page headers will be silently
+ ;; ignored, and `print-buffer' and `print-region' produce
+ ;; the same output as `lpr-buffer' and `lpr-region', accordingly.
+-(when (memq system-type '(ms-dos windows-nt))
++(when (memq system-type '(ms-dos windows-nt rs2))
+   (setq lpr-headers-switches "(page headers are not supported)"))
+ 
+ (defvar ps-printer-name)
+diff --git a/lisp/emacs-lisp/chart.el b/lisp/emacs-lisp/chart.el
+index 9cdc431..5fda702 100644
+--- a/lisp/emacs-lisp/chart.el
++++ b/lisp/emacs-lisp/chart.el
+@@ -671,7 +671,7 @@ DIR is assumed to be a directory, verified by the caller."
+ 	  (setq b (get-buffer-create " *du-tmp*"))
+           (set-buffer b)
+           (erase-buffer)
+-          (if (and (memq system-type '(windows-nt ms-dos))
++          (if (and (memq system-type '(windows-nt ms-dos rs2))
+                    (fboundp 'w32-shell-dos-semantics)
+                    (w32-shell-dos-semantics))
+               (progn
+diff --git a/lisp/emulation/viper-init.el b/lisp/emulation/viper-init.el
+index 6336495..3f65376 100644
+--- a/lisp/emulation/viper-init.el
++++ b/lisp/emulation/viper-init.el
+@@ -48,7 +48,7 @@
+   (and window-system (not (memq window-system '(tty stream pc)))))
+ 
+ (defcustom viper-ms-style-os-p
+-  (not (not (memq system-type '(ms-dos windows-nt))))
++  (not (not (memq system-type '(ms-dos windows-nt rs2))))
+   "Non-nil if Emacs is running under an MS-style OS: MS-DOS, or MS-Windows."
+   :type 'boolean
+   :tag "Is it Microsoft-made OS?"
+diff --git a/lisp/env.el b/lisp/env.el
+index 434e645..b91943a 100644
+--- a/lisp/env.el
++++ b/lisp/env.el
+@@ -99,7 +99,7 @@ Use `$$' to insert a single dollar sign."
+   (substitute-env-vars filename
+                        ;; How 'bout we lookup other tables than the env?
+                        ;; E.g. we could accept bookmark names as well!
+-                       (if (memq system-type '(windows-nt ms-dos))
++                       (if (memq system-type '(windows-nt ms-dos rs2))
+                            (lambda (var) (getenv (upcase var)))
+                          t)))
+ 
+diff --git a/lisp/epg.el b/lisp/epg.el
+index 465f2ee..df60455 100644
+--- a/lisp/epg.el
++++ b/lisp/epg.el
+@@ -615,7 +615,7 @@ callback data (if any)."
+     ;; Set GPG_TTY and TERM for pinentry-curses.  Note that we can't
+     ;; use `terminal-name' here to get the real pty name for the child
+     ;; process, though /dev/fd/0" is not portable.
+-    (unless (memq system-type '(ms-dos windows-nt))
++    (unless (memq system-type '(ms-dos windows-nt rs2))
+       (with-temp-buffer
+ 	(condition-case nil
+ 	    (when (= (call-process "tty" "/dev/fd/0" t) 0)
+diff --git a/lisp/eshell/esh-ext.el b/lisp/eshell/esh-ext.el
+index f8f50b6..3691477 100644
+--- a/lisp/eshell/esh-ext.el
++++ b/lisp/eshell/esh-ext.el
+@@ -58,7 +58,7 @@ loaded into memory, thus beginning a new process."
+   :group 'eshell-ext)
+ 
+ (defcustom eshell-force-execution
+-  (not (null (memq system-type '(windows-nt ms-dos))))
++  (not (null (memq system-type '(windows-nt ms-dos rs2))))
+   "If non-nil, try to execute files regardless of execute permissions.
+ This can be useful on systems like Windows, where the operating system
+ doesn't support the execution bit for shell scripts; or in cases where
+diff --git a/lisp/eshell/esh-util.el b/lisp/eshell/esh-util.el
+index c926460..a2b6ecd 100644
+--- a/lisp/eshell/esh-util.el
++++ b/lisp/eshell/esh-util.el
+@@ -173,7 +173,7 @@ function `string-to-number'.")
+ 
+ (defsubst eshell-under-windows-p ()
+   "Return non-nil if we are running under MS-DOS/Windows."
+-  (memq system-type '(ms-dos windows-nt)))
++  (memq system-type '(ms-dos windows-nt rs2)))
+ 
+ (defmacro eshell-condition-case (tag form &rest handlers)
+   "If `eshell-handle-errors' is non-nil, this is `condition-case'.
+diff --git a/lisp/ffap.el b/lisp/ffap.el
+index 2e88adf..d97f790 100644
+--- a/lisp/ffap.el
++++ b/lisp/ffap.el
+@@ -598,7 +598,7 @@ Looks at `ffap-ftp-default-user', returns \"\" for \"localhost\"."
+     (when (and (member (url-type obj) '("ftp" "file"))
+ 	       (member host `("" "localhost" ,(system-name))))
+       ;; On Windows, "file:///C:/foo" should unwrap to "C:/foo"
+-      (if (and (memq system-type '(ms-dos windows-nt cygwin))
++      (if (and (memq system-type '(ms-dos windows-nt cygwin rs2))
+ 	       (string-match "\\`/[a-zA-Z]:" filename))
+ 	  (substring filename 1)
+ 	filename))))
+@@ -876,13 +876,13 @@ to extract substrings.")
+   (delete-dups
+    ;; We treat MS-Windows/MS-DOS specially, since there's no
+    ;; widely-accepted canonical directory for C include files.
+-   (let ((base (if (not (memq system-type '(windows-nt ms-dos)))
++   (let ((base (if (not (memq system-type '(windows-nt ms-dos rs2)))
+                    '("/usr/include" "/usr/local/include")))
+          (call-clang-p (or (ffap--gcc-is-clang-p)
+                            (and (executable-find "clang")
+                                 (not (executable-find "gcc"))))))
+      (cond ((or call-clang-p
+-                (memq system-type '(windows-nt ms-dos)))
++                (memq system-type '(windows-nt ms-dos rs2)))
+             ;; This is either macOS, or MS-Windows/MS-DOS, or a system
+             ;; with clang only.
+             (with-temp-buffer
+diff --git a/lisp/filecache.el b/lisp/filecache.el
+index 66a1ed1..05f74e3 100644
+--- a/lisp/filecache.el
++++ b/lisp/filecache.el
+@@ -197,7 +197,7 @@ should be t."
+   :type 'string)
+ 
+ (defcustom file-cache-completion-ignore-case
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       t
+      completion-ignore-case)
+   "If non-nil, file-cache completion should ignore case.
+@@ -205,7 +205,7 @@ Defaults to the value of `completion-ignore-case'."
+   :type 'boolean)
+ 
+ (defcustom file-cache-case-fold-search
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       t
+     case-fold-search)
+   "If non-nil, file-cache completion should ignore case.
+@@ -213,7 +213,7 @@ Defaults to the value of `case-fold-search'."
+   :type 'boolean)
+ 
+ (defcustom file-cache-ignore-case
+-  (not (not (memq system-type '(ms-dos windows-nt cygwin))))
++  (not (not (memq system-type '(ms-dos windows-nt cygwin rs2))))
+   "Non-nil means ignore case when checking completions in the file cache.
+ Defaults to nil on DOS and Windows, and t on other systems."
+   :type 'boolean)
+diff --git a/lisp/files.el b/lisp/files.el
+index 7bebf76..2d5bd0c 100644
+--- a/lisp/files.el
++++ b/lisp/files.el
+@@ -248,7 +248,7 @@ have fast storage with limited space, such as a RAM disk."
+ 		 "[\000-\037]\\|"		  ; control characters
+ 		 "\\(/\\.\\.?[^/]\\)\\|"	  ; leading dots
+                  "\\(/[^/.]+\\.[^/.]*\\.\\)"))	  ; more than a single dot
+-	((memq system-type '(ms-dos windows-nt cygwin))
++	((memq system-type '(ms-dos windows-nt cygwin rs2))
+          (concat "^\\([^A-Z[-`a-z]\\|..+\\)?:\\|" ; colon except after drive
+                  "[|<>\"?*\000-\037]"))		  ; invalid characters
+         (t "[\000]"))
+@@ -945,7 +945,7 @@ nil (meaning `default-directory') as the associated list element."
+   (when (stringp search-path)
+     (let ((spath (substitute-env-vars search-path))
+           (double-slash-special-p
+-           (memq system-type '(windows-nt cygwin ms-dos))))
++           (memq system-type '(windows-nt cygwin ms-dos rs2))))
+       (mapcar (lambda (f)
+                 (if (equal "" f) nil
+                   (let ((dir (file-name-as-directory f)))
+@@ -2342,7 +2342,7 @@ started Emacs, set `abbreviated-home-dir' to nil so it will be recalculated)."
+                              (= (aref filename 0) ?/)))
+                    ;; MS-DOS root directories can come with a drive letter;
+                    ;; Novell Netware allows drive letters beyond `Z:'.
+-                   (not (and (memq system-type '(ms-dos windows-nt cygwin))
++                   (not (and (memq system-type '(ms-dos windows-nt cygwin rs2))
+                              (string-match "\\`[a-zA-`]:/\\'" filename)))
+                    (equal (get 'abbreviated-home-dir 'home)
+                           (expand-file-name "~")))
+@@ -4845,7 +4845,7 @@ This function returns either:
+     (dolist (elt dir-locals-directory-cache)
+       (when (and (string-prefix-p (car elt) file
+                                   (memq system-type
+-                                        '(windows-nt cygwin ms-dos)))
++                                        '(windows-nt cygwin ms-dos rs2)))
+                  (> (length (car elt)) (length (car dir-elt))))
+         (setq dir-elt elt)))
+     (if (and dir-elt
+@@ -5712,7 +5712,7 @@ Checks for files in `temporary-file-directory',
+ 	caseless)
+     ;; On MS-Windows, file-truename will convert short 8+3 aliases to
+     ;; their long file-name equivalents, so compare-strings does TRT.
+-    (if (memq system-type '(ms-dos windows-nt))
++    (if (memq system-type '(ms-dos windows-nt rs2))
+ 	(setq temporary-file-directory (file-truename temporary-file-directory)
+ 	      name (file-truename name)
+ 	      caseless t))
+@@ -5783,7 +5783,7 @@ The function `find-backup-file-name' also uses this."
+ 	file
+       (if (file-name-absolute-p backup-directory)
+ 	  (progn
+-	    (when (memq system-type '(windows-nt ms-dos cygwin))
++	    (when (memq system-type '(windows-nt ms-dos cygwin rs2))
+ 	      ;; Normalize DOSish file names: downcase the drive
+ 	      ;; letter, if any, and replace the leading "x:" with
+ 	      ;; "/drive_x".
+@@ -5926,7 +5926,7 @@ on a DOS/Windows machine, it returns FILENAME in expanded form."
+ 	   ;; Test for different filesystems on DOS/Windows
+ 	   (and
+ 	    ;; Should `cygwin' really be included here?  --stef
+-	    (memq system-type '(ms-dos cygwin windows-nt))
++	    (memq system-type '(ms-dos cygwin windows-nt rs2))
+ 	    (or
+ 	     ;; Test for different drive letters
+ 	     (not (eq t (compare-strings filename 0 2 directory 0 2 fold-case)))
+@@ -7740,7 +7740,7 @@ See also `auto-save-file-name-p'."
+ 		      ((file-writable-p default-directory) default-directory)
+ 		      ((file-writable-p "/var/tmp/") "/var/tmp/")
+ 		      ("~/")))))
+-	       (if (and (memq system-type '(ms-dos windows-nt cygwin))
++	       (if (and (memq system-type '(ms-dos windows-nt cygwin rs2))
+ 			;; Don't modify remote filenames
+ 			(not (file-remote-p fname)))
+ 		   ;; The call to convert-standard-filename is in case
+@@ -7810,7 +7810,7 @@ the resulting file name, and SUFFIX is appended."
+       ;; Make sure auto-save file names don't contain characters
+       ;; invalid for the underlying filesystem.
+       (expand-file-name
+-       (if (and (memq system-type '(ms-dos windows-nt cygwin))
++       (if (and (memq system-type '(ms-dos windows-nt cygwin rs2))
+ 	        ;; Don't modify remote filenames
+                 (not (file-remote-p result)))
+ 	   (convert-standard-filename result)
+@@ -8128,7 +8128,7 @@ on Windows), so PATTERN can use them to quote wildcard characters that
+ need to be passed verbatim to shell commands."
+   (save-match-data
+     (cond
+-     ((memq system-type '(ms-dos windows-nt cygwin))
++     ((memq system-type '(ms-dos windows-nt cygwin rs2))
+       ;; DOS/Windows don't allow `"' in file names.  So if the
+       ;; argument has quotes, we can safely assume it is already
+       ;; quoted by the caller.
+@@ -8433,7 +8433,7 @@ normally equivalent short `-D' option is just passed on to
+ 		(call-process
+ 		 shell-file-name nil (list t errfile) nil
+ 		 shell-command-switch
+-		 (concat (if (memq system-type '(ms-dos windows-nt))
++		 (concat (if (memq system-type '(ms-dos windows-nt rs2))
+ 			     ""
+ 			   "\\") ; Disregard Unix shell aliases!
+ 			 insert-directory-program
+diff --git a/lisp/generic-x.el b/lisp/generic-x.el
+index be370fc..ea2fdf7 100644
+--- a/lisp/generic-x.el
++++ b/lisp/generic-x.el
+@@ -236,7 +236,7 @@ This hook will be installed if the variable
+ 
+ (defcustom generic-extras-enable-list
+   (append generic-default-modes
+-          (if (memq system-type '(windows-nt ms-dos))
++          (if (memq system-type '(windows-nt ms-dos rs2))
+               generic-mswindows-modes
+             generic-unix-modes)
+ 	  nil)
+diff --git a/lisp/gnus/message.el b/lisp/gnus/message.el
+index 61bf365..9a314fc 100644
+--- a/lisp/gnus/message.el
++++ b/lisp/gnus/message.el
+@@ -7009,7 +7009,7 @@ are not included."
+       (setq buffer-file-name (expand-file-name
+ 			      (concat
+ 			      (if (memq system-type
+-					'(ms-dos windows-nt cygwin))
++					'(ms-dos windows-nt cygwin rs2))
+ 				  "message"
+ 				"*message*")
+ 			       (format-time-string "-%Y%m%d-%H%M%S"))
+diff --git a/lisp/gnus/mm-util.el b/lisp/gnus/mm-util.el
+index ff9e5d6..4e6a85b 100644
+--- a/lisp/gnus/mm-util.el
++++ b/lisp/gnus/mm-util.el
+@@ -263,7 +263,7 @@ superset of iso-8859-1."
+   "100% binary coding system.")
+ 
+ (defvar mm-text-coding-system
+-  (or (if (memq system-type '(windows-nt ms-dos))
++  (or (if (memq system-type '(windows-nt ms-dos rs2))
+ 	  (and (mm-coding-system-p 'raw-text-dos) 'raw-text-dos)
+ 	(and (mm-coding-system-p 'raw-text) 'raw-text))
+       mm-binary-coding-system)
+@@ -275,12 +275,12 @@ superset of iso-8859-1."
+ (defvar mm-auto-save-coding-system
+   (cond
+    ((mm-coding-system-p 'utf-8-emacs)	; Mule 7
+-    (if (memq system-type '(windows-nt ms-dos))
++    (if (memq system-type '(windows-nt ms-dos rs2))
+ 	(if (mm-coding-system-p 'utf-8-emacs-dos)
+ 	    'utf-8-emacs-dos mm-binary-coding-system)
+       'utf-8-emacs))
+    ((mm-coding-system-p 'emacs-mule)
+-    (if (memq system-type '(windows-nt ms-dos))
++    (if (memq system-type '(windows-nt ms-dos rs2))
+ 	(if (mm-coding-system-p 'emacs-mule-dos)
+ 	    'emacs-mule-dos mm-binary-coding-system)
+       'emacs-mule))
+diff --git a/lisp/hippie-exp.el b/lisp/hippie-exp.el
+index 908f496..3c20d5d 100644
+--- a/lisp/hippie-exp.el
++++ b/lisp/hippie-exp.el
+@@ -488,7 +488,7 @@ otherwise."
+ 	  t))))
+ 
+ (defvar he-file-name-chars
+-  (cond ((memq system-type '(ms-dos windows-nt cygwin))
++  (cond ((memq system-type '(ms-dos windows-nt cygwin rs2))
+ 	 "-a-zA-Z0-9_/.,~^#$+=:\\\\")
+ 	(t			    ;; More strange file formats ?
+ 	 "-a-zA-Z0-9_/.,~^#$+="))
+diff --git a/lisp/ido.el b/lisp/ido.el
+index 95990e9..4d6dd5d 100644
+--- a/lisp/ido.el
++++ b/lisp/ido.el
+@@ -1279,7 +1279,7 @@ Only used if `ido-use-virtual-buffers' is non-nil.")
+   (setq dir (or dir ido-current-directory))
+   (or
+    (string-equal "/" dir)
+-   (and (memq system-type '(windows-nt ms-dos))
++   (and (memq system-type '(windows-nt ms-dos rs2))
+ 	(string-match "\\`[a-zA-Z]:[/\\]\\'" dir))
+    (if ido-enable-tramp-completion
+        (ido-is-tramp-root dir)
+@@ -1331,7 +1331,7 @@ Only used if `ido-use-virtual-buffers' is non-nil.")
+   (cond
+    ((and (ido-is-root-directory dir)
+ 	 (or ido-enable-tramp-completion
+-	     (memq system-type '(windows-nt ms-dos))))
++	     (memq system-type '(windows-nt ms-dos rs2))))
+     nil)
+    ((ido-is-unc-host dir)
+     (ido-cache-unc-valid))
+@@ -2110,7 +2110,7 @@ If INITIAL is non-nil, it specifies the initial input string."
+ 		    done t)
+ 	    (setq ido-set-default-item t)))
+ 
+-	 ((string-match (if (memq system-type '(windows-nt ms-dos))
++	 ((string-match (if (memq system-type '(windows-nt ms-dos rs2))
+ 			    "\\`[a-zA-Z]:\\|[/\\][^/\\]"
+ 			  "/[^/]")
+ 			ido-selected)
+@@ -4550,13 +4550,13 @@ For details of keybindings, see `ido-find-file'."
+ 		(ido-set-current-directory (file-name-directory exp))
+ 		(setq ido-text-init (file-name-nondirectory exp))
+ 		(setq refresh t))))
+-	   ((and (memq system-type '(windows-nt ms-dos))
++	   ((and (memq system-type '(windows-nt ms-dos rs2))
+ 		 (string-equal (substring contents 1) ":/"))
+ 	    (ido-set-current-directory (file-name-directory contents))
+ 	    (setq refresh t))
+ 	   ((string-equal (substring contents -2 -1) "/")
+ 	    (ido-set-current-directory
+-	     (if (memq system-type '(windows-nt ms-dos))
++	     (if (memq system-type '(windows-nt ms-dos rs2))
+ 		 (expand-file-name "/" ido-current-directory)
+ 	       "/"))
+ 	    (setq refresh t))
+diff --git a/lisp/image/image-crop.el b/lisp/image/image-crop.el
+index 8d4171d..3ad883f 100644
+--- a/lisp/image/image-crop.el
++++ b/lisp/image/image-crop.el
+@@ -164,7 +164,7 @@ be the name of a color to fill the rectangle."
+          (found (executable-find crop-cmd)))
+     (unless found
+       (error "Couldn't find `%s' command to crop/cut the image" crop-cmd))
+-    (if (and (memq system-type '(windows-nt ms-dos))
++    (if (and (memq system-type '(windows-nt ms-dos rs2))
+              ;; MS-Windows has an incompatible convert.exe, used to
+              ;; convert filesystems...
+              (string-equal crop-cmd "convert")
+diff --git a/lisp/image/image-dired-external.el b/lisp/image/image-dired-external.el
+index f166ee1..9a9db04 100644
+--- a/lisp/image/image-dired-external.el
++++ b/lisp/image/image-dired-external.el
+@@ -203,7 +203,7 @@ and %v which is replaced by the tag value."
+ 
+ (defun image-dired--file-URI (file)
+   ;; https://en.wikipedia.org/wiki/File_URI_scheme
+-  (if (memq system-type '(windows-nt ms-dos))
++  (if (memq system-type '(windows-nt ms-dos rs2))
+       (concat "/" file)
+     file))
+ 
+@@ -213,7 +213,7 @@ and %v which is replaced by the tag value."
+    ;; MS-Windows has an incompatible 'convert' command.  Make sure this
+    ;; is the one we expect, from ImageMagick.  FIXME: Should we do this
+    ;; also on systems other than MS-Windows?
+-   ((and (memq system-type '(windows-nt cygwin ms-dos))
++   ((and (memq system-type '(windows-nt cygwin ms-dos rs2))
+          (member (downcase (file-name-nondirectory cmd))
+                  '("convert" "convert.exe")))
+     (with-temp-buffer
+diff --git a/lisp/info.el b/lisp/info.el
+index 960e0d5..5c4ef6e 100644
+--- a/lisp/info.el
++++ b/lisp/info.el
+@@ -720,7 +720,7 @@ in `Info-file-supports-index-cookies-list'."
+ 	      ;; when it is already present earlier in the list?
+ 	      (nconc standard-info-dirs (list config-dir))
+ 	    (cons config-dir standard-info-dirs))))
+-    (if (not (eq system-type 'windows-nt))
++    (if (not (memq system-type '(windows-nt rs2)))
+ 	dirs
+       ;; Include the info directory near where Emacs executable was installed.
+       (let* ((instdir (file-name-directory invocation-directory))
+diff --git a/lisp/international/mule-cmds.el b/lisp/international/mule-cmds.el
+index 51803c7..4e0bc53 100644
+--- a/lisp/international/mule-cmds.el
++++ b/lisp/international/mule-cmds.el
+@@ -1868,7 +1868,9 @@ The default status is as follows:
+   (setq default-file-name-coding-system (if (memq system-type
+                                                   '(windows-nt ms-dos))
+                                             'iso-latin-1-unix
+-                                          'utf-8-unix))
++                                          (if (eq system-type 'rs2)
++                                              'cp850-unix
++                                            'utf-8-unix)))
+   ;; Preserve eol-type from existing default-process-coding-systems.
+   ;; On non-unix-like systems in particular, these may have been set
+   ;; carefully by the user, or by the startup code, to deal with the
+@@ -1885,9 +1887,13 @@ The default status is as follows:
+ 	 (condition-case nil
+ 	     (coding-system-change-text-conversion
+ 	      (cdr default-process-coding-system)
+-	      (if (memq system-type '(windows-nt ms-dos)) 'iso-latin-1 'utf-8))
++	      (cond ((memq system-type '(windows-nt ms-dos)) 'iso-latin-1)
++		    ((eq system-type 'rs2) 'cp850)
++		    (t 'utf-8)))
+ 	   (coding-system-error
+-	    (if (memq system-type '(windows-nt ms-dos)) 'iso-latin-1 'utf-8)))))
++	    (cond ((memq system-type '(windows-nt ms-dos)) 'iso-latin-1)
++		    ((eq system-type 'rs2) 'cp850)
++		    (t 'utf-8))))))
+     (setq default-process-coding-system
+ 	  (cons output-coding input-coding)))
+ 
+@@ -2086,7 +2092,7 @@ See `set-language-info-alist' for use in programs."
+ 	 (eol-type
+           (coding-system-eol-type
+            (or (default-value 'buffer-file-coding-system)
+-               (if (memq system-type '(windows-nt ms-dos)) 'dos 'unix)))))
++               (if (memq system-type '(windows-nt ms-dos rs2)) 'dos 'unix)))))
+     (when priority
+       (set-default-coding-systems
+        (if (memq eol-type '(0 1 2 unix dos mac))
+@@ -2847,6 +2853,22 @@ See also `locale-charset-language-names', `locale-language-names',
+ 	  (setq default-sendmail-coding-system coding-system)
+ 	  (setq locale-coding-system coding-system))))
+ 
++    ;; On rs2 it is the process's code page that files' names, the
++    ;; console and other programs have.
++    (when (and (eq system-type 'rs2) (fboundp 'rs2-code-page))
++      (let ((coding (intern (format "cp%d" (rs2-code-page)))))
++	(unless (coding-system-p coding)
++	  (setq coding 'cp850))
++	(unless frame
++	  (setq locale-coding-system coding
++		default-file-name-coding-system
++		(coding-system-change-eol-conversion coding 'unix)
++		default-process-coding-system
++		(cons (coding-system-change-eol-conversion coding 'dos)
++		      (coding-system-change-eol-conversion coding 'unix))))
++	(set-keyboard-coding-system coding frame)
++	(set-terminal-coding-system coding frame inhibit-refresh)))
++
+     ;; On Windows, override locale-coding-system,
+     ;; default-file-name-coding-system, keyboard-coding-system,
+     ;; terminal-coding-system with the ANSI or console codepage.
+diff --git a/lisp/jka-compr.el b/lisp/jka-compr.el
+index c4643fb..e1cdc8c 100644
+--- a/lisp/jka-compr.el
++++ b/lisp/jka-compr.el
+@@ -98,7 +98,7 @@ NOTE: Not used in MS-DOS and Windows systems."
+   :group 'jka-compr)
+ 
+ (defvar jka-compr-use-shell
+-  (not (memq system-type '(ms-dos windows-nt))))
++  (not (memq system-type '(ms-dos windows-nt rs2))))
+ 
+ (defvar-local jka-compr-really-do-compress nil
+   "Non-nil in a buffer whose visited file was uncompressed on visiting it.
+diff --git a/lisp/language/japan-util.el b/lisp/language/japan-util.el
+index 1d01fd4..e5bff8b 100644
+--- a/lisp/language/japan-util.el
++++ b/lisp/language/japan-util.el
+@@ -29,7 +29,7 @@
+ 
+ ;;;###autoload
+ (defun setup-japanese-environment-internal ()
+-  (prefer-coding-system (if (memq system-type '(windows-nt ms-dos))
++  (prefer-coding-system (if (memq system-type '(windows-nt ms-dos rs2))
+ 			    'japanese-cp932
+ 			  'utf-8))
+   (use-cjk-char-width-table 'ja_JP))
+diff --git a/lisp/loaddefs.el b/lisp/loaddefs.el
+index 748d8ca..9d5a2e4 100644
+--- a/lisp/loaddefs.el
++++ b/lisp/loaddefs.el
+@@ -20765,7 +20765,7 @@ penultimate step during initialization.
+ 
+ ;;; Generated autoloads from lpr.el
+ 
+-(defvar lpr-windows-system (memq system-type '(ms-dos windows-nt))
++(defvar lpr-windows-system (memq system-type '(ms-dos windows-nt rs2))
+ "Non-nil if running on MS-DOS or MS Windows.")
+ (defvar lpr-lp-system (memq system-type '(usg-unix-v hpux))
+ "Non-nil if running on a system type that uses the \"lp\" command.")
+@@ -27280,7 +27280,7 @@ With prefix argument ARG, restart the Prolog process if running before.
+ 
+ ;;; Generated autoloads from ps-bdf.el
+ 
+-(defvar bdf-directory-list (if (memq system-type '(ms-dos windows-nt)) (list (expand-file-name "fonts/bdf" installation-directory)) '("/usr/local/share/emacs/fonts/bdf"))
++(defvar bdf-directory-list (if (memq system-type '(ms-dos windows-nt rs2)) (list (expand-file-name "fonts/bdf" installation-directory)) '("/usr/local/share/emacs/fonts/bdf"))
+ "List of directories to search for `BDF' font files.
+ The default value is (\"/usr/local/share/emacs/fonts/bdf\").")
+ (custom-autoload 'bdf-directory-list "ps-bdf" t)
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index efc9e7e..45900d3 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -333,6 +333,12 @@
+         (load "ls-lisp")
+         (load "dos-w32"))
+       (load "touch-screen")))
++(if (eq system-type 'rs2)
++    (progn
++      (load "ls-lisp")
++      (load "disp-table")
++      (load "dos-w32")
++      (load "rs2-fns")))
+ (if (eq system-type 'ms-dos)
+     (progn
+       (load "dos-w32")
+@@ -631,6 +637,7 @@ directory got moved.  This is set to be a pair in the form of:
+                 (delete-file output)))))
+         ;; Recompute NAME now, so that it isn't set when we dump.
+         (if (not (or (eq system-type 'ms-dos)
++                     (eq system-type 'rs2)
+                      (eq system-type 'haiku) ;; BFS doesn't support hard links
+                      ;; There's no point keeping old dumps around for
+                      ;; the binary used to build Lisp on the build
+diff --git a/lisp/lpr.el b/lisp/lpr.el
+index 2101cf8..f235fcd 100644
+--- a/lisp/lpr.el
++++ b/lisp/lpr.el
+@@ -31,7 +31,7 @@
+ 
+ ;;;###autoload
+ (defvar lpr-windows-system
+-  (memq system-type '(ms-dos windows-nt))
++  (memq system-type '(ms-dos windows-nt rs2))
+   "Non-nil if running on MS-DOS or MS Windows.")
+ 
+ ;;;###autoload
+@@ -45,7 +45,7 @@
+ 
+ ;;;###autoload
+ (defcustom printer-name
+-  (and (eq system-type 'ms-dos) "PRN")
++  (and (memq system-type '(ms-dos rs2)) "PRN")
+   "The name of a local printer to which data is sent for printing.
+ \(Note that PostScript files are sent to `ps-printer-name', which see.)
+ 
+@@ -123,7 +123,7 @@ and print the result."
+                  (repeat :tag "Multiple arguments" (string :tag "Argument"))))
+ 
+ (defcustom print-region-function
+-  (if (memq system-type '(ms-dos windows-nt))
++  (if (memq system-type '(ms-dos windows-nt rs2))
+       (progn
+         (declare-function w32-direct-print-region-function "dos-w32")
+         #'w32-direct-print-region-function)
+diff --git a/lisp/ls-lisp.el b/lisp/ls-lisp.el
+index a34e8c3..5543637 100644
+--- a/lisp/ls-lisp.el
++++ b/lisp/ls-lisp.el
+@@ -188,7 +188,7 @@ if emulation is GNU then default is `(links uid gid)'."
+   :group 'ls-lisp)
+ 
+ (defcustom ls-lisp-use-insert-directory-program
+-  (not (memq system-type '(ms-dos windows-nt android)))
++  (not (memq system-type '(ms-dos windows-nt android rs2)))
+   "Non-nil causes ls-lisp to revert back to using `insert-directory-program'.
+ This is useful on platforms where ls-lisp is dumped into Emacs, such as
+ Microsoft Windows, but you would still like to use a program to list
+diff --git a/lisp/mail/feedmail.el b/lisp/mail/feedmail.el
+index ec61894..634b35b 100644
+--- a/lisp/mail/feedmail.el
++++ b/lisp/mail/feedmail.el
+@@ -2508,7 +2508,7 @@ mapped to mostly alphanumerics for safety."
+                   ;; any Bcc).
+ 		  (when fcc
+                     (let ((coding-system-for-write
+-			   (if (and (memq system-type '(ms-dos windows-nt))
++			   (if (and (memq system-type '(ms-dos windows-nt rs2))
+ 				    feedmail-force-binary-write)
+ 			       'no-conversion
+ 			     coding-system-for-write)))
+diff --git a/lisp/mail/rmail.el b/lisp/mail/rmail.el
+index d51a90d..5088eed 100644
+--- a/lisp/mail/rmail.el
++++ b/lisp/mail/rmail.el
+@@ -266,7 +266,7 @@ Otherwise, look for `movemail' in the directories in
+ 	  ;; https://lists.gnu.org/r/bug-gnu-emacs/2008-02/msg00087.html
+ 	  (let ((progname (expand-file-name
+ 			   (concat movemail-program-name
+-				   (if (memq system-type '(ms-dos windows-nt))
++				   (if (memq system-type '(ms-dos windows-nt rs2))
+ 				       ".exe")) dir)))
+ 	    (when (and (not (file-directory-p progname))
+ 		       (file-executable-p progname))
+@@ -1981,7 +1981,7 @@ Value is the size of the newly read mail after conversion."
+ 		    ;; in case of multiple inboxes that need moving.
+ 		    (concat ".newmail-"
+ 			    (file-name-nondirectory
+-			     (if (memq system-type '(windows-nt cygwin ms-dos))
++			     (if (memq system-type '(windows-nt cygwin ms-dos rs2))
+ 				 ;; cannot have colons in file name
+ 				 (string-replace ":" "-" file)
+ 			       file)))
+diff --git a/lisp/man.el b/lisp/man.el
+index 3b59efa..18a34bf 100644
+--- a/lisp/man.el
++++ b/lisp/man.el
+@@ -562,7 +562,7 @@ Otherwise, the value is whatever the function
+   ;; It must be a Bourne-shell.  (Bug#75308, Bug#80212)
+   (if (connection-local-p shell-file-name)
+       (connection-local-value shell-file-name)
+-    (if (memq system-type '(windows-nt ms-dos))
++    (if (memq system-type '(windows-nt ms-dos rs2))
+         shell-file-name
+       "/bin/sh")))
+ 
+diff --git a/lisp/minibuffer.el b/lisp/minibuffer.el
+index 3d1fb7c..a0dd1a8 100644
+--- a/lisp/minibuffer.el
++++ b/lisp/minibuffer.el
+@@ -3115,7 +3115,7 @@ if there was no valid completion, else t."
+   (funcall completion-in-region-function start end collection predicate))
+ 
+ (defcustom read-file-name-completion-ignore-case
+-  (if (memq system-type '(ms-dos windows-nt darwin cygwin))
++  (if (memq system-type '(ms-dos windows-nt darwin cygwin rs2))
+       t nil)
+   "Non-nil means when reading a file name completion ignores case."
+   :type 'boolean
+@@ -3562,7 +3562,7 @@ displaying the *Completions* buffer exists."
+ Useful to give the user default values that won't be substituted."
+   (if (and (not (file-name-quoted-p filename))
+            (file-name-absolute-p filename)
+-           (string-match-p (if (memq system-type '(windows-nt ms-dos))
++           (string-match-p (if (memq system-type '(windows-nt ms-dos rs2))
+                                "[/\\]~" "/~")
+                            (file-local-name filename)))
+       (file-name-quote filename)
+diff --git a/lisp/net/browse-url.el b/lisp/net/browse-url.el
+index ca91736..531f984 100644
+--- a/lisp/net/browse-url.el
++++ b/lisp/net/browse-url.el
+@@ -423,7 +423,7 @@ commands reverses the effect of this variable."
+     ;; it in anonymous cases.  If it's not anonymous the next regexp
+     ;; applies.
+     ("^/\\([^:@/]+@\\)?\\([^:/]+\\):/*" . "ftp://\\1\\2/")
+-    ,@(if (memq system-type '(windows-nt ms-dos))
++    ,@(if (memq system-type '(windows-nt ms-dos rs2))
+           '(("^\\([a-zA-Z]:\\)[\\/]" . "file:///\\1/")
+             ("^[\\/][\\/]+" . "file://")))
+     ("^/+" . "file:///"))
+@@ -1111,7 +1111,7 @@ When called non-interactively, optional second argument ARGS is used
+ instead of `browse-url-new-window-flag'."
+   (apply
+    (cond
+-    ((memq system-type '(windows-nt ms-dos cygwin))
++    ((memq system-type '(windows-nt ms-dos cygwin rs2))
+      'browse-url-default-windows-browser)
+     ((memq system-type '(darwin))
+      'browse-url-default-macosx-browser)
+diff --git a/lisp/net/eww.el b/lisp/net/eww.el
+index 542afa4..f5ab73d 100644
+--- a/lisp/net/eww.el
++++ b/lisp/net/eww.el
+@@ -566,7 +566,7 @@ new buffer instead of reusing the default EWW buffer."
+   (interactive "fFile: \nP")
+   (let ((url-allow-non-local-files t))
+     (eww (concat "file://"
+-	         (and (memq system-type '(windows-nt ms-dos))
++	         (and (memq system-type '(windows-nt ms-dos rs2))
+ 		      "/")
+ 	         (expand-file-name file))
+          new-buffer)))
+diff --git a/lisp/net/ldap.el b/lisp/net/ldap.el
+index 60f165d..faf60a5 100644
+--- a/lisp/net/ldap.el
++++ b/lisp/net/ldap.el
+@@ -716,7 +716,7 @@ same as above."
+ \\(<[\t ]*file://\\)?\\(.*\\)$")
+ 	    (setq name (match-string 1)
+ 		  value (match-string 4))
+-            (when (memq system-type '(windows-nt ms-dos))
++            (when (memq system-type '(windows-nt ms-dos rs2))
+               ;; Need to handle file:///D:/... as generated by
+               ;; OpenLDAP on DOS/Windows as local files.
+               (save-match-data
+diff --git a/lisp/net/mailcap.el b/lisp/net/mailcap.el
+index 27b5e96..d286dca 100644
+--- a/lisp/net/mailcap.el
++++ b/lisp/net/mailcap.el
+@@ -345,7 +345,7 @@ nil means your home directory."
+ 		 directory))
+ 
+ (defvar mailcap-poor-system-types
+-  '(ms-dos windows-nt)
++  '(ms-dos windows-nt rs2)
+   "Systems that don't have a Unix-like directory hierarchy.")
+ 
+ ;;;
+diff --git a/lisp/net/network-stream.el b/lisp/net/network-stream.el
+index 89043fc..1efa51b 100644
+--- a/lisp/net/network-stream.el
++++ b/lisp/net/network-stream.el
+@@ -399,7 +399,7 @@ gnutls-boot (as returned by `gnutls-boot-parameters')."
+ 	      ;; See `starttls-available-p'.  If this predicate
+ 	      ;; changes to allow running under Windows, the error
+ 	      ;; message below should be amended.
+-	      (if (or (memq system-type '(windows-nt ms-dos))
++	      (if (or (memq system-type '(windows-nt ms-dos rs2))
+                       (not (featurep 'starttls)))
+ 		  (concat "Emacs does not support TLS")
+ 		(concat "Emacs does not support TLS, and no external `"
+diff --git a/lisp/net/tramp-ftp.el b/lisp/net/tramp-ftp.el
+index 601690b..46167be 100644
+--- a/lisp/net/tramp-ftp.el
++++ b/lisp/net/tramp-ftp.el
+@@ -76,7 +76,7 @@ present for backward compatibility."
+ 
+   ;;; This regexp recognizes absolute filenames with only one component
+   ;;; on Windows, for the sake of hostname completion.
+-  (and (memq system-type '(ms-dos windows-nt))
++  (and (memq system-type '(ms-dos windows-nt rs2))
+        (or (assoc "^[[:alpha:]]:/[^/:]*\\'" file-name-handler-alist)
+ 	   (setq file-name-handler-alist
+ 		 (cons '("^[:alpha:]]:/[^/:]*\\'" .
+diff --git a/lisp/net/tramp.el b/lisp/net/tramp.el
+index 792887d..7ebebe9 100644
+--- a/lisp/net/tramp.el
++++ b/lisp/net/tramp.el
+@@ -6800,7 +6800,7 @@ If FILENAME is remote, a file name handler is called."
+ 		   #'tramp-crypt-file-name-handler #'tramp-file-name-handler)
+ 	       #'tramp-set-file-uid-gid filename uid gid)
+     ;; On W32 systems, "chown" does not work.
+-    (unless (memq system-type '(ms-dos windows-nt))
++    (unless (memq system-type '(ms-dos windows-nt rs2))
+       (let ((uid (or (and (natnump uid) uid) (tramp-get-local-uid 'integer)))
+ 	    (gid (or (and (natnump gid) gid) (tramp-get-local-gid 'integer))))
+ 	(tramp-call-process
+diff --git a/lisp/org/ob-gnuplot.el b/lisp/org/ob-gnuplot.el
+index eda902f..db86a3e 100644
+--- a/lisp/org/ob-gnuplot.el
++++ b/lisp/org/ob-gnuplot.el
+@@ -215,7 +215,7 @@ This function is called by `org-babel-execute-src-block'."
+ 		    "gnuplot \"%s\""
+ 		    (org-babel-process-file-name
+ 		     script-file
+-		     (if (member system-type '(cygwin windows-nt ms-dos))
++		     (if (member system-type '(cygwin windows-nt ms-dos rs2))
+ 			 t nil))))))
+         (with-temp-buffer
+           (insert (concat body "\n"))
+diff --git a/lisp/org/ob-python.el b/lisp/org/ob-python.el
+index 1cb6834..0eeb805 100644
+--- a/lisp/org/ob-python.el
++++ b/lisp/org/ob-python.el
+@@ -321,7 +321,7 @@ initialized session."
+                   (combine-and-quote-strings
+                    (append (cdr cmd-split)
+                            (when (member system-type
+-                                         '(cygwin windows-nt ms-dos))
++                                         '(cygwin windows-nt ms-dos rs2))
+                              (list "-i"))))))
+             (run-python))
+         (run-python))
+diff --git a/lisp/org/org-clock.el b/lisp/org/org-clock.el
+index b803d0f..c944468 100644
+--- a/lisp/org/org-clock.el
++++ b/lisp/org/org-clock.el
+@@ -1293,7 +1293,7 @@ If `only-dangling-p' is non-nil, only ask to resolve dangling
+ (defvar org-x11idle-exists-p
+   ;; Check that x11idle exists.  But don't do that on DOS/Windows,
+   ;; since the command definitely does NOT exist there.
+-  (and (null (memq system-type '(windows-nt ms-dos)))
++  (and (null (memq system-type '(windows-nt ms-dos rs2)))
+        (executable-find org-clock-x11idle-program-name)
+        ;; Check that x11idle can retrieve the idle time
+        (eq 0 (call-process org-clock-x11idle-program-name))))
+diff --git a/lisp/org/ox-odt.el b/lisp/org/ox-odt.el
+index 03a47c8..30bfb43 100644
+--- a/lisp/org/ox-odt.el
++++ b/lisp/org/ox-odt.el
+@@ -1024,7 +1024,7 @@ See `org-odt--build-date-styles' for implementation details."
+     (let* ((--quote-file-name
+ 	    ;; This is shamelessly stolen from `archive-zip-extract'.
+ 	    (lambda (name)
+-	      (if (or (not (memq system-type '(windows-nt ms-dos)))
++	      (if (or (not (memq system-type '(windows-nt ms-dos rs2)))
+ 		      (and (boundp 'w32-quote-process-args)
+ 			   (null w32-quote-process-args)))
+ 		  (shell-quote-argument name)
+diff --git a/lisp/progmodes/grep.el b/lisp/progmodes/grep.el
+index a5ba32d..d1b5e7b 100644
+--- a/lisp/progmodes/grep.el
++++ b/lisp/progmodes/grep.el
+@@ -758,7 +758,7 @@ The value depends on `grep-command', `grep-template',
+ 	 ;; symbol be quoted if they use forward slashes as directory
+ 	 ;; separators.
+          (quot-xargs-program
+-          (if (and (memq system-type '(ms-dos windows-nt)) (not remote))
++          (if (and (memq system-type '(ms-dos windows-nt rs2)) (not remote))
+               (format "\"%s\"" xargs-program) xargs-program)))
+     ;; There are different defaults on different hosts.  They must be
+     ;; computed for every host once.
+@@ -824,7 +824,7 @@ The value depends on `grep-command', `grep-template',
+ 	      (and (let ((case-fold-search nil))
+                      (re-search-forward (rx "--color" (not (in "a-z"))) nil t))
+ 	           ;; Windows and DOS pipes fail `isatty' detection in Grep.
+-		   (if (memq system-type '(windows-nt ms-dos))
++		   (if (memq system-type '(windows-nt ms-dos rs2))
+ 		       'always 'auto)))))
+ 
+     (unless (and grep-command grep-find-command
+diff --git a/lisp/progmodes/project.el b/lisp/progmodes/project.el
+index 0b8beff..1cf770c 100644
+--- a/lisp/progmodes/project.el
++++ b/lisp/progmodes/project.el
+@@ -582,7 +582,7 @@ project backend implementation of `project-external-roots'.")
+     (Bzr . ".bzr")
+     ;; See the comment above `vc-svn-admin-directory' for why we're
+     ;; duplicating the definition.
+-    (SVN . ,(if (and (memq system-type '(cygwin windows-nt ms-dos))
++    (SVN . ,(if (and (memq system-type '(cygwin windows-nt ms-dos rs2))
+                      (getenv "SVN_ASP_DOT_NET_HACK"))
+                 "_svn"
+               ".svn"))
+diff --git a/lisp/progmodes/sh-script.el b/lisp/progmodes/sh-script.el
+index 1b07311..42d33a6 100644
+--- a/lisp/progmodes/sh-script.el
++++ b/lisp/progmodes/sh-script.el
+@@ -248,7 +248,7 @@ naming the shell."
+    ;; On MSDOS and Windows, collapse $SHELL to lower-case and remove
+    ;; the executable extension, so comparisons with the list of
+    ;; known shells work.
+-   (and (memq system-type '(ms-dos windows-nt))
++   (and (memq system-type '(ms-dos windows-nt rs2))
+ 	(let* ((shell (getenv "SHELL"))
+ 	       (shell-base
+ 		(and shell (file-name-nondirectory shell))))
+diff --git a/lisp/progmodes/xref.el b/lisp/progmodes/xref.el
+index 2c21d08..7f72ea6 100644
+--- a/lisp/progmodes/xref.el
++++ b/lisp/progmodes/xref.el
+@@ -2045,7 +2045,7 @@ If DELIMITED is `symbol', only select matches that span full symbols."
+ ;; But Grep seems to be stable. Even without --line-buffered.
+ (defcustom xref-search-program-alist
+   (let ((xargs-max-chars
+-         (and (memq system-type '(windows-nt ms-dos))
++         (and (memq system-type '(windows-nt ms-dos rs2))
+               "-s 10000 ")))
+     `((grep
+        .
+diff --git a/lisp/ps-bdf.el b/lisp/ps-bdf.el
+index 884fba0..6b45286 100644
+--- a/lisp/ps-bdf.el
++++ b/lisp/ps-bdf.el
+@@ -40,7 +40,7 @@
+ 
+ ;;;###autoload
+ (defcustom bdf-directory-list
+-  (if (memq system-type '(ms-dos windows-nt))
++  (if (memq system-type '(ms-dos windows-nt rs2))
+       (list (expand-file-name "fonts/bdf" installation-directory))
+     '("/usr/local/share/emacs/fonts/bdf"))
+   "List of directories to search for `BDF' font files.
+@@ -51,7 +51,7 @@ The default value is (\"/usr/local/share/emacs/fonts/bdf\")."
+ 
+ ;; MS-DOS and MS-Windows users like to move the binary around after
+ ;; it's built, but the value above is computed at load-up time.
+-(and (memq system-type '(ms-dos windows-nt))
++(and (memq system-type '(ms-dos windows-nt rs2))
+      (setq bdf-directory-list
+ 	   (list (expand-file-name "fonts/bdf" installation-directory))))
+ 
+diff --git a/lisp/ps-print.el b/lisp/ps-print.el
+index ae88786..b69446d 100644
+--- a/lisp/ps-print.el
++++ b/lisp/ps-print.el
+@@ -1738,7 +1738,7 @@ See `ps-lpr-command'."
+   :group 'ps-print-printer)
+ 
+ (defcustom ps-print-region-function
+-  (if (memq system-type '(ms-dos windows-nt))
++  (if (memq system-type '(ms-dos windows-nt rs2))
+       'w32-direct-ps-print-region-function
+     #'call-process-region)
+   "Specify a function to print the region on a PostScript printer.
+diff --git a/lisp/rs2-fns.el b/lisp/rs2-fns.el
+new file mode 100644
+index 0000000..430c78f
+--- /dev/null
++++ b/lisp/rs2-fns.el
+@@ -0,0 +1,37 @@
++;;; rs2-fns.el --- Lisp for Emacs on rs2  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Free Software Foundation, Inc.
++
++;; Package: emacs
++
++;; This file is part of GNU Emacs.
++
++;; GNU Emacs is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; GNU Emacs is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; rs2 is an OS/2 for x86-64: files have DOS names, CMD.EXE is the shell.
++;; This is loaded into the dumped Emacs, after dos-w32.el.
++
++;;; Code:
++
++(declare-function rs2-code-page "rs2.c" ())
++
++(defun default-printer-name ()
++  "Return the device that takes what is printed."
++  "PRN")
++
++(provide 'rs2-fns)
++
++;;; rs2-fns.el ends here
+diff --git a/lisp/shell.el b/lisp/shell.el
+index acaa8e1..e417fec 100644
+--- a/lisp/shell.el
++++ b/lisp/shell.el
+@@ -155,7 +155,7 @@ shell buffer.  The value may depend on the operating system or shell."
+   :group 'shell)
+ 
+ (defcustom shell-file-name-chars
+-  (if (memq system-type '(ms-dos windows-nt cygwin))
++  (if (memq system-type '(ms-dos windows-nt cygwin rs2))
+       "~/A-Za-z0-9_^$!#%&{}@`'.,:()-"
+     "[]~/A-Za-z0-9+@:_.$#%,={}-")
+   "String of characters valid in a file name.
+@@ -165,7 +165,7 @@ shell buffer.  The value may depend on the operating system or shell."
+   :group 'shell)
+ 
+ (defcustom shell-file-name-quote-list
+-  (if (memq system-type '(ms-dos windows-nt))
++  (if (memq system-type '(ms-dos windows-nt rs2))
+       nil
+     (append shell-delimiter-argument-list '(?\s ?$ ?\* ?\! ?\" ?\' ?\` ?\# ?\\)))
+   "List of characters to quote when in a file name.
+@@ -242,7 +242,7 @@ This mirrors the optional behavior of tcsh."
+   :group 'shell-directories)
+ 
+ (defcustom shell-chdrive-regexp
+-  (if (memq system-type '(ms-dos windows-nt))
++  (if (memq system-type '(ms-dos windows-nt rs2))
+       ; NetWare allows the five chars between upper and lower alphabetics.
+       "[]a-zA-Z^_`[\\]:"
+     nil)
+@@ -446,7 +446,7 @@ can be determined, a default according to the shell type is used."
+               "[\"']"
+               "\\|\\$\\(?:\\([[:alpha:]][[:alnum:]]*\\)"
+               "\\|{\\(?1:[^{}]+\\)}\\)"
+-              (when (memq system-type '(ms-dos windows-nt))
++              (when (memq system-type '(ms-dos windows-nt rs2))
+                 "\\|%\\(?1:[^\\/]*\\)%")
+               (when comint-file-name-quote-list
+                 "\\|\\\\\\(.\\)")))
+@@ -1403,7 +1403,7 @@ Returns t if successful."
+ 	 (path-dirs
+ 	  ;; Ignore `exec-directory', the last entry in `exec-path'.
+           (append (cdr (reverse (exec-path)))
+-	          (if (and (memq system-type '(windows-nt ms-dos))
++	          (if (and (memq system-type '(windows-nt ms-dos rs2))
+                            (not (file-remote-p default-directory)))
+                       '("."))))
+ 	 (cwd (file-name-as-directory (expand-file-name default-directory)))
+diff --git a/lisp/startup.el b/lisp/startup.el
+index 24cb3fc..25c669c 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -481,7 +481,7 @@ DIRS are relative."
+ 		;;Don't go all the way to the nil terminator.
+ 		(cdr tail)
+ 		(not (equal thisdir (car tail)))
+-		(not (and (memq system-type '(ms-dos windows-nt))
++		(not (and (memq system-type '(ms-dos windows-nt rs2))
+ 			  (equal (downcase thisdir) (downcase (car tail))))))
+       (setq tail (cdr tail)))
+     ;;Splice the new section in.
+@@ -641,7 +641,7 @@ It is the default value of the variable `top-level'."
+     ;; done before calling set-locale-environment, as the latter might
+     ;; use these mnemonics.
+     (cond
+-     ((memq system-type '(ms-dos windows-nt))
++     ((memq system-type '(ms-dos windows-nt rs2))
+       (setq eol-mnemonic-unix "(Unix)"
+ 	    eol-mnemonic-mac  "(Mac)"))
+      (t                                   ; this is for Unix/GNU/Linux systems
+@@ -1489,7 +1489,7 @@ please check its value")
+                              ;; even if invoked with "-u USER", or
+                              ;; if $USER or $LOGNAME are set to
+                              ;; something different.
+-                             (if (memq system-type '(windows-nt ms-dos))
++                             (if (memq system-type '(windows-nt ms-dos rs2))
+                                  "~"
+                                (concat "~" init-file-user))))
+           nil
+@@ -3153,12 +3153,12 @@ nil default-directory" name)
+     ;; That is significant on some systems.
+     ;; However, /// at the beginning is supposed to mean just /, not //.
+     (if (string-match
+-	 (if (memq system-type '(ms-dos windows-nt))
++	 (if (memq system-type '(ms-dos windows-nt rs2))
+ 	     "^\\([\\/][\\/][\\/]\\)+"
+ 	   "^///+")
+ 	 file)
+ 	(setq file (replace-match "/" t t file)))
+-    (if (memq system-type '(ms-dos windows-nt))
++    (if (memq system-type '(ms-dos windows-nt rs2))
+ 	(while (string-match "\\([\\/][\\/]\\)+" file 1)
+ 	  (setq file (replace-match "/" t t file)))
+       (while (string-match "//+" file 1)
+diff --git a/lisp/subr.el b/lisp/subr.el
+index b465738..547a495 100644
+--- a/lisp/subr.el
++++ b/lisp/subr.el
+@@ -4692,7 +4692,7 @@ according to POSIX shell quoting rules, regardless of the
+ system's shell."
+   (declare (important-return-value t))
+   (cond
+-   ((and (not posix) (eq system-type 'ms-dos))
++   ((and (not posix) (memq system-type '(ms-dos rs2)))
+     ;; Quote using double quotes, but escape any existing quotes in
+     ;; the argument with backslashes.
+     (let ((result "")
+diff --git a/lisp/term.el b/lisp/term.el
+index 7969717..4a368a5 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -4580,7 +4580,7 @@ Return t if this is a Unix-based system, where serial ports are
+ files, such as /dev/ttyS0.
+ Return nil if this is Windows or DOS, where serial ports have
+ special identifiers such as COM1."
+-  (not (memq system-type '(windows-nt cygwin ms-dos))))
++  (not (memq system-type '(windows-nt cygwin ms-dos rs2))))
+ 
+ (defvar serial-name-history
+   (if (serial-port-is-file-p)
+diff --git a/lisp/term/rs2.el b/lisp/term/rs2.el
+new file mode 100644
+index 0000000..3e81231
+--- /dev/null
++++ b/lisp/term/rs2.el
+@@ -0,0 +1,35 @@
++;;; rs2.el --- the console of rs2  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Free Software Foundation, Inc.
++
++;; This file is part of GNU Emacs.
++
++;; GNU Emacs is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; GNU Emacs is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Code:
++
++(require 'term/xterm)
++
++(defun terminal-init-rs2 ()
++  "Terminal initialization function for the console of rs2."
++  ;; Keys come as xterm sends them.
++  (let ((map (copy-keymap xterm-function-map)))
++    (set-keymap-parent map (keymap-parent input-decode-map))
++    (set-keymap-parent input-decode-map map))
++  (tty-register-default-colors)
++  (tty-set-up-initial-frame-faces))
++
++(provide 'term/rs2)
++
++;;; rs2.el ends here
+diff --git a/lisp/textmodes/artist.el b/lisp/textmodes/artist.el
+index f01e636..82cba24 100644
+--- a/lisp/textmodes/artist.el
++++ b/lisp/textmodes/artist.el
+@@ -2839,7 +2839,7 @@ Returns a list of strings."
+   "Read any extra arguments for figlet."
+   (interactive)
+   (let* ((avail-fonts
+-          (if (memq system-type '(windows-nt ms-dos))
++          (if (memq system-type '(windows-nt ms-dos rs2))
+               (artist-figlet-get-font-list-windows)
+             (artist-figlet-get-font-list)))
+          (font (completing-read (format-prompt "Select font"
+diff --git a/lisp/url/url-file.el b/lisp/url/url-file.el
+index 27daf61..676f663 100644
+--- a/lisp/url/url-file.el
++++ b/lisp/url/url-file.el
+@@ -110,7 +110,7 @@ it up to them."
+ 		     (concat "/" (or user "anonymous") "@" site ":" file))
+ 		    ;; file: URL on Windows.
+ 		    ((and (string-match "\\`/[a-zA-Z]:/" file)
+-			  (memq system-type '(ms-dos windows-nt)))
++			  (memq system-type '(ms-dos windows-nt rs2)))
+ 		     (substring file 1))
+ 		    ;; file: URL with a file:/bar:/foo-like spec.
+ 		    ((and (not url-allow-non-local-files)
+diff --git a/lisp/vc/ediff-diff.el b/lisp/vc/ediff-diff.el
+index 59208bd..616fd1f 100644
+--- a/lisp/vc/ediff-diff.el
++++ b/lisp/vc/ediff-diff.el
+@@ -46,7 +46,7 @@ Must produce output compatible with Unix's diff3 program."
+ (fset 'ediff-set-actual-diff-options (lambda () nil))
+ 
+ (defcustom ediff-shell
+-  (cond ((memq system-type '(ms-dos windows-nt))
++  (cond ((memq system-type '(ms-dos windows-nt rs2))
+ 	 shell-file-name) ; no standard name on MS-DOS
+ 	(t  "sh")) ; UNIX
+   "The shell used to run diff and patch.
+@@ -73,7 +73,7 @@ are `-I REGEXP', to ignore changes whose lines match the REGEXP."
+   (ediff-set-actual-diff-options))
+ 
+ (defcustom ediff-diff-options
+-  (if (memq system-type '(ms-dos windows-nt)) "--binary" "")
++  (if (memq system-type '(ms-dos windows-nt rs2)) "--binary" "")
+   "Options to pass to `ediff-diff-program'.
+ If Unix diff is used as `ediff-diff-program',
+ then a useful option is `-w', to ignore space.
+@@ -1171,7 +1171,7 @@ are ignored."
+           ;; default-directory may be on some remote machine
+           ;; (e.g. accessed via Tramp or url-handler) or a non-existing dir.
+           (setq default-directory "/")
+-          (if (or (memq system-type '(ms-dos windows-nt))
++          (if (or (memq system-type '(ms-dos windows-nt rs2))
+                   synch)
+               ;; In Windows do it synchronously, since Windows doesn't let us
+               ;; delete files used by other processes. Thus, in ediff-buffers
+diff --git a/lisp/vc/vc-annotate.el b/lisp/vc/vc-annotate.el
+index 42dbbbb..6d4e092 100644
+--- a/lisp/vc/vc-annotate.el
++++ b/lisp/vc/vc-annotate.el
+@@ -458,7 +458,7 @@ should be applied to the background or to the foreground."
+         ;; which will show ^M characters in the Annotate buffer.  (One
+         ;; known case in point is "svn annotate".)  Prevent that by
+         ;; forcing DOS EOL decoding.
+-        (if (memq system-type '(windows-nt ms-dos))
++        (if (memq system-type '(windows-nt ms-dos rs2))
+             (setq coding-system-for-read
+                   (coding-system-change-eol-conversion coding-system-for-read
+                                                        'dos)))
+diff --git a/lisp/vc/vc-bzr.el b/lisp/vc/vc-bzr.el
+index 1be1f6d..0e290d3 100644
+--- a/lisp/vc/vc-bzr.el
++++ b/lisp/vc/vc-bzr.el
+@@ -594,7 +594,7 @@ Returns nil if unable to find this information."
+ 		     ;; look there for the version information.
+ 		     (when (re-search-forward "file://\\(.+\\)" nil t)
+ 		       (let ((l-c-parent-dir (match-string 1)))
+-			 (when (and (memq system-type '(ms-dos windows-nt))
++			 (when (and (memq system-type '(ms-dos windows-nt rs2))
+ 				    (string-match-p "^/[[:alpha:]]:"
+                                                     l-c-parent-dir))
+ 			   ;;; The non-Windows code takes a shortcut by using
+diff --git a/lisp/vc/vc-svn.el b/lisp/vc/vc-svn.el
+index 1270436..bf3ff23 100644
+--- a/lisp/vc/vc-svn.el
++++ b/lisp/vc/vc-svn.el
+@@ -121,7 +121,7 @@ A value of `default' means to use the value of `vc-resolve-conflicts'."
+ ;; at dump time.
+ ;; ;;;###autoload
+ (defconst vc-svn-admin-directory
+-  (cond ((and (memq system-type '(cygwin windows-nt ms-dos))
++  (cond ((and (memq system-type '(cygwin windows-nt ms-dos rs2))
+ 	      (getenv "SVN_ASP_DOT_NET_HACK"))
+ 	 "_svn")
+ 	(t ".svn"))
+@@ -202,7 +202,7 @@ A value of `default' means to use the value of `vc-resolve-conflicts'."
+     (while (re-search-forward re nil t)
+       (let ((state (cdr (assq (aref (match-string 1) 0) state-map)))
+             (propstat (cdr (assq (aref (match-string 2) 0) state-map)))
+-            (filename (if (memq system-type '(windows-nt ms-dos))
++            (filename (if (memq system-type '(windows-nt ms-dos rs2))
+                           (string-replace "\\" "/" (match-string 4))
+                         (match-string 4))))
+         (and (memq propstat '(conflict edited))
+diff --git a/lisp/vc/vc.el b/lisp/vc/vc.el
+index 2e0e185..4e6764f 100644
+--- a/lisp/vc/vc.el
++++ b/lisp/vc/vc.el
+@@ -2849,7 +2849,7 @@ Return t if the buffer had changes, nil otherwise."
+     ;; Git always produces Unix EOLs in the parts that didn't come
+     ;; from the file, and wants to see any CR characters when applying
+     ;; patches.
+-    (if (and (memq system-type '(windows-nt ms-dos))
++    (if (and (memq system-type '(windows-nt ms-dos rs2))
+              (not (eq (car vc-fileset) 'Git)))
+ 	(setq coding-system-for-read
+ 	      (coding-system-change-eol-conversion coding-system-for-read
+diff --git a/lisp/woman.el b/lisp/woman.el
+index dc100c6..245e9e8 100644
+--- a/lisp/woman.el
++++ b/lisp/woman.el
+@@ -415,7 +415,7 @@ As a special case, if PATHS is nil then replace it by calling
+   ;; Based on suggestions by Jari Aalto and Eli Zaretskii.
+   ;; parse-colon-path returns nil for a null path component and
+   ;; an empty substring of MANPATH denotes the default list.
+-  (if (memq system-type '(windows-nt ms-dos))
++  (if (memq system-type '(windows-nt ms-dos rs2))
+       (cond ((null paths)
+ 	     (mapcar #'woman-Cyg-to-Win (woman-parse-man.conf)))
+ 	    ((string-search ";" paths)
+@@ -1382,7 +1382,7 @@ Any UN*X-style environment variables are evaluated first."
+   ;; including `.' and `..', so remove any trailing / !!!
+   (if (string= (substring dir -1) "/")
+       (setq dir (substring dir 0 -1)))
+-  (if (memq system-type '(windows-nt ms-dos cygwin)) ; what else?
++  (if (memq system-type '(windows-nt ms-dos cygwin rs2)) ; what else?
+       ;; Match capitalization used by `file-name-directory':
+       (setq dir (concat (file-name-directory dir)
+ 			(file-name-nondirectory dir))))
+diff --git a/src/callproc.c b/src/callproc.c
+index 7eb245f..d5f828f 100644
+--- a/src/callproc.c
++++ b/src/callproc.c
+@@ -51,6 +51,10 @@ extern char **environ;
+ 
+ #include "lisp.h"
+ 
++#ifdef RS2
++# include "rs2.h"
++#endif
++
+ #ifdef SETUP_SLAVE_PTY
+ # include <sys/stream.h>
+ # include <sys/stropts.h>
+@@ -972,7 +976,7 @@ create_temp_file (ptrdiff_t nargs, Lisp_Object *args,
+   else
+     {
+       char *outf;
+-#ifndef DOS_NT
++#ifndef DOS_FILES
+       outf = getenv ("TMPDIR");
+       tmpdir = build_string (outf ? outf : "/tmp/");
+ #else /* DOS_NT */
+@@ -1194,7 +1198,7 @@ add_env (char **env, char **new_env, char *string)
+   return new_env;
+ }
+ 
+-#ifndef DOS_NT
++#if !defined DOS_NT && !defined RS2
+ 
+ /* 'exec' failed inside a child running NAME, with error number ERR.
+    Possibly a vforked child needed to allocate a large vector on the
+@@ -1217,6 +1221,8 @@ exec_failed (char const *name, int err)
+ 
+ #endif
+ 
++#ifndef RS2	/* rs2.c starts programs.  */
++
+ /* This is the last thing run in a newly forked inferior
+    either synchronous or asynchronous.
+    Copy descriptors IN, OUT and ERR as descriptors 0, 1 and 2.
+@@ -1319,6 +1325,8 @@ child_setup (int in, int out, int err, char **new_argv, char **env,
+ #endif  /* not WINDOWSNT */
+ }
+ 
++#endif /* !RS2 */
++
+ #if USABLE_POSIX_SPAWN
+ 
+ /* Set up ACTIONS and ATTRIBUTES for `posix_spawn'.  Return an error
+@@ -1443,6 +1451,9 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
+              const char *pty_name, bool pty_in, bool pty_out,
+              const sigset_t *oldset)
+ {
++#ifdef RS2
++  return rs2_spawn (newpid, std_in, std_out, std_err, argv, envp, cwd);
++#else
+ #if defined HAVE_ANDROID && !defined ANDROID_STUBIFY
+   /* Android 10 and later don't allow directly executing programs
+      installed in the application data directory.  Emacs provides a
+@@ -1675,6 +1686,7 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
+   eassert (0 < pid);
+   *newpid = pid;
+   return 0;
++#endif /* !RS2 */
+ }
+ 
+ static bool
+@@ -1829,7 +1841,7 @@ make_environment_block (Lisp_Object current_dir)
+     memcpy (pwd_var, "PWD=", 4);
+     lispstpcpy (temp, current_dir);
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+     /* Get past the drive letter, so that d:/ is left alone.  */
+     if (i > 2 && IS_DEVICE_SEP (temp[1]) && IS_DIRECTORY_SEP (temp[2]))
+       {
+@@ -2040,6 +2052,14 @@ init_callproc (void)
+   /* The Android shell is found under /system/bin, not /bin.  */
+   Vshell_file_name = build_string (sh ? sh : "/system/bin/sh");
+ #else
++#ifdef RS2
++  if (!sh)
++    sh = getenv ("COMSPEC");
++  if (!sh)
++    sh = (char *) "CMD.EXE";
++  sh = xstrdup (sh);
++  dostounix_filename (sh);
++#endif
+   Vshell_file_name = build_string (sh ? sh : "/bin/sh");
+ #endif
+ 
+@@ -2051,12 +2071,14 @@ init_callproc (void)
+       /* On MS-Windows, PATH_GAME normally starts with a literal
+ 	 "%emacs_dir%", so it will never work without some tweaking.  */
+       cpath_game = w32_relocate (cpath_game);
++#elif defined RS2
++      cpath_game = rs2_relocate (cpath_game);
+ #endif
+       Lisp_Object path_game = build_unibyte_string (cpath_game);
+       if (file_accessible_directory_p (path_game))
+ 	gamedir = path_game;
+       else if (errno != ENOENT && errno != ENOTDIR
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	       /* DOS/Windows sometimes return EACCES for bad file names  */
+ 	       && errno != EACCES
+ #endif
+diff --git a/src/conf_post.h b/src/conf_post.h
+index 5b7548f..5c67b06 100644
+--- a/src/conf_post.h
++++ b/src/conf_post.h
+@@ -29,6 +29,24 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ # define NDEBUG
+ #endif
+ 
++#ifdef __RS2__
++# define RS2
++#endif
++#if defined RS2 && !defined __ASSEMBLER__
++/* There are no process groups; one of a process's own stands for them.  */
++extern int rs2_getpid (void);
++# define getpgrp() rs2_getpid ()
++# define tcgetpgrp(fd) (isatty (fd) ? rs2_getpid () : -1)
++# define tcsetpgrp(fd, pgid) 0
++# define setpgid(pid, pgid) 0
++#endif
++
++/* File names have drive letters and may have backslashes.  (DOS_NT says
++   much more than that.)  */
++#if defined DOS_NT || defined RS2
++# define DOS_FILES
++#endif
++
+ /* To help make dependencies clearer elsewhere, this file typically
+    does not #include other files.  The exception is ms-w32.h (DOS_NT
+    only) because it historically was included here and changing that
+diff --git a/src/emacs.c b/src/emacs.c
+index 11fe567..b3ee2ed 100644
+--- a/src/emacs.c
++++ b/src/emacs.c
+@@ -61,6 +61,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include "cygw32.h"
+ #endif
+ 
++#ifdef RS2
++#include "rs2.h"
++#endif
++
+ #ifdef MSDOS
+ #include <binary-io.h>
+ #include "dosfns.h"
+@@ -770,7 +774,7 @@ default_PATH (void)
+ 
+       path = buf;
+ 
+-#elif defined DOS_NT
++#elif defined DOS_FILES
+       /* This is not exactly what Windows does when there's no PATH (see
+          documentation of CreateProcessW), but it's a good-enough
+          approximation.  */
+@@ -817,7 +821,12 @@ find_emacs_executable (char const *argv0, ptrdiff_t *candidate_size)
+ 
+   /* Use xstrdup etc. to allocate storage, so as to call our private
+      implementation of malloc, since the caller calls our free.  */
+-#ifdef WINDOWSNT
++#ifdef RS2
++  char *candidate = xstrdup (getexecname ());
++  dostounix_filename (candidate);
++  *candidate_size = strlen (candidate) + 1;
++  return candidate;
++#elif defined WINDOWSNT
+   char *prog_fname = w32_my_exename ();
+   if (prog_fname)
+     *candidate_size = strlen (prog_fname) + 1;
+@@ -968,7 +977,7 @@ load_pdump (int argc, char **argv, char *dump_file)
+   ptrdiff_t hexbuf_size;
+   char *hexbuf;
+   const char *strip_suffix =
+-#if defined DOS_NT || defined CYGWIN
++#if defined DOS_FILES || defined CYGWIN
+     ".exe"
+ #else
+     NULL
+@@ -1054,6 +1063,8 @@ load_pdump (int argc, char **argv, char *dump_file)
+   path_exec = w32_relocate (path_exec);
+ #elif defined (HAVE_NS)
+   path_exec = ns_relocate (path_exec);
++#elif defined RS2
++  path_exec = rs2_relocate (path_exec);
+ #endif
+ 
+   /* Look for "emacs-FINGERPRINT.pdmp" in PATH_EXEC.  We hardcode
+@@ -1122,7 +1133,7 @@ load_pdump (int argc, char **argv, char *dump_file)
+ 	  xfree (dump_file);
+ 	  dump_file = xmalloc (needed);
+ 	}
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+       ptrdiff_t argv0_len = strlen (argv0_base);
+       if (argv0_len >= 4
+ 	  && c_strcasecmp (argv0_base + argv0_len - 4, ".exe") == 0)
+@@ -1762,7 +1773,7 @@ android_emacs_init (int argc, char **argv, char *dump_file)
+ 
+   if (daemon_type > 0)
+     {
+-#ifndef DOS_NT
++#if !defined DOS_NT && !defined RS2
+       if (daemon_type == 2)
+         {
+           /* Start as a background daemon: fork a new child process which
+@@ -1949,6 +1960,9 @@ Using an Emacs configured with --with-x-toolkit=lucid does not have this problem
+ #endif
+ 
+   init_signals ();
++#ifdef RS2
++  init_rs2 ();
++#endif
+ 
+   noninteractive1 = noninteractive;
+ 
+@@ -2330,6 +2344,9 @@ Using an Emacs configured with --with-x-toolkit=lucid does not have this problem
+       syms_of_macros ();
+       syms_of_marker ();
+       syms_of_minibuf ();
++#ifdef RS2
++      syms_of_rs2 ();
++#endif
+       syms_of_process ();
+       syms_of_search ();
+       syms_of_sysdep ();
+@@ -3298,11 +3315,15 @@ decode_env_path (const char *evarname, const char *defalt, bool empty)
+       if (path)
+ 	path = ns_relocate (path);
+ #endif
++#ifdef RS2
++      if (path)
++	path = rs2_relocate (path);
++#endif
+ #ifdef WINDOWSNT
+       defaulted = 1;
+ #endif
+     }
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* Ensure values from the environment use the proper directory separator.  */
+   if (path)
+     {
+diff --git a/src/fileio.c b/src/fileio.c
+index eb64b59..8594fb4 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -81,13 +81,17 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include <sys/param.h>
+ #endif
+ 
+-#ifdef DOS_NT
++#ifdef RS2
++#include "rs2.h"
++#endif
++
++#ifdef DOS_FILES
+ /* On Windows, drive letters must be alphabetic - on DOS, the Netware
+    redirector allows the six letters between 'Z' and 'a' as well.  */
+ #ifdef MSDOS
+ #define IS_DRIVE(x) ((x) >= 'A' && (x) <= 'z')
+ #endif
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ #define IS_DRIVE(x) c_isalpha (x)
+ #endif
+ /* Need to lower-case the drive letter, or else expanded
+@@ -438,7 +442,7 @@ file_name_directory (Lisp_Object filename)
+   char const *p = beg + SBYTES (filename);
+ 
+   while (p != beg && !IS_DIRECTORY_SEP (p[-1])
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	 /* only recognize drive specifier at the beginning */
+ 	 && !(p[-1] == ':'
+ 	      /* handle the "/:d:foo" and "/:foo" cases correctly  */
+@@ -449,7 +453,7 @@ file_name_directory (Lisp_Object filename)
+ 
+   if (p == beg)
+     return Qnil;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* Expansion of "c:" to drive and default directory.  */
+   Lisp_Object tem_fn;
+   USE_SAFE_ALLOCA;
+@@ -501,9 +505,9 @@ file_name_directory (Lisp_Object filename)
+     }
+   SAFE_FREE ();
+   return tem_fn;
+-#else  /* DOS_NT */
++#else  /* DOS_FILES */
+   return make_specified_string (beg, -1, p - beg, STRING_MULTIBYTE (filename));
+-#endif	/* DOS_NT */
++#endif	/* DOS_FILES */
+ }
+ 
+ DEFUN ("file-name-directory", Ffile_name_directory, Sfile_name_directory,
+@@ -560,7 +564,7 @@ or the entire name if it contains no slash.  */)
+   end = p = beg + SBYTES (filename);
+ 
+   while (p != beg && !IS_DIRECTORY_SEP (p[-1])
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	 /* only recognize drive specifier at beginning */
+ 	 && !(p[-1] == ':'
+ 	      /* handle the "/:d:foo" case correctly  */
+@@ -625,7 +629,7 @@ file_name_as_directory (char *dst, const char *src, ptrdiff_t srclen,
+   if (!IS_DIRECTORY_SEP (dst[srclen - 1]))
+     dst[srclen++] = DIRECTORY_SEP;
+   dst[srclen] = 0;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   dostounix_filename (dst);
+ #endif
+   return srclen;
+@@ -686,7 +690,7 @@ directory_file_name (char *dst, char *src, ptrdiff_t srclen, bool multibyte)
+      and longer as if they were "/".  */
+   if (! (srclen == 2 && IS_DIRECTORY_SEP (src[0])))
+     while (srclen > 1
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	   && !(srclen > 2 && IS_DEVICE_SEP (src[srclen - 2]))
+ #endif
+ 	   && IS_DIRECTORY_SEP (src[srclen - 1]))
+@@ -694,7 +698,7 @@ directory_file_name (char *dst, char *src, ptrdiff_t srclen, bool multibyte)
+ 
+   memcpy (dst, src, srclen);
+   dst[srclen] = 0;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   dostounix_filename (dst);
+ #endif
+   return srclen;
+@@ -1035,11 +1039,11 @@ the root directory.  */)
+   char *target;
+ 
+   ptrdiff_t tlen;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   int drive = 0;
+   bool collapse_newdir = true;
+   bool is_escaped = 0;
+-#endif /* DOS_NT */
++#endif /* DOS_FILES */
+   ptrdiff_t length, nbytes;
+   Lisp_Object handler, result, handled_name;
+   bool multibyte;
+@@ -1064,8 +1068,8 @@ the root directory.  */)
+   /* As a last resort, we may have to use the root as
+      default_directory below.  */
+   Lisp_Object root;
+-#ifdef DOS_NT
+-      /* "/" is not considered a root directory on DOS_NT, so using it
++#ifdef DOS_FILES
++      /* "/" is not considered a root directory on DOS_FILES, so using it
+ 	 as default_directory causes an infinite recursion in, e.g.,
+ 	 the following:
+ 
+@@ -1140,7 +1144,7 @@ the root directory.  */)
+ 	/* Save time in some common cases - as long as default_directory
+ 	   is not relative, it can be canonicalized with name below (if it
+ 	   is needed at all) without requiring it to be expanded now.  */
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	/* Detect MSDOS file names with drive specifiers.  */
+ 	&& ! (IS_DRIVE (o[0]) && IS_DEVICE_SEP (o[1])
+ 	      && IS_DIRECTORY_SEP (o[2]))
+@@ -1149,15 +1153,15 @@ the root directory.  */)
+ 	   including the default directory twice in the expanded
+ 	   result.  */
+ 	&& ! (o[0] == '/' && o[1] == ':')
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	/* Detect Windows file names in UNC format.  */
+ 	&& ! (IS_DIRECTORY_SEP (o[0]) && IS_DIRECTORY_SEP (o[1]))
+ #endif
+-#else /* not DOS_NT */
++#else /* not DOS_FILES */
+       /* Detect Unix absolute file names (/... alone is not absolute on
+ 	 DOS or Windows).  */
+ 	&& ! (IS_DIRECTORY_SEP (o[0]))
+-#endif /* not DOS_NT */
++#endif /* not DOS_FILES */
+ 	)
+       {
+ 	default_directory = Fexpand_file_name (default_directory, Qnil);
+@@ -1264,7 +1268,7 @@ the root directory.  */)
+   SAFE_ALLOCA_STRING (nm, name);
+   nmlim = nm + SBYTES (name);
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* Note if special escape prefix is present, but remove for now.  */
+   if (nm[0] == '/' && nm[1] == ':')
+     {
+@@ -1281,7 +1285,7 @@ the root directory.  */)
+       nm += 2;
+     }
+ 
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+   /* If we see "c://somedir", we want to strip the first slash after the
+      colon when stripping the drive letter.  Otherwise, this expands to
+      "//somedir".  */
+@@ -1293,7 +1297,7 @@ the root directory.  */)
+       && !IS_DIRECTORY_SEP (nm[2]))
+     drive = 0;
+ #endif /* WINDOWSNT */
+-#endif /* DOS_NT */
++#endif /* DOS_FILES */
+ 
+   /* If nm is absolute, look for `/./' or `/../' or `//''sequences; if
+      none are found, we can probably return right away.  We will avoid
+@@ -1303,7 +1307,7 @@ the root directory.  */)
+ #ifdef MSDOS
+       && drive && !is_escaped
+ #endif
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+       && (drive || IS_DIRECTORY_SEP (nm[1])) && !is_escaped
+ #endif
+       )
+@@ -1339,11 +1343,11 @@ the root directory.  */)
+ 	}
+       if (!lose)
+ 	{
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	  /* Make sure directories are all separated with /, but
+ 	     avoid allocation of a new string when not required. */
+ 	  dostounix_filename (nm);
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	  if (IS_DIRECTORY_SEP (nm[1]))
+ 	    {
+ 	      if (strcmp (nm, SSDATA (name)) != 0)
+@@ -1363,10 +1367,10 @@ the root directory.  */)
+ 	  if (!NILP (Vw32_downcase_file_names))
+ 	    name = Fdowncase (name);
+ #endif
+-#else /* not DOS_NT */
++#else /* not DOS_FILES */
+ 	  if (strcmp (nm, SSDATA (name)) != 0)
+ 	    name = make_specified_string (nm, -1, nmlim - nm, multibyte);
+-#endif /* not DOS_NT */
++#endif /* not DOS_FILES */
+ 	  SAFE_FREE ();
+ 	  return name;
+ 	}
+@@ -1391,7 +1395,7 @@ the root directory.  */)
+   newdir = newdirlim = 0;
+ 
+   if (nm[0] == '~'		/* prefix ~ */
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+     && !is_escaped		/* don't expand ~ in escaped file names */
+ #endif
+       )
+@@ -1415,7 +1419,7 @@ the root directory.  */)
+ 	    }
+ 	  else if (!multibyte && STRING_MULTIBYTE (tem))
+ 	    multibyte = 1;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	  collapse_newdir = false;
+ #endif
+ 	}
+@@ -1437,7 +1441,7 @@ the root directory.  */)
+ 
+ 	      while (*++nm && !IS_DIRECTORY_SEP (*nm))
+ 		continue;
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	      collapse_newdir = false;
+ #endif
+ 	    }
+@@ -1447,7 +1451,7 @@ the root directory.  */)
+ 	}
+     }
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* On DOS and Windows, nm is absolute if a drive name was specified;
+      use the drive's current directory as the prefix if needed.  */
+   if (!newdir && drive)
+@@ -1482,17 +1486,17 @@ the root directory.  */)
+ 	}
+       newdir = adir;
+     }
+-#endif /* DOS_NT */
++#endif /* DOS_FILES */
+ 
+   /* Finally, if no prefix has been specified and nm is not absolute,
+      then it must be expanded relative to default_directory.  */
+ 
+   if (1
+-#ifndef DOS_NT
++#ifndef DOS_FILES
+       /* /... alone is not absolute on DOS and Windows.  */
+       && !IS_DIRECTORY_SEP (nm[0])
+ #endif
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+       && !(IS_DIRECTORY_SEP (nm[0]) && IS_DIRECTORY_SEP (nm[1])
+ 	   && !IS_DIRECTORY_SEP (nm[2]))
+ #endif
+@@ -1500,7 +1504,7 @@ the root directory.  */)
+     {
+       newdir = SSDATA (default_directory);
+       newdirlim = newdir + SBYTES (default_directory);
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+       /* Note if special escape prefix is present, but remove for now.  */
+       if (newdir[0] == '/' && newdir[1] == ':')
+ 	{
+@@ -1510,7 +1514,7 @@ the root directory.  */)
+ #endif
+     }
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   if (newdir)
+     {
+       /* First ensure newdir is an absolute name.  */
+@@ -1518,7 +1522,7 @@ the root directory.  */)
+ 	  /* Detect MSDOS file names with drive specifiers.  */
+ 	  ! (IS_DRIVE (newdir[0])
+ 	     && IS_DEVICE_SEP (newdir[1]) && IS_DIRECTORY_SEP (newdir[2]))
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	  /* Detect Windows file names in UNC format.  */
+ 	  && ! (IS_DIRECTORY_SEP (newdir[0]) && IS_DIRECTORY_SEP (newdir[1])
+ 		&& !IS_DIRECTORY_SEP (newdir[2]))
+@@ -1586,7 +1590,7 @@ the root directory.  */)
+          (//server/share for UNC, nothing otherwise).  */
+       if (IS_DIRECTORY_SEP (nm[0]) && collapse_newdir)
+ 	{
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	  if (IS_DIRECTORY_SEP (newdir[0]) && IS_DIRECTORY_SEP (newdir[1])
+ 	      && !IS_DIRECTORY_SEP (newdir[2]))
+ 	    {
+@@ -1604,7 +1608,7 @@ the root directory.  */)
+ 	    newdir = newdirlim = "";
+ 	}
+     }
+-#endif /* DOS_NT */
++#endif /* DOS_FILES */
+ 
+   /* Ignore any slash at the end of newdir, unless newdir is
+      just "/" or "//".  */
+@@ -1616,15 +1620,15 @@ the root directory.  */)
+   /* Now concatenate the directory and name to new space in the stack frame.  */
+   tlen = length + file_name_as_directory_slop + (nmlim - nm) + 1;
+   eassert (tlen >= file_name_as_directory_slop + 1);
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* Reserve space for drive specifier and escape prefix, since either
+      or both may need to be inserted.  (The Microsoft x86 compiler
+      produces incorrect code if the following two lines are combined.)  */
+   target = SAFE_ALLOCA (tlen + 4);
+   target += 4;
+-#else  /* not DOS_NT */
++#else  /* not DOS_FILES */
+   target = SAFE_ALLOCA (tlen);
+-#endif /* not DOS_NT */
++#endif /* not DOS_FILES */
+   *target = 0;
+   nbytes = 0;
+ 
+@@ -1632,7 +1636,7 @@ the root directory.  */)
+     {
+       if (nm[0] == 0 || IS_DIRECTORY_SEP (nm[0]))
+ 	{
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ 	  /* If newdir is effectively "C:/", then the drive letter will have
+ 	     been stripped and newdir will be "/".  Concatenating with an
+ 	     absolute directory in nm produces "//", which will then be
+@@ -1677,23 +1681,23 @@ the root directory.  */)
+ 	  }
+ 	else if (p[1] == '.' && p[2] == '.'
+ 		 /* `/../' is the "superroot" on certain file systems.
+-		    Turned off on DOS_NT systems because they have no
++		    Turned off on DOS_FILES systems because they have no
+ 		    "superroot" and because this causes us to produce
+ 		    file names like "d:/../foo" which fail file-related
+ 		    functions of the underlying OS.  (To reproduce, try a
+ 		    long series of "../../" in default_directory, longer
+ 		    than the number of levels from the root.)  */
+-#ifndef DOS_NT
++#ifndef DOS_FILES
+ 		 && o != target
+ #endif
+ 		 && (IS_DIRECTORY_SEP (p[3]) || p[3] == 0))
+ 	  {
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	    char *prev_o = o;
+ #endif
+ 	    while (o != target && (--o, !IS_DIRECTORY_SEP (*o)))
+ 	      continue;
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+ 	    /* Don't go below server level in UNC filenames.  */
+ 	    if (o == target + 1 && IS_DIRECTORY_SEP (*o)
+ 		&& IS_DIRECTORY_SEP (*target))
+@@ -1715,9 +1719,9 @@ the root directory.  */)
+ 	  }
+       }
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+     /* At last, set drive name.  */
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT || defined RS2
+     /* Except for network file name.  */
+     if (!(IS_DIRECTORY_SEP (target[0]) && IS_DIRECTORY_SEP (target[1])))
+ #endif /* WINDOWSNT */
+@@ -1740,9 +1744,9 @@ the root directory.  */)
+     if (!NILP (Vw32_downcase_file_names))
+       result = Fdowncase (result);
+ #endif
+-#else  /* !DOS_NT */
++#else  /* !DOS_FILES */
+     result = make_specified_string (target, -1, o - target, multibyte);
+-#endif /* !DOS_NT */
++#endif /* !DOS_FILES */
+   }
+ 
+   /* Again look to see if the file name has special constructs in it
+@@ -1984,7 +1988,7 @@ get_homedir (void)
+       if (!home)
+ 	return "";
+     }
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   /* If home is a drive-relative directory, expand it.  */
+   if (IS_DRIVE (*home)
+       && IS_DEVICE_SEP (home[1])
+@@ -2089,7 +2093,7 @@ is discarded.  */)
+   USE_SAFE_ALLOCA;
+   SAFE_ALLOCA_STRING (nm, filename);
+ 
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+   dostounix_filename (nm);
+   substituted = (memcmp (nm, SDATA (filename), SBYTES (filename)) != 0);
+ #endif
+@@ -2678,7 +2682,7 @@ file_name_case_insensitive_err (Lisp_Object file)
+     return 1;
+ #endif
+ 
+-#if defined CYGWIN || defined DOS_NT
++#if defined CYGWIN || defined DOS_FILES
+   return -1;
+ #else
+   return 0;
+@@ -2745,7 +2749,7 @@ This is what happens in interactive use with M-x.  */)
+      not worry whether NEWNAME exists or whether it is a directory, as
+      it is already another name for FILE.  */
+   bool case_only_rename = false;
+-#if defined CYGWIN || defined DOS_NT
++#if defined CYGWIN || defined DOS_FILES
+   if (!NILP (Ffile_name_case_insensitive_p (file)))
+     {
+       newname = Fexpand_file_name (newname, Qnil);
+@@ -3216,8 +3220,16 @@ file_directory_p (Lisp_Object file)
+   bool retval = sys_faccessat (AT_FDCWD, SSDATA (file),
+ 			       D_OK, AT_EACCESS) == 0;
+   if (!retval && errno == EACCES)
+-    errno = ENOTDIR;	/* like the non-DOS_NT branch below does */
++    errno = ENOTDIR;	/* like the non-DOS_FILES branch below does */
+   return retval;
++#elif defined RS2
++  struct stat st;
++  if (stat (SSDATA (file), &st) != 0)
++    return false;
++  if (S_ISDIR (st.st_mode))
++    return true;
++  errno = ENOTDIR;
++  return false;
+ #else
+ # if defined O_PATH && !(defined HAVE_ANDROID && !defined ANDROID_STUBIFY)
+   /* Use O_PATH if available, as it avoids races and EOVERFLOW issues.  */
+@@ -3303,7 +3315,7 @@ predicate must return true.  */)
+ bool
+ file_accessible_directory_p (Lisp_Object file)
+ {
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+ # ifdef WINDOWSNT
+   /* We need a special-purpose test because (a) NTFS security data is
+      not reflected in Posix-style mode bits, and (b) the trick with
+@@ -3315,7 +3327,7 @@ file_accessible_directory_p (Lisp_Object file)
+ # else	/* MSDOS */
+   return file_directory_p (file);
+ # endif	 /* MSDOS */
+-#else	 /* !DOS_NT */
++#else	 /* !DOS_FILES */
+   /* On POSIXish platforms, use just one system call; this avoids a
+      race and is typically faster.  */
+   const char *data = SSDATA (file);
+@@ -3353,7 +3365,7 @@ file_accessible_directory_p (Lisp_Object file)
+   ok = file_access_p (dir, F_OK);
+   SAFE_FREE ();
+   return ok;
+-#endif	/* !DOS_NT */
++#endif	/* !DOS_FILES */
+ }
+ 
+ DEFUN ("file-regular-p", Ffile_regular_p, Sfile_regular_p, 1, 1, 0,
+@@ -6685,7 +6697,7 @@ If the underlying system call fails, value is nil.  */)
+ #endif
+ }
+ 
+-#endif /* !DOS_NT */
++#endif /* !DOS_FILES */
+ 
+ void
+ init_fileio (void)
+@@ -7050,7 +7062,7 @@ This includes interactive calls to `delete-file' and
+ 
+ #ifndef DOS_NT
+   defsubr (&Sfile_system_info);
+-#endif /* DOS_NT */
++#endif /* DOS_FILES */
+ 
+ #ifdef HAVE_SYNC
+   defsubr (&Sunix_sync);
+diff --git a/src/keyboard.c b/src/keyboard.c
+index b1d14ef..eda5f55 100644
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -90,6 +90,8 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ 
+ #ifdef WINDOWSNT
+ char const DEV_TTY[] = "CONOUT$";
++#elif defined __RS2__
++char const DEV_TTY[] = "CON";
+ #else
+ char const DEV_TTY[] = "/dev/tty";
+ #endif
+diff --git a/src/lread.c b/src/lread.c
+index 219d64d..63427c7 100644
+--- a/src/lread.c
++++ b/src/lread.c
+@@ -1245,7 +1245,7 @@ Return t if the file exists and loads successfully.  */)
+ 	handler = Ffind_file_name_handler (found, Qload);
+       if (! NILP (handler))
+ 	return calln (handler, Qload, found, noerror, nomessage, Qt);
+-#ifdef DOS_NT
++#ifdef DOS_FILES
+       /* Tramp has to deal with semi-broken packages that prepend
+ 	 drive letters to remote files.  For that reason, Tramp
+ 	 catches file operations that test for file existence, which
+diff --git a/src/process.c b/src/process.c
+index 383e56d..03b3d19 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -32,6 +32,11 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ 
+ #include "lisp.h"
+ 
++#ifdef RS2
++# include "rs2.h"
++static void rs2_reap (void);
++#endif
++
+ /* Only MS-DOS does not define `subprocesses'.  */
+ #ifdef subprocesses
+ 
+@@ -1176,6 +1181,9 @@ nil, indicating the current buffer's process.  */)
+   register struct Lisp_Process *p;
+   register Lisp_Object status;
+ 
++#ifdef RS2
++  rs2_reap ();
++#endif
+   if (STRINGP (process))
+     process = Fget_process (process);
+   else
+@@ -7607,6 +7615,9 @@ child_signal_read (int fd, void *data)
+   char dummy;
+   if (emacs_read (fd, &dummy, 1) < 0 && errno != EAGAIN)
+     emacs_perror ("reading from child signal FD");
++#ifdef RS2
++  rs2_reap ();
++#endif
+ }
+ #endif	/* !WINDOWSNT */
+ 
+@@ -7774,6 +7785,31 @@ handle_child_signal (int sig)
+ #endif
+ }
+ 
++#ifdef RS2
++/* Set when a child has ended that handle_child_signal has not seen.  */
++static bool volatile child_ended;
++
++/* A child has ended; called on the thread that waited for it.  */
++void
++rs2_child_ended (void)
++{
++  child_ended = true;
++  if (0 <= child_signal_write_fd)
++    child_signal_notify ();
++}
++
++/* Do what the SIGCHLD handler does elsewhere, if it is time to.  */
++static void
++rs2_reap (void)
++{
++  if (child_ended)
++    {
++      child_ended = false;
++      handle_child_signal (SIGCHLD);
++    }
++}
++#endif
++
+ static void
+ deliver_child_signal (int sig)
+ {
+diff --git a/src/rs2.c b/src/rs2.c
+new file mode 100644
+index 0000000..14a4dba
+--- /dev/null
++++ b/src/rs2.c
+@@ -0,0 +1,404 @@
++/* System-dependent parts of Emacs for rs2, an OS/2 for x86-64.
++   Copyright (C) 2026 Free Software Foundation, Inc.
++
++This file is part of GNU Emacs.
++
++GNU Emacs is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or (at
++your option) any later version.
++
++GNU Emacs is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
++
++#include <config.h>
++
++#include <direct.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <termios.h>
++#include <unistd.h>
++
++#include <c-ctype.h>
++#include <c-strcase.h>
++
++#include "lisp.h"
++#include "keyboard.h"
++#include "process.h"
++#include "rs2.h"
++
++/* File names.  */
++
++void
++dostounix_filename (char *p)
++{
++  if (c_isupper (p[0]) && p[1] == ':')
++    p[0] = c_tolower (p[0]);
++  /* (UTF-8 and code page 850 have no other character with this byte.)  */
++  for (; *p; p++)
++    if (*p == '\\')
++      *p = '/';
++}
++
++void
++unixtodos_filename (char *p)
++{
++  for (; *p; p++)
++    if (*p == '/')
++      *p = '\\';
++}
++
++/* The current directory of DRIVE (1 is A:, 0 the current one).  */
++
++int
++getdefdir (int drive, char *dst)
++{
++  char buf[MAXPATHLEN];
++
++  if (!_getdcwd (drive, buf, sizeof buf))
++    return 0;
++  strcpy (dst, buf);
++  dostounix_filename (dst);
++  return 1;
++}
++
++char *
++emacs_root_dir (void)
++{
++  static char root[] = "c:/";
++  root[0] = 'a' + _getdrive () - 1;
++  return root;
++}
++
++/* Where Emacs is installed: the directory above that of EMACS.EXE.  */
++
++static char const *
++install_dir (void)
++{
++  static char dir[MAXPATHLEN];
++
++  if (!dir[0])
++    {
++      strcpy (dir, getexecname ());
++      dostounix_filename (dir);
++      for (int i = 0; i < 2; i++)
++	{
++	  char *slash = strrchr (dir, '/');
++	  if (slash)
++	    *slash = 0;
++	}
++    }
++  return dir;
++}
++
++/* The names configure put into epaths.h start with %emacs_dir%.  */
++
++char *
++rs2_relocate (char const *path)
++{
++  static char const mark[] = "%emacs_dir%";
++  char const *dir = install_dir ();
++  ptrdiff_t n = 1, dirlen = strlen (dir);
++
++  for (char const *p = path; *p; p++, n++)
++    if (*p == '%')
++      n += dirlen;
++  char *result = xmalloc (n), *out = result;
++  while (*path)
++    if (strncmp (path, mark, sizeof mark - 1) == 0)
++      {
++	out = stpcpy (out, dir);
++	path += sizeof mark - 1;
++      }
++    else
++      *out++ = *path++;
++  *out = 0;
++  return result;
++}
++
++/* Child processes.  There is no SIGCHLD: a thread waits for each child,
++   keeps its status for rs2_waitpid, and wakes the main thread by the
++   pipe that a SIGCHLD handler would write to.  */
++
++struct child
++{
++  struct child *next;
++  pid_t pid;
++  int status;
++  bool done;
++};
++
++static struct child *children;
++static pthread_mutex_t children_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t children_change = PTHREAD_COND_INITIALIZER;
++
++static void *
++wait_for_child (void *arg)
++{
++  struct child *c = arg;
++  int status = 0;
++
++  while (waitpid (c->pid, &status, 0) < 0 && errno == EINTR)
++    continue;
++  pthread_mutex_lock (&children_lock);
++  c->status = status;
++  c->done = true;
++  pthread_cond_broadcast (&children_change);
++  pthread_mutex_unlock (&children_lock);
++  rs2_child_ended ();
++  return NULL;
++}
++
++pid_t
++rs2_waitpid (pid_t pid, int *status, int options)
++{
++  pid_t result = 0;
++
++  pthread_mutex_lock (&children_lock);
++  struct child **at = &children;
++  while (*at && (*at)->pid != pid)
++    at = &(*at)->next;
++  struct child *c = *at;
++  if (!c)
++    {
++      errno = ECHILD;
++      result = -1;
++    }
++  else
++    {
++      if (!c->done && !(options & WNOHANG))
++	{
++	  /* Come back now and then, so that C-g is seen.  */
++	  struct timespec t;
++	  clock_gettime (CLOCK_REALTIME, &t);
++	  t = timespec_add (t, make_timespec (0, 50 * 1000 * 1000));
++	  pthread_cond_timedwait (&children_change, &children_lock, &t);
++	  /* (The list may have changed, but not this child's entry: only
++	     the thread that waits for it takes it out.)  */
++	  at = &children;
++	  while (*at && *at != c)
++	    at = &(*at)->next;
++	}
++      if (c->done)
++	{
++	  if (status)
++	    *status = c->status;
++	  *at = c->next;
++	  free (c);
++	  result = pid;
++	}
++      else if (!(options & WNOHANG))
++	{
++	  errno = EINTR;
++	  result = -1;
++	}
++    }
++  pthread_mutex_unlock (&children_lock);
++  return result;
++}
++
++static bool
++batch_file_p (char const *name)
++{
++  char const *dot = strrchr (name, '.');
++  return dot && (c_strcasecmp (dot, ".cmd") == 0
++		 || c_strcasecmp (dot, ".bat") == 0);
++}
++
++static bool
++command_interpreter_p (char const *name)
++{
++  char const *base = name;
++  for (char const *p = name; *p; p++)
++    if (IS_ANY_SEP (*p))
++      base = p + 1;
++  return (c_strcasecmp (base, "cmd.exe") == 0 || c_strcasecmp (base, "cmd") == 0
++	  || c_strcasecmp (base, "4os2.exe") == 0);
++}
++
++/* Start ARGV[0], a full name, as emacs_spawn does.  */
++
++int
++rs2_spawn (pid_t *newpid, int in, int out, int err, char **argv, char **envp,
++	   char const *cwd)
++{
++  posix_spawn_file_actions_t actions;
++  posix_spawnattr_t attributes;
++  char *command = NULL, *args[4], *prog;
++  bool shell = command_interpreter_p (argv[0]);
++
++  if (batch_file_p (argv[0]))
++    {
++      /* CMD.EXE runs it: /C and the whole line.  */
++      ptrdiff_t n = 1;
++      for (char **a = argv; *a; a++)
++	n += strlen (*a) + 3;
++      command = malloc (n);
++      if (!command)
++	return ENOMEM;
++      char *p = command;
++      for (char **a = argv; *a; a++)
++	{
++	  bool quote = !**a || strpbrk (*a, " \t&|<>");
++	  if (a != argv)
++	    *p++ = ' ';
++	  if (quote)
++	    *p++ = '"';
++	  p = stpcpy (p, *a);
++	  if (a == argv)
++	    unixtodos_filename (p - strlen (*a));
++	  if (quote)
++	    *p++ = '"';
++	}
++      *p = 0;
++      char *comspec = getenv ("COMSPEC");
++      args[0] = comspec ? comspec : (char *) "CMD.EXE";
++      args[1] = (char *) "/C";
++      args[2] = command;
++      args[3] = NULL;
++      argv = args;
++    }
++  else if (shell && argv[1] && argv[2] && !argv[3]
++	   && (c_strcasecmp (argv[1], "/c") == 0
++	       || c_strcasecmp (argv[1], "-c") == 0))
++    {
++      args[0] = argv[0];
++      args[1] = (char *) "/C";
++      args[2] = argv[2];
++      args[3] = NULL;
++      argv = args;
++    }
++
++  prog = strdup (argv[0]);
++  struct child *c = calloc (1, sizeof *c);
++  int error = prog && c ? 0 : ENOMEM;
++  if (!error)
++    {
++      unixtodos_filename (prog);
++      posix_spawn_file_actions_init (&actions);
++      posix_spawnattr_init (&attributes);
++      error = posix_spawn_file_actions_adddup2 (&actions, in, STDIN_FILENO);
++      if (!error)
++	error = posix_spawn_file_actions_adddup2 (&actions, out,
++						  STDOUT_FILENO);
++      if (!error)
++	error = posix_spawn_file_actions_adddup2 (&actions,
++						  err < 0 ? out : err,
++						  STDERR_FILENO);
++      if (!error)
++	error = posix_spawn_file_actions_addchdir_np (&actions, cwd);
++      if (!error)
++	error = posix_spawn (&c->pid, prog, &actions, &attributes, argv, envp);
++      posix_spawn_file_actions_destroy (&actions);
++      posix_spawnattr_destroy (&attributes);
++    }
++  if (error)
++    free (c);
++  else
++    {
++      *newpid = c->pid;
++      pthread_mutex_lock (&children_lock);
++      c->next = children;
++      children = c;
++      pthread_mutex_unlock (&children_lock);
++      pthread_t thread;
++      int failed = pthread_create (&thread, NULL, wait_for_child, c);
++      if (failed)
++	{
++	  /* Nobody would ever see it end.  */
++	  errno = failed;
++	  emacs_perror ("pthread_create");
++	}
++      else
++	pthread_detach (thread);
++    }
++  free (prog);
++  free (command);
++  return error;
++}
++
++/* (<os2.h> and lisp.h do not go together.)  */
++extern unsigned DosQueryCp (unsigned, unsigned *, unsigned *)
++  __asm__ ("DOSCALLS.291");
++
++DEFUN ("rs2-code-page", Frs2_code_page, Srs2_code_page, 0, 0, 0,
++       doc: /* Return the number of the process's code page.
++Names of files, the console and most programs have it.  */)
++  (void)
++{
++  unsigned pages[8] = { 850 }, size;
++
++  DosQueryCp (sizeof pages, pages, &size);
++  return make_fixnum (pages[0]);
++}
++
++void
++syms_of_rs2 (void)
++{
++  defsubr (&Srs2_code_page);
++}
++
++/* The terminal.  */
++
++/* A key's byte, on the thread that reads the keyboard: 1 to drop it, 2 to
++   pass it on as an ordinary character.  C-g has to stop Lisp that runs
++   without looking at the keyboard.  */
++
++static int
++tty_key (int c)
++{
++  if (c != quit_char)
++    return 0;
++  if (waiting_for_input)
++    return 2;
++  Vquit_flag = Qt;
++  return 1;
++}
++
++int
++rs2_getpid (void)
++{
++  return getpid ();
++}
++
++void
++init_rs2 (void)
++{
++  char const *term = getenv ("TERM");
++  if (!term || !c_strcasecmp (term, "ansi") || !c_strcasecmp (term, "os2"))
++    setenv ("TERM", "rs2", 1);
++  /* The home directory: %HOME%, else where Emacs is not in the way of a
++     root directory full of files.  */
++  if (!getenv ("HOME"))
++    {
++      char home[MAXPATHLEN];
++      stpcpy (stpcpy (home, install_dir ()), "/home");
++      mkdir (home, 0777);
++      setenv ("HOME", home, 1);
++    }
++  rs2_tty_hook (tty_key);
++}
++
++/* What the console does (docs/LIBC64.md, kernel/src/console.rs in rs2).
++   Its lines are those of the session's text mode.  */
++
++char const rs2_termcap[]
++  = ("rs2|ansi|rs2 console:am:co#80:li#25:Co#8:pa#64:NC#3:"
++     "cl=\\E[H\\E[2J:cm=\\E[%i%d;%dH:ce=\\E[K:cd=\\E[0J:"
++     "up=\\E[A:do=\\E[B:nd=\\E[C:le=^H:ho=\\E[H:cr=^M:bl=^G:"
++     "md=\\E[1m:mr=\\E[7m:me=\\E[0m:so=\\E[7m:se=\\E[27m:"
++     "AF=\\E[3%dm:AB=\\E[4%dm:op=\\E[39;49m:"
++     "ku=\\E[A:kd=\\E[B:kr=\\E[C:kl=\\E[D:kh=\\E[H:@7=\\E[F:"
++     "kI=\\E[2~:kD=\\E[3~:kP=\\E[5~:kN=\\E[6~:");
+diff --git a/src/rs2.h b/src/rs2.h
+new file mode 100644
+index 0000000..85fe75f
+--- /dev/null
++++ b/src/rs2.h
+@@ -0,0 +1,42 @@
++/* System-dependent parts of Emacs for rs2: declarations.
++   Copyright (C) 2026 Free Software Foundation, Inc.
++
++This file is part of GNU Emacs.
++
++GNU Emacs is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or (at
++your option) any later version.
++
++GNU Emacs is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
++
++#ifndef EMACS_RS2_H
++#define EMACS_RS2_H
++
++#include <sys/types.h>
++
++#ifndef MAXPATHLEN
++# define MAXPATHLEN 1024
++#endif
++
++extern void dostounix_filename (char *);
++extern void unixtodos_filename (char *);
++extern int getdefdir (int, char *);
++extern char *emacs_root_dir (void);
++extern char *rs2_relocate (char const *);
++extern pid_t rs2_waitpid (pid_t, int *, int);
++extern int rs2_spawn (pid_t *, int, int, int, char **, char **, char const *);
++extern void init_rs2 (void);
++extern void syms_of_rs2 (void);
++extern char const rs2_termcap[];
++
++/* In process.c: a child has ended.  Any thread may call it.  */
++extern void rs2_child_ended (void);
++
++#endif
+diff --git a/src/sysdep.c b/src/sysdep.c
+index 10269e4..7852160 100644
+--- a/src/sysdep.c
++++ b/src/sysdep.c
+@@ -36,6 +36,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ 
+ #include "lisp.h"
+ #include "sysselect.h"
++#ifdef RS2
++# include "rs2.h"
++#endif
+ #include "blockinput.h"
+ 
+ #ifdef HAVE_LINUX_FS_H
+@@ -351,6 +354,10 @@ emacs_get_current_dir_name (void)
+       errno = ENOENT;
+       return NULL;
+     }
++#ifdef RS2
++  if (dir)
++    dostounix_filename (dir);
++#endif
+   return dir;
+ }
+ 
+@@ -468,7 +475,11 @@ get_child_status (pid_t child, int *status, int options, bool interruptible)
+       if (interruptible)
+ 	maybe_quit ();
+ 
++#ifdef RS2
++      pid = rs2_waitpid (child, status, options);
++#else
+       pid = waitpid (child, status, options);
++#endif
+       if (0 <= pid)
+ 	break;
+       if (errno != EINTR)
+@@ -628,7 +639,7 @@ static void restore_signal_handlers (struct save_signal *);
+ void
+ sys_suspend (void)
+ {
+-#ifndef DOS_NT
++#if !defined DOS_NT && !defined RS2
+   kill (0, SIGTSTP);
+ #else
+ /* On a system where suspending is not implemented,
+@@ -658,9 +669,21 @@ sys_subshell (void)
+   struct save_signal saved_handlers[5];
+   char *str = SSDATA (get_current_directory (true));
+ 
++#ifdef RS2
++  /* The shell has the terminal, as a program that CMD.EXE runs has.  */
++  char const *shell = egetenv ("COMSPEC");
++  char *shell_argv[] = { (char *) (shell ? shell : "CMD.EXE"), NULL };
++  int spawn_error = rs2_spawn (&pid, STDIN_FILENO, STDOUT_FILENO,
++			       STDERR_FILENO, shell_argv,
++			       make_environment_block
++			       (get_current_directory (true)), str);
++  if (spawn_error)
++    error ("Can't spawn subshell");
++#endif
++
+ #ifdef DOS_NT
+   pid = 0;
+-#else
++#elif !defined RS2
+   {
+     char *volatile str_volatile = str;
+     pid = VFORK ();
+@@ -668,8 +691,10 @@ sys_subshell (void)
+   }
+ #endif
+ 
++#ifndef RS2
+   if (pid < 0)
+     error ("Can't spawn subshell");
++#endif
+ 
+   saved_handlers[0].code = SIGINT;
+   saved_handlers[1].code = SIGQUIT;
+@@ -688,6 +713,7 @@ sys_subshell (void)
+   save_signal_handlers (saved_handlers);
+ #endif
+ 
++#ifndef RS2
+   if (pid == 0)
+     {
+       const char *sh = 0;
+@@ -741,6 +767,7 @@ sys_subshell (void)
+ #endif  /* not WINDOWSNT */
+ #endif /* not MSDOS */
+     }
++#endif /* not RS2 */
+ 
+   /* Do this now if we did not do it before.  */
+ #ifndef MSDOS
+diff --git a/src/syssignal.h b/src/syssignal.h
+index 4a90ece..765a093 100644
+--- a/src/syssignal.h
++++ b/src/syssignal.h
+@@ -36,7 +36,9 @@ extern void unblock_tty_out_signal (sigset_t const *);
+ #include <pthread.h>
+ /* If defined, asynchronous signals delivered to a non-main thread are
+    forwarded to the main thread.  */
+-#define FORWARD_SIGNAL_TO_MAIN_THREAD
++# ifndef RS2	/* There is no pthread_kill, and nothing to forward.  */
++#  define FORWARD_SIGNAL_TO_MAIN_THREAD
++# endif
+ #endif
+ 
+ /* On Cygwin as of 2015-06-22 SIGEV_SIGNAL is defined as an enum
+diff --git a/src/term.c b/src/term.c
+index 52ae4f6..b3a2dd3 100644
+--- a/src/term.c
++++ b/src/term.c
+@@ -2545,7 +2545,7 @@ frame's terminal). */)
+ #else  /* !MSDOS */
+       fd = emacs_open (t->display_info.tty->name, O_RDWR | O_NOCTTY, 0);
+       t->display_info.tty->input = t->display_info.tty->output
+-	= fd < 0 ? 0 : emacs_fdopen (fd, "w+");
++	= fd < 0 ? 0 : emacs_fdopen (fd, "w+" FOPEN_BINARY);
+ 
+       if (! t->display_info.tty->input)
+ 	{
+@@ -4459,7 +4459,7 @@ init_tty (const char *name, const char *terminal_type, bool must_succeed)
+     tty->input = tty->output
+       = ((fd < 0 || ! isatty (fd))
+ 	 ? NULL
+-	 : emacs_fdopen (fd, "w+"));
++	 : emacs_fdopen (fd, "w+" FOPEN_BINARY));
+ 
+     if (! tty->input)
+       {
+diff --git a/src/termcap.c b/src/termcap.c
+index e73a914..60d4e79 100644
+--- a/src/termcap.c
++++ b/src/termcap.c
+@@ -28,6 +28,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include <intprops.h>
+ 
+ #include "lisp.h"
++#ifdef RS2
++# include <c-strcase.h>
++# include "rs2.h"
++#endif
+ #include "tparam.h"
+ #ifdef MSDOS
+ #include "msdos.h"
+@@ -372,6 +376,23 @@ tgetent (char *bp, const char *name)
+     }
+ #endif /* INTERNAL_TERMINAL */
+ 
++#ifdef RS2
++  /* The console's own description, unless %TERMCAP% is a file to read.  */
++  if (!getenv ("TERMCAP")
++      && (!strcmp (name, "rs2") || !c_strcasecmp (name, "ansi")
++	  || !c_strcasecmp (name, "os2")))
++    {
++      term = (char *) rs2_termcap;
++      if (!bp)
++	{
++	  malloc_size = 1 + strlen (term);
++	  bp = xmalloc (malloc_size);
++	}
++      strcpy (bp, term);
++      goto ret;
++    }
++#endif
++
+   /* For compatibility with programs like `less' that want to
+      put data in the termcap buffer themselves as a fallback.  */
+   if (bp)

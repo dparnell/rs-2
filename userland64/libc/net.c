@@ -437,6 +437,11 @@ failed:;
 
 /* ---- poll and select ---- */
 
+/* Keys come through the raw console's pipe; output goes to the console. */
+static int _rs2_tty_fd_for(int fd, int events) {
+    return events & (POLLIN | POLLRDNORM) ? _rs2_tty_fd(fd) : fd;
+}
+
 int poll(struct pollfd *fds, nfds_t n, int timeout) {
     struct poll_item few[32], *items = few;
     ULONG count = 0, ready;
@@ -456,7 +461,7 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
             invalid++;
             continue;
         }
-        struct poll_item it = {s ? s - 1 : (ULONG)p->fd, s != 0, 0, 0, 0};
+        struct poll_item it = {s ? s - 1 : (ULONG)_rs2_tty_fd_for(p->fd, p->events), s != 0, 0, 0, 0};
         if (p->events & (POLLIN | POLLRDNORM | POLLPRI | POLLRDBAND))
             it.want |= GOT_READ;
         if (p->events & (POLLOUT | POLLWRNORM | POLLWRBAND))
