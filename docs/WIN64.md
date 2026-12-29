@@ -165,6 +165,12 @@ its strings and tables. For those:
   bits) into low memory. It knows the sizes, where PMWIN's generic layer
   does not.
 
+Large reservations go up as well: a VirtualAlloc of 256 MB or more, and
+any that finds no room below (RS2API 460 `Rs2W64Reserve` and 461
+`Rs2W64QueryMem`; the sizes are 64-bit all the way). SBCL reserves 8 GB
+for its heap that way. Only VirtualAlloc does this; the C heap, stacks
+and images stay low as before.
+
 ### 32- and 64-bit programs together
 
 - A process loads DLLs of its own width only. Starting programs, pipes,
@@ -466,6 +472,35 @@ Left out or not tried:
   registers.
 - No real x64 debugger, game or other OpenGL program was tried, only the
   checks here.
+
+### SBCL for Windows
+
+Tried 2026-12-29: the official 2.6.11 x64 build (`sbcl.exe`, unpacked
+from its MSI, no rs2 port) under QEMU. What it needed, for all programs:
+
+- reservations above 4 GB (see "Memory above 4 GB");
+- PAGE_NOACCESS that faults: the page keeps its contents with user access
+  off (RS2API 462 `Rs2W32NoAccess`). SBCL stops its threads for the
+  garbage collector with such a page;
+- WaitOnAddress, WakeByAddressSingle and WakeByAddressAll (Windows 8),
+  which its locks are made of, and condition variables;
+- an overlapped call that fails in the call itself leaves its event reset
+  (`run-program` waits for the child's output and its end together).
+
+What works: the compiler, `compile-file` and `load`, bignums and floats,
+garbage collection, threads with mutexes, semaphores, `terminate-thread`
+and `with-timeout`, stack overflow and null pointers as Lisp errors,
+`run-program` with its output, the REPL and its debugger, `require` of
+ASDF, sb-posix, sb-bsd-sockets, sb-cltl2, sb-introspect and sb-md5.
+
+- `(/ 1d0 0d0)` gives infinity in place of DIVISION-BY-ZERO: SBCL has the
+  exception unmasked and MXCSR shows its flag, but none is raised. That
+  looks like QEMU's emulation (TCG); not checked on a real processor.
+- `--script` ends the program at a null pointer: SBCL's own choice.
+- ASDF wants LOCALAPPDATA, APPDATA and ALLUSERSPROFILE set.
+- Not tried: its MSI with rs2's MSIEXEC, a socket connection, GUI
+  programs, Quicklisp.
+- A Win64 program cannot call PM or other OS/2 DLLs.
 
 ## Risks
 
