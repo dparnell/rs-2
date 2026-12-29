@@ -2885,6 +2885,22 @@ index f01e636..82cba24 100644
                (artist-figlet-get-font-list-windows)
              (artist-figlet-get-font-list)))
           (font (completing-read (format-prompt "Select font"
+diff --git a/lisp/tooltip.el b/lisp/tooltip.el
+index 8b50401..2570afd 100644
+--- a/lisp/tooltip.el
++++ b/lisp/tooltip.el
+@@ -398,7 +398,10 @@ MSG is either a help string to display, or nil to cancel the display."
+                 (menu-or-popup-active-p)))
+       (let ((previous-help tooltip-help-message))
+ 	(setq tooltip-help-message msg)
+-	(cond ((null msg)
++	(cond ((and (eq window-system 'pm) (menu-or-popup-active-p))
++               ;; A tooltip at the mouse would cover the menu.
++               (tooltip-show-help-non-mode msg))
++	      ((null msg)
+ 	       ;; Cancel display.  This also cancels a delayed tip, if
+ 	       ;; there is one.
+ 	       (tooltip-hide))
 diff --git a/lisp/url/url-file.el b/lisp/url/url-file.el
 index 27daf61..676f663 100644
 --- a/lisp/url/url-file.el
@@ -3997,7 +4013,7 @@ index eb64b59..8594fb4 100644
  #ifdef HAVE_SYNC
    defsubr (&Sunix_sync);
 diff --git a/src/frame.c b/src/frame.c
-index e632126..814cb52 100644
+index e632126..115047e 100644
 --- a/src/frame.c
 +++ b/src/frame.c
 @@ -7256,7 +7256,7 @@ syms_of_frame (void)
@@ -4009,6 +4025,19 @@ index e632126..814cb52 100644
    DEFSYM (Qandroid, "android");
    DEFSYM (Qvisible, "visible");
    DEFSYM (Qbuffer_predicate, "buffer-predicate");
+@@ -7729,7 +7729,12 @@ This option is only meaningful when Emacs is built with GTK+, NS or Haiku
+ windowing support, and, if it's non-nil (the default), it results in
+ tooltips that look like those displayed by other GTK+/NS/Haiku programs,
+ but will not be able to display text properties inside tooltip text.  */);
++#ifdef RS2
++  /* PM has none: Emacs's own frames are the tooltips.  */
++  use_system_tooltips = false;
++#else
+   use_system_tooltips = true;
++#endif
+ 
+   DEFVAR_LISP ("iconify-child-frame", iconify_child_frame,
+ 	       doc: /* How to handle iconification of child frames.
 diff --git a/src/haiku_io.c b/src/haiku_io.c
 index 6b5cd28..ad47724 100644
 --- a/src/haiku_io.c
@@ -4510,10 +4539,10 @@ index 0000000..d2a04e4
 +  };
 diff --git a/src/pm_support.c b/src/pm_support.c
 new file mode 100644
-index 0000000..5f82511
+index 0000000..15e4ea1
 --- /dev/null
 +++ b/src/pm_support.c
-@@ -0,0 +1,3839 @@
+@@ -0,0 +1,3873 @@
 +/* Presentation Manager window system support for rs2.
 +   Copyright (C) 2026 Free Software Foundation, Inc.
 +
@@ -4574,7 +4603,7 @@ index 0000000..5f82511
 +#define MS_ACTIONBAR 1
 +#endif
 +#ifndef SYSCLR_DIALOGBACKGROUND
-+#define SYSCLR_DIALOGBACKGROUND (-10)
++#define SYSCLR_DIALOGBACKGROUND (-34)
 +#endif
 +
 +#define WM_CALL (WM_USER + 1)
@@ -5757,7 +5786,17 @@ index 0000000..5f82511
 +  int x = p.x, y = screen_h - p.y - w->h;
 +  if (w->iconified || (!always && x == w->x && y == w->y))
 +    return;
++  /* Child frames go along.  */
++  int dx = x - w->x, dy = y - w->y;
 +  w->x = x, w->y = y;
++  for (struct win *o = windows; (dx || dy) && o; o = o->next)
++    if (o->parent == w && o->frame)
++      {
++	SWP s;
++	WinQueryWindowPos (o->frame, &s);
++	WinSetWindowPos (o->frame, NULLHANDLE, s.x + dx, s.y - dy, 0, 0,
++			 SWP_MOVE);
++      }
 +  struct haiku_move_event e = { w, x, y, x - swp.x,
 +				y - (screen_h - swp.y - swp.cy) };
 +  haiku_write (MOVE_EVENT, &e);
@@ -6550,15 +6589,18 @@ index 0000000..5f82511
 +			 r.xRight, screen_h - r.yBottom };
 +}
 +
-+/* Move the window, with its frame, to X (a) and Y (b).  */
++/* Move the window, with its frame, to X (a) and Y (b); those of a child
++   frame are places in its parent.  */
 +
 +static void
 +do_offset (void *arg)
 +{
 +  struct args *a = arg;
 +  SWP swp;
++  struct win *p = a->w->parent;
++  int x = a->a + (p ? p->x : 0), y = a->b + (p ? p->y : 0);
 +  WinQueryWindowPos (a->w->frame, &swp);
-+  WinSetWindowPos (a->w->frame, NULLHANDLE, a->a, screen_h - a->b - swp.cy,
++  WinSetWindowPos (a->w->frame, NULLHANDLE, x, screen_h - y - swp.cy,
 +		   0, 0, SWP_MOVE);
 +}
 +
@@ -7616,6 +7658,21 @@ index 0000000..5f82511
 +	a->done = true;
 +      return 0;
 +    case WM_CHAR:
++      if (a && SHORT1FROMMP (mp1) & KC_CHAR
++	  && !(SHORT1FROMMP (mp1) & KC_KEYUP) && SHORT1FROMMP (mp2) > ' ')
++	{
++	  int found = -1, n = 0;
++	  for (int i = 0; i < a->n; i++)
++	    if (a->enabled[i]
++		&& (a->buttons[i][0] | 32) == (SHORT1FROMMP (mp2) | 32))
++	      found = i, n++;
++	  if (n == 1)
++	    {
++	      a->result = found;
++	      a->done = true;
++	      return (MRESULT) TRUE;
++	    }
++	}
 +      if (a && SHORT1FROMMP (mp1) & KC_VIRTUALKEY
 +	  && !(SHORT1FROMMP (mp1) & KC_KEYUP))
 +	{
@@ -7759,6 +7816,11 @@ index 0000000..5f82511
 +      if (*p == ' ' || *p == '\n')
 +	p++;
 +    }
++  /* The first letters choose the buttons, where they are different.  */
++  bool letters = true;
++  for (int i = 0; i < a->n; i++)
++    for (int j = 0; j < i; j++)
++      letters &= ((a->buttons[i][0] | 32) != (a->buttons[j][0] | 32));
 +  for (int i = 0; i < a->n; i++)
 +    {
 +      to_cp (a->buttons[i], text, 256);
@@ -7794,7 +7856,8 @@ index 0000000..5f82511
 +  HWND first = NULLHANDLE;
 +  for (int i = 0, x = (cw - buttons + 8) / 2; i < a->n; i++)
 +    {
-+      to_cp (a->buttons[i], text, 256);
++      *text = '~';
++      to_cp (a->buttons[i], text + letters, 255);
 +      HWND b = WinCreateWindow (client, WC_BUTTON, text,
 +				BS_PUSHBUTTON | WS_VISIBLE
 +				| (a->enabled[i] ? 0 : WS_DISABLED)
