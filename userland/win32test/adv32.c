@@ -829,11 +829,12 @@ static void winsock(HWND wnd)
 
     {
         /* Indy's WSADATA is a packed 398-byte record: nothing past
-           iMaxUdpDg (394 bytes) is written. */
-        unsigned char raw[400];
+           iMaxUdpDg (394 bytes) is written. (x64's has other offsets.) */
+        const int end = sizeof(void *) == 8 ? 402 : 394;
+        unsigned char raw[408];
         memset(raw, 0xaa, sizeof raw);
         WSAStartup(MAKEWORD(2, 2), (WSADATA *)raw);
-        check("WSAStartup writes no more than 394 bytes", raw[394] == 0xaa && raw[397] == 0xaa && raw[399] == 0xaa && raw[0] == 2);
+        check("WSAStartup writes no more than 394 bytes", raw[end] == 0xaa && raw[end + 3] == 0xaa && raw[end + 5] == 0xaa && raw[0] == 2);
         WSACleanup();
     }
     r = WSAStartup(MAKEWORD(1, 1), &wsa);
@@ -3167,9 +3168,15 @@ static void stack_overflow(void)
 /* GetModuleHandle is per process: with W32DLL loaded here, "ADV32
    modchild" must not find it (OS/2's DosQueryModuleHandle finds a module
    any process loaded; the BDE's IDAPI32 then used IDSQL32 uninitialised). */
+#ifdef _WIN64
+#define SCOPE_DLL "W32DLL64.DLL"
+#else
+#define SCOPE_DLL "W32DLL.DLL"
+#endif
+
 static int modchild(void)
 {
-    HMODULE a = GetModuleHandleA("W32DLL.DLL"), b = GetModuleHandleA("W32DLL");
+    HMODULE a = GetModuleHandleA(SCOPE_DLL), b = GetModuleHandleA("W32DLL");
     char m[80];
     snprintf(m, sizeof m, "modchild: %p %p", (void *)a, (void *)b);
     OutputDebugStringA(m);
@@ -3186,9 +3193,13 @@ static void module_scope(void)
     GetModuleFileNameA(NULL, self, sizeof self);
     lstrcpyA(dll, self);
     slash = strrchr(dll, '\\');
+#ifdef _WIN64
     lstrcpyA(slash ? slash + 1 : dll, "W32DLL.DLL");
+    check("LoadLibrary of a 32-bit DLL: ERROR_BAD_EXE_FORMAT", LoadLibraryA(dll) == NULL && GetLastError() == ERROR_BAD_EXE_FORMAT);
+#endif
+    lstrcpyA(slash ? slash + 1 : dll, SCOPE_DLL);
     h = LoadLibraryA(dll);
-    check("LoadLibrary(W32DLL)", h != NULL && GetModuleHandleA("W32DLL.DLL") == h);
+    check("LoadLibrary(W32DLL)", h != NULL && GetModuleHandleA(SCOPE_DLL) == h);
     snprintf(cmd, sizeof cmd, "\"%s\" modchild", self);
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
@@ -6259,7 +6270,7 @@ static void sqlstr_functions(void)
         check("QueryDosDevice C:", QueryDosDeviceA("C:", dev, sizeof dev) && strncmp(dev, "\\Device\\", 8) == 0);
         check("QueryDosDevice: the list has C:", QueryDosDeviceA(NULL, dev, sizeof dev) > 0);
         GetModuleFileNameA(NULL, path, sizeof path);
-        check("GetBinaryType: this program is SCS_32BIT_BINARY", GetBinaryTypeA(path, &ty) && ty == SCS_32BIT_BINARY);
+        check("GetBinaryType: this program", GetBinaryTypeA(path, &ty) && ty == (sizeof(void *) == 8 ? SCS_64BIT_BINARY : SCS_32BIT_BINARY));
         MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH);
         check("GetCompressedFileSizeW: the size", GetCompressedFileSizeW(w, NULL) > 1000);
         check("IsBadStringPtrW", !IsBadStringPtrW(L"abc", 10) && IsBadStringPtrW((LPCWSTR)8, 10));

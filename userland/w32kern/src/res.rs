@@ -359,7 +359,7 @@ fn whole_file(path: &[u8]) -> Option<Vec<u8>> {
     let mut p = path.to_vec();
     p.push(0);
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == crate::handles::INVALID_HANDLE_VALUE as usize {
+    if h as u32 == crate::handles::INVALID_HANDLE_VALUE {
         return None;
     }
     let n = unsafe { crate::file::GetFileSize(h as u32, core::ptr::null_mut()) };
@@ -413,7 +413,7 @@ pub unsafe extern "stdcall" fn EndUpdateResourceA(h: u32, discard: i32) -> i32 {
     unsafe {
         // (TRUNCATE_EXISTING keeps the file's attributes.)
         let f = crate::file::CreateFileA(p.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 5, 0, 0);
-        if f == crate::handles::INVALID_HANDLE_VALUE as usize {
+        if f as u32 == crate::handles::INVALID_HANDLE_VALUE {
             return FALSE;
         }
         let mut done = 0;

@@ -769,7 +769,7 @@ fn dir_is_empty(dir: &[u8]) -> bool {
     // WIN32_FIND_DATAA: the name at 44.
     let mut fd = [0u8; 320];
     let h = unsafe { FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
-    if h == u32::MAX as usize {
+    if h as u32 == u32::MAX {
         return true;
     }
     let mut empty = true;
@@ -1153,7 +1153,7 @@ pub unsafe extern "stdcall" fn GetTempFileNameA(dir: *const u8, prefix: *const u
             return unique;
         }
         let h = unsafe { CreateFileA(path.as_ptr(), GENERIC_WRITE, 0, core::ptr::null(), CREATE_NEW, 0, 0) };
-        if h != INVALID_HANDLE_VALUE as usize {
+        if h as u32 != INVALID_HANDLE_VALUE {
             crate::handles::CloseHandle(h as u32);
             unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), out, path.len()) };
             return n & 0xffff;
@@ -1522,7 +1522,7 @@ pub unsafe extern "stdcall" fn OpenFile(name: *const u8, of: *mut OfStruct, styl
     let (access, share) = of_mode(style);
     let disposition = if style & OF_CREATE != 0 { CREATE_ALWAYS } else { OPEN_EXISTING };
     let h = unsafe { CreateFileA(zp.as_ptr(), access, share, core::ptr::null(), disposition, 0, 0) };
-    if h == INVALID_HANDLE_VALUE as usize {
+    if h as u32 == INVALID_HANDLE_VALUE {
         of.err = crate::misc::GetLastError() as u16;
         return HFILE_ERROR;
     }
@@ -1571,7 +1571,7 @@ pub unsafe extern "stdcall" fn SearchPathW(path: *const u16, file: *const u16, e
 /// GetBinaryType: SCS_32BIT_BINARY 0, SCS_DOS_BINARY 1, SCS_WOW_BINARY 2
 /// (16-bit Windows), SCS_PIF_BINARY 3, SCS_OS216_BINARY 5 (OS/2's NE
 /// and LX programs), SCS_64BIT_BINARY 6.
-fn binary_type(name: &[u8]) -> Result<u32, u32> {
+pub fn binary_type(name: &[u8]) -> Result<u32, u32> {
     let up = name.to_ascii_uppercase();
     if up.ends_with(b".PIF") {
         return Ok(3);

@@ -98,6 +98,50 @@ pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>) -> bool {
         return false;
     }
     let (code, info) = translate(f);
+    deliver_code(f, p, code, info)
+}
+
+/// Pages a Win64 stack keeps for its STACK_OVERFLOW handlers, as
+/// win32.rs's (with x64's CONTEXTs and the unwinder's frames).
+const STACK_RESERVE_PAGES: u32 = 8;
+
+/// A guard page fault at `addr` in 64-bit code: true if it was at the end
+/// of the thread's stack and STACK_OVERFLOW was raised.
+pub fn stack_overflow(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, addr: u32, write: bool) -> bool {
+    if p.w64.load(Ordering::Relaxed) == 0 || f.cs as u16 != USER_CS64 {
+        return false;
+    }
+    let page = addr & !(vm::PAGE - 1);
+    let low = {
+        let mut s = p.space.lock();
+        let Some(base) = s.region(page).map(|r| r.base) else { return false };
+        // Only the thread's own stack.
+        let rsp = f.rsp as u32;
+        if s.region(rsp).map(|r| r.base) != Some(base) && s.region(rsp.wrapping_add(16)).map(|r| r.base) != Some(base) {
+            return false;
+        }
+        if page >= base + STACK_RESERVE_PAGES * vm::PAGE {
+            return false;
+        }
+        let low = base + vm::PAGE;
+        if page > low {
+            let _ = s.set_mem(low, page - low, vm::pag::COMMIT | vm::pag::READ | vm::pag::WRITE);
+        }
+        if s.fault_in(addr, write) != vm::Fault::Resolved {
+            return false;
+        }
+        low.min(page)
+    };
+    stack_grew(p, t, low);
+    deliver_code(f, p, status::STACK_OVERFLOW, alloc::vec![write as u64, addr as u64])
+}
+
+/// Hand an exception with this NT code to W32NTDLL's dispatcher.
+fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, code: u32, info: Vec<u64>) -> bool {
+    let dispatcher = p.w32_dispatch.load(Ordering::Relaxed);
+    if dispatcher == 0 {
+        return false;
+    }
     let mut cf = *f;
     if f.vector == 3 {
         // The breakpoint's address.

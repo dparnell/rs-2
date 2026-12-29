@@ -1303,22 +1303,22 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: usize, l: usize) -> u
         TVM_GETITEMHEIGHT => crate::handle(row_height(h, t) as u32),
         TVM_SETBKCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.bk, l as u32))
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
         TVM_SETTEXTCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.fg, l as u32))
+            core::mem::replace(&mut t.fg, l as u32) as usize
         }
-        TVM_GETBKCOLOR => crate::handle(t.bk),
-        TVM_GETTEXTCOLOR => crate::handle(t.fg),
+        TVM_GETBKCOLOR => t.bk as usize,
+        TVM_GETTEXTCOLOR => t.fg as usize,
         TVM_SETSCROLLTIME | TVM_GETSCROLLTIME => 0,
         TVM_SETINSERTMARKCOLOR | TVM_GETINSERTMARKCOLOR => 0,
         TVM_GETITEMSTATE => t.slot(w as u32).map_or(0, |i| crate::handle(t.item(i).state & l as u32)),
         TVM_SETLINECOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.line, l as u32))
+            core::mem::replace(&mut t.line, l as u32) as usize
         }
-        TVM_GETLINECOLOR => crate::handle(t.line),
+        TVM_GETLINECOLOR => t.line as usize,
         CCM_SETUNICODEFORMAT => crate::handle(core::mem::replace(&mut t.unicode, w != 0) as u32),
         CCM_GETUNICODEFORMAT => crate::handle(t.unicode as u32),
         // WM_SETREDRAW, the control's own: it does not show a hidden one.

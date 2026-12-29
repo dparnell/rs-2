@@ -1050,14 +1050,14 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: usize, l: usize) -> 
         }
         RB_SETBKCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.bk, l as u32))
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
-        RB_GETBKCOLOR => crate::handle(t.bk),
+        RB_GETBKCOLOR => t.bk as usize,
         RB_SETTEXTCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.text, l as u32))
+            core::mem::replace(&mut t.text, l as u32) as usize
         }
-        RB_GETTEXTCOLOR => crate::handle(t.text),
+        RB_GETTEXTCOLOR => t.text as usize,
         RB_SIZETORECT => {
             let Some(r) = Rect::read(l) else { return 0 };
             unsafe { SetWindowPos(h, 0, 0, 0, r.w(), r.h(), 0x16) };

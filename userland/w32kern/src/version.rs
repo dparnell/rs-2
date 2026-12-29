@@ -514,7 +514,7 @@ pub unsafe extern "stdcall" fn VerInstallFileA(flags: u32, src: *const u8, dest:
     }
     let zp = crate::z(&to);
     let h = unsafe { crate::file::CreateFileA(zp.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 2, 0x80, 0) };
-    if h == u32::MAX as usize {
+    if h as u32 == u32::MAX {
         return VIF_CANNOTCREATE;
     }
     let mut put = 0u32;

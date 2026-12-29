@@ -249,9 +249,9 @@ pub extern "stdcall" fn Rs2CctlPagerProc(h: u32, m: u32, w: usize, l: usize) -> 
         PGM_FORWARDMOUSE => 0,
         PGM_SETBKCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.bk, l as u32))
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
-        PGM_GETBKCOLOR => crate::handle(t.bk),
+        PGM_GETBKCOLOR => t.bk as usize,
         PGM_SETBORDER => {
             let old = core::mem::replace(&mut t.border, (l as i32).max(0));
             place(h);

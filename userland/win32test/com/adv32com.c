@@ -9,6 +9,9 @@
  * serves, its IDispatch DispInvoke over the type info.
  */
 
+/* A vtable's size or a method's offset, in slots. */
+#define VT(n) ((n) * (int)sizeof(void *))
+
 static const GUID LIBID_Adv32Com = {0x6b1f4d10, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
 static const GUID IID_ICalc = {0x6b1f4d11, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
 static const GUID CLSID_Calc = {0x6b1f4d12, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
@@ -375,7 +378,7 @@ static void com_types(void)
     if (hr != S_OK)
         return;
     check("ITypeLib::GetLibAttr", ITypeLib_GetLibAttr(tl, &la) == S_OK && IsEqualGUID(&la->guid, &LIBID_Adv32Com)
-        && la->wMajorVerNum == 1 && la->wMinorVerNum == 2 && la->syskind == SYS_WIN32);
+        && la->wMajorVerNum == 1 && la->wMinorVerNum == 2 && la->syskind == (sizeof(void *) == 8 ? SYS_WIN64 : SYS_WIN32));
     ITypeLib_ReleaseTLibAttr(tl, la);
     check("ITypeLib::GetTypeInfoCount", ITypeLib_GetTypeInfoCount(tl) == 2);
     check("ITypeLib::GetDocumentation(-1)", ITypeLib_GetDocumentation(tl, -1, &name, &doc, NULL, NULL) == S_OK
@@ -398,7 +401,7 @@ static void com_types(void)
     }
     check("GetRefTypeOfImplType(-1): its TKIND_INTERFACE view", ITypeInfo_GetRefTypeOfImplType(ti, -1, &h) == S_OK
         && ITypeInfo_GetRefTypeInfo(ti, h, &twin) == S_OK && ITypeInfo_GetTypeAttr(twin, &ta) == S_OK
-        && ta->typekind == TKIND_INTERFACE && ta->cbSizeVft == 76);
+        && ta->typekind == TKIND_INTERFACE && ta->cbSizeVft == VT(19));
     if (!twin)
         return;
     ITypeInfo_ReleaseTypeAttr(twin, ta);
@@ -411,7 +414,7 @@ static void com_types(void)
         ITypeInfo_Release(base);
     }
     check("the interface view's FUNCDESC: [retval] a parameter", ITypeInfo_GetFuncDesc(twin, 0, &fd) == S_OK
-        && fd->memid == 1 && fd->oVft == 28 && fd->cParams == 3 && fd->elemdescFunc.tdesc.vt == VT_HRESULT
+        && fd->memid == 1 && fd->oVft == VT(7) && fd->cParams == 3 && fd->elemdescFunc.tdesc.vt == VT_HRESULT
         && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR && fd->lprgelemdescParam[2].tdesc.lptdesc->vt == VT_I4
         && (fd->lprgelemdescParam[2].paramdesc.wParamFlags & PARAMFLAG_FRETVAL));
     ITypeInfo_ReleaseFuncDesc(twin, fd);
@@ -562,7 +565,7 @@ static void com_types(void)
         if (oti) {
             check("SLTG: the interface", ITypeInfo_GetTypeAttr(oti, &ta) == S_OK && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 11);
             ITypeInfo_ReleaseTypeAttr(oti, ta);
-            found = ITypeInfo_GetFuncDesc(oti, 10, &fd) == S_OK && fd->memid == 11 && fd->oVft == 68 && fd->cParams == 3
+            found = ITypeInfo_GetFuncDesc(oti, 10, &fd) == S_OK && fd->memid == 11 && fd->oVft == VT(17) && fd->cParams == 3
                 && fd->lprgelemdescParam[0].tdesc.vt == VT_R8 && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR
                 && (fd->lprgelemdescParam[2].paramdesc.wParamFlags & (PARAMFLAG_FOUT | PARAMFLAG_FRETVAL)) == (PARAMFLAG_FOUT | PARAMFLAG_FRETVAL)
                 && fd->cParamsOpt == 1;
@@ -876,7 +879,7 @@ static void com_create(void)
     hr = ICreateTypeInfo_QueryInterface(iface, &IID_ITypeInfo, (void **)&iface_ti);
     check("ICreateTypeInfo is an ITypeInfo (a dual's interface view)", hr == S_OK && iface_ti
         && ITypeInfo_GetTypeAttr(iface_ti, &ta) == S_OK && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4
-        && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(iface_ti, ta), 1));
+        && ta->cbSizeVft == VT(11) && (ITypeInfo_ReleaseTypeAttr(iface_ti, ta), 1));
 
     /* A dispinterface, a coclass, an enum, a structure, an alias. */
     hr = ICreateTypeLib2_CreateTypeInfo(cl, L"IThingEvents", TKIND_DISPATCH, &disp);
@@ -957,8 +960,8 @@ static void com_create(void)
     if (hr == S_OK)
         hr = ITypeInfo_GetRefTypeInfo(ti, h_iface, &twin);
     check("its interface view: four methods after IDispatch's", hr == S_OK && ITypeInfo_GetTypeAttr(twin, &ta) == S_OK
-        && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4 && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(twin, ta), 1));
-    check("vtable offsets", twin && ITypeInfo_GetFuncDesc(twin, 1, &fd) == S_OK && fd->oVft == 32 && fd->cParams == 3
+        && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4 && ta->cbSizeVft == VT(11) && (ITypeInfo_ReleaseTypeAttr(twin, ta), 1));
+    check("vtable offsets", twin && ITypeInfo_GetFuncDesc(twin, 1, &fd) == S_OK && fd->oVft == VT(8) && fd->cParams == 3
         && (ITypeInfo_ReleaseFuncDesc(twin, fd), 1));
     check("the base: IDispatch", twin && ITypeInfo_GetRefTypeOfImplType(twin, 0, &h_disp) == S_OK
         && ITypeInfo_GetRefTypeInfo(twin, h_disp, &t) == S_OK && ITypeInfo_GetDocumentation(t, MEMBERID_NIL, &name, NULL, NULL, NULL) == S_OK

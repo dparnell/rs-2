@@ -32,7 +32,7 @@ fn look(dir: &str, subtree: bool, filter: u32, depth: u32, h: &mut u64) {
     let mut fd = [0u8; 320];
     let spec = crate::z(alloc::format!("{}\\*", dir.trim_end_matches('\\')).as_bytes());
     let f = unsafe { crate::file::FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
-    if f == INVALID_HANDLE_VALUE as usize {
+    if f as u32 == INVALID_HANDLE_VALUE {
         return;
     }
     let mut mix = |b: &[u8]| {

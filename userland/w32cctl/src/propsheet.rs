@@ -654,7 +654,7 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
         if !sh.wizard() {
             return false;
         }
-        if r == u32::MAX as usize {
+        if r as u32 == u32::MAX {
             let n = i as i32 + if dir < 0 { -1 } else { 1 };
             if n < 0 {
                 return false;
@@ -755,7 +755,7 @@ fn press(sh: &mut Sheet, id: usize) {
             // 5's setup). A click cannot reach a disabled button.
             let back = id == IDD_BACK as usize;
             let r = sh.notify(i, if back { PSN_WIZBACK } else { PSN_WIZNEXT }, 0);
-            if r == u32::MAX as usize {
+            if r as u32 == u32::MAX {
                 return;
             }
             let target = if r != 0 {

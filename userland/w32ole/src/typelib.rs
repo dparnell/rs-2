@@ -180,7 +180,7 @@ impl Info {
             doc: Vec::new(),
             helpctx: 0,
             size: 0,
-            align: 4,
+            align: PTR as u16,
             vft: 0,
             major: 0,
             minor: 0,

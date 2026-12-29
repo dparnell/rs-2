@@ -926,16 +926,16 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: usize, l: usize) -
         }
         TTM_GETTIPBKCOLOR => {
             if t.bk == CLR_DEFAULT {
-                crate::handle(sys(COLOR_INFOBK))
+                sys(COLOR_INFOBK) as usize
             } else {
-                crate::handle(t.bk)
+                t.bk as usize
             }
         }
         TTM_GETTIPTEXTCOLOR => {
             if t.fg == CLR_DEFAULT {
-                crate::handle(sys(COLOR_INFOTEXT))
+                sys(COLOR_INFOTEXT) as usize
             } else {
-                crate::handle(t.fg)
+                t.fg as usize
             }
         }
         TTM_SETMAXTIPWIDTH => crate::handle(core::mem::replace(&mut t.max_width, l as i32) as u32),

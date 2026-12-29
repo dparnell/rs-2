@@ -438,7 +438,7 @@ fn shadow_file(image: &[u8], file: &[u8]) -> Option<Vec<u8>> {
     let z = crate::z(&path);
     // GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS.
     let h = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x4000_0000, 1, core::ptr::null(), 2, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE as usize {
+    if h as u32 == handles::INVALID_HANDLE_VALUE {
         return None;
     }
     let mut w = 0u32;
@@ -464,7 +464,7 @@ fn report_kernel32(pid: u32, tid: u32) {
         let z = crate::z(&path);
         // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
         let file = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-        let file = if file == handles::INVALID_HANDLE_VALUE as usize { 0 } else { file };
+        let file = if file as u32 == handles::INVALID_HANDLE_VALUE { 0 } else { file };
         let mut u = udb(pid, tid, DBG_C_READ_REG);
         let esp = if dos_debug(&mut u) == DBG_N_SUCCESS { u.esp } else { 0 };
         // Each name in its own place below the stack.
@@ -478,7 +478,7 @@ fn module_file(hmte: u32) -> u32 {
     let name = crate::z(&module_name(hmte));
     // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
     let h = unsafe { crate::file::CreateFileA(name.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE as usize { 0 } else { h as u32 }
+    if h as u32 == handles::INVALID_HANDLE_VALUE { 0 } else { h as u32 }
 }
 
 /// W32DBG=1 in the environment: the debug events and what is done about

@@ -1115,6 +1115,11 @@ pub unsafe extern "stdcall" fn GetModuleFileNameW(h: usize, buf: *mut u16, size:
 /// the search directories (with ".DLL" if the name has no extension).
 pub fn load_library(name: &[u8]) -> u32 {
     if let Some(m) = win32_module(name) {
+        // One there is no 64-bit build of: not the 32-bit one.
+        #[cfg(target_arch = "x86_64")]
+        if !exists(&[&[b'A' + crate::file::boot_drive() as u8 - 1], &b":\\RS2\\DLL64\\"[..], m, b".DLL"].concat()) {
+            return fail(err::MOD_NOT_FOUND, 0);
+        }
         let mut h = 0;
         let mz = z(m);
         let mut f = [0u8; 64];
@@ -1156,6 +1161,11 @@ pub fn load_library(name: &[u8]) -> u32 {
     }
     // Not found as a file: an OS/2 DLL along the LIBPATH by its name.
     let what = found.unwrap_or_else(|| base_name(&file));
+    // A DLL for 32-bit programs: ERROR_BAD_EXE_FORMAT.
+    #[cfg(target_arch = "x86_64")]
+    if crate::file::binary_type(&what) == Ok(0) {
+        return fail(193, 0);
+    }
     let mut h = 0;
     let wz = z(&what);
     let mut f = [0u8; 260];
@@ -1218,7 +1228,7 @@ fn load_library_ex(name: &[u8], flags: u32) -> u32 {
     let p = z(&path);
     // GENERIC_READ, share read and write, OPEN_EXISTING.
     let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-    if h == handles::INVALID_HANDLE_VALUE as usize {
+    if h as u32 == handles::INVALID_HANDLE_VALUE {
         return fail(err::MOD_NOT_FOUND, 0);
     }
     let image = handles::file(h as u32).map_or(Err(err::INVALID_HANDLE), |hf| lay_out(hf, |dll| flags & 0x62 == 0 && dll));

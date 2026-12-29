@@ -199,14 +199,14 @@ pub extern "stdcall" fn Rs2CctlProgressProc(h: u32, m: u32, w: usize, l: usize) 
         PBM_GETPOS => crate::handle(t.pos as u32),
         PBM_SETBARCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.bar, l as u32))
+            core::mem::replace(&mut t.bar, l as u32) as usize
         }
-        PBM_GETBARCOLOR => crate::handle(t.bar),
+        PBM_GETBARCOLOR => t.bar as usize,
         CCM_SETBKCOLOR => {
             invalidate(h);
-            crate::handle(core::mem::replace(&mut t.bk, l as u32))
+            core::mem::replace(&mut t.bk, l as u32) as usize
         }
-        PBM_GETBKCOLOR => crate::handle(t.bk),
+        PBM_GETBKCOLOR => t.bk as usize,
         PBM_SETMARQUEE => {
             if w != 0 {
                 t.marquee.get_or_insert(0);

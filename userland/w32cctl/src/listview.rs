@@ -1474,7 +1474,8 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: usize, l: usize) 
     if sizes {
         st(h).map(|t| forget_sizes(t));
     }
-    crate::handle(r)
+    // (Colours are not sign-extended.)
+    if matches!(m, LVM_GETBKCOLOR | LVM_GETTEXTCOLOR | LVM_GETTEXTBKCOLOR) { r as usize } else { crate::handle(r) }
 }
 
 fn list_view_proc(h: u32, m: u32, w: usize, l: usize) -> u32 {
