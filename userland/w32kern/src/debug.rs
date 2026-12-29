@@ -56,7 +56,6 @@ const DBG_C_NUM_TO_ADDR: i32 = 13;
 const DBG_C_READ_CO_REGS: i32 = 14;
 const DBG_C_WRITE_CO_REGS: i32 = 15;
 const DBG_C_CONNECT: i32 = 21;
-const DBG_C_SET_WATCH: i32 = 24;
 const DBG_C_CLEAR_WATCH: i32 = 25;
 const DBG_C_READ_MEM_BUF: i32 = 22;
 const DBG_C_WRITE_MEM_BUF: i32 = 23;
@@ -67,6 +66,14 @@ const DBG_C_RS2_PROTECT: i32 = 64;
 /// rs2's own: debug a process that runs, and stop debugging it.
 const DBG_C_RS2_ATTACH: i32 = 65;
 const DBG_C_RS2_DETACH: i32 = 66;
+/// rs2's own: a Win64 program's threads' CONTEXTs, watchpoints with 64-bit
+/// addresses, and what kind of program a process runs.
+#[cfg(target_arch = "x86_64")]
+const DBG_C_RS2_READ_CONTEXT: i32 = 67;
+#[cfg(target_arch = "x86_64")]
+const DBG_C_RS2_WRITE_CONTEXT: i32 = 68;
+const DBG_C_RS2_SET_WATCH: i32 = 69;
+const DBG_C_RS2_BITS: i32 = 70;
 const PAGE_NOACCESS: u32 = 0x01;
 
 const DBG_N_SUCCESS: i32 = 0;
@@ -82,6 +89,7 @@ const DBG_N_MODULE_FREE: i32 = -16;
 
 const DBG_X_PRE_FIRST_CHANCE: u32 = 0;
 const DBG_X_FIRST_CHANCE: u32 = 1;
+const DBG_X_LAST_CHANCE: u32 = 2;
 const DBG_L_386: u32 = 1;
 const DBG_CO_387: u32 = 1;
 
@@ -108,8 +116,57 @@ const DBG_PRINTEXCEPTION_C: u32 = 0x4001_0006;
 const ERROR_SEM_TIMEOUT: u32 = 121;
 const ERROR_PARTIAL_COPY: u32 = 299;
 
-/// A DEBUG_EVENT: code, process and thread IDs, and the union (84 bytes).
-pub type DebugEvent = [u32; 24];
+/// A DEBUG_EVENT: code, process and thread IDs, and the union (84 bytes;
+/// Win64's 160, at a multiple of 8).
+pub type DebugEvent = [u32; EVENT_WORDS];
+const EVENT_WORDS: usize = if cfg!(target_arch = "x86_64") { 44 } else { 24 };
+const EVENT_UNION: usize = if cfg!(target_arch = "x86_64") { 4 } else { 3 };
+
+/// A field of the union, aligned as C does.
+#[derive(Clone, Copy)]
+enum F {
+    D(u32),
+    /// A pointer, or a handle.
+    P(usize),
+    W(u16),
+}
+use F::{D, P, W};
+
+/// An EXCEPTION_RECORD.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Record {
+    code: u32,
+    flags: u32,
+    next: usize,
+    addr: usize,
+    n: u32,
+    info: [usize; 15],
+}
+
+impl Record {
+    fn new(code: u32, addr: usize) -> Record {
+        Record { code, addr, ..Default::default() }
+    }
+
+    /// The EXCEPTION_DEBUG_EVENT with it.
+    fn event(&self, pid: u32, tid: u32, first: bool) -> DebugEvent {
+        let mut f = alloc::vec![D(self.code), D(self.flags), P(self.next), P(self.addr), D(self.n)];
+        f.extend(self.info.iter().map(|&v| P(v)));
+        f.push(D(first as u32));
+        event(EXCEPTION_DEBUG_EVENT, pid, tid, &f)
+    }
+
+    fn read(pid: u32, at: u32) -> Record {
+        let mut r = Record::default();
+        let b = unsafe { core::slice::from_raw_parts_mut(&mut r as *mut _ as *mut u8, core::mem::size_of::<Record>()) };
+        if !peek(pid, at, b) {
+            return Record::default();
+        }
+        r.n = r.n.min(15);
+        r
+    }
+}
 
 struct Session {
     pid: u32,
@@ -159,7 +216,7 @@ struct Session {
 #[derive(Clone, Copy, Default)]
 struct ThreadDr {
     tid: u32,
-    dr: [u32; 4],
+    dr: [usize; 4],
     dr6: u32,
     dr7: u32,
 }
@@ -169,7 +226,7 @@ struct ThreadDr {
 /// fired, and is set again before the debuggee goes on).
 #[derive(Clone, Copy, PartialEq)]
 struct Watch {
-    addr: u32,
+    addr: usize,
     len: u32,
     rw: u32,
     handle: Option<u32>,
@@ -185,7 +242,7 @@ struct Remote {
     /// GetThreadContext with them (Windows reports EXIT_PROCESS from the
     /// last thread while it is there; Delphi clears its data breakpoints
     /// from that thread's context then).
-    last: Option<os2::UDb>,
+    last: Option<Regs>,
 }
 
 static SESSIONS: Global<Vec<Session>> = Global::new(Vec::new());
@@ -272,19 +329,31 @@ fn module_name(hmte: u32) -> Vec<u8> {
 /// lpImageName for a module's event: in the debuggee (stopped), below its
 /// stack pointer, a pointer to the module's path, as Windows points at
 /// the TEB's ArbitraryUserPointer; 0 if it cannot be written.
-fn image_name(pid: u32, esp: u32, hmte: u32) -> u32 {
-    image_name_of(pid, esp, &module_name(hmte))
+fn image_name(pid: u32, esp: usize, hmte: u32) -> usize {
+    #[allow(unused_mut)]
+    let mut name = module_name(hmte);
+    // The DLLs debuggers look for by Windows' names (Win64's are PE files;
+    // for the 32-bit ones see below).
+    #[cfg(target_arch = "x86_64")]
+    for (ours, theirs) in [(&b"\\W32KERN.DLL"[..], &b"\\KERNEL32.DLL"[..]), (b"\\W32NTDLL.DLL", b"\\NTDLL.DLL")] {
+        if name.to_ascii_uppercase().ends_with(ours) {
+            name.truncate(name.len() - ours.len());
+            name.extend_from_slice(theirs);
+            break;
+        }
+    }
+    image_name_of(pid, esp, &name)
 }
 
-fn image_name_of(pid: u32, esp: u32, name: &[u8]) -> u32 {
+fn image_name_of(pid: u32, esp: usize, name: &[u8]) -> usize {
     if name.is_empty() || esp < 0x2000 {
         return 0;
     }
-    let at = (esp - 0x1000) & !3;
-    let mut b = (at + 4).to_le_bytes().to_vec();
+    let at = (esp - 0x1000) & !7;
+    let mut b = (at + core::mem::size_of::<usize>()).to_le_bytes().to_vec();
     b.extend_from_slice(name);
     b.push(0);
-    if poke(pid, at, &b) { at } else { 0 }
+    if poke(pid, at as u32, &b) { at } else { 0 }
 }
 
 // ---- KERNEL32 for debuggers ----
@@ -296,180 +365,190 @@ fn image_name_of(pid: u32, esp: u32, name: &[u8]) -> u32 {
 // KERNEL32 and NTDLL too (as Wine shows its built-in DLLs): headers and
 // an export table of W32KERN's (W32NTDLL's) names at their addresses, in
 // a buffer of W32KERN's data (at the same address in every process) that
-// the debugger writes into the debuggee and into a file.
+// the debugger writes into the debuggee and into a file. (The 64-bit
+// W32KERN and W32NTDLL are PE files, reported as every other.)
 
-const SHADOW_SIZE: usize = 0x8000;
-#[repr(C, align(4096))]
-struct Shadow(core::cell::UnsafeCell<[u8; SHADOW_SIZE]>);
-unsafe impl Sync for Shadow {}
-static KERNEL32_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
-static NTDLL_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
-/// Their lengths once built here (0: not yet).
-static SHADOW_LEN: Global<[usize; 2]> = Global::new([0; 2]);
+#[cfg(target_arch = "x86")]
+use shadow::report_kernel32;
+#[cfg(target_arch = "x86_64")]
+fn report_kernel32(_pid: u32, _tid: u32) {}
 
-/// A system DLL debuggers look for, and the rs2 DLL that is it.
-struct SystemDll {
-    buf: &'static Shadow,
-    /// rs2's DLL, and its .def (the names it exports).
-    module: &'static [u8],
-    def: &'static str,
-    /// The PE name in its export directory, and its file's name.
-    name: &'static [u8],
-    file: &'static [u8],
-}
+#[cfg(target_arch = "x86")]
+mod shadow {
+    use super::*;
 
-/// KERNEL32 (Delphi's evaluator has the debuggee call its VirtualAlloc)
-/// and NTDLL (its RtlUnwind, which the evaluator's call stub calls on NT).
-const SYSTEM_DLLS: [SystemDll; 2] = [
-    SystemDll { buf: &NTDLL_SHADOW, module: b"W32NTDLL\0", def: include_str!("../../w32ntdll/exports.def"), name: b"ntdll.dll\0", file: b"NTDLL.DLL" },
-    SystemDll { buf: &KERNEL32_SHADOW, module: b"W32KERN\0", def: include_str!("../exports.def"), name: b"KERNEL32.dll\0", file: b"KERNEL32.DLL" },
-];
+    const SHADOW_SIZE: usize = 0x8000;
+    #[repr(C, align(4096))]
+    struct Shadow(core::cell::UnsafeCell<[u8; SHADOW_SIZE]>);
+    unsafe impl Sync for Shadow {}
+    static KERNEL32_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
+    static NTDLL_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
+    /// Their lengths once built here (0: not yet).
+    static SHADOW_LEN: Global<[usize; 2]> = Global::new([0; 2]);
 
-/// The image of system DLL `k` (built in this process the first time):
-/// its address and bytes.
-fn shadow_image(k: usize) -> Option<(u32, &'static [u8])> {
-    let d = &SYSTEM_DLLS[k];
-    let base = d.buf.0.get() as u32;
-    let buf = unsafe { &mut *d.buf.0.get() };
-    let len = SHADOW_LEN.with(|l| l[k]);
-    if len != 0 {
-        return Some((base, &buf[..len]));
+    /// A system DLL debuggers look for, and the rs2 DLL that is it.
+    struct SystemDll {
+        buf: &'static Shadow,
+        /// rs2's DLL, and its .def (the names it exports).
+        module: &'static [u8],
+        def: &'static str,
+        /// The PE name in its export directory, and its file's name.
+        name: &'static [u8],
+        file: &'static [u8],
     }
-    let mut hm = 0u32;
-    if unsafe { os2::DosQueryModuleHandle(d.module.as_ptr(), &mut hm) } != 0 {
-        return None;
-    }
-    // The names it exports (its .def), sorted as PE wants them.
-    let mut exports: Vec<(&[u8], u32)> = Vec::new();
-    for line in d.def.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
+
+    /// KERNEL32 (Delphi's evaluator has the debuggee call its VirtualAlloc)
+    /// and NTDLL (its RtlUnwind, which the evaluator's call stub calls on NT).
+    const SYSTEM_DLLS: [SystemDll; 2] = [
+        SystemDll { buf: &NTDLL_SHADOW, module: b"W32NTDLL\0", def: include_str!("../../w32ntdll/exports.def"), name: b"ntdll.dll\0", file: b"NTDLL.DLL" },
+        SystemDll { buf: &KERNEL32_SHADOW, module: b"W32KERN\0", def: include_str!("../exports.def"), name: b"KERNEL32.dll\0", file: b"KERNEL32.DLL" },
+    ];
+
+    /// The image of system DLL `k` (built in this process the first time):
+    /// its address and bytes.
+    fn shadow_image(k: usize) -> Option<(u32, &'static [u8])> {
+        let d = &SYSTEM_DLLS[k];
+        let base = d.buf.0.get() as u32;
+        let buf = unsafe { &mut *d.buf.0.get() };
+        let len = SHADOW_LEN.with(|l| l[k]);
+        if len != 0 {
+            return Some((base, &buf[..len]));
         }
-        let name = line.split(['=', ' ']).next().unwrap_or("").as_bytes();
-        let z = crate::z(name);
-        let mut p = 0usize;
-        if !name.is_empty() && unsafe { os2::DosQueryProcAddr(hm, 0, z.as_ptr(), &mut p) } == 0 && p != 0 {
-            exports.push((name, p as u32));
-        }
-    }
-    exports.sort_by(|a, b| a.0.cmp(b.0));
-    exports.dedup_by(|a, b| a.0 == b.0);
-    let n = exports.len() as u32;
-    let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-    let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
-    // DOS and PE headers, one section over the rest.
-    buf[0] = b'M';
-    buf[1] = b'Z';
-    put32(buf, 0x3c, 0x40);
-    buf[0x40..0x44].copy_from_slice(b"PE\0\0");
-    put16(buf, 0x44, 0x14c);
-    put16(buf, 0x46, 1);
-    put16(buf, 0x54, 0xe0);
-    put16(buf, 0x56, 0x2102);
-    let opt = 0x58;
-    put16(buf, opt, 0x10b);
-    put32(buf, opt + 28, base);
-    put32(buf, opt + 32, 0x200);
-    put32(buf, opt + 36, 0x200);
-    put16(buf, opt + 40, 4);
-    put16(buf, opt + 48, 4);
-    put32(buf, opt + 56, SHADOW_SIZE as u32);
-    put32(buf, opt + 60, 0x400);
-    put16(buf, opt + 68, 3);
-    put32(buf, opt + 92, 16);
-    let sect = opt + 0xe0;
-    buf[sect..sect + 6].copy_from_slice(b".edata");
-    put32(buf, sect + 8, SHADOW_SIZE as u32 - 0x400);
-    put32(buf, sect + 12, 0x400);
-    put32(buf, sect + 16, SHADOW_SIZE as u32 - 0x400);
-    put32(buf, sect + 20, 0x400);
-    put32(buf, sect + 36, 0x4000_0040);
-    // The export directory, the DLL's name right after it, its tables,
-    // the names.
-    let dir = 0x400usize;
-    let name_at = dir + 40;
-    buf[name_at..name_at + d.name.len()].copy_from_slice(d.name);
-    put32(buf, dir + 12, name_at as u32);
-    let funcs = (name_at + d.name.len() + 3) & !3;
-    let names = funcs + 4 * n as usize;
-    let ords = names + 4 * n as usize;
-    let mut at = ords + 2 * n as usize;
-    put32(buf, dir + 16, 1);
-    put32(buf, dir + 20, n);
-    put32(buf, dir + 24, n);
-    put32(buf, dir + 28, funcs as u32);
-    put32(buf, dir + 32, names as u32);
-    put32(buf, dir + 36, ords as u32);
-    for (i, (name, addr)) in exports.iter().enumerate() {
-        if at + name.len() + 1 > SHADOW_SIZE {
+        let mut hm = 0u32;
+        if unsafe { os2::DosQueryModuleHandle(d.module.as_ptr(), &mut hm) } != 0 {
             return None;
         }
-        put32(buf, funcs + 4 * i, addr.wrapping_sub(base));
-        put32(buf, names + 4 * i, at as u32);
-        put16(buf, ords + 2 * i, i as u16);
-        buf[at..at + name.len()].copy_from_slice(name);
-        buf[at + name.len()] = 0;
-        at += name.len() + 1;
-    }
-    put32(buf, opt + 96, dir as u32);
-    put32(buf, opt + 100, (at - dir) as u32);
-    SHADOW_LEN.with(|l| l[k] = at);
-    Some((base, &buf[..at]))
-}
-
-/// The image as a file too (`%TEMP%\RS2DBG\<name>`): Delphi's debugger
-/// takes a module without a file handle for the program's own.
-fn shadow_file(image: &[u8], file: &[u8]) -> Option<Vec<u8>> {
-    let mut t = [0u8; 260];
-    let n = unsafe { crate::file::GetTempPathA(260, t.as_mut_ptr()) } as usize;
-    let mut dir = t[..n.min(260)].to_vec();
-    if dir.is_empty() {
-        dir.extend_from_slice(b"C:\\");
-    }
-    if !dir.ends_with(b"\\") {
-        dir.push(b'\\');
-    }
-    dir.extend_from_slice(b"RS2DBG");
-    crate::file::CreateDirectoryA(crate::z(&dir).as_ptr(), 0);
-    let mut path = dir;
-    path.push(b'\\');
-    path.extend_from_slice(file);
-    let z = crate::z(&path);
-    // GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS.
-    let h = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x4000_0000, 1, core::ptr::null(), 2, 0, 0) };
-    if h as u32 == handles::INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut w = 0u32;
-    let ok = unsafe { crate::file::WriteFile(h as u32, image.as_ptr(), image.len() as u32, &mut w, 0) } != 0 && w as usize == image.len();
-    handles::CloseHandle(h as u32);
-    ok.then_some(path)
-}
-
-/// Report NTDLL and KERNEL32 to the debugger (once a session), as
-/// Windows reports them first: each image written into the debuggee and
-/// to a file, then LOAD_DLL_DEBUG_EVENT.
-fn report_kernel32(pid: u32, tid: u32) {
-    if session(pid, |s| core::mem::replace(&mut s.kernel32, true)) != Some(false) {
-        return;
-    }
-    for k in 0..SYSTEM_DLLS.len() {
-        let Some((base, image)) = shadow_image(k) else { continue };
-        let mut done = 0u32;
-        if unsafe { Rs2W32ProcessMemory(pid, base as usize, image.as_ptr() as usize, image.len() as u32, 1, &mut done) } != 0 {
-            continue;
+        // The names it exports (its .def), sorted as PE wants them.
+        let mut exports: Vec<(&[u8], u32)> = Vec::new();
+        for line in d.def.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            let name = line.split(['=', ' ']).next().unwrap_or("").as_bytes();
+            let z = crate::z(name);
+            let mut p = 0usize;
+            if !name.is_empty() && unsafe { os2::DosQueryProcAddr(hm, 0, z.as_ptr(), &mut p) } == 0 && p != 0 {
+                exports.push((name, p as u32));
+            }
         }
-        let Some(path) = shadow_file(image, SYSTEM_DLLS[k].file) else { continue };
+        exports.sort_by(|a, b| a.0.cmp(b.0));
+        exports.dedup_by(|a, b| a.0 == b.0);
+        let n = exports.len() as u32;
+        let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        // DOS and PE headers, one section over the rest.
+        buf[0] = b'M';
+        buf[1] = b'Z';
+        put32(buf, 0x3c, 0x40);
+        buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+        put16(buf, 0x44, 0x14c);
+        put16(buf, 0x46, 1);
+        put16(buf, 0x54, 0xe0);
+        put16(buf, 0x56, 0x2102);
+        let opt = 0x58;
+        put16(buf, opt, 0x10b);
+        put32(buf, opt + 28, base);
+        put32(buf, opt + 32, 0x200);
+        put32(buf, opt + 36, 0x200);
+        put16(buf, opt + 40, 4);
+        put16(buf, opt + 48, 4);
+        put32(buf, opt + 56, SHADOW_SIZE as u32);
+        put32(buf, opt + 60, 0x400);
+        put16(buf, opt + 68, 3);
+        put32(buf, opt + 92, 16);
+        let sect = opt + 0xe0;
+        buf[sect..sect + 6].copy_from_slice(b".edata");
+        put32(buf, sect + 8, SHADOW_SIZE as u32 - 0x400);
+        put32(buf, sect + 12, 0x400);
+        put32(buf, sect + 16, SHADOW_SIZE as u32 - 0x400);
+        put32(buf, sect + 20, 0x400);
+        put32(buf, sect + 36, 0x4000_0040);
+        // The export directory, the DLL's name right after it, its tables,
+        // the names.
+        let dir = 0x400usize;
+        let name_at = dir + 40;
+        buf[name_at..name_at + d.name.len()].copy_from_slice(d.name);
+        put32(buf, dir + 12, name_at as u32);
+        let funcs = (name_at + d.name.len() + 3) & !3;
+        let names = funcs + 4 * n as usize;
+        let ords = names + 4 * n as usize;
+        let mut at = ords + 2 * n as usize;
+        put32(buf, dir + 16, 1);
+        put32(buf, dir + 20, n);
+        put32(buf, dir + 24, n);
+        put32(buf, dir + 28, funcs as u32);
+        put32(buf, dir + 32, names as u32);
+        put32(buf, dir + 36, ords as u32);
+        for (i, (name, addr)) in exports.iter().enumerate() {
+            if at + name.len() + 1 > SHADOW_SIZE {
+                return None;
+            }
+            put32(buf, funcs + 4 * i, addr.wrapping_sub(base));
+            put32(buf, names + 4 * i, at as u32);
+            put16(buf, ords + 2 * i, i as u16);
+            buf[at..at + name.len()].copy_from_slice(name);
+            buf[at + name.len()] = 0;
+            at += name.len() + 1;
+        }
+        put32(buf, opt + 96, dir as u32);
+        put32(buf, opt + 100, (at - dir) as u32);
+        SHADOW_LEN.with(|l| l[k] = at);
+        Some((base, &buf[..at]))
+    }
+
+    /// The image as a file too (`%TEMP%\RS2DBG\<name>`): Delphi's debugger
+    /// takes a module without a file handle for the program's own.
+    fn shadow_file(image: &[u8], file: &[u8]) -> Option<Vec<u8>> {
+        let mut t = [0u8; 260];
+        let n = unsafe { crate::file::GetTempPathA(260, t.as_mut_ptr()) } as usize;
+        let mut dir = t[..n.min(260)].to_vec();
+        if dir.is_empty() {
+            dir.extend_from_slice(b"C:\\");
+        }
+        if !dir.ends_with(b"\\") {
+            dir.push(b'\\');
+        }
+        dir.extend_from_slice(b"RS2DBG");
+        crate::file::CreateDirectoryA(crate::z(&dir).as_ptr(), 0);
+        let mut path = dir;
+        path.push(b'\\');
+        path.extend_from_slice(file);
         let z = crate::z(&path);
-        // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
-        let file = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
-        let file = if file as u32 == handles::INVALID_HANDLE_VALUE { 0 } else { file };
-        let mut u = udb(pid, tid, DBG_C_READ_REG);
-        let esp = if dos_debug(&mut u) == DBG_N_SUCCESS { u.esp } else { 0 };
-        // Each name in its own place below the stack.
-        let name = image_name_of(pid, esp.saturating_sub(0x200 * k as u32), &path);
-        deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[file as u32, base, 0, 0, name, 0]));
+        // GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS.
+        let h = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x4000_0000, 1, core::ptr::null(), 2, 0, 0) };
+        if h as u32 == handles::INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut w = 0u32;
+        let ok = unsafe { crate::file::WriteFile(h as u32, image.as_ptr(), image.len() as u32, &mut w, 0) } != 0 && w as usize == image.len();
+        handles::CloseHandle(h as u32);
+        ok.then_some(path)
+    }
+
+    /// Report NTDLL and KERNEL32 to the debugger (once a session), as
+    /// Windows reports them first: each image written into the debuggee and
+    /// to a file, then LOAD_DLL_DEBUG_EVENT.
+    pub fn report_kernel32(pid: u32, tid: u32) {
+        if session(pid, |s| core::mem::replace(&mut s.kernel32, true)) != Some(false) {
+            return;
+        }
+        for k in 0..SYSTEM_DLLS.len() {
+            let Some((base, image)) = shadow_image(k) else { continue };
+            let mut done = 0u32;
+            if unsafe { Rs2W32ProcessMemory(pid, base as usize, image.as_ptr() as usize, image.len() as u32, 1, &mut done) } != 0 {
+                continue;
+            }
+            let Some(path) = shadow_file(image, SYSTEM_DLLS[k].file) else { continue };
+            let z = crate::z(&path);
+            // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
+            let file = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
+            let file = if file as u32 == handles::INVALID_HANDLE_VALUE { 0 } else { file };
+            let esp = Regs::read(pid, tid).map_or(0, |r| r.sp());
+            // Each name in its own place below the stack.
+            let name = image_name_of(pid, esp.saturating_sub(0x200 * k), &path);
+            deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[P(file as usize), P(base as usize), D(0), D(0), P(name), W(0)]));
+        }
     }
 }
 
@@ -538,22 +617,22 @@ fn thread_ended(pid: u32, tid: u32, code: u32) {
     });
 }
 
-/// Keep a thread's registers (`u` from DBG_C_ReadReg or a notification).
-fn remember(pid: u32, tid: u32, u: &os2::UDb) {
+/// Keep a thread's registers.
+fn remember(pid: u32, tid: u32, u: &Regs) {
     REMOTES.with(|rs| {
         for r in rs.iter_mut().filter(|r| r.pid == pid && r.tid == tid) {
-            r.last = Some(*u);
+            r.last = Some(u.clone());
         }
     });
 }
 
 /// The registers last seen of a thread that ended.
-fn last_seen(h: u32) -> Option<os2::UDb> {
+fn last_seen(h: u32) -> Option<Regs> {
     let o = handles::waitable(h)?;
     if !o.read(|k| matches!(k, Kind::Thread { done: true, .. })) {
         return None;
     }
-    REMOTES.with(|rs| rs.iter().find(|r| Arc::ptr_eq(&r.obj, &o)).map(|r| r.last.unwrap_or_default()))
+    REMOTES.with(|rs| rs.iter().find(|r| Arc::ptr_eq(&r.obj, &o)).map(|r| r.last.clone().unwrap_or_default()))
 }
 
 /// The debuggee thread behind a handle: (pid, tid).
@@ -573,6 +652,13 @@ pub fn process_of(h: u32) -> Option<u32> {
 }
 
 // ---- The session ----
+
+/// Can this process debug that one? A 32-bit program cannot debug a 64-bit
+/// one, as on Windows; nor, here, the other way round.
+pub fn supported(pid: u32) -> bool {
+    let mut u = udb(pid, 0, DBG_C_RS2_BITS);
+    dos_debug(&mut u) != DBG_N_SUCCESS || (u.value == 64) == cfg!(target_arch = "x86_64")
+}
 
 /// Start debugging a process just started traced: its session thread
 /// connects to it. Returns the handle of its thread 1.
@@ -618,7 +704,7 @@ fn open_session(pid: u32, process: Arc<Waitable>, attached: Option<os2::UDb>) {
 /// Queue an event and wait for its ContinueDebugEvent: the status.
 fn deliver(pid: u32, ev: DebugEvent) -> u32 {
     if tracing() {
-        crate::trace(alloc::format!("w32dbg: process {pid} thread {} event {} ({:X?})", ev[2], ev[0], &ev[3..11]).as_bytes());
+        crate::trace(alloc::format!("w32dbg: process {pid} thread {} event {} ({:X?})", ev[2], ev[0], &ev[EVENT_UNION..EVENT_UNION + 8]).as_bytes());
     }
     let sem = session(pid, |s| {
         s.queue.push_back(ev);
@@ -646,13 +732,24 @@ fn deliver(pid: u32, ev: DebugEvent) -> u32 {
     }
 }
 
-fn event(code: u32, pid: u32, tid: u32, info: &[u32]) -> DebugEvent {
-    let mut e = [0u32; 24];
+fn event(code: u32, pid: u32, tid: u32, info: &[F]) -> DebugEvent {
+    let mut b: Vec<u8> = Vec::new();
+    for f in info {
+        let v = match *f {
+            D(v) => v.to_le_bytes().to_vec(),
+            P(v) => v.to_le_bytes().to_vec(),
+            W(v) => v.to_le_bytes().to_vec(),
+        };
+        b.resize(b.len().next_multiple_of(v.len()), 0);
+        b.extend(v);
+    }
+    b.resize(b.len().next_multiple_of(4), 0);
+    let mut e = [0u32; EVENT_WORDS];
     e[0] = code;
     e[1] = pid;
     e[2] = tid;
-    for (i, v) in info.iter().take(21).enumerate() {
-        e[3 + i] = *v;
+    for (w, v) in e[EVENT_UNION..].iter_mut().zip(b.chunks_exact(4)) {
+        *w = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
     }
     e
 }
@@ -692,102 +789,92 @@ unsafe extern "C" {
     fn rs2_w32_loader_bp();
 }
 
-fn loader_bp() -> u32 {
-    rs2_w32_loader_bp as *const () as u32
+fn loader_bp() -> usize {
+    rs2_w32_loader_bp as *const () as usize
 }
 
-/// Start the thread at the loader breakpoint (`bp`, an INT 3 and a RET),
-/// with its first instruction (`entry`) to return to on its stack: it
-/// stops there, before any code of the program, and goes on as from
-/// DbgBreakPoint.
-fn enter_loader_bp(pid: u32, tid: u32, entry: u32, bp: u32) {
-    let mut u = udb(pid, tid, DBG_C_READ_REG);
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return;
+/// Start the thread at the loader breakpoint (an INT 3 and a RET), with
+/// its first instruction to return to on its stack: it stops there, before
+/// any code of the program, and goes on as from DbgBreakPoint.
+fn enter_loader_bp(pid: u32, tid: u32, mut r: Regs) {
+    let sp = r.sp().wrapping_sub(core::mem::size_of::<usize>());
+    if poke(pid, sp as u32, &r.pc().to_le_bytes()) {
+        r.set_sp(sp);
+        r.set_pc(loader_bp());
+        r.write(pid, tid);
     }
-    let esp = u.esp.wrapping_sub(4);
-    if !poke(pid, esp, &entry.to_le_bytes()) {
-        return;
-    }
-    u.esp = esp;
-    u.eip = bp;
-    u.cmd = DBG_C_WRITE_REG;
-    u.pid = pid;
-    u.tid = tid;
-    dos_debug(&mut u);
 }
 
-fn set_eip(pid: u32, tid: u32, eip: u32) {
-    let mut u = udb(pid, tid, DBG_C_READ_REG);
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return;
+fn set_eip(pid: u32, tid: u32, eip: usize) {
+    if let Some(mut r) = Regs::read(pid, tid) {
+        r.set_pc(eip);
+        r.write(pid, tid);
     }
-    u.eip = eip;
-    u.cmd = DBG_C_WRITE_REG;
-    u.pid = pid;
-    u.tid = tid;
-    dos_debug(&mut u);
 }
 
-/// The EXCEPTION_DEBUG_EVENT (or OUTPUT_DEBUG_STRING_EVENT) for a
-/// DBG_N_Exception; None for the loader breakpoint's own handling.
-fn exception_event(pid: u32, u: &os2::UDb) -> (DebugEvent, bool) {
+/// The EXCEPTION_DEBUG_EVENT (or OUTPUT_DEBUG_STRING_EVENT: true) for a
+/// DBG_N_Exception of the thread at `pc`, and its record.
+fn exception_event(pid: u32, u: &os2::UDb, pc: usize) -> (DebugEvent, bool, Record) {
     let tid = u.tid;
     let chance = u.value;
-    let mut rec = [0u32; 21];
-    let software = chance == DBG_X_FIRST_CHANCE && u.len == 0;
-    if chance == DBG_X_PRE_FIRST_CHANCE {
+    // (Of a Win64 program's exceptions in 32-bit code of PM's the kernel
+    // has the address.)
+    let here = if cfg!(target_arch = "x86_64") { pc } else { u.addr as usize };
+    let rec = if chance == DBG_X_PRE_FIRST_CHANCE {
         // A breakpoint or single step: Buffer is the code.
-        rec[0] = nt_code(u.buffer);
-        rec[3] = u.addr;
-    } else if software {
-        // Rs2W32DebugRaise: Windows' EXCEPTION_RECORD.
-        let mut b = [0u8; 80];
-        if peek(pid, u.buffer, &mut b) {
-            for (i, r) in rec.iter_mut().take(20).enumerate() {
-                *r = u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-            }
-        }
-        rec[4] = rec[4].min(15);
+        Record::new(nt_code(u.buffer), here)
+    } else if (chance == DBG_X_FIRST_CHANCE || chance == DBG_X_LAST_CHANCE && cfg!(target_arch = "x86_64")) && u.len == 0 {
+        // Rs2W32DebugRaise, and all of a Win64 program's: Windows'
+        // EXCEPTION_RECORD.
+        Record::read(pid, u.buffer)
     } else {
         // OS/2's EXCEPTIONREPORTRECORD (four parameters).
+        let mut r = Record::new(u.buffer, here);
         let mut b = [0u8; 36];
         if u.len != 0 && peek(pid, u.buffer, &mut b) {
-            for (i, r) in rec.iter_mut().take(9).enumerate() {
-                *r = u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            r.code = w(0);
+            r.addr = w(3) as usize;
+            r.n = w(4).min(4);
+            for i in 0..4 {
+                r.info[i] = w(5 + i) as usize;
             }
-            rec[4] = rec[4].min(4);
-        } else {
-            rec[0] = u.buffer;
-            rec[3] = u.addr;
         }
-        let os2 = rec[0];
-        rec[0] = nt_code(os2);
-        if os2 == 0xC000_0005 {
+        if r.code == 0xC000_0005 {
             // XCPT_READ_ACCESS 1, WRITE 2, EXECUTE 4: NT's 0, 1, 8.
-            rec[5] = match rec[5] {
+            r.info[0] = match r.info[0] {
                 2 => 1,
                 4 => 8,
                 _ => 0,
             };
         }
-        rec[1] = 0;
-        rec[2] = 0;
-    }
-    if rec[0] == DBG_PRINTEXCEPTION_C && rec[4] >= 2 {
+        r.code = nt_code(r.code);
+        r
+    };
+    if rec.code == DBG_PRINTEXCEPTION_C && rec.n >= 2 {
         // OutputDebugString: (length with the NUL, address).
-        let len = rec[5].min(0xffff);
-        return (event(OUTPUT_DEBUG_STRING_EVENT, pid, tid, &[rec[6], 0 | (len << 16)]), true);
+        let ev = event(OUTPUT_DEBUG_STRING_EVENT, pid, tid, &[P(rec.info[1]), W(0), W(rec.info[0].min(0xffff) as u16)]);
+        return (ev, true, rec);
     }
     // FirstChance: 1 for the first and the pre-first chances.
-    rec[20] = (chance <= DBG_X_FIRST_CHANCE) as u32;
-    let _ = software;
-    (event(EXCEPTION_DEBUG_EVENT, pid, tid, &rec), false)
+    (rec.event(pid, tid, chance <= DBG_X_FIRST_CHANCE), false, rec)
 }
 
-/// The session's thread: connect, then one notification at a time.
+/// The session's thread (started as the kernel starts threads).
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_debug_session(pid: u32) {
+    run_session(pid)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+extern "sysv64" fn rs2_w32_debug_session(pid: u32) {
+    run_session(pid)
+}
+
+/// Connect, then one notification at a time.
+fn run_session(pid: u32) {
     // Attached: the first notification is there already.
     let mut pending = session(pid, |s| s.attached.take()).flatten();
     let attached = pending.is_some();
@@ -831,9 +918,11 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
             return;
         }
         // A notification has its thread's registers.
-        if n != DBG_N_PROC_TERM && n != DBG_N_ERROR && u.tid != 0 {
-            remember(pid, u.tid, &u);
+        let regs = if n != DBG_N_PROC_TERM && n != DBG_N_ERROR && u.tid != 0 { Regs::notified(pid, &u) } else { None };
+        if let Some(r) = &regs {
+            remember(pid, u.tid, r);
         }
+        let (pc, sp, teb) = regs.as_ref().map_or((0, 0, 0), |r| (r.pc(), r.sp(), r.teb()));
         let tid = u.tid;
         match n {
             DBG_N_MODULE_LOAD => {
@@ -850,22 +939,23 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                     let file = module_file(hmte);
                     let process = session(pid, |s| handles::add(Obj::Wait(s.process.clone()))).unwrap_or(0);
                     let thread = thread_handle(pid, tid.max(1));
-                    let teb = u.segs[3].base;
-                    let name = image_name(pid, u.esp, hmte);
+                    let name = image_name(pid, sp, hmte);
                     // Windows' loader breakpoint: thread 1 starts on it,
                     // in a system DLL (no byte of the program changes),
                     // and stops there after the DLLs it imports are
                     // reported (each before its first instruction). One
                     // attached to runs on where it is.
-                    if !attached {
-                        enter_loader_bp(pid, tid.max(1), u.eip, loader_bp());
+                    if let (false, Some(r)) = (attached, regs) {
+                        enter_loader_bp(pid, tid.max(1), r);
                     }
-                    deliver(pid, event(CREATE_PROCESS_DEBUG_EVENT, pid, tid.max(1), &[file, process, thread, base, 0, 0, teb, entry, name, 0]));
+                    let h = |h: u32| P(h as usize);
+                    let info = [h(file), h(process), h(thread), h(base), D(0), D(0), P(teb), h(entry), P(name), W(0)];
+                    deliver(pid, event(CREATE_PROCESS_DEBUG_EVENT, pid, tid.max(1), &info));
                 } else if let Some((base, _)) = pe {
                     session(pid, |s| s.modules.push((hmte, base)));
                     let file = module_file(hmte);
-                    let name = image_name(pid, u.esp, hmte);
-                    deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[file, base, 0, 0, name, 0]));
+                    let name = image_name(pid, sp, hmte);
+                    deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[P(file as usize), P(base as usize), D(0), D(0), P(name), W(0)]));
                 }
             }
             DBG_N_MODULE_FREE => {
@@ -876,23 +966,23 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                 })
                 .flatten();
                 if let Some(base) = base {
-                    deliver(pid, event(UNLOAD_DLL_DEBUG_EVENT, pid, tid, &[base]));
+                    deliver(pid, event(UNLOAD_DLL_DEBUG_EVENT, pid, tid, &[P(base as usize)]));
                 }
             }
             DBG_N_THREAD_CREATE => {
                 let h = thread_handle(pid, tid);
-                deliver(pid, event(CREATE_THREAD_DEBUG_EVENT, pid, tid, &[h, u.segs[3].base, u.eip]));
+                deliver(pid, event(CREATE_THREAD_DEBUG_EVENT, pid, tid, &[P(h as usize), P(teb), P(pc)]));
             }
             DBG_N_THREAD_TERM => {
                 thread_ended(pid, tid, 0);
-                deliver(pid, event(EXIT_THREAD_DEBUG_EVENT, pid, tid, &[0]));
+                deliver(pid, event(EXIT_THREAD_DEBUG_EVENT, pid, tid, &[D(0)]));
             }
             DBG_N_PROC_TERM => {
                 end_session(pid, u.value, false);
                 return;
             }
             DBG_N_EXCEPTION | DBG_N_WATCHPOINT => {
-                let (ev, output) = if n == DBG_N_WATCHPOINT {
+                let (ev, output, rec) = if n == DBG_N_WATCHPOINT {
                     // A hardware breakpoint: the watchpoint is gone (they
                     // are one-shot); DR6 says which register fired.
                     let i = session(pid, |s| {
@@ -905,16 +995,13 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                     })
                     .flatten();
                     set_dr6(pid, tid, DR6_INIT | i.map_or(0, |i| 1 << i));
-                    let mut rec = [0u32; 21];
-                    rec[0] = STATUS_SINGLE_STEP;
-                    rec[3] = if u.addr != 0 { u.addr } else { u.eip };
-                    rec[20] = 1;
-                    (event(EXCEPTION_DEBUG_EVENT, pid, tid, &rec), false)
+                    let here = if cfg!(target_arch = "x86_64") || u.addr == 0 { pc } else { u.addr as usize };
+                    let rec = Record::new(STATUS_SINGLE_STEP, here);
+                    (rec.event(pid, tid, true), false, rec)
                 } else {
-                    exception_event(pid, &u)
+                    exception_event(pid, &u, pc)
                 };
-                let code = ev[3];
-                let addr = ev[6];
+                let (code, addr) = (rec.code, rec.addr);
                 // Its first chance after a pre-first chance passed on.
                 if u.value == DBG_X_FIRST_CHANCE && passed.take() == Some((tid, code)) {
                     next = (DBG_C_CONTINUE, XCPT_CONTINUE_SEARCH);
@@ -975,7 +1062,7 @@ fn end_session(pid: u32, code: u32, gone: bool) {
     // TerminateProcess's code, if it ended so.
     let code = session(pid, |s| s.killed).flatten().unwrap_or(code);
     thread_ended(pid, 0, code);
-    deliver(pid, event(EXIT_PROCESS_DEBUG_EVENT, pid, 1, &[code]));
+    deliver(pid, event(EXIT_PROCESS_DEBUG_EVENT, pid, 1, &[D(code)]));
     // Its handle is signalled once the debugger has continued that, as on
     // Windows: .NET's debugger stops taking events when it is.
     session(pid, |s| {
@@ -1034,11 +1121,12 @@ fn wanted(dregs: &[ThreadDr], i: usize) -> Option<Watch> {
     let len = match d.dr7 >> (18 + 4 * i) & 3 {
         0 => 1,
         1 => 2,
+        2 if cfg!(target_arch = "x86_64") => 8,
         _ => 4,
     };
     let len = if rw == 0 { 1 } else { len };
     // I/O breakpoints (R/W 10) are not there.
-    (rw != 2).then_some(Watch { addr: d.dr[i] & !(len - 1), len, rw, handle: None })
+    (rw != 2).then_some(Watch { addr: d.dr[i] & !(len as usize - 1), len, rw, handle: None })
 }
 
 fn clear_watch(pid: u32, handle: u32) {
@@ -1048,8 +1136,9 @@ fn clear_watch(pid: u32, handle: u32) {
 }
 
 fn set_watch(pid: u32, w: &Watch) -> Option<u32> {
-    let mut u = udb(pid, 0, DBG_C_SET_WATCH);
-    u.addr = w.addr;
+    let mut u = udb(pid, 0, DBG_C_RS2_SET_WATCH);
+    u.addr = w.addr as u32;
+    u.buffer = (w.addr as u64 >> 32) as u32;
     u.len = w.len;
     u.value = WATCH_LOCAL
         | match w.rw {
@@ -1103,15 +1192,10 @@ fn rearm(pid: u32, tid: u32) {
     if !exec {
         return;
     }
-    let mut u = udb(pid, tid, DBG_C_READ_REG);
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return;
+    if let Some(mut r) = Regs::read(pid, tid) {
+        r.add_eflags(EFLAGS_RF);
+        r.write(pid, tid);
     }
-    u.eflags |= EFLAGS_RF;
-    u.cmd = DBG_C_WRITE_REG;
-    u.pid = pid;
-    u.tid = tid;
-    dos_debug(&mut u);
 }
 
 // ---- The debugger's calls ----
@@ -1177,6 +1261,9 @@ pub extern "stdcall" fn DebugActiveProcess(pid: u32) -> i32 {
     }
     if session(pid, |_| ()).is_some() {
         return fail(err::ACCESS_DENIED, FALSE);
+    }
+    if !supported(pid) {
+        return fail(err::NOT_SUPPORTED, FALSE);
     }
     let mut u = udb(pid, 0, DBG_C_RS2_ATTACH);
     if dos_debug(&mut u) == DBG_N_ERROR {
@@ -1262,12 +1349,8 @@ pub extern "stdcall" fn DebugBreakProcess(h: u32) -> i32 {
 
 /// Report DebugBreakProcess's breakpoint on thread `tid`.
 fn break_in(pid: u32, tid: u32) {
-    let mut rec = [0u32; 21];
-    rec[0] = STATUS_BREAKPOINT;
-    rec[3] = loader_bp();
-    rec[4] = 1;
-    rec[20] = 1;
-    deliver(pid, event(EXCEPTION_DEBUG_EVENT, pid, tid, &rec));
+    let rec = Record { n: 1, ..Record::new(STATUS_BREAKPOINT, loader_bp()) };
+    deliver(pid, rec.event(pid, tid, true));
     rearm(pid, tid);
 }
 
@@ -1411,6 +1494,11 @@ pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: usize, size: usize
     if prot & 0xff == PAGE_NOACCESS {
         session(pid, |s| s.pausing = true);
     }
+    // (Above 4 GB pages have no such protection.)
+    if addr as u64 > u32::MAX as u64 {
+        unsafe { *old = 0x40 };
+        return TRUE;
+    }
     let mut u = udb(pid, 0, DBG_C_RS2_PROTECT);
     u.addr = addr as u32;
     u.len = size as u32;
@@ -1439,166 +1527,398 @@ pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: usize, size: usize
 
 // ---- Threads ----
 
-/// CONTEXT (i386) offsets and flags.
-mod cx {
-    pub const FLAGS: usize = 0x00;
-    pub const DR0: usize = 0x04;
-    pub const DR6: usize = 0x14;
-    pub const DR7: usize = 0x18;
-    pub const FLOAT: usize = 0x1c;
-    pub const GS: usize = 0x8c;
-    pub const FS: usize = 0x90;
-    pub const ES: usize = 0x94;
-    pub const DS: usize = 0x98;
-    pub const EDI: usize = 0x9c;
-    pub const ESI: usize = 0xa0;
-    pub const EBX: usize = 0xa4;
-    pub const EDX: usize = 0xa8;
-    pub const ECX: usize = 0xac;
-    pub const EAX: usize = 0xb0;
-    pub const EBP: usize = 0xb4;
-    pub const EIP: usize = 0xb8;
-    pub const CS: usize = 0xbc;
-    pub const EFLAGS: usize = 0xc0;
-    pub const ESP: usize = 0xc4;
-    pub const SS: usize = 0xc8;
-    pub const CONTROL: u32 = 0x1_0001;
-    pub const INTEGER: u32 = 0x1_0002;
-    pub const SEGMENTS: u32 = 0x1_0004;
-    pub const FLOATING_POINT: u32 = 0x1_0008;
-    pub const DEBUG_REGISTERS: u32 = 0x1_0010;
+/// A thread's debug registers as the debugger sets them.
+fn set_drs(pid: u32, d: ThreadDr) {
+    session(pid, |s| match s.dregs.iter_mut().find(|x| x.tid == d.tid) {
+        Some(x) => *x = d,
+        None => s.dregs.push(d),
+    });
+    sync_watches(pid);
 }
 
-unsafe fn put(ctx: *mut u8, o: usize, v: u32) {
-    unsafe { (ctx.add(o) as *mut u32).write_unaligned(v) };
+use arch::Regs;
+pub use arch::{get_context, set_context};
+
+/// A debuggee thread's registers: DosDebug's uDB.
+#[cfg(target_arch = "x86")]
+mod arch {
+    use super::*;
+
+    #[derive(Clone, Default)]
+    pub struct Regs(pub os2::UDb);
+
+    impl Regs {
+        pub fn read(pid: u32, tid: u32) -> Option<Regs> {
+            let mut u = udb(pid, tid, DBG_C_READ_REG);
+            (dos_debug(&mut u) == DBG_N_SUCCESS).then_some(Regs(u))
+        }
+
+        /// Those of the thread of a notification.
+        pub fn notified(_pid: u32, u: &os2::UDb) -> Option<Regs> {
+            Some(Regs(*u))
+        }
+
+        pub fn write(&mut self, pid: u32, tid: u32) {
+            self.0.cmd = DBG_C_WRITE_REG;
+            self.0.pid = pid;
+            self.0.tid = tid;
+            dos_debug(&mut self.0);
+        }
+
+        pub fn pc(&self) -> usize {
+            self.0.eip as usize
+        }
+
+        pub fn sp(&self) -> usize {
+            self.0.esp as usize
+        }
+
+        pub fn teb(&self) -> usize {
+            self.0.segs[3].base as usize
+        }
+
+        pub fn set_pc(&mut self, v: usize) {
+            self.0.eip = v as u32;
+        }
+
+        pub fn set_sp(&mut self, v: usize) {
+            self.0.esp = v as u32;
+        }
+
+        pub fn add_eflags(&mut self, v: u32) {
+            self.0.eflags |= v;
+        }
+    }
+
+    /// CONTEXT (i386) offsets and flags.
+    mod cx {
+        pub const FLAGS: usize = 0x00;
+        pub const DR0: usize = 0x04;
+        pub const DR6: usize = 0x14;
+        pub const DR7: usize = 0x18;
+        pub const FLOAT: usize = 0x1c;
+        pub const GS: usize = 0x8c;
+        pub const FS: usize = 0x90;
+        pub const ES: usize = 0x94;
+        pub const DS: usize = 0x98;
+        pub const EDI: usize = 0x9c;
+        pub const ESI: usize = 0xa0;
+        pub const EBX: usize = 0xa4;
+        pub const EDX: usize = 0xa8;
+        pub const ECX: usize = 0xac;
+        pub const EAX: usize = 0xb0;
+        pub const EBP: usize = 0xb4;
+        pub const EIP: usize = 0xb8;
+        pub const CS: usize = 0xbc;
+        pub const EFLAGS: usize = 0xc0;
+        pub const ESP: usize = 0xc4;
+        pub const SS: usize = 0xc8;
+        pub const CONTROL: u32 = 0x1_0001;
+        pub const INTEGER: u32 = 0x1_0002;
+        pub const SEGMENTS: u32 = 0x1_0004;
+        pub const FLOATING_POINT: u32 = 0x1_0008;
+        pub const DEBUG_REGISTERS: u32 = 0x1_0010;
+    }
+
+    unsafe fn put(ctx: *mut u8, o: usize, v: u32) {
+        unsafe { (ctx.add(o) as *mut u32).write_unaligned(v) };
+    }
+
+    unsafe fn get(ctx: *const u8, o: usize) -> u32 {
+        unsafe { (ctx.add(o) as *const u32).read_unaligned() }
+    }
+
+    /// GetThreadContext for a debuggee's thread (None: not one).
+    pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
+        let (pid, tid) = remote_thread(h)?;
+        let (u, ended) = match Regs::read(pid, tid) {
+            Some(r) => {
+                remember(pid, tid, &r);
+                (r.0, false)
+            }
+            // A thread that ended: its registers as last seen.
+            None => match last_seen(h) {
+                Some(l) => (l.0, true),
+                None => return Some(fail(err::INVALID_HANDLE, FALSE)),
+            },
+        };
+        let flags = unsafe { get(ctx, cx::FLAGS) };
+        unsafe {
+            if flags & cx::CONTROL == cx::CONTROL {
+                put(ctx, cx::EBP, u.ebp);
+                put(ctx, cx::EIP, u.eip);
+                put(ctx, cx::CS, u.segs[0].sel as u32);
+                put(ctx, cx::EFLAGS, u.eflags);
+                put(ctx, cx::ESP, u.esp);
+                put(ctx, cx::SS, u.segs[5].sel as u32);
+            }
+            if flags & cx::INTEGER == cx::INTEGER {
+                put(ctx, cx::EDI, u.edi);
+                put(ctx, cx::ESI, u.esi);
+                put(ctx, cx::EBX, u.ebx);
+                put(ctx, cx::EDX, u.edx);
+                put(ctx, cx::ECX, u.ecx);
+                put(ctx, cx::EAX, u.eax);
+            }
+            if flags & cx::SEGMENTS == cx::SEGMENTS {
+                put(ctx, cx::GS, u.segs[4].sel as u32);
+                put(ctx, cx::FS, u.segs[3].sel as u32);
+                put(ctx, cx::ES, u.segs[2].sel as u32);
+                put(ctx, cx::DS, u.segs[1].sel as u32);
+            }
+            if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
+                let d = thread_dr(pid, tid);
+                for i in 0..4 {
+                    put(ctx, cx::DR0 + i * 4, d.dr[i] as u32);
+                }
+                put(ctx, cx::DR6, d.dr6);
+                put(ctx, cx::DR7, d.dr7);
+            }
+            if flags & cx::FLOATING_POINT == cx::FLOATING_POINT && !ended {
+                let mut f = [0u8; 108];
+                let mut c = udb(pid, tid, DBG_C_READ_CO_REGS);
+                c.value = DBG_CO_387;
+                c.buffer = f.as_mut_ptr() as u32;
+                c.len = 108;
+                if dos_debug(&mut c) == DBG_N_SUCCESS {
+                    core::ptr::copy_nonoverlapping(f.as_ptr(), ctx.add(cx::FLOAT), 108);
+                    put(ctx, cx::FLOAT + 108, 0);
+                }
+            }
+        }
+        Some(TRUE)
+    }
+
+    /// SetThreadContext for a debuggee's thread (None: not one).
+    pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
+        let (pid, tid) = remote_thread(h)?;
+        let mut u = udb(pid, tid, DBG_C_READ_REG);
+        if dos_debug(&mut u) != DBG_N_SUCCESS {
+            // A thread that ended takes it and keeps nothing.
+            return Some(if last_seen(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) });
+        }
+        let flags = unsafe { get(ctx, cx::FLAGS) };
+        unsafe {
+            if flags & cx::CONTROL == cx::CONTROL {
+                u.ebp = get(ctx, cx::EBP);
+                u.eip = get(ctx, cx::EIP);
+                u.eflags = get(ctx, cx::EFLAGS);
+                u.esp = get(ctx, cx::ESP);
+            }
+            if flags & cx::INTEGER == cx::INTEGER {
+                u.edi = get(ctx, cx::EDI);
+                u.esi = get(ctx, cx::ESI);
+                u.ebx = get(ctx, cx::EBX);
+                u.edx = get(ctx, cx::EDX);
+                u.ecx = get(ctx, cx::ECX);
+                u.eax = get(ctx, cx::EAX);
+            }
+            if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
+                let dr = core::array::from_fn(|i| get(ctx, cx::DR0 + i * 4) as usize);
+                set_drs(pid, ThreadDr { tid, dr, dr6: get(ctx, cx::DR6), dr7: get(ctx, cx::DR7) });
+            }
+            if flags & cx::FLOATING_POINT == cx::FLOATING_POINT {
+                let mut c = udb(pid, tid, DBG_C_WRITE_CO_REGS);
+                c.value = DBG_CO_387;
+                c.buffer = ctx.add(cx::FLOAT) as u32;
+                c.len = 108;
+                dos_debug(&mut c);
+            }
+        }
+        // The registers are written back only when some were given: a
+        // debugger sets the debug registers (Delphi's data breakpoints) of a
+        // thread that runs, which must not get the registers read above back.
+        if flags & (cx::CONTROL | cx::INTEGER) & 0xff == 0 {
+            return Some(TRUE);
+        }
+        u.pid = pid;
+        u.tid = tid;
+        u.cmd = DBG_C_WRITE_REG;
+        if dos_debug(&mut u) != DBG_N_SUCCESS {
+            return Some(fail(err::ACCESS_DENIED, FALSE));
+        }
+        Some(TRUE)
+    }
 }
 
-unsafe fn get(ctx: *const u8, o: usize) -> u32 {
-    unsafe { (ctx.add(o) as *const u32).read_unaligned() }
-}
+/// A debuggee thread's registers: a whole x64 CONTEXT, with its extended
+/// part where the processor has AVX.
+#[cfg(target_arch = "x86_64")]
+mod arch {
+    use super::*;
+    use crate::xstate::{CopyContext, InitializeContext};
 
-/// GetThreadContext for a debuggee's thread (None: not one).
-pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
-    let (pid, tid) = remote_thread(h)?;
-    let mut u = udb(pid, tid, DBG_C_READ_REG);
-    let ended = if dos_debug(&mut u) == DBG_N_SUCCESS {
-        remember(pid, tid, &u);
-        false
-    } else {
-        // A thread that ended: its registers as last seen.
-        match last_seen(h) {
-            Some(l) => {
-                u = l;
-                true
-            }
-            None => return Some(fail(err::INVALID_HANDLE, FALSE)),
-        }
-    };
-    let flags = unsafe { get(ctx, cx::FLAGS) };
-    unsafe {
-        if flags & cx::CONTROL == cx::CONTROL {
-            put(ctx, cx::EBP, u.ebp);
-            put(ctx, cx::EIP, u.eip);
-            put(ctx, cx::CS, u.segs[0].sel as u32);
-            put(ctx, cx::EFLAGS, u.eflags);
-            put(ctx, cx::ESP, u.esp);
-            put(ctx, cx::SS, u.segs[5].sel as u32);
-        }
-        if flags & cx::INTEGER == cx::INTEGER {
-            put(ctx, cx::EDI, u.edi);
-            put(ctx, cx::ESI, u.esi);
-            put(ctx, cx::EBX, u.ebx);
-            put(ctx, cx::EDX, u.edx);
-            put(ctx, cx::ECX, u.ecx);
-            put(ctx, cx::EAX, u.eax);
-        }
-        if flags & cx::SEGMENTS == cx::SEGMENTS {
-            put(ctx, cx::GS, u.segs[4].sel as u32);
-            put(ctx, cx::FS, u.segs[3].sel as u32);
-            put(ctx, cx::ES, u.segs[2].sel as u32);
-            put(ctx, cx::DS, u.segs[1].sel as u32);
-        }
-        if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
-            let d = thread_dr(pid, tid);
-            for i in 0..4 {
-                put(ctx, cx::DR0 + i * 4, d.dr[i]);
-            }
-            put(ctx, cx::DR6, d.dr6);
-            put(ctx, cx::DR7, d.dr7);
-        }
-        if flags & cx::FLOATING_POINT == cx::FLOATING_POINT && !ended {
-            let mut f = [0u8; 108];
-            let mut c = udb(pid, tid, DBG_C_READ_CO_REGS);
-            c.value = DBG_CO_387;
-            c.buffer = f.as_mut_ptr() as u32;
-            c.len = 108;
-            if dos_debug(&mut c) == DBG_N_SUCCESS {
-                core::ptr::copy_nonoverlapping(f.as_ptr(), ctx.add(cx::FLOAT), 108);
-                put(ctx, cx::FLOAT + 108, 0);
-            }
-        }
-    }
-    Some(TRUE)
-}
+    const FLAGS: usize = 0x30;
+    const EFLAGS: usize = 0x44;
+    const DR0: usize = 0x48;
+    const DR6: usize = 0x68;
+    const DR7: usize = 0x70;
+    const RSP: usize = 0x98;
+    const RIP: usize = 0xf8;
+    const AMD64: u32 = 0x10_0000;
+    const CONTROL: u32 = 1;
+    const DEBUG_REGISTERS: u32 = 0x10;
+    /// CONTEXT_ALL without the debug registers, which the session keeps.
+    const ALL: u32 = AMD64 | 0xf;
+    const XSTATE: u32 = 0x40;
 
-/// SetThreadContext for a debuggee's thread (None: not one).
-pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
-    let (pid, tid) = remote_thread(h)?;
-    let mut u = udb(pid, tid, DBG_C_READ_REG);
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        // A thread that ended takes it and keeps nothing.
-        return Some(if last_seen(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) });
+    #[derive(Clone)]
+    #[repr(C, align(64))]
+    struct Buffer([u8; 0x700]);
+
+    #[derive(Clone)]
+    pub struct Regs {
+        cx: Buffer,
+        teb: usize,
     }
-    let flags = unsafe { get(ctx, cx::FLAGS) };
-    unsafe {
-        if flags & cx::CONTROL == cx::CONTROL {
-            u.ebp = get(ctx, cx::EBP);
-            u.eip = get(ctx, cx::EIP);
-            u.eflags = get(ctx, cx::EFLAGS);
-            u.esp = get(ctx, cx::ESP);
-        }
-        if flags & cx::INTEGER == cx::INTEGER {
-            u.edi = get(ctx, cx::EDI);
-            u.esi = get(ctx, cx::ESI);
-            u.ebx = get(ctx, cx::EBX);
-            u.edx = get(ctx, cx::EDX);
-            u.ecx = get(ctx, cx::ECX);
-            u.eax = get(ctx, cx::EAX);
-        }
-        if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
-            let mut d = ThreadDr { tid, ..Default::default() };
-            for i in 0..4 {
-                d.dr[i] = get(ctx, cx::DR0 + i * 4);
+
+    impl Default for Regs {
+        fn default() -> Regs {
+            let mut r = Regs { cx: Buffer([0; 0x700]), teb: 0 };
+            // (At the buffer's start: it is aligned.)
+            let (mut at, mut len) = (0usize, 0x700u32);
+            let b = &mut r.cx.0 as *mut _ as usize;
+            unsafe {
+                if InitializeContext(b, ALL | XSTATE, &mut at, &mut len) == 0 {
+                    len = 0x700;
+                    InitializeContext(b, ALL, &mut at, &mut len);
+                }
             }
-            d.dr6 = get(ctx, cx::DR6);
-            d.dr7 = get(ctx, cx::DR7);
-            session(pid, |s| match s.dregs.iter_mut().find(|x| x.tid == tid) {
-                Some(x) => *x = d,
-                None => s.dregs.push(d),
-            });
-            sync_watches(pid);
-        }
-        if flags & cx::FLOATING_POINT == cx::FLOATING_POINT {
-            let mut c = udb(pid, tid, DBG_C_WRITE_CO_REGS);
-            c.value = DBG_CO_387;
-            c.buffer = ctx.add(cx::FLOAT) as u32;
-            c.len = 108;
-            dos_debug(&mut c);
+            r
         }
     }
-    // The registers are written back only when some were given: a
-    // debugger sets the debug registers (Delphi's data breakpoints) of a
-    // thread that runs, which must not get the registers read above back.
-    if flags & (cx::CONTROL | cx::INTEGER) & 0xff == 0 {
-        return Some(TRUE);
+
+    impl Regs {
+        fn at(&self) -> usize {
+            &self.cx as *const _ as usize
+        }
+
+        fn get(&self, o: usize) -> usize {
+            usize::from_le_bytes(self.cx.0[o..o + 8].try_into().unwrap())
+        }
+
+        fn put(&mut self, o: usize, v: usize) {
+            self.cx.0[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+
+        fn flags(&self) -> u32 {
+            self.get(FLAGS) as u32
+        }
+
+        fn set_flags(&mut self, v: u32) {
+            self.cx.0[FLAGS..FLAGS + 4].copy_from_slice(&v.to_le_bytes());
+        }
+
+        /// The command with the CONTEXT as its buffer (on the stack: a
+        /// uDB's addresses have 32 bits).
+        fn command(&mut self, pid: u32, tid: u32, cmd: i32) -> bool {
+            let mut here = self.clone();
+            let mut u = udb(pid, tid, cmd);
+            u.buffer = here.at() as u32;
+            if dos_debug(&mut u) != DBG_N_SUCCESS {
+                return false;
+            }
+            here.teb = u.addr as usize;
+            *self = here;
+            true
+        }
+
+        pub fn read(pid: u32, tid: u32) -> Option<Regs> {
+            let mut r = Regs::default();
+            r.command(pid, tid, DBG_C_RS2_READ_CONTEXT).then_some(r)
+        }
+
+        pub fn notified(pid: u32, u: &os2::UDb) -> Option<Regs> {
+            Regs::read(pid, u.tid)
+        }
+
+        /// The control registers go back.
+        pub fn write(&mut self, pid: u32, tid: u32) {
+            let f = self.flags();
+            self.set_flags(AMD64 | CONTROL);
+            self.command(pid, tid, DBG_C_RS2_WRITE_CONTEXT);
+            self.set_flags(f);
+        }
+
+        pub fn pc(&self) -> usize {
+            self.get(RIP)
+        }
+
+        pub fn sp(&self) -> usize {
+            self.get(RSP)
+        }
+
+        pub fn teb(&self) -> usize {
+            self.teb
+        }
+
+        pub fn set_pc(&mut self, v: usize) {
+            self.put(RIP, v);
+        }
+
+        pub fn set_sp(&mut self, v: usize) {
+            self.put(RSP, v);
+        }
+
+        pub fn add_eflags(&mut self, v: u32) {
+            self.cx.0[EFLAGS + 2] |= (v >> 16) as u8;
+            self.cx.0[EFLAGS + 1] |= (v >> 8) as u8;
+            self.cx.0[EFLAGS] |= v as u8;
+        }
     }
-    u.pid = pid;
-    u.tid = tid;
-    u.cmd = DBG_C_WRITE_REG;
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return Some(fail(err::ACCESS_DENIED, FALSE));
+
+    /// GetThreadContext for a debuggee's thread (None: not one).
+    pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
+        let (pid, tid) = remote_thread(h)?;
+        let mut r = match Regs::read(pid, tid) {
+            Some(r) => {
+                remember(pid, tid, &r);
+                r
+            }
+            // A thread that ended: its registers as last seen.
+            None => match last_seen(h) {
+                Some(l) => l,
+                None => return Some(fail(err::INVALID_HANDLE, FALSE)),
+            },
+        };
+        let d = thread_dr(pid, tid);
+        for i in 0..4 {
+            r.put(DR0 + i * 8, d.dr[i]);
+        }
+        r.put(DR6, d.dr6 as usize);
+        r.put(DR7, d.dr7 as usize);
+        r.set_flags(r.flags() | DEBUG_REGISTERS);
+        let want = unsafe { (ctx.add(FLAGS) as *const u32).read_unaligned() };
+        Some(unsafe { CopyContext(ctx as usize, want, r.at()) })
     }
-    Some(TRUE)
+
+    /// SetThreadContext for a debuggee's thread (None: not one).
+    pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
+        let (pid, tid) = remote_thread(h)?;
+        if Regs::read(pid, tid).is_none() {
+            // A thread that ended takes it and keeps nothing.
+            return Some(if last_seen(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) });
+        }
+        let flags = unsafe { (ctx.add(FLAGS) as *const u32).read_unaligned() };
+        let mut r = Regs::default();
+        let ext = r.flags() & flags & XSTATE;
+        if unsafe { CopyContext(r.at(), flags, ctx as usize) } == 0 {
+            return Some(FALSE);
+        }
+        if flags & DEBUG_REGISTERS != 0 {
+            let dr = core::array::from_fn(|i| r.get(DR0 + i * 8));
+            set_drs(pid, ThreadDr { tid, dr, dr6: r.get(DR6) as u32, dr7: r.get(DR7) as u32 });
+        }
+        // Only what was given is written (see the 32-bit one).
+        if flags & 0xf == 0 && ext == 0 {
+            return Some(TRUE);
+        }
+        r.set_flags(AMD64 | flags & 0xf | ext);
+        if !r.command(pid, tid, DBG_C_RS2_WRITE_CONTEXT) {
+            return Some(fail(err::ACCESS_DENIED, FALSE));
+        }
+        Some(TRUE)
+    }
 }
 
 /// SuspendThread (`suspend`) or ResumeThread for a debuggee's thread:
@@ -1708,16 +2028,14 @@ pub unsafe extern "stdcall" fn GetThreadSelectorEntry(h: u32, sel: u32, entry: *
 
 unsafe extern "C" {
     #[link_name = "RS2API.435"]
-    fn Rs2W32DebugRaise(rec: *const u32) -> u32;
+    fn Rs2W32DebugRaise(rec: *const Record) -> u32;
 }
 
 /// OutputDebugString in a debuggee: OUTPUT_DEBUG_STRING_EVENT (Windows'
 /// DBG_PRINTEXCEPTION_C). False when no debugger took it.
 pub fn output_string(s: *const u8, len: u32) -> bool {
-    let mut rec = [0u32; 20];
-    rec[0] = DBG_PRINTEXCEPTION_C;
-    rec[4] = 2;
-    rec[5] = len + 1;
-    rec[6] = s as u32;
-    unsafe { Rs2W32DebugRaise(rec.as_ptr()) != 0 }
+    let mut rec = Record { n: 2, ..Record::new(DBG_PRINTEXCEPTION_C, 0) };
+    rec.info[0] = len as usize + 1;
+    rec.info[1] = s as usize;
+    unsafe { Rs2W32DebugRaise(&rec) != 0 }
 }

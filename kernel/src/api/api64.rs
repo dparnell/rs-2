@@ -59,7 +59,7 @@ const PLAIN: &[u16] = &[
 
 /// Entries for 64-bit Windows programs alone (their W32KERN calls these
 /// with the 32-bit structures; the 64-bit C headers' have wider handles).
-const WIN64_ONLY: &[u16] = &[337, 339, 340, 360, 368];
+const WIN64_ONLY: &[u16] = &[317, 337, 339, 340, 360, 368];
 
 /// VIOCALLS and KBDCALLS entries 64-bit code may call (Win64's console):
 /// the 16-bit calls' arguments, each in a 64-bit register or stack slot,

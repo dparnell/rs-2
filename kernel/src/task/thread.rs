@@ -46,6 +46,7 @@ impl KStack {
 const CANARY: usize = 64;
 
 /// FXSAVE area: x87, MMX and SSE state.
+#[derive(Clone)]
 #[repr(C, align(16))]
 pub struct FpuState(pub [u8; 512]);
 
@@ -63,6 +64,7 @@ impl FpuState {
 /// A thread's saved registers: FXSAVE's area, XSAVE's header (its first
 /// 8 bytes: the parts in use, 1 x87, 2 SSE, 4 AVX) and the upper halves of
 /// the YMM registers. Without AVX only the first is used.
+#[derive(Clone)]
 #[repr(C, align(64))]
 pub struct ThreadFpu {
     pub fx: FpuState,

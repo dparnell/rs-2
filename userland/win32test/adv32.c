@@ -34,6 +34,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN64
+#define EIP Rip
+#define SELF "ADV64.EXE"
+#else
+#define EIP Eip
+#define SELF "ADV32.EXE"
+#endif
+
 static int failures, checks;
 
 static void say(const char *s)
@@ -1692,7 +1700,7 @@ static void shell(void)
         memset(&sr, 0, sizeof sr);
         IShellFolder_GetDisplayNameOf(sf, child, SHGDN_INFOLDER, &sr);
         strret(&sr, child, buf, sizeof buf);
-        if (lstrcmpiA(buf, "ADV32.EXE") == 0) {
+        if (lstrcmpiA(buf, SELF) == 0) {
             attrs = 0xffffffff;
             found = IShellFolder_GetAttributesOf(sf, 1, (LPCITEMIDLIST *)&child, &attrs) == S_OK && !(attrs & SFGAO_FOLDER) && (attrs & SFGAO_FILESYSTEM);
             if (IShellFolder_QueryInterface(sf, &IID_IShellFolder2, (void **)&sf2) == S_OK) {
@@ -1931,17 +1939,11 @@ static void kernel_more(void)
 
 /* KERNEL32's image in a debuggee, as a debugger reads it: the address
  * of an export found through its export table. */
-/* (The 64-bit build does not run the tests of the debugger's side.) */
-#ifdef _WIN64
-#define EIP Rip
-#else
-#define EIP Eip
-#endif
 
-static DWORD remote_export(HANDLE process, DWORD base, const char *want)
+static UINT_PTR remote_export(HANDLE process, UINT_PTR base, const char *want)
 {
     IMAGE_DOS_HEADER dos;
-    IMAGE_NT_HEADERS32 nt;
+    IMAGE_NT_HEADERS nt;
     IMAGE_EXPORT_DIRECTORY dir;
     SIZE_T got;
     DWORD i, rva, fn;
@@ -2098,14 +2100,14 @@ static void debugging(void)
                 CloseHandle(ev.u.LoadDll.hFile);
             {
                 /* KERNEL32, with its exports where ours are. */
-                DWORD at = 0;
+                UINT_PTR at = 0;
                 char path[MAX_PATH] = "";
                 SIZE_T got;
-                if (ev.u.LoadDll.lpImageName && ReadProcessMemory(process, ev.u.LoadDll.lpImageName, &at, 4, &got) && at)
+                if (ev.u.LoadDll.lpImageName && ReadProcessMemory(process, ev.u.LoadDll.lpImageName, &at, sizeof at, &got) && at)
                     ReadProcessMemory(process, (LPCVOID)(UINT_PTR)at, path, sizeof path - 1, &got);
                 if (strstr(path, "KERNEL32.DLL") && !breaks)
-                    k32 = remote_export(process, (DWORD)(UINT_PTR)ev.u.LoadDll.lpBaseOfDll, "VirtualAlloc")
-                          == (DWORD)(UINT_PTR)GetProcAddress(GetModuleHandleA("kernel32"), "VirtualAlloc");
+                    k32 = remote_export(process, (UINT_PTR)ev.u.LoadDll.lpBaseOfDll, "VirtualAlloc")
+                          == (UINT_PTR)GetProcAddress(GetModuleHandleA("kernel32"), "VirtualAlloc");
             }
             break;
         case EXCEPTION_DEBUG_EVENT:
@@ -2114,7 +2116,7 @@ static void debugging(void)
                 if (breaks == 2) {
                     ctx.ContextFlags = CONTEXT_CONTROL;
                     eip_ok = GetThreadContext(thread, &ctx)
-                             && ctx.EIP == (DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
+                             && ctx.EIP == (UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
                 }
             } else {
                 status = DBG_EXCEPTION_NOT_HANDLED;
@@ -2188,7 +2190,8 @@ static void hw_breakpoints(void)
     HANDLE thread = NULL, process = NULL;
     int breaks = 0, writes = 0, execs = 0, set_ok = 0, eip_ok = 1, broke = 0, exited = 0, code = -1, n = 0, asked = 0;
     int stage = 0, av = 0, prot_ok = 0;
-    DWORD old = 0, page = (DWORD)(UINT_PTR)&hwchild & ~0xfffu;
+    DWORD old = 0;
+    UINT_PTR page = (UINT_PTR)&hwchild & ~(UINT_PTR)0xfff;
 
     GetModuleFileNameA(NULL, self, sizeof self);
     snprintf(cmd, sizeof cmd, "\"%s\" hwchild", self);
@@ -2235,13 +2238,13 @@ static void hw_breakpoints(void)
                      * instruction breakpoint on hw_target. */
                     memset(&ctx, 0, sizeof ctx);
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
-                    ctx.Dr0 = (DWORD)(UINT_PTR)&watched;
-                    ctx.Dr1 = (DWORD)(UINT_PTR)&hw_target;
+                    ctx.Dr0 = (UINT_PTR)&watched;
+                    ctx.Dr1 = (UINT_PTR)&hw_target;
                     ctx.Dr7 = 0x1 | 0x4 | (0x1 << 16) | (0x3 << 18);
                     set_ok = SetThreadContext(thread, &ctx);
                     memset(&ctx, 0, sizeof ctx);
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
-                    set_ok = set_ok && GetThreadContext(thread, &ctx) && ctx.Dr0 == (DWORD)(UINT_PTR)&watched && (ctx.Dr7 & 0xf) == 5;
+                    set_ok = set_ok && GetThreadContext(thread, &ctx) && ctx.Dr0 == (UINT_PTR)&watched && (ctx.Dr7 & 0xf) == 5;
                 } else if (asked) {
                     broke++;
                     TerminateProcess(process, 9);
@@ -2255,7 +2258,7 @@ static void hw_breakpoints(void)
                         writes++;
                     if (ctx.Dr6 & 2) {
                         execs++;
-                        eip_ok = eip_ok && ctx.EIP == (DWORD)(UINT_PTR)&hw_target;
+                        eip_ok = eip_ok && ctx.EIP == (UINT_PTR)&hw_target;
                     }
                     /* The debugger clears DR6, as on Windows. */
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
@@ -2264,7 +2267,7 @@ static void hw_breakpoints(void)
                 }
                 break;
             case EXCEPTION_ACCESS_VIOLATION:
-                if (stage == 1 && !av && ((DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress & ~0xfffu) == page) {
+                if (stage == 1 && !av && ((UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress & ~(UINT_PTR)0xfff) == page) {
                     /* Its access back: it goes on at the instruction. */
                     DWORD was;
                     av = VirtualProtectEx(process, (LPVOID)(UINT_PTR)page, 0x1000, old, &was) && was == PAGE_NOACCESS;
@@ -2344,7 +2347,7 @@ static void toolhelp(DWORD child)
     pe.dwSize = sizeof pe;
     for (BOOL ok = Process32First(s, &pe); ok; ok = Process32Next(s, &pe)) {
         if (pe.th32ProcessID == child)
-            found = pe.cntThreads == 2 && pe.th32ParentProcessID == self && lstrcmpiA(pe.szExeFile, "ADV32.EXE") == 0;
+            found = pe.cntThreads == 2 && pe.th32ParentProcessID == self && lstrcmpiA(pe.szExeFile, SELF) == 0;
         if (pe.th32ProcessID == self)
             me_found = 1;
     }
@@ -2360,7 +2363,7 @@ static void toolhelp(DWORD child)
     me.dwSize = sizeof me;
     for (BOOL ok = Module32First(s, &me); ok; ok = Module32Next(s, &me)) {
         if (mods++ == 0)
-            first_ok = lstrcmpiA(me.szModule, "ADV32.EXE") == 0 && me.hModule == GetModuleHandleA(NULL) && me.modBaseSize > 0;
+            first_ok = lstrcmpiA(me.szModule, SELF) == 0 && me.hModule == GetModuleHandleA(NULL) && me.modBaseSize > 0;
     }
     check("Module32First: the program, its base and size", first_ok);
     checkv("Module32Next: the DLLs it uses", mods > 3, mods);
@@ -2384,7 +2387,7 @@ static void toolhelp(DWORD child)
         h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, child);
         if (base_name)
             base_name(h, NULL, name, sizeof name);
-        check("GetModuleBaseNameA of the child's program", lstrcmpiA(name, "ADV32.EXE") == 0);
+        check("GetModuleBaseNameA of the child's program", lstrcmpiA(name, SELF) == 0);
         CloseHandle(h);
     }
 }
@@ -6620,17 +6623,11 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
 #define RUN(f) run(f, #f)
 
 /* The tests; `ADV32 only NAME...` runs some of them. */
-#ifndef _WIN64
-#define DEBUGGERS(X) \
-    X(debugging); X(debugging_threads); X(hw_breakpoints); X(attaching);
-#else
-#define DEBUGGERS(X)
-#endif
 #define TESTS(X) \
     X(registry); X(registry_views); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
     X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(com_other_width); X(stubs); \
     X(controls); X(richedit); X(key_state_flatsb); X(shell); X(kernel_more); \
-    DEBUGGERS(X) \
+    X(debugging); X(debugging_threads); X(hw_breakpoints); X(attaching); \
     X(named_objects); X(file_locks); X(msvcrt_more); X(suspended_thread); X(stack_overflow); \
     X(module_scope); X(cross_process_windows); X(activate_app); X(beyond_code_page); \
     X(ext_clip); X(queue_status); X(polygon_fill); X(icon_sizes); X(services); X(logon); \

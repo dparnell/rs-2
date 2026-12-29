@@ -678,6 +678,10 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         return fail(win_error(rc), FALSE);
     }
     let pid = res.code_terminate;
+    if debug && !crate::debug::supported(pid) {
+        unsafe { Rs2W32KillProcess(pid, 1) };
+        return fail(err::NOT_SUPPORTED, FALSE);
+    }
     let obj = Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE });
     let thread = if debug { crate::debug::start(pid, obj.clone()) } else { 0 };
     if !pi.is_null() {
@@ -752,6 +756,11 @@ pub extern "stdcall" fn ExitProcess(code: u32) -> ! {
     loop {}
 }
 
+unsafe extern "C" {
+    #[link_name = "RS2API.445"]
+    fn Rs2W32KillProcess(pid: u32, code: u32) -> u32;
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if h == CURRENT_PROCESS {
@@ -766,10 +775,6 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     // A debuggee ends through DosDebug.
     if crate::debug::terminate(pid, code) {
         return TRUE;
-    }
-    unsafe extern "stdcall" {
-        #[link_name = "RS2API.445"]
-        fn Rs2W32KillProcess(pid: u32, code: u32) -> u32;
     }
     let mut rc = unsafe { Rs2W32KillProcess(pid, code) };
     if rc == 303 || rc != 0 && unsafe { os2::DosKillProcess(1, pid) } == 0 {

@@ -61,6 +61,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP32.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
     i686-w64-mingw32-gcc -O1 -msse2 -static -o "$dir/bin/AVX32.EXE" "$dir/avx.c"
+    i686-w64-mingw32-gcc -O1 -msse2 -static -o "$dir/bin/DBG32.EXE" "$dir/dbg64.c"
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/VAR32.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # GDIP32: GDIPLUS and WINDOWSCODECS (W32GDIP, W32WIC).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/GDIP32.EXE" "$dir/gdip64.c" -lgdiplus -lwindowscodecs -lole32 -luuid -lgdi32
@@ -145,7 +146,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid
-    # ADV64: ADV32 without its debugger. Its type library is a win64 one;
+    # ADV64: ADV32. Its type library is a win64 one;
     # the SLTG one is ADV32's (widl writes them for 32 bits only).
     (cd "$dir/com" && mkdir -p "$dir/obj/x64" && i686-w64-mingw32-widl -I. --win64 -t -o "$dir/obj/x64/stdole2.tlb" stdole2.idl \
         && i686-w64-mingw32-widl -I. -L"$dir/obj/x64" --win64 -t -o "$dir/obj/x64/adv32com.tlb" adv32com.idl)
@@ -154,6 +155,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/ADV64.EXE" "$dir/adv32.c" "$dir/obj/x64/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP64.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
     x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/AVX64.EXE" "$dir/avx.c"
+    x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/DBG64.EXE" "$dir/dbg64.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/VAR64.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # HLINK64: HLINK32 for x64.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/HLINK64.EXE" "$dir/hlink32.c" -lole32 -luuid

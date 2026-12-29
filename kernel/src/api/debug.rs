@@ -44,7 +44,7 @@ use super::{err, Ctx};
 use crate::arch::idt::{TrapFrame, API_VECTOR};
 use crate::loader::Module;
 use crate::sync::SpinLock;
-use crate::task::thread::{State, Thread};
+use crate::task::thread::{State, Thread, ThreadFpu};
 use crate::task::{process, sched, Process, WaitQueue};
 use crate::vm;
 
@@ -93,6 +93,18 @@ mod cmd {
     /// rs2's own: stop debugging it and let it run on
     /// (DebugActiveProcessStop).
     pub const RS2_DETACH: i32 = 66;
+    /// rs2's own, for a Win64 program's threads (docs/WIN64.md): Buffer is
+    /// an x64 CONTEXT in the debugger. READ fills all of it (the extended
+    /// state too if its flags and CONTEXT_EX have room for it), and Addr
+    /// with the thread's TEB; WRITE sets the parts its flags name.
+    pub const RS2_READ_CONTEXT: i32 = 67;
+    pub const RS2_WRITE_CONTEXT: i32 = 68;
+    /// rs2's own: DBG_C_SetWatch with the address's upper half in Buffer
+    /// and Len up to 8.
+    pub const RS2_SET_WATCH: i32 = 69;
+    /// rs2's own, for any process: Value is 64 for a Win64 program, 32 for
+    /// a Win32 one, 0 for others.
+    pub const RS2_BITS: i32 = 70;
 }
 
 /// Notifications (DBG_N_*).
@@ -225,7 +237,7 @@ struct Debuggee {
     peek: Vec<u32>,
     /// FPU images DBG_C_WriteCoRegs set, which each thread loads itself
     /// when it wakes in park (its FPU state is live in a CPU while it runs).
-    fpu_pending: Vec<(u32, alloc::boxed::Box<crate::task::thread::FpuState>)>,
+    fpu_pending: Vec<(u32, alloc::boxed::Box<ThreadFpu>)>,
     /// Threads the debugger knows (thread 1, and those it was told of).
     announced: Vec<u32>,
     /// Modules reported with DBG_N_ModuleLoad.
@@ -318,6 +330,11 @@ fn modules_of(p: &Process) -> Vec<Arc<Module>> {
 }
 
 fn code_linear(p: &Process, f: &TrapFrame) -> u32 {
+    // (64-bit programs and DLLs are below 4 GB; for code that is not, a
+    // Win64 debugger takes the address from the thread's CONTEXT.)
+    if super::exceptions64::is64(f) {
+        return f.rip as u32;
+    }
     let space = p.space.lock();
     space.linear(f.cs as u16, f.rip as u32).unwrap_or(f.rip as u32)
 }
@@ -429,7 +446,7 @@ fn park(t: &Arc<Thread>, p: &Arc<Process>) {
     .flatten();
     if let Some(img) = fpu {
         // The debugger's coprocessor registers, loaded on this thread.
-        unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) img.0.as_ptr(), options(nostack)) };
+        crate::arch::fpu_restore(&img);
     }
     let (debugger, tracer, since) = with(pid, |d| (d.debugger, d.tracer, d.since)).unwrap_or((0, 0, 0));
     let gone = if debugger != 0 {
@@ -588,9 +605,10 @@ pub fn trap(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool {
         let back = {
             let mut sp = p.space.lock();
             let mut b = [0u8; 2];
-            if sp.read_bytes(lin.wrapping_sub(1), &mut b[1..]) && b[1] == 0xcc {
+            let at = if super::exceptions64::is64(f) { f.rip } else { lin as u64 };
+            if sp.read_bytes64(at.wrapping_sub(1), &mut b[1..]) && b[1] == 0xcc {
                 1
-            } else if sp.read_bytes(lin.wrapping_sub(2), &mut b) && b == [0xcd, 0x03] {
+            } else if sp.read_bytes64(at.wrapping_sub(2), &mut b) && b == [0xcd, 0x03] {
                 2
             } else {
                 0
@@ -608,7 +626,8 @@ pub fn trap(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool {
 /// First (`last` false) or last chance notification of an exception. True:
 /// the debugger handled it (the thread resumes at its registers).
 pub fn exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, info: &[u32], last: bool) -> bool {
-    if !connected(p) {
+    // (64-bit code: `nt_exception`.)
+    if !connected(p) || super::exceptions64::is64(f) {
         return false;
     }
     let lin = code_linear(p, f);
@@ -627,12 +646,21 @@ pub fn exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32
 /// (Len 0), the thread's registers are those of the call. True: the
 /// debugger handled it (XCPT_CONTINUE_EXECUTION).
 pub fn software_exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, record: u32) -> bool {
+    nt_exception(f, p, t, record, false)
+}
+
+/// An exception with its record in Windows' layout (Win64's for a Win64
+/// process), at first or last chance: as above.
+pub fn nt_exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, record: u32, last: bool) -> bool {
     if !connected(p) {
         return false;
     }
+    // ExceptionAddress.
+    let at = if p.w64.load(Ordering::Relaxed) != 0 { 16 } else { 12 };
     let mut b = [0u8; 4];
-    let addr = if p.space.lock().read_bytes(record.wrapping_add(12), &mut b) { u32::from_le_bytes(b) } else { 0 };
-    stop(t, p, f, Event::exception(t.tid, FIRST_CHANCE, addr, record, 0)) == xcpt::CONTINUE_EXECUTION
+    let addr = if p.space.lock().read_bytes(record.wrapping_add(at), &mut b) { u32::from_le_bytes(b) } else { 0 };
+    let chance = if last { LAST_CHANCE } else { FIRST_CHANCE };
+    stop(t, p, f, Event::exception(t.tid, chance, addr, record, 0)) == xcpt::CONTINUE_EXECUTION
 }
 
 /// A thread of the process ended (others go on).
@@ -686,7 +714,7 @@ pub fn process_ended(p: &Process) {
 /// A watchpoint (DBG_C_SetWatch) in one of the debug registers.
 #[derive(Clone, Copy)]
 struct Watch {
-    addr: u32,
+    addr: u64,
     len: u32,
     /// DR7's R/W and LEN bits for it.
     rwlen: u32,
@@ -743,7 +771,7 @@ pub fn switch_in(p: Option<&Process>) {
     }
     if let Some(p) = p.filter(|_| dr7 != 0) {
         for (i, r) in p.dregs.iter().enumerate() {
-            write_dr(i as u8, r.load(Ordering::SeqCst) as u64);
+            write_dr(i as u8, r.load(Ordering::SeqCst));
         }
     }
     write_dr(7, dr7 as u64);
@@ -799,8 +827,9 @@ pub fn kernel_access(root: u64, addr: u32, len: u32, write: bool) {
         if dr7 & (1 << (2 * i)) == 0 || !(kind == 3 || (kind == 1 && write)) {
             continue;
         }
-        let at = p.dregs[i].load(Ordering::SeqCst) as u64;
-        let n = (rwlen >> 2) as u64 + 1;
+        let at = p.dregs[i].load(Ordering::SeqCst);
+        // LEN: 1, 2, 8, 4 bytes.
+        let n = [1, 2, 8, 4][(rwlen >> 2) as usize];
         if len != 0 && at < end && (addr as u64) < at + n {
             hits |= 1 << i;
         }
@@ -839,12 +868,12 @@ fn watch_event(d: &mut Debuggee, t: &Thread) -> Option<Event> {
 
 /// DBG_C_SetWatch: Addr, Len (1, 2 or 4, aligned), Value (scope | type);
 /// returns the watchpoint's handle in Index (IBM's DbgSetWatch, DbgWPSet).
-fn set_watch(p: &Process, u: &mut Udb) {
+fn set_watch(p: &Process, u: &mut Udb, high: u32) {
     if u.get(udb::INDEX) != 0 {
         u.error(err::INVALID_DATA);
         return;
     }
-    let (value, addr, len) = (u.get(udb::VALUE), u.get(udb::ADDR), u.get(udb::LEN));
+    let (value, addr, len) = (u.get(udb::VALUE), u.get(udb::ADDR) as u64 | (high as u64) << 32, u.get(udb::LEN));
     match value & 0xffff {
         WATCH_LOCAL => {}
         // Global watchpoints (any process touching the address) are not
@@ -868,13 +897,15 @@ fn set_watch(p: &Process, u: &mut Udb) {
         1 => 0,
         2 => 1,
         4 => 3,
-        _ => 4,
+        // (Long mode's.)
+        8 if p.w64.load(Ordering::Relaxed) != 0 => 2,
+        _ => 5,
     };
-    if rw == 4 || lenbits == 4 || addr & (len - 1) != 0 {
+    if rw == 4 || lenbits == 5 || addr & (len as u64 - 1) != 0 || (addr as i64) < 0 || addr >> 47 != 0 {
         u.error(err::INVALID_PARAMETER);
         return;
     }
-    if addr < vm::GATE_BASE + vm::GATE_SIZE && addr.saturating_add(len) > vm::GATE_BASE {
+    if addr < (vm::GATE_BASE + vm::GATE_SIZE) as u64 && addr + len as u64 > vm::GATE_BASE as u64 {
         u.error(err::INVALID_ADDRESS);
         return;
     }
@@ -1283,6 +1314,14 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         attach(u, me, pid);
         return;
     }
+    if cmd == cmd::RS2_BITS {
+        match process::by_pid(pid).filter(|p| p.exit_info().is_none()) {
+            Some(p) if p.w64.load(Ordering::Relaxed) != 0 => u.set(udb::VALUE, 64),
+            Some(p) => u.set(udb::VALUE, if p.w32.load(Ordering::Relaxed) != 0 { 32 } else { 0 }),
+            None => u.error(err::INVALID_PROCID),
+        }
+        return;
+    }
     // Every other command needs a debuggee of the caller's.
     if with(pid, |d| d.debugger == me) != Some(true) {
         u.error(err::INVALID_PROCID);
@@ -1455,7 +1494,19 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         cmd::UNMAP_ALIAS => unmap_alias(c, u),
         cmd::SET_WATCH => {
             let Some(p) = live(u) else { return };
-            set_watch(&p, u);
+            set_watch(&p, u, 0);
+        }
+        cmd::RS2_SET_WATCH => {
+            let Some(p) = live(u) else { return };
+            let high = u.get(udb::BUFFER);
+            set_watch(&p, u, high);
+        }
+        cmd::RS2_READ_CONTEXT | cmd::RS2_WRITE_CONTEXT => {
+            let Some(p) = live(u) else { return };
+            let e = context_command(c, &p, u, cmd == cmd::RS2_WRITE_CONTEXT, tid);
+            if e != 0 {
+                u.error(e);
+            }
         }
         cmd::RS2_DETACH => {
             DEBUGGEES.lock().retain(|d| d.pid != pid);
@@ -1493,6 +1544,46 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         }
         _ => u.error(err::INVALID_FUNCTION),
     }
+}
+
+/// A stopped thread's FPU state: what the debugger wrote and it has not
+/// loaded yet, or its saved one.
+fn stopped_fpu(p: &Process, t: &Thread) -> alloc::boxed::Box<ThreadFpu> {
+    with(p.pid, |d| d.fpu_pending.iter().find(|x| x.0 == t.tid).map(|x| x.1.clone()))
+        .flatten()
+        .unwrap_or_else(|| unsafe { (*t.fpu.get()).clone() })
+}
+
+fn set_stopped_fpu(p: &Process, tid: u32, fpu: alloc::boxed::Box<ThreadFpu>) {
+    let _ = with(p.pid, |d| {
+        d.fpu_pending.retain(|x| x.0 != tid);
+        d.fpu_pending.push((tid, fpu));
+    });
+}
+
+/// RS2_READ_CONTEXT, RS2_WRITE_CONTEXT: an error code, or 0.
+fn context_command(c: &mut Ctx, p: &Arc<Process>, u: &mut Udb, write: bool, tid: u32) -> u32 {
+    let w64 = p.w64.load(Ordering::Relaxed);
+    if w64 == 0 {
+        return err::NOT_SUPPORTED;
+    }
+    let Some(t) = thread_of(p, tid) else { return err::INVALID_THREADID };
+    let at = u.get(udb::BUFFER) as u64;
+    if write {
+        let mut fpu = stopped_fpu(p, &t);
+        let Some((b, float)) = super::win64::context_in(c, at, &mut fpu) else { return err::INVALID_ADDRESS };
+        if with_frame(p, &t, |f| super::win64::load_registers(&b, f)).is_none() {
+            return err::INVALID_THREADID;
+        }
+        if float {
+            set_stopped_fpu(p, tid, fpu);
+        }
+        return 0;
+    }
+    let Some(mut f) = with_frame(p, &t, |f| *f) else { return err::INVALID_THREADID };
+    let fpu = stopped_fpu(p, &t);
+    u.set(udb::ADDR, process::teb64(w64, t.tid));
+    super::win64::context_out(c, at, &mut f, &fpu)
 }
 
 fn thread_command(c: &Ctx, p: &Arc<Process>, u: &mut Udb, cmd: i32, tid: u32, tid_arg: u32) {
@@ -1551,11 +1642,9 @@ fn thread_command(c: &Ctx, p: &Arc<Process>, u: &mut Udb, cmd: i32, tid: u32, ti
             // The thread is stopped and switched out: its saved FPU state
             // is current (with one the debugger wrote and the thread has
             // not loaded yet on top).
-            let mut fx = alloc::boxed::Box::new(crate::task::thread::FpuState([0; 512]));
-            let pending = with(p.pid, |d| d.fpu_pending.iter().find(|x| x.0 == tid).map(|x| x.1 .0)).flatten();
-            fx.0 = pending.unwrap_or_else(|| unsafe { (*t.fpu.get()).fx.0 });
+            let mut fpu = stopped_fpu(p, &t);
             if cmd == cmd::READ_CO_REGS {
-                let s = fsave_from_fxsave(&fx.0);
+                let s = fsave_from_fxsave(&fpu.fx.0);
                 if !c.write(u.get(udb::BUFFER), &s) {
                     u.error(err::INVALID_ADDRESS);
                 }
@@ -1565,11 +1654,9 @@ fn thread_command(c: &Ctx, p: &Arc<Process>, u: &mut Udb, cmd: i32, tid: u32, ti
                     u.error(err::INVALID_ADDRESS);
                     return;
                 }
-                fxsave_from_fsave(&mut fx.0, &s);
-                let _ = with(p.pid, |d| {
-                    d.fpu_pending.retain(|x| x.0 != tid);
-                    d.fpu_pending.push((tid, fx));
-                });
+                fxsave_from_fsave(&mut fpu.fx.0, &s);
+                fpu.set_used(3);
+                set_stopped_fpu(p, tid, fpu);
             }
         }
         cmd::FREEZE => {

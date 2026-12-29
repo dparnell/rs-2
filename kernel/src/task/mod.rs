@@ -211,6 +211,10 @@ pub fn user_exception(f: &mut TrapFrame) {
     }
     // 64-bit code: its own handlers (api/exceptions64.rs).
     if f.cs as u16 == crate::arch::gdt::USER_CS64 {
+        // A Win64 program's breakpoints and single steps under a debugger.
+        if p.w64.load(core::sync::atomic::Ordering::Relaxed) != 0 && crate::api::debug::trap(f, &p, &t) {
+            return;
+        }
         crate::api::exceptions::deliver(f, &p, &t);
         return;
     }

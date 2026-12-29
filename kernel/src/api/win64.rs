@@ -20,10 +20,10 @@ use core::sync::atomic::Ordering;
 use super::exceptions::default_action;
 use super::win32::{live_fpu, os2_code, status, user_sel};
 use super::Ctx;
-use crate::arch::gdt::{TIB_SEL, USER_CS64, USER_DS};
+use crate::arch::gdt::{TIB_SEL, USER_CS, USER_CS64, USER_DS};
 use crate::arch::idt::TrapFrame;
 use crate::task::process::{teb64, Process};
-use crate::task::thread::{FpuState, Thread};
+use crate::task::thread::{FpuState, Thread, ThreadFpu};
 use crate::vm;
 
 const RECORD_SIZE: usize = 0x98;
@@ -94,10 +94,16 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u64>) {
 /// dispatcher. False if this is no such process, or it has none yet.
 pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>) -> bool {
     let dispatcher = p.w32_dispatch.load(Ordering::Relaxed);
-    if p.w64.load(Ordering::Relaxed) == 0 || dispatcher == 0 || f.cs as u16 != USER_CS64 {
+    if p.w64.load(Ordering::Relaxed) == 0 || f.cs as u16 != USER_CS64 {
         return false;
     }
     let (code, info) = translate(f);
+    if super::debug::connected(p) {
+        return debugged(f, p, code, info);
+    }
+    if dispatcher == 0 {
+        return false;
+    }
     deliver_code(f, p, code, info)
 }
 
@@ -133,7 +139,33 @@ pub fn stack_overflow(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, addr
         low.min(page)
     };
     stack_grew(p, t, low);
-    deliver_code(f, p, status::STACK_OVERFLOW, alloc::vec![write as u64, addr as u64])
+    debugged(f, p, status::STACK_OVERFLOW, alloc::vec![write as u64, addr as u64])
+}
+
+/// An EXCEPTION_RECORD.
+fn make_record(code: u32, rip: u64, info: &[u64]) -> Vec<u8> {
+    let mut r = alloc::vec![0u8; RECORD_SIZE];
+    put(&mut r, 0, &code.to_le_bytes());
+    put(&mut r, 16, &rip.to_le_bytes());
+    put(&mut r, 24, &(info.len() as u32).to_le_bytes());
+    for (i, v) in info.iter().take(15).enumerate() {
+        put(&mut r, 32 + i * 8, &v.to_le_bytes());
+    }
+    r
+}
+
+/// An exception's first chance for a debugger, with its record on the
+/// thread's stack; then the dispatcher's, unless the debugger handled it.
+fn debugged(f: &mut TrapFrame, p: &Arc<Process>, code: u32, info: Vec<u64>) -> bool {
+    if super::debug::connected(p) {
+        let record = (f.rsp.wrapping_sub(256) & !15).wrapping_sub(RECORD_SIZE as u64) & !15;
+        let rip = if f.vector == 3 { f.rip.wrapping_sub(1) } else { f.rip };
+        let ok = p.space.lock().write_bytes64(record, &make_record(code, rip, &info));
+        if ok && super::debug::nt_exception(f, p, &crate::task::sched::current(), record as u32, false) {
+            return true;
+        }
+    }
+    deliver_code(f, p, code, info)
 }
 
 /// Hand an exception with this NT code to W32NTDLL's dispatcher.
@@ -156,13 +188,7 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, code: u32, info: Vec<u64>) 
     // Below the red zone of rs2's own (System V) code.
     let context = (f.rsp.wrapping_sub(256) & !15).wrapping_sub((CONTEXT_SIZE + super::xstate::room()) as u64);
     let record = context.wrapping_sub(RECORD_SIZE as u64) & !15;
-    let mut r = alloc::vec![0u8; RECORD_SIZE];
-    put(&mut r, 0, &code.to_le_bytes());
-    put(&mut r, 16, &cf.rip.to_le_bytes());
-    put(&mut r, 24, &(info.len() as u32).to_le_bytes());
-    for (i, v) in info.iter().take(15).enumerate() {
-        put(&mut r, 32 + i * 8, &v.to_le_bytes());
-    }
+    let r = make_record(code, cf.rip, &info);
     let mut cx = save_context(&mut cf, &live_fpu());
     let ext = super::xstate::save(context, CONTEXT_SIZE);
     if !ext.is_empty() {
@@ -215,7 +241,7 @@ fn save_context(f: &mut TrapFrame, fx: &FpuState) -> Vec<u8> {
 }
 
 /// Load a CONTEXT into a trap frame and the FPU, the parts its flags name.
-fn load_registers(b: &[u8], f: &mut TrapFrame) {
+pub fn load_registers(b: &[u8], f: &mut TrapFrame) {
     let flags = get32(b, ctx::FLAGS);
     let old = *f;
     if flags & ctx::INTEGER != 0 {
@@ -231,8 +257,16 @@ fn load_registers(b: &[u8], f: &mut TrapFrame) {
         // it may.
         let fl = get32(b, ctx::EFLAGS) as u64;
         f.rflags = (old.rflags & !0x1_0dd5) | (fl & 0x1_0dd5) | 0x202;
-        f.cs = USER_CS64 as u64;
-        f.ss = USER_DS as u64;
+        // A thread stopped in 32-bit code (PM's, called through a thunk)
+        // goes on in it with the context it was found with.
+        let cs = u16::from_le_bytes([b[ctx::SEGMENTS], b[ctx::SEGMENTS + 1]]);
+        if cs == USER_CS64 || (cs as u64 != old.cs && cs != USER_CS) {
+            f.cs = USER_CS64 as u64;
+            f.ss = USER_DS as u64;
+        } else if cs as u64 != old.cs {
+            f.cs = USER_CS as u64;
+            f.ss = USER_DS as u64;
+        }
     }
     if flags & ctx::HAS_SEGMENTS != 0 {
         let seg = |i: usize| u16::from_le_bytes([b[ctx::SEGMENTS + i * 2], b[ctx::SEGMENTS + i * 2 + 1]]) as u32;
@@ -266,36 +300,53 @@ pub fn thread_context(c: &mut Ctx, tid: u32, pctx: u64, set: bool) -> u32 {
     let Some(t) = super::win32::other_thread(c, tid).filter(|t| !alloc::sync::Arc::ptr_eq(t, &c.thread)) else {
         return super::err::INVALID_THREADID;
     };
-    let mut b = alloc::vec![0u8; CONTEXT_SIZE];
-    if !c.uread(pctx, &mut b) {
-        return super::err::INVALID_ADDRESS;
-    }
     if !super::win32::settle(&t) {
         return super::err::TIMEOUT;
     }
     // (It is suspended and off its CPU.)
     let fpu = unsafe { &mut *t.fpu.get() };
     if set {
+        let Some((b, _)) = context_in(c, pctx, fpu) else { return super::err::INVALID_ADDRESS };
         load_registers(&b, t.user_frame());
-        if get32(&b, ctx::FLAGS) & ctx::FLOATING_POINT & !ctx::AMD64 != 0 {
-            load_float(&b, &mut fpu.fx);
-            fpu.set_used(3);
-        }
-        if get32(&b, ctx::FLAGS) & super::xstate::FLAG != 0 {
-            super::xstate::set(pctx, CONTEXT_SIZE, fpu, &mut |a, b| c.uread(a, b));
-        }
         t.fpu_cpu.store(0, Ordering::Relaxed);
         return 0;
     }
     let mut f = *t.user_frame();
-    let mut full = save_context(&mut f, &fpu.fx);
-    let want = get32(&b, ctx::FLAGS);
+    context_out(c, pctx, &mut f, fpu)
+}
+
+/// The caller's CONTEXT at `pctx`, its floating point parts into `fpu`
+/// (true if it has any).
+pub fn context_in(c: &mut Ctx, pctx: u64, fpu: &mut ThreadFpu) -> Option<(Vec<u8>, bool)> {
+    let mut b = alloc::vec![0u8; CONTEXT_SIZE];
+    if !c.uread(pctx, &mut b) {
+        return None;
+    }
+    let flags = get32(&b, ctx::FLAGS);
+    if flags & ctx::FLOATING_POINT != 0 {
+        load_float(&b, &mut fpu.fx);
+        fpu.set_used(3);
+    }
+    if flags & super::xstate::FLAG != 0 {
+        super::xstate::set(pctx, CONTEXT_SIZE, fpu, &mut |a, b| c.uread(a, b));
+    }
+    Some((b, flags & (ctx::FLOATING_POINT | super::xstate::FLAG) != 0))
+}
+
+/// Registers into the caller's CONTEXT at `pctx`, whose flags stay.
+pub fn context_out(c: &mut Ctx, pctx: u64, f: &mut TrapFrame, fpu: &ThreadFpu) -> u32 {
+    let mut b = [0u8; 4];
+    if !c.uread(pctx + ctx::FLAGS as u64, &mut b) {
+        return super::err::INVALID_ADDRESS;
+    }
+    let mut full = save_context(f, &fpu.fx);
+    let want = u32::from_le_bytes(b);
     if want & super::xstate::FLAG != 0 {
         if let Some((at, a)) = super::xstate::get(pctx, CONTEXT_SIZE, fpu, &mut |a, b| c.uread(a, b)) {
             c.uwrite(at, &a);
         }
     }
-    full[ctx::FLAGS..ctx::FLAGS + 4].copy_from_slice(&want.to_le_bytes());
+    full[ctx::FLAGS..ctx::FLAGS + 4].copy_from_slice(&b);
     if c.uwrite(pctx, &full) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
@@ -321,6 +372,7 @@ pub fn is_win64(c: &mut Ctx) -> u32 {
 
 /// Rs2W64Unhandled(pRecord, pContext)
 pub fn unhandled(c: &mut Ctx) -> u32 {
+    let record = c.arg(0);
     let mut code = [0u8; 4];
     c.uread(c.uptr(0), &mut code);
     let code = u32::from_le_bytes(code);
@@ -329,7 +381,10 @@ pub fn unhandled(c: &mut Ctx) -> u32 {
         load_context(&b, c.f);
     }
     let (p, t) = (c.process.clone(), c.thread.clone());
-    default_action(c.f, &p, &t, os2_code(code));
+    // A debugger's last chance.
+    if !super::debug::nt_exception(c.f, &p, &t, record, true) {
+        default_action(c.f, &p, &t, os2_code(code));
+    }
     c.no_return = true;
     0
 }

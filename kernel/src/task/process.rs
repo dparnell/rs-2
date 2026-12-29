@@ -192,7 +192,7 @@ pub struct Process {
     pub debugged: core::sync::atomic::AtomicBool,
     /// Its watchpoints' debug registers: DR0-DR3 and DR7 (0: none), loaded
     /// whenever one of its threads runs (api/debug.rs).
-    pub dregs: [AtomicU32; 4],
+    pub dregs: [AtomicU64; 4],
     pub dr7: AtomicU32,
     /// A Win32 program (docs/WIN32.md): its Win32 area, the PEB in the
     /// first page and the TEB of thread n in page n (0: not Win32).
@@ -637,7 +637,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         win16_int: AtomicU32::new(0),
         win16_debugger: AtomicU32::new(0),
         debugged: core::sync::atomic::AtomicBool::new(p.traced),
-        dregs: [const { AtomicU32::new(0) }; 4],
+        dregs: [const { AtomicU64::new(0) }; 4],
         dr7: AtomicU32::new(0),
         w32: AtomicU32::new(w32),
         w32_dispatch: AtomicU32::new(0),
