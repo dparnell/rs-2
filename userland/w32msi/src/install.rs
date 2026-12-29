@@ -13,6 +13,7 @@ use msi::actions::{PRODUCTS, QUALIFIED, UPGRADE_CODES};
 use msi::db::Value;
 use msi::host::*;
 use msi::session::{Custom, ERROR_INSTALL_ALREADY_RUNNING};
+use msi::summary::Platform;
 use msi::{Database, Record, Session, Step};
 
 use crate::api::read_file;
@@ -287,11 +288,21 @@ fn product_value(pc: &str, name: &str) -> Option<String> {
     reg_get(HKLM, &format!("{}\\{}", PRODUCTS, pc), name).map(|v| v.text())
 }
 
+/// Whether this build installs a package: x64 ones only the 64-bit one.
+fn check_platform(db: &Database) -> Result<(), u32> {
+    match db.summary.platform() {
+        Platform::Intel => Ok(()),
+        Platform::X64 if cfg!(target_arch = "x86_64") => Ok(()),
+        _ => Err(ERROR_INSTALL_PLATFORM_UNSUPPORTED),
+    }
+}
+
 /// Open a package into a new session (not running anything).
 fn open_package(path: &str, cmd: &[(String, String)]) -> Result<u32, u32> {
     let path = full_path(path);
     let bytes = read_file(&path).ok_or(ERROR_INSTALL_PACKAGE_OPEN_FAILED)?;
     let db = Database::open(&bytes).ok_or(ERROR_INSTALL_PACKAGE_INVALID)?;
+    check_platform(&db)?;
     Ok(session_for(db, &path, cmd))
 }
 
@@ -305,7 +316,8 @@ fn session_for(db: Database, path: &str, cmd: &[(String, String)]) -> u32 {
         props.push(("ProductState".into(), "-1".into()));
     }
     props.extend(cmd.iter().cloned());
-    let mut se = Session::new(db, path, &system_props(), &props);
+    let sys = system_props(db.summary.platform() == Platform::X64);
+    let mut se = Session::new(db, path, &sys, &props);
     se.ui_level = STATE.with(|st| st.ui_level) & 0x0f;
     new_session(se)
 }
@@ -342,6 +354,9 @@ pub fn install_package(path: &str, cmdline: &str) -> u32 {
     };
     let Some(db) = Database::open(&bytes) else { return ERROR_INSTALL_PACKAGE_INVALID };
     drop(bytes);
+    if let Err(e) = check_platform(&db) {
+        return e;
+    }
     let pc = db.rows("Property").find(|r| r.s("Property") == "ProductCode").map(|r| r.s("Value").to_string()).unwrap_or_default();
     let removing = cmd.iter().any(|(k, v)| k == "REMOVE" && v.eq_ignore_ascii_case("ALL"));
     let local = if removing { path.clone() } else { cache_package(&path, &pc) };
@@ -454,6 +469,9 @@ fn open_package_handle(p: Option<String>, out: *mut u32) -> u32 {
             }
         });
         let Some((db, path)) = db else { return ERROR_INVALID_HANDLE };
+        if let Err(e) = check_platform(&db) {
+            return e;
+        }
         unsafe { *out = session_for(db, &path, &[]) };
         return ERROR_SUCCESS;
     }

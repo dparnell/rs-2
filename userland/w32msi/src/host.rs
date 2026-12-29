@@ -326,9 +326,10 @@ impl Host for Win32Host {
                 self.reg_batch(true);
             }
         }
+        let (root, sam) = root_view(root);
         let mut key_out = 0usize;
         let mut disp = 0u32;
-        if unsafe { RegCreateKeyExW(root, wz(key).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut key_out, &mut disp) } != 0 {
+        if unsafe { RegCreateKeyExW(root, wz(key).as_ptr(), 0, 0, 0, 0xF003F | sam, 0, &mut key_out, &mut disp) } != 0 {
             return false;
         }
         let k = key_out as u32;
@@ -358,8 +359,9 @@ impl Host for Win32Host {
     }
 
     fn reg_delete_value(&mut self, root: u32, key: &str, name: &str) -> bool {
+        let (root, sam) = root_view(root);
         let mut key_out = 0usize;
-        if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0xF003F, &mut key_out) } != 0 {
+        if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0xF003F | sam, &mut key_out) } != 0 {
             return false;
         }
         let k = key_out as u32;
@@ -372,7 +374,15 @@ impl Host for Win32Host {
         for sub in reg_enum(root, key, true) {
             self.reg_delete_key(root, &format!("{}\\{}", key, sub));
         }
-        unsafe { RegDeleteKeyW(root, wz(key).as_ptr()) == 0 }
+        #[cfg(target_arch = "x86")]
+        unsafe {
+            RegDeleteKeyW(root, wz(key).as_ptr()) == 0
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            let (root, sam) = root_view(root);
+            RegDeleteKeyExW(root, wz(key).as_ptr(), sam, 0) == 0
+        }
     }
 
     fn ini_write(&mut self, path: &str, section: &str, key: &str, value: Option<&str>) -> bool {
@@ -473,6 +483,13 @@ impl Host for Win32Host {
     }
 }
 
+/// A root key and the KEY_WOW64 flag that came with it (the engine gives
+/// one only in the 64-bit build).
+fn root_view(root: u32) -> (u32, u32) {
+    let view = VIEW64 | VIEW32;
+    (root & !view, root & view)
+}
+
 fn w_bytes(s: &str) -> Vec<u8> {
     let mut b: Vec<u8> = s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     b.extend_from_slice(&[0, 0]);
@@ -493,8 +510,9 @@ pub fn env(name: &str) -> Option<String> {
 }
 
 pub fn reg_get(root: u32, key: &str, name: &str) -> Option<RegVal> {
+    let (root, sam) = root_view(root);
     let mut key_out = 0usize;
-    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut key_out) } != 0 {
+    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019 | sam, &mut key_out) } != 0 {
         return None;
     }
     let k = key_out as u32;
@@ -531,8 +549,9 @@ pub fn reg_get(root: u32, key: &str, name: &str) -> Option<RegVal> {
 
 pub fn reg_enum(root: u32, key: &str, subkeys: bool) -> Vec<String> {
     let mut out = Vec::new();
+    let (root, sam) = root_view(root);
     let mut key_out = 0usize;
-    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019, &mut key_out) } != 0 {
+    if unsafe { RegOpenKeyExW(root, wz(key).as_ptr(), 0, 0x20019 | sam, &mut key_out) } != 0 {
         return out;
     }
     let k = key_out as u32;
@@ -600,8 +619,8 @@ fn slash(mut s: String) -> String {
     s
 }
 
-/// The machine's properties for a session.
-pub fn system_props() -> Vec<(String, String)> {
+/// The machine's properties for a session. `x64`: its package is for x64.
+pub fn system_props(x64: bool) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, val: String| v.push((k.to_string(), val));
     let mut buf = [0u16; 260];
@@ -613,9 +632,19 @@ pub fn system_props() -> Vec<(String, String)> {
     let n = unsafe { GetTempPathW(260, buf.as_mut_ptr()) };
     let temp = if n > 0 { from_wbuf(&buf) } else { "C:\\TEMP\\".into() };
     let volume = windows.get(..3).unwrap_or("C:\\").to_string();
-    add("VersionNT", "501".into());
-    add("WindowsBuild", "2600".into());
-    add("ServicePackLevel", "3".into());
+    if cfg!(target_arch = "x86_64") {
+        // The Windows 7 that Win64 programs see.
+        add("VersionNT", "601".into());
+        add("VersionNT64", "601".into());
+        add("WindowsBuild", "7601".into());
+        add("ServicePackLevel", "1".into());
+        add("Msix64", "6".into());
+        add("MsiAMD64", "6".into());
+    } else {
+        add("VersionNT", "501".into());
+        add("WindowsBuild", "2600".into());
+        add("ServicePackLevel", "3".into());
+    }
     add("ServicePackLevelMinor", "0".into());
     add("MsiNTProductType", "1".into());
     add("VersionMsi", "4.50".into());
@@ -649,13 +678,33 @@ pub fn system_props() -> Vec<(String, String)> {
     add("WindowsFolder", slash(windows.clone()));
     add("WindowsVolume", volume.clone());
     add("ROOTDRIVE", volume.clone());
+    #[cfg(target_arch = "x86_64")]
+    {
+        add("System64Folder", slash(system.clone()));
+        // The 32-bit DLLs' directory, once W32KERN has one.
+        buf = [0u16; 260];
+        let n = if x64 { unsafe { GetSystemWow64DirectoryW(buf.as_mut_ptr(), 260) } } else { 0 };
+        add("SystemFolder", slash(if n > 0 { from_wbuf(&buf) } else { system.clone() }));
+    }
+    #[cfg(target_arch = "x86")]
     add("SystemFolder", slash(system.clone()));
     add("System16Folder", slash(format!("{}\\system", windows)));
     add("TempFolder", slash(temp));
     add("FontsFolder", slash(folder(0x14).unwrap_or_else(|| format!("{}\\Fonts", windows))));
     let pf = folder(0x26).unwrap_or_else(|| format!("{}Program Files", volume));
-    add("ProgramFilesFolder", slash(pf.clone()));
-    add("CommonFilesFolder", slash(folder(0x2b).unwrap_or_else(|| format!("{}\\Common Files", pf))));
+    let common = folder(0x2b).unwrap_or_else(|| format!("{}\\Common Files", pf));
+    if cfg!(target_arch = "x86_64") {
+        add("ProgramFiles64Folder", slash(pf.clone()));
+        add("CommonFiles64Folder", slash(common.clone()));
+    }
+    if x64 {
+        let pf = env("ProgramFiles(x86)").unwrap_or_else(|| format!("{} (x86)", pf.trim_end_matches('\\')));
+        add("ProgramFilesFolder", slash(pf.clone()));
+        add("CommonFilesFolder", slash(format!("{}\\Common Files", pf.trim_end_matches('\\'))));
+    } else {
+        add("ProgramFilesFolder", slash(pf));
+        add("CommonFilesFolder", slash(common));
+    }
     for (k, c) in [
         ("AppDataFolder", 0x1a),
         ("LocalAppDataFolder", 0x1c),

@@ -150,6 +150,9 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/VAR64.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # SIG64: SIG32 (CRYPT32, WINTRUST).
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SIG64.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
+    # MSI64: MSI32; MSIEX64: MSIEXEC for x64 packages.
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSI64.EXE" "$dir/msi32.c" -lmsi
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSIEX64.EXE" "$dir/msiexec.c" -lmsi
     # GUI64: GUI32 for x64.
     (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32

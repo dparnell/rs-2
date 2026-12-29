@@ -72,6 +72,9 @@ unsafe extern "stdcall" {
     pub fn GetWindowsDirectoryW(buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.GetSystemDirectoryW"]
     pub fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32KERN.GetSystemWow64DirectoryW"]
+    pub fn GetSystemWow64DirectoryW(buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.GetComputerNameW"]
     pub fn GetComputerNameW(buf: *mut u16, n: *mut u32) -> i32;
     #[link_name = "W32KERN.GlobalMemoryStatus"]
@@ -111,8 +114,12 @@ unsafe extern "stdcall" {
     pub fn RegEnumValueW(k: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, ty: usize, data: usize, dn: usize) -> u32;
     #[link_name = "W32ADV.RegDeleteValueW"]
     pub fn RegDeleteValueW(k: u32, name: *const u16) -> u32;
+    #[cfg(target_arch = "x86")]
     #[link_name = "W32ADV.RegDeleteKeyW"]
     pub fn RegDeleteKeyW(k: u32, name: *const u16) -> u32;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "W32ADV.RegDeleteKeyExW"]
+    pub fn RegDeleteKeyExW(k: u32, name: *const u16, sam: u32, res: u32) -> u32;
     #[link_name = "W32ADV.RegCloseKey"]
     pub fn RegCloseKey(k: u32) -> u32;
     #[link_name = "W32ADV.GetUserNameW"]

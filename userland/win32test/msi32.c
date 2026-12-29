@@ -3,7 +3,7 @@
  * a package (argument 1, optional) a session's properties, conditions,
  * actions and directories.
  *
- *     MSI32 [PACKAGE.MSI]
+ *     MSI32 [PACKAGE.MSI]        (MSI64: the same for x64)
  *
  * Prints "msi32 done: N failure(s) in M checks". */
 #include <windows.h>
@@ -174,6 +174,47 @@ static void database_tests(void)
     DeleteFileA("C:\\MSI32.BIN");
 }
 
+/* A package for x64 (its Template): MSI.DLL of the 64-bit Win32 layer
+ * opens it, the 32-bit one refuses it. */
+static void platform_tests(void)
+{
+    const char *path = "C:\\MSI32P.MSI";
+    MSIHANDLE db = 0, si = 0, h = 0;
+    DeleteFileA(path);
+    checkr(MsiOpenDatabaseA(path, MSIDBOPEN_CREATE, &db), 0, "create x64 package");
+    checkr(run(db, "CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL PRIMARY KEY `Property`)"), 0, "property table");
+    checkr(run(db, "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductName', 'MSI32 x64')"), 0, "product name");
+    checkr(MsiGetSummaryInformationA(db, NULL, 20, &si), 0, "x64 summary");
+    checkr(MsiSummaryInfoSetPropertyA(si, PIDSI_TEMPLATE, VT_LPSTR, 0, NULL, "x64;1033"), 0, "set template");
+    checkr(MsiSummaryInfoPersist(si), 0, "x64 summary persist");
+    MsiCloseHandle(si);
+    checkr(MsiDatabaseCommit(db), 0, "x64 commit");
+    MsiCloseHandle(db);
+    MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
+#ifdef _WIN64
+    static const char *props[] = { "VersionNT64", "Msix64", "MsiAMD64", "ProgramFiles64Folder", "ProgramFilesFolder",
+                                   "CommonFiles64Folder", "CommonFilesFolder", "System64Folder", "SystemFolder" };
+    char buf[260], pf64[260] = "", pf[260] = "";
+    checkr(MsiOpenPackageA(path, &h), 0, "x64 package opens");
+    for (int i = 0; i < (int)(sizeof props / sizeof *props); i++) {
+        DWORD len = sizeof buf;
+        buf[0] = 0;
+        MsiGetPropertyA(h, props[i], buf, &len);
+        printf("%s = %s\n", props[i], buf);
+        check(buf[0] != 0, props[i]);
+        if (i == 3) strcpy(pf64, buf);
+        if (i == 4) strcpy(pf, buf);
+    }
+    check(strcmp(pf64, pf) && strstr(pf, "(x86)"), "the 32-bit programs' folder is another");
+    check(MsiEvaluateConditionA(h, "VersionNT64 >= 601") == MSICONDITION_TRUE, "VersionNT64 >= 601");
+    MsiCloseHandle(h);
+#else
+    checkr(MsiOpenPackageA(path, &h), ERROR_INSTALL_PLATFORM_UNSUPPORTED, "x64 package refused");
+    checkr(MsiInstallProductA(path, ""), ERROR_INSTALL_PLATFORM_UNSUPPORTED, "x64 package not installed");
+#endif
+    DeleteFileA(path);
+}
+
 static void package_tests(const char *pkg)
 {
     MSIHANDLE db = 0;
@@ -245,6 +286,7 @@ int main(int argc, char **argv)
 {
     if (argc > 3 && !strcmp(argv[2], "/do")) return do_action(argc, argv);
     database_tests();
+    platform_tests();
     if (argc > 1) package_tests(argv[1]);
     printf("msi32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;

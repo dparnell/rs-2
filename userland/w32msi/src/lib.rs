@@ -74,6 +74,7 @@ pub const ERROR_INSTALL_PACKAGE_OPEN_FAILED: u32 = 1619;
 pub const ERROR_INSTALL_PACKAGE_INVALID: u32 = 1620;
 pub const ERROR_FUNCTION_FAILED: u32 = 1627;
 pub const ERROR_DATATYPE_MISMATCH: u32 = 1629;
+pub const ERROR_INSTALL_PLATFORM_UNSUPPORTED: u32 = 1633;
 
 /// A spin lock's data (yielding while taken). Not re-entrant: never call
 /// a program's code while holding it.
