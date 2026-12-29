@@ -501,13 +501,22 @@ failed (the dialog class was not there yet), and the PM server sent
 programs WM_DRAWITEM with an address in its own stack (GUI32 crashed on it
 now and then).
 
-KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, 54 checks
+KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, 72 checks
 each.
+
+ReadDirectoryChangesW (`w32kern/src/dirwatch.rs`) came after: the kernel
+keeps a log of the last 4096 changes to files from the first look at it on
+(`kernel/src/api/fslog.rs`, Rs2FsChanges, RS2API 732), and a thread of the
+watching process gives each to the directory handles it is for. An answer
+comes by event, completion port or completion routine, or to a call that
+waits. Sublime Text loads a file again that another program wrote, and
+its side bar shows new and renamed files.
 
 Open:
 
-- ReadDirectoryChangesW fails (ERROR_NOT_SUPPORTED): the editor and its
-  side bar do not see other programs' changes by themselves.
+- ReadDirectoryChangesW does not see changes that a server or QEMU's host
+  makes to its files, nor writes through a mapped file; with only one of
+  FILE_NOTIFY_CHANGE_FILE_NAME and DIR_NAME asked for it tells of both.
 - WSAIoctl gives no AcceptEx and ConnectEx, so Python's `asyncio` does not
   load; no `platform.machine()`.
 - `__CxxFrameHandler4` only goes on to the next handler: a C++ exception

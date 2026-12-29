@@ -146,7 +146,7 @@ fn submit(mut r: Request, count: *mut u32) -> i32 {
     if !count.is_null() {
         unsafe { *count = n };
     }
-    unsafe { overlapped_done(hf, ov as u32, rc, n) };
+    unsafe { overlapped_done(hf, ov, rc, n) };
     if rc == 0 { TRUE } else { fail(win_error(rc), FALSE) }
 }
 
@@ -159,7 +159,7 @@ fn end(rc: u32, f: impl Fn(&Request) -> bool) -> bool {
         }
     });
     for r in &gone {
-        unsafe { overlapped_done(r.hf, r.ov as u32, rc, r.done) };
+        unsafe { overlapped_done(r.hf, r.ov, rc, r.done) };
     }
     !gone.is_empty()
 }
@@ -189,7 +189,7 @@ extern "stdcall" fn retry(sem: usize) -> u32 {
                 None
             });
             let Some((r, rc)) = next else { break };
-            unsafe { overlapped_done(r.hf, r.ov as u32, rc, r.done) };
+            unsafe { overlapped_done(r.hf, r.ov, rc, r.done) };
             // (Requests may have gone from before it.)
             from = 0;
         }
@@ -296,6 +296,9 @@ pub fn closed(hf: u32) {
 /// CancelIo: what this thread asked of a file.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CancelIo(h: u32) -> i32 {
+    if crate::dirwatch::cancel(h, 0) {
+        return TRUE;
+    }
     let Some(hf) = handles::file(h) else { return if handles::get(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) } };
     let me = crate::sync::GetCurrentThreadId();
     end(OPERATION_ABORTED, |r| r.hf == hf && r.tid == me);
@@ -305,6 +308,9 @@ pub extern "stdcall" fn CancelIo(h: u32) -> i32 {
 /// CancelIoEx: one request, or all of a file's.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CancelIoEx(h: u32, ov: usize) -> i32 {
+    if crate::dirwatch::cancel(h, ov) {
+        return TRUE;
+    }
     let hf = handles::file(h);
     // ERROR_NOT_FOUND
     if end(OPERATION_ABORTED, |r| Some(r.hf) == hf && (ov == 0 || r.ov == ov)) { TRUE } else { fail(1168, FALSE) }
