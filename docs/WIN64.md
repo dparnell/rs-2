@@ -1,16 +1,16 @@
 # Win64
 
-Stages 0 to 3 are done ("What stage 0 showed" and so on): 64-bit console
-and GUI programs run, 7-Zip's file manager and PuTTY among them, with OLE,
-MSI and the other DLLs there too. Stage 4 is a plan. This is for running 64-bit Windows programs (PE32+, x86-64) as rs2
-processes, as [WIN32.md](WIN32.md) does
+All stages are done ("What stage 0 showed" and so on): 64-bit console and
+GUI programs run, 7-Zip's file manager and PuTTY among them, with OLE, MSI,
+OpenGL and the other DLLs, AVX, and debuggers for them. This is for running
+64-bit Windows programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
 
 The first goal is programs written for Windows XP x64 to Windows 7:
 console tools, then GUI programs of the PuTTY and 7-Zip kind. Current
-programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX are
-not part of this plan ("Not in this plan").
+programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX-512
+are not part of this plan ("Not in this plan").
 
 ## What there is to build on
 
@@ -188,7 +188,7 @@ MTEST, MCPP, GUI32...) still passing.
 | 1 | Console programs: W32NTDLL, W32KERN, W32CRT, W32STUB, and W32ADV as far as they need it | x64 builds of W32TEST, MTEST, MTESTM and MCPP pass, also with the high-memory switch; a real console tool runs (7-Zip's `7z.exe`) |
 | 2 | GUI programs: W32USER (USER32, GDI32, COMDLG32), W32CCTL, W32SHELL, W32SHLW, W32SOCK | x64 GUI32 passes; 64-bit PuTTY connects, 7-Zip's file manager and an old Notepad++ work |
 | 3 | The rest: W32OLE, W32XML, W32MSI, W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC, W32IE; the registry views | An x64 MSI package installs; OLE automation between a 32- and a 64-bit program |
-| 4 | OpenGL for Win64, debugging 64-bit programs, AVX | Chosen when stage 3 is near |
+| 4 | OpenGL for Win64, debugging 64-bit programs, AVX | x64 GL32 passes; an x64 debugger stops, reads and changes an x64 program; a program's YMM registers survive everything |
 
 Hand-written lines per stage, as a measure of what has to be gone
 through:
@@ -288,7 +288,7 @@ Left out:
 - W32ADV's services, CRYPT32 and WinTrust.
 - `__CxxFrameHandler4` (Visual C++ 2019 and later use it by default) and
   arrays and records in VARIANTs.
-- Debugging 64-bit programs (stage 4), and duplicating handles into
+- Debugging 64-bit programs (done in stage 4), and duplicating handles into
   another 64-bit process is untested.
 - USER32's MessageBox writes to standard error until there is a W32USER.
 - No program compiled by Microsoft's own compiler except 7-Zip was tried.
@@ -418,6 +418,54 @@ Left out or not tried:
   its metafiles and effects, floating-point parameters and windows
   through MSHTML's IDispatch.
 
+### What stage 4 showed
+
+| Check | Result |
+|-------|--------|
+| GL64 (GL32 for x64: GL, GLSL, GLU, WGL and its extensions, fonts, color index mode), 157 checks | 0 failures |
+| AVX64 and AVX32, 11 checks each; 2 each with `noavx` | 0 failures |
+| DBG64 (12 checks), DBG32 (10), ADV64's debugger groups (`debugging`, `hw_breakpoints`, `attaching`) | 0 failures |
+| GL32, PGLTEST, GLDEMO64, and the 32-bit and 64-bit checks of the earlier stages | 0 failures |
+| 7-Zip, PuTTY; the live ISO by UEFI and BIOS | as before |
+
+- **AVX.** The kernel saves threads' state with XSAVE where the processor
+  has it, x87, SSE and AVX (XCR0 = 7), for every kind of program; `noavx`
+  on its command line goes back to FXSAVE and hides AVX. CONTEXTs of
+  exceptions and of GetThreadContext have the upper halves of the YMM
+  registers as Windows' do (CONTEXT_XSTATE: a CONTEXT_EX behind the
+  CONTEXT). InitializeContext, CopyContext, LocateXStateFeature,
+  Get- and SetXStateFeaturesMask and GetEnabledXStateFeatures are there.
+- **Debugging.** W32KERN's debug API is one source for both widths, on
+  DosDebug. The kernel has commands of its own for what DosDebug's
+  32-bit registers and addresses cannot say: a thread's x64 CONTEXT read
+  and written, watchpoints of 8 bytes anywhere, a process's width. An
+  exception goes to the debugger with its EXCEPTION_RECORD at the first
+  chance and at the last.
+- **OpenGL.** The 64-bit W32GL.DLL (OPENGL32, GLU32) is a list of jumps
+  into OGL64.DLL, which has every entry a second time in Windows' x64
+  convention. See "OPENGL32" in [GPU.md](GPU.md).
+
+Bugs found on the way:
+
+- TerminateProcess left the stack off by its arguments when a program
+  ended another one.
+- Mesa (26.3.1, its own code): fixed-function drawing from the program's
+  memory while the generic vertex attribute 0 of a shader is still enabled
+  ends in an access violation (`_mesa_get_derived_vao_masks` takes the
+  arrays for buffer objects). In 32-bit programs too. Not fixed.
+
+Left out or not tried:
+
+- **A debugger of the other width**: a 64-bit one for 32-bit programs, or
+  the reverse, gets ERROR_NOT_SUPPORTED.
+- No UNLOAD_DLL_DEBUG_EVENT for FreeLibrary: rs2 keeps the DLL.
+- VirtualQueryEx and VirtualProtectEx above 4 GB.
+- 32-bit OS/2 programs' exception contexts have the x87 registers only, as
+  OS/2's do; a 32-bit debugger does not get another program's XMM and YMM
+  registers.
+- No real x64 debugger, game or other OpenGL program was tried, only the
+  checks here.
+
 ## Risks
 
 - **Unwinding** is unforgiving: one wrong unwind code shows as a crash
@@ -435,8 +483,7 @@ Left out or not tried:
 
 - Direct3D, Direct2D, DirectWrite, DXGI, UI Automation, WinRT.
 - 64-bit .NET, and 64-bit Office or Visual Studio.
-- AVX before stage 4: the kernel saves FXSAVE's state only, so programs
-  are told there is no AVX. Those that require it do not run.
+- AVX-512: the kernel leaves it off, and programs are told it is not there.
 - Drivers and the native NT API, as for Win32.
 
 ## To decide

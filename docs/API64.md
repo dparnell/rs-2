@@ -166,6 +166,11 @@ ULONG handler(PEXCEPTIONREPORTRECORD, PEXCEPTIONREGISTRATIONRECORD,
               PCONTEXTRECORD, PVOID);             /* System V */
 ```
 
+Where the processor has AVX (and `noavx` is not on the kernel's command
+line), ContextFlags has 0x40 too: behind the CONTEXT come Windows'
+CONTEXT_EX and, aligned to 64 bytes, an XSAVE header and the upper halves
+of YMM0 to YMM15, loaded again if the flag is still set.
+
 RS2API 726, `ULONG Rs2InterruptThread(TID tid)`, raises the exception
 XCPT_RS2_INTERRUPT (0x4001F001) in another thread of the process, at once
 if that is running and in its 64-bit code (after a wait or a 32-bit call

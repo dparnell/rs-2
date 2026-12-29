@@ -143,9 +143,13 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Win64
 
 64-bit Windows (PE32+) programs, on the Win32 DLLs built for x86-64
-(docs/WIN64.md). Console and GUI programs run, with OLE, MSI and the other
-DLLs and the registry's 64-bit view (stages 0 to 3). Left: OpenGL,
-debugging and AVX (stage 4); a real x64 installer has not been tried.
+(docs/WIN64.md). All stages are done: console and GUI programs, OLE, MSI and
+the other DLLs, the registry's 64-bit view, OpenGL, AVX, and debugging.
+Left: a real x64 installer, debugger and OpenGL program have not been
+tried; debugging a program of the other width.
+
+Mesa loses fixed-function arrays while the generic vertex attribute 0 is
+enabled (docs/WIN64.md, "What stage 4 showed"): one for `rs2.patch`.
 
 ## Milestone 5: install media
 
