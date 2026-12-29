@@ -1169,7 +1169,7 @@ Windows; what they needed, in the order they asked for it:
 | Astronomy Clock, Icon Magic, Notebook, MegaEdit, ColorView | | | start | CICA Dec 1993; not checked in depth |
 | ANSIKEY | | Visual Basic 1 | not tried again | Needs VBRUN100.DLL, which works ("Games") |
 | Neko | | | starts | Not checked in depth |
-| Jewels | | | starts | |
+| Jewels | | | works | With its sound ("Games") |
 | Hyperoid | | C | partly | Draws its own title bar with GetWindowDC: lands in the client area |
 | LIFEAPP | | | partly | Loading a snapshot fails (current directory) |
 | **Delphi** | 1.0 | Delphi 1 | **works** | Installs from its CD with its own installer; designs, edits properties, compiles and runs programs; the integrated debugger stops at breakpoints, steps and runs on; Help and F1 (below) |

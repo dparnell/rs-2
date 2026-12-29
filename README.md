@@ -129,9 +129,10 @@ Every program, with notes: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 | Calmira 2.2 | works | The desktop, the Computer window |
 | GNU Chess 3.21, KLOTZ, BoxWorld, Columns, Hextris, Mines, WinTrek, Euchre, Cribbage | works | |
 | Multipad, WinASCII, Magic, WinCode, PEGIF, WinPong, FSR | works | |
-| ProShape 1.1 (Windows 2.x), Neko, Jewels, Notebook, MegaEdit and others | starts | Not checked in depth |
+| ProShape 1.1 (Windows 2.x), Neko, Notebook, MegaEdit and others | starts | Not checked in depth |
 | Hyperoid, LIFEAPP | partly | Hyperoid's title bar is misplaced; LIFEAPP cannot load a snapshot |
-| Visual Basic 1 programs | fails | They need Microsoft's VBRUN100.DLL |
+| Games of 1993 to 1995: Jewels, MicroMan, Runner, Loopz, Missile Attack, Amazeing and others | works | Played with their sound effects or MIDI music; some games' sounds were not heard yet |
+| Visual Basic 1 programs: Dare to Dream, CardShark Hearts | works | Played. They need Microsoft's VBRUN100.DLL, which is not part of rs2 |
 | IBM's Win-OS/2 (the real Windows 3.1) | works | Full screen, in a window and seamless: Program Manager, Clock, Notepad. No clipboard or DDE with OS/2 programs yet |
 
 | | |
@@ -367,11 +368,12 @@ KERNEL, USER, GDI and COMMDLG as WIN16.DLL; windows, painting, menus,
 dialogs and controls, MDI, bitmaps and DIBs, fonts, resources, Windows
 DLLs and profiles, the common dialogs, printing on rs2's spooler, DDE
 and DDEML, the clipboard shared with PM programs, TOOLHELP (debuggers
-work), STRESS, DPMI's selector calls. Real programs: Delphi 1.0 (the IDE
+work), STRESS, DPMI's selector calls, sound (MMSYSTEM: waves, MIDI and
+MCI; WAVEMIX). Real programs: Delphi 1.0 (the IDE
 and its debugger) and the Delphi RAD Pack, Borland's OWL samples, Open
 Watcom's Windows tools (the editor, image, resource and dialog
-editors), Calmira, PFE, Multipad, GNU Chess. Not yet: MMSYSTEM and
-OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
+editors), Calmira, PFE, Multipad, GNU Chess, games, Visual Basic 1
+programs. Not yet: OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 ([docs/WINOS2.md](docs/WINOS2.md)).
 
 **Win32 (PE programs)**, [docs/WIN32.md](docs/WIN32.md):
