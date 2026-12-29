@@ -204,7 +204,10 @@ pub unsafe extern "stdcall" fn GetNativeSystemInfo(si: *mut u32) {
 /// on FAT keeps 8.3 names (OS/2's rule), so set WINDIR to a directory on
 /// an HPFS or JFS drive there.
 pub fn windows_dir() -> Vec<u8> {
-    let named = crate::process::env_get(b"WINDIR").or_else(|| crate::process::env_get(b"SystemRoot"));
+    windows_dir_of(crate::process::env_get(b"WINDIR").or_else(|| crate::process::env_get(b"SystemRoot")))
+}
+
+pub fn windows_dir_of(named: Option<Vec<u8>>) -> Vec<u8> {
     let mut v = match named.filter(|n| n.len() > 2 && n[1] == b':') {
         Some(mut n) => {
             while n.len() > 3 && (n.ends_with(b"\\") || n.ends_with(b"/")) {
@@ -247,6 +250,10 @@ pub fn system_dir() -> Vec<u8> {
     if MADE.swap(1, Ordering::Relaxed) == 0 {
         let p = crate::z(&v);
         unsafe { os2::DosCreateDir(p.as_ptr(), core::ptr::null_mut()) };
+        // (Programs write System32 themselves, too.)
+        let mut q = windows_dir();
+        q.extend_from_slice(b"\\SYSTEM32\0");
+        unsafe { os2::DosCreateDir(q.as_ptr(), core::ptr::null_mut()) };
     }
     v
 }

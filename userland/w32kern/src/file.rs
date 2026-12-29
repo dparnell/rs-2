@@ -65,6 +65,7 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
         v.pop();
     }
     let v = etc_alias(crate::shortname::expand(v));
+    let v = crate::process::system_dll(&v).unwrap_or(v);
     crate::fonts::wanted(&v);
     v
 }
@@ -964,6 +965,15 @@ pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> u
         return fail(if rc == err::NO_MORE_FILES { err::FILE_NOT_FOUND } else { path_error(&s, rc, false) }, crate::handle(INVALID_HANDLE_VALUE));
     }
     unsafe { find_data(&buf, fd) };
+    // A system DLL has the name it was asked for by.
+    let asked = unsafe { cstr(spec) };
+    let base = asked.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(asked);
+    if s.ends_with(b".DLL\0") && base.len() < 64 && !base.eq_ignore_ascii_case(unsafe { cstr(fd.add(44)) }) && base[base.len().saturating_sub(4)..].eq_ignore_ascii_case(b".DLL") && !base.contains(&b'*') && !base.contains(&b'?') && crate::process::win32_module(base).is_some() {
+        unsafe {
+            core::ptr::copy_nonoverlapping(base.as_ptr(), fd.add(44), base.len());
+            *fd.add(44 + base.len()) = 0;
+        }
+    }
     crate::handle(handles::add(Obj::Find { hdir }))
 }
 

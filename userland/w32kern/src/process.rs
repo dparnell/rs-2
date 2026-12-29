@@ -89,6 +89,16 @@ pub fn init() {
         env.push(s.to_vec());
         p = unsafe { p.add(s.len() + 1) };
     }
+    // What every 64-bit program finds in Windows' environment.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let win = crate::misc::windows_dir_of(env.iter().find(|e| key_of(e).eq_ignore_ascii_case(b"WINDIR") || key_of(e).eq_ignore_ascii_case(b"SystemRoot")).map(|e| e[key_of(e).len() + 1..].to_vec()));
+        for (name, v) in [(&b"SystemRoot"[..], &win[..]), (b"windir", &win), (b"SystemDrive", &win[..2]), (b"PROCESSOR_ARCHITECTURE", b"AMD64"), (b"OS", b"Windows_NT")] {
+            if !env.iter().any(|e| key_of(e).eq_ignore_ascii_case(name)) {
+                env.push([name, b"=", v].concat());
+            }
+        }
+    }
     // The starter's STARTUPINFO show state travels as SHOW_VAR (a
     // shortcut's "Run" setting, CreateProcess's wShowWindow); the
     // program does not see it, and its own children do not inherit it.
@@ -464,6 +474,32 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     find_program(base)
+}
+
+/// A Windows system DLL asked for as a file of the system directory
+/// (`C:\\WIN32\\System32\\kernel32.dll`), where there is none: the DLL of
+/// rs2's that is it. (LoadLibrary goes by the name alone.)
+pub(crate) fn system_dll(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\').next().unwrap_or(name);
+    if base.len() < 5 || !base[base.len() - 4..].eq_ignore_ascii_case(b".DLL") || base.contains(&b'*') {
+        return None;
+    }
+    let dir = name[..name.len() - base.len()].strip_suffix(b"\\")?;
+    let sub = dir.rsplit(|&c| c == b'\\').next()?;
+    if ![&b"SYSTEM32"[..], b"SYSTEM64", b"SYSWOW64"].iter().any(|s| sub.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let win = crate::misc::windows_dir();
+    if !dir[..dir.len() - sub.len()].strip_suffix(b"\\")?.eq_ignore_ascii_case(&win) {
+        return None;
+    }
+    let m = win32_module(base)?;
+    let mut st = [0u8; 24];
+    if unsafe { os2::DosQueryPathInfo(z(name).as_ptr(), 1, st.as_mut_ptr(), 24) } == 0 {
+        return None;
+    }
+    let at: &[u8] = if cfg!(target_arch = "x86_64") { b":\\RS2\\DLL64\\" } else { b":\\OS2\\DLL\\" };
+    Some([&[b'A' + crate::file::boot_drive() as u8 - 1], at, m, b".DLL"].concat())
 }
 
 /// Split a command line into its program and the rest.

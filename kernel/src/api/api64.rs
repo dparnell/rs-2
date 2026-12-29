@@ -154,6 +154,9 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     (727, 0),          // Rs2VmReserve(ppv, at, cb, fl)
     (728, 0),          // Rs2VmQuery(pv, pinfo)
+    (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
+    (730, 0),          // Rs2SyncFile(pv, cb)
+    (731, 0),          // Rs2UnmapFile(pv, cb)
     (454, 0),          // Rs2W32NoAccess(addr, cb, fOn)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
@@ -793,6 +796,38 @@ pub fn vm_query(c: &mut Ctx) -> u32 {
     b[16..20].copy_from_slice(&f.to_le_bytes());
     b[20..].copy_from_slice(&first.to_le_bytes());
     if c.uwrite(c.uptr(1), &b) { 0 } else { err::INVALID_PARAMETER }
+}
+
+/// Rs2MapFile(ppv, hf, off, cb, fl), RS2API 729: a view of a file above
+/// 4 GB (vmfile.rs). `off` is a multiple of 64 KB. `fl`: 1 = it will be
+/// written to, 2 = a private copy.
+pub fn map_file(c: &mut Ctx) -> u32 {
+    if !c.process.is64() || c.arg(4) & !3 != 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let Some(crate::fs::Handle::File(f)) = super::file::get(c, c.arg(1)) else { return err::INVALID_HANDLE };
+    let (off, cb) = (c.arg64(2), c.arg64(3));
+    match crate::vmfile::map(&c.process, f, off, cb, c.arg(4)) {
+        Ok(at) => {
+            if !c.uwrite(c.uptr(0), &at.to_le_bytes()) {
+                let _ = crate::vmfile::unmap(&c.process, at, cb);
+                return err::INVALID_ADDRESS;
+            }
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+/// Rs2SyncFile(pv, cb), RS2API 730: write what was changed there to the
+/// file.
+pub fn sync_file(c: &mut Ctx) -> u32 {
+    crate::vmfile::sync(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
+}
+
+/// Rs2UnmapFile(pv, cb), RS2API 731: the view goes.
+pub fn unmap_file(c: &mut Ctx) -> u32 {
+    crate::vmfile::unmap(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
 }
 
 /// Rs2InterruptThread(tid), RS2API 726: another thread of the process gets

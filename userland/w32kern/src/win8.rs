@@ -647,3 +647,155 @@ fn find(b: &[u8], pid: u32) -> Option<(usize, usize)> {
     let r = (0..count).map(|i| head + i * size).find(|&r| at(r) == Some(pid as usize))?;
     Some((at(r + 48)? << 10, at(r + 52)? << 10))
 }
+
+// ---- Job objects ----
+//
+// A job is a handle and the processes put into it: TerminateJobObject ends
+// those, the rest (limits, accounting, messages to a port) is accepted and
+// does nothing. JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE does its work when the
+// job's handle is closed (`job_closed`).
+
+struct Job {
+    handle: usize,
+    kill: bool,
+    pids: alloc::vec::Vec<u32>,
+}
+
+static JOBS: Global<alloc::vec::Vec<Job>> = Global::new(alloc::vec::Vec::new());
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateJobObjectW(sa: usize, name: *const u16) -> usize {
+    let h = CreateEventExW(sa, name, 1, 0);
+    if h != 0 {
+        JOBS.with(|j| if !j.iter().any(|x| x.handle == h) { j.push(Job { handle: h, kill: false, pids: alloc::vec::Vec::new() }) });
+    }
+    h
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateJobObjectA(sa: usize, name: *const u8) -> usize {
+    let n = (!name.is_null()).then(|| { let mut v = to_wide(unsafe { crate::cstr(name) }); v.push(0); v });
+    unsafe { CreateJobObjectW(sa, n.as_ref().map_or(core::ptr::null(), |v| v.as_ptr())) }
+}
+
+fn job<R>(h: usize, f: impl FnOnce(&mut Job) -> R) -> Option<R> {
+    JOBS.with(|j| j.iter_mut().find(|x| x.handle == h).map(f))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AssignProcessToJobObject(h: usize, process: u32) -> i32 {
+    let pid = crate::process::GetProcessId(process);
+    if pid == 0 {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    match job(h, |j| j.pids.push(pid)) {
+        Some(()) => TRUE,
+        None => fail(err::INVALID_HANDLE, FALSE),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetInformationJobObject(h: usize, class: i32, info: *const u32, len: u32) -> i32 {
+    // JobObjectBasicLimitInformation, JobObjectExtendedLimitInformation:
+    // the limits' flags are at 16.
+    let kill = matches!(class, 2 | 9) && len >= 20 && unsafe { *info.add(4) } & 0x2000 != 0;
+    match job(h, |j| if matches!(class, 2 | 9) { j.kill = kill }) {
+        Some(()) => TRUE,
+        None => fail(err::INVALID_HANDLE, FALSE),
+    }
+}
+
+/// All zeros: no limits, nothing counted.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryInformationJobObject(h: usize, class: i32, info: *mut u8, len: u32, ret: *mut u32) -> i32 {
+    // (0: the job this process is in. There is none.)
+    if h == 0 || info.is_null() {
+        return fail(err::ACCESS_DENIED, FALSE);
+    }
+    let Some(kill) = job(h, |j| j.kill) else { return fail(err::INVALID_HANDLE, FALSE) };
+    unsafe {
+        core::ptr::write_bytes(info, 0, len as usize);
+        if kill && matches!(class, 2 | 9) && len >= 20 {
+            *(info.add(16) as *mut u32) = 0x2000;
+        }
+        if !ret.is_null() {
+            *ret = len;
+        }
+    }
+    TRUE
+}
+
+fn end_all(pids: alloc::vec::Vec<u32>, code: u32) {
+    for pid in pids {
+        // PROCESS_TERMINATE
+        let p = crate::process::OpenProcess(1, FALSE, pid);
+        if p != 0 {
+            crate::process::TerminateProcess(p as u32, code);
+            handles::CloseHandle(p as u32);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn TerminateJobObject(h: usize, code: u32) -> i32 {
+    match job(h, |j| core::mem::take(&mut j.pids)) {
+        Some(p) => {
+            end_all(p, code);
+            TRUE
+        }
+        None => fail(err::INVALID_HANDLE, FALSE),
+    }
+}
+
+/// CloseHandle: the job, if it is one, is gone.
+pub fn job_closed(h: usize) {
+    let j = JOBS.with(|j| j.iter().position(|x| x.handle == h).map(|i| j.remove(i)));
+    if let Some(Job { kill: true, pids, .. }) = j {
+        end_all(pids, 0);
+    }
+}
+
+/// PRODUCT_PROFESSIONAL.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetProductInfo(_major: u32, _minor: u32, _sp: u32, _spminor: u32, ty: *mut u32) -> i32 {
+    if ty.is_null() {
+        return FALSE;
+    }
+    unsafe { *ty = 0x30 };
+    TRUE
+}
+
+/// NTDLL's keyed events: who waits and who releases meet at a key (0, or
+/// STATUS_TIMEOUT).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Keyed(key: usize, ms: u32, release: u32) -> u32 {
+    static WAITERS: Global<VecDeque<(usize, Arc<Waitable>)>> = Global::new(VecDeque::new());
+    static RELEASERS: Global<VecDeque<(usize, Arc<Waitable>)>> = Global::new(VecDeque::new());
+    let (mine, others) = if release != 0 { (&RELEASERS, &WAITERS) } else { (&WAITERS, &RELEASERS) };
+    let ev = event();
+    static ONE: Global<()> = Global::new(());
+    let other = ONE.with(|_| {
+        let o = others.with(|v| v.iter().position(|(k, _)| *k == key).and_then(|i| v.remove(i)));
+        if o.is_none() {
+            mine.with(|v| v.push_back((key, ev.clone())));
+        }
+        o
+    });
+    if let Some((_, o)) = other {
+        signal(&o);
+        return 0;
+    }
+    if wait(core::slice::from_ref(&ev), false, ms) == WAIT_OBJECT_0 {
+        return 0;
+    }
+    let listed = mine.with(|v| v.iter().position(|(_, e)| Arc::ptr_eq(e, &ev)).and_then(|i| v.remove(i)).is_some());
+    if listed { 0x102 } else { 0 }
+}
+
+/// W32SOCK's AFD: a poll with this device handle has ended.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Completed(device: u32, ov: usize, status: u32, n: u32) {
+    if let Some(hf) = handles::file(device) {
+        crate::pool::transferred(hf, ov, 0, n, if status == 0 { 0 } else { 995 });
+    }
+}

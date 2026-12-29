@@ -29,6 +29,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod afd;
 mod api;
 mod db;
 mod events;

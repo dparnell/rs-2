@@ -1103,13 +1103,18 @@ impl Process {
     /// Free every memory object of an ended process. The address space
     /// itself (now empty) stays as long as the process object.
     fn release_memory(&self) {
+        crate::vmfile::sync_all(self);
         // One object per turn of the lock: there may be hundreds of MB.
         loop {
             let mut sp = self.space.lock();
             if let Some(b) = sp.regions.keys().next().copied() {
                 let _ = sp.free(b);
             } else if let Some(b) = sp.high64.keys().next().copied() {
+                let file = sp.take_file(b);
                 let _ = sp.release64(b);
+                // (Closing it may sleep.)
+                drop(sp);
+                drop(file);
             } else {
                 break;
             }

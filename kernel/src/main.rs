@@ -67,6 +67,7 @@ mod trap;
 mod vdm;
 mod vm;
 mod vm64;
+mod vmfile;
 mod viowin;
 
 use bootinfo::BootInfo;

@@ -307,6 +307,20 @@ pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usiz
         m.state = if free { MEM_FREE } else if committed { MEM_COMMIT } else { MEM_RESERVE };
         m.protect = if free { PAGE_NOACCESS } else if committed { win_prot(i.flags) } else { 0 };
         m.ty = if free { 0 } else { MEM_PRIVATE };
+        // A file's view is a part of the kernel's object.
+        if let Some((base, end, write)) = crate::mapping::high_view(page) {
+            let of = |p: u32| match p {
+                PAGE_READWRITE | 0x40 if !write => PAGE_READONLY,
+                0x40 => PAGE_READWRITE,
+                0x20 => PAGE_READONLY,
+                p => p,
+            };
+            m.region_size = m.region_size.min(end - page);
+            m.allocation_base = base;
+            m.allocation_protect = of(m.allocation_protect);
+            m.protect = of(m.protect);
+            m.ty = 0x4_0000; // MEM_MAPPED
+        }
         return true;
     }
     let Some((size, flags)) = query(page) else { return false };

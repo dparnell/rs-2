@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 use crate::{err, fail, from_wide, out_string, to_wide, FALSE, TRUE};
 
 unsafe extern "stdcall" {
+    #[link_name = "W32KERN.CreateEventA"]
+    fn CreateEventA(attrs: usize, manual: i32, initial: i32, name: usize) -> usize;
     #[link_name = "W32KERN.LocalFree"]
     fn LocalFree(h: usize) -> usize;
 }
@@ -55,7 +57,14 @@ pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: 
     if h.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    unsafe { *h = TOKEN as usize };
+    // Each a handle of its own, which CloseHandle takes (Chromium's code
+    // checks that): an event nobody waits for. What it says is the same
+    // for all of them, so nothing looks at it.
+    let t = unsafe { CreateEventA(0, 1, 0, 0) };
+    if t == 0 {
+        return FALSE;
+    }
+    unsafe { *h = t };
     TRUE
 }
 

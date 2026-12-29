@@ -1106,7 +1106,7 @@ impl AddressSpace {
 
     /// Whether the calling thread may sleep: it holds no spin lock but this
     /// address space's, and is not an interrupt handler.
-    fn can_wait(&self) -> bool {
+    pub(crate) fn can_wait(&self) -> bool {
         !self.no_wait
             && crate::sync::held_spin_locks() == (self.home != 0) as u32
             && crate::smp::this().irq_depth.load(core::sync::atomic::Ordering::Relaxed) == 0
@@ -1115,7 +1115,7 @@ impl AddressSpace {
 
     /// Run `f`, which sleeps, without the lock. Anything may have changed
     /// afterwards.
-    fn relaxed<R>(&self, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn relaxed<R>(&self, f: impl FnOnce() -> R) -> R {
         match self.home {
             0 => f(),
             lock => unsafe { (*(lock as *const SpinLock<AddressSpace>)).relax(f) },

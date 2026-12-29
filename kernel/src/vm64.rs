@@ -99,6 +99,9 @@ pub enum Kind64 {
     /// device registers. Never freed, and never touched by the kernel for
     /// the process (`read_bytes64` and its like fail there).
     Foreign,
+    /// A file in memory (vmfile.rs): the process may change its pages'
+    /// access, not free or move it.
+    File,
 }
 
 /// An object in the 64-bit arena.
@@ -109,6 +112,8 @@ pub struct Region64 {
     /// Bytes, rounded up to pages.
     pub size: u64,
     pub pages: Vec<Page64>,
+    /// The file its pages come from.
+    pub file: Option<alloc::sync::Arc<crate::vmfile::FileBack>>,
 }
 
 impl Region64 {
@@ -203,7 +208,7 @@ impl AddressSpace {
         let mut pages = Vec::new();
         pages.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
         pages.resize(n, page);
-        self.high64.insert(base, Region64 { kind: Kind64::Private, base, size, pages });
+        self.high64.insert(base, Region64 { kind: Kind64::Private, base, size, pages, file: None });
         Ok(())
     }
 
@@ -330,7 +335,7 @@ impl AddressSpace {
             }
         }
         for (size, pages) in tails {
-            self.high64.insert(end, Region64 { kind: Kind64::Private, base: end, size, pages });
+            self.high64.insert(end, Region64 { kind: Kind64::Private, base: end, size, pages, file: None });
         }
         Ok(())
     }
@@ -378,7 +383,8 @@ impl AddressSpace {
     /// Reserved pages stay reserved, with that access once committed.
     pub fn protect64(&mut self, addr: u64, size: u64, prot: u32) -> Result<(), VmError> {
         let (addr, end) = Self::range64(addr, size)?;
-        if !self.covered64(addr, end) || self.kernels64(addr, end) {
+        let whole = |r: &Region64| r.kind == Kind64::File && addr >= r.base && end <= r.end();
+        if !self.covered64(addr, end) || self.kernels64(addr, end) && !self.region64(addr).is_some_and(whole) {
             return Err(VmError::InvalidAddress);
         }
         let root = self.root;
@@ -450,7 +456,7 @@ impl AddressSpace {
         }
         let root = self.root;
         let mut frames = Freed::new(self);
-        let r = self.region64_mut(addr).filter(|r| r.kind == Kind64::Private).ok_or(VmError::InvalidAddress)?;
+        let r = self.region64_mut(addr).filter(|r| matches!(r.kind, Kind64::Private | Kind64::File)).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE64;
         let last = (addr + size - 1 - r.base) / PAGE64;
         if last >= r.size / PAGE64 {
@@ -528,7 +534,8 @@ impl AddressSpace {
             match self.fault_once64(addr, write) {
                 Fault::Swapped => {
                     let e = paging::entry(self.root, va).unwrap_or(0);
-                    if let Err(f) = self.bring_in(va, e) {
+                    let r = if crate::swap::is_swapped(e) { self.bring_in(va, e) } else { self.load_file(va) };
+                    if let Err(f) = r {
                         return f;
                     }
                 }
@@ -574,6 +581,10 @@ impl AddressSpace {
             if crate::swap::is_swapped(e) {
                 return Fault::Swapped;
             }
+        }
+        if crate::vmfile::loads(kind, page.state()) {
+            // (From its file.)
+            return if self.is_file64(va) { Fault::Swapped } else { Fault::Invalid };
         }
         if kind == Kind64::Fixed {
             return Fault::Protection;

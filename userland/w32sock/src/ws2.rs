@@ -218,6 +218,20 @@ pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: 
     if code == SIO_GET_EXTENSION_FUNCTION_POINTER {
         return fail(WSAEOPNOTSUPP);
     }
+    // SIO_BASE_SOCKET, SIO_BSP_HANDLE_SELECT, _POLL: no provider is in
+    // between.
+    if matches!(code, 0x4800_0022 | 0x4800_001c | 0x4800_001d) {
+        if outb.is_null() || (outlen as usize) < crate::W {
+            return fail(WSAEFAULT);
+        }
+        unsafe {
+            (outb as *mut usize).write_unaligned(s as usize);
+            if !returned.is_null() {
+                *returned = crate::W as u32;
+            }
+        }
+        return 0;
+    }
     let mut v: u32 = if !inb.is_null() && inlen >= 4 { rd32(inb as usize, 0) } else { 0 };
     let r = unsafe { api::ioctlsocket(s, code, &mut v) };
     if r < 0 {
