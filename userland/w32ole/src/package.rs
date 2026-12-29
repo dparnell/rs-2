@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::com::Guid;
+use crate::ole2::{Format, Medium};
 use crate::handler::{name, read_stream, write_stream, Pres, CLSID_PACKAGE, CF_METAFILEPICT};
 use crate::{call_method, release, wstr, E_INVALIDARG, S_OK};
 
@@ -14,7 +15,6 @@ const IID_IPERSISTFILE: Guid = Guid::ole(0x0000_010b);
 const IID_IPERSISTSTORAGE: Guid = Guid::ole(0x0000_010a);
 const IID_IOLEOBJECT: Guid = Guid::ole(0x0000_0112);
 const IID_IDATAOBJECT: Guid = Guid::ole(0x0000_010e);
-const DVASPECT_ICON: u32 = 4;
 const E_FAIL: u32 = 0x8000_4005;
 const E_ABORT: u32 = 0x8000_4004;
 const MK_E_CANTOPENFILE: u32 = 0x8004_01ea;
@@ -42,7 +42,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.DrawIcon"]
     fn DrawIcon(dc: u32, x: i32, y: i32, icon: u32) -> i32;
     #[link_name = "W32USER.LoadIconA"]
-    fn LoadIconA(inst: u32, name: u32) -> u32;
+    fn LoadIconA(inst: usize, name: usize) -> u32;
     #[link_name = "W32USER.GetDIBits"]
     fn GetDIBits(dc: u32, bm: u32, first: u32, n: u32, bits: *mut u8, bmi: *mut u8, usage: u32) -> i32;
     #[link_name = "W32USER.StretchDIBits"]
@@ -58,11 +58,11 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.SetMapMode"]
     fn SetMapMode(dc: u32, mode: i32) -> i32;
     #[link_name = "W32USER.SetWindowOrgEx"]
-    fn SetWindowOrgEx(dc: u32, x: i32, y: i32, old: u32) -> i32;
+    fn SetWindowOrgEx(dc: u32, x: i32, y: i32, old: usize) -> i32;
     #[link_name = "W32USER.SetWindowExtEx"]
-    fn SetWindowExtEx(dc: u32, x: i32, y: i32, old: u32) -> i32;
+    fn SetWindowExtEx(dc: u32, x: i32, y: i32, old: usize) -> i32;
     #[link_name = "W32USER.CreateMetaFileA"]
-    fn CreateMetaFileA(name: u32) -> u32;
+    fn CreateMetaFileA(name: usize) -> u32;
     #[link_name = "W32USER.CloseMetaFile"]
     fn CloseMetaFile(dc: u32) -> u32;
     #[link_name = "W32USER.RegisterClipboardFormatA"]
@@ -70,19 +70,19 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.MessageBoxW"]
     fn MessageBoxW(h: u32, text: *const u16, title: *const u16, fl: u32) -> i32;
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.GetTempPathW"]
     fn GetTempPathW(n: u32, p: *mut u16) -> u32;
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, how: u32, fl: u32, t: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, how: u32, fl: u32, t: u32) -> u32;
     #[link_name = "W32KERN.WriteFile"]
-    fn WriteFile(h: u32, p: *const u8, n: u32, done: *mut u32, ov: u32) -> i32;
+    fn WriteFile(h: u32, p: *const u8, n: u32, done: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.WideCharToMultiByte"]
-    fn WideCharToMultiByte(cp: u32, fl: u32, s: *const u16, n: i32, d: *mut u8, dn: i32, def: u32, used: u32) -> i32;
+    fn WideCharToMultiByte(cp: u32, fl: u32, s: *const u16, n: i32, d: *mut u8, dn: i32, def: usize, used: usize) -> i32;
     #[link_name = "W32KERN.MultiByteToWideChar"]
     fn MultiByteToWideChar(cp: u32, fl: u32, s: *const u8, n: i32, d: *mut u16, dn: i32) -> i32;
 }
@@ -118,7 +118,7 @@ fn base(p: &[u16]) -> &[u16] {
 // ---- Icons with names ----
 
 /// A METAFILEPICT of an icon over its name.
-fn icon_picture(icon: u32, label: &[u16]) -> u32 {
+fn icon_picture(icon: u32, label: &[u16]) -> usize {
     const SIZE: i32 = 32;
     unsafe {
         let screen = GetDC(0);
@@ -170,14 +170,16 @@ fn icon_picture(icon: u32, label: &[u16]) -> u32 {
             return 0;
         }
         let himetric = |v: i32| (v * 2540 / 96) as u32;
-        let b: Vec<u8> = [8, himetric(w), himetric(h), mf].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut b: Vec<u8> = [8, himetric(w), himetric(h)].iter().flat_map(|v| v.to_le_bytes()).collect();
+        b.resize(crate::at(12, 16), 0);
+        b.extend_from_slice(&crate::handle(mf).to_le_bytes());
         crate::dataobj::new_block(&b, 0x2002)
     }
 }
 
 /// OleMetafilePictFromIconAndLabel(icon, label, source file, icon's index)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleMetafilePictFromIconAndLabel(icon: u32, label: *const u16, _file: u32, _index: u32) -> u32 {
+pub unsafe extern "stdcall" fn OleMetafilePictFromIconAndLabel(icon: u32, label: *const u16, _file: usize, _index: u32) -> usize {
     if icon == 0 {
         return 0;
     }
@@ -188,30 +190,30 @@ pub unsafe extern "stdcall" fn OleMetafilePictFromIconAndLabel(icon: u32, label:
 /// OleGetIconOfClass(clsid, label, use the type's name as the label)
 /// (The programs' own icons aren't read: the standard one.)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleGetIconOfClass(clsid: *const Guid, label: *const u16, by_type: i32) -> u32 {
+pub unsafe extern "stdcall" fn OleGetIconOfClass(clsid: *const Guid, label: *const u16, by_type: i32) -> usize {
     if clsid.is_null() {
         return 0;
     }
     let mut l = if label.is_null() { Vec::new() } else { unsafe { wstr(label) }.to_vec() };
     if label.is_null() && by_type != 0 {
-        let mut p = 0u32;
+        let mut p = 0usize;
         // USERCLASSTYPE_SHORT
         if unsafe { crate::ole2::OleRegGetUserType(clsid, 2, &mut p) } == S_OK && p != 0 {
             l = unsafe { wstr(p as *const u16) }.to_vec();
-            unsafe { crate::com::CoTaskMemFree(p as *mut u8) };
+            crate::com::CoTaskMemFree(p as *mut u8);
         }
     }
-    icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION) }, &l)
+    icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION as usize) }, &l)
 }
 
 /// OleGetIconOfFile(file, use its name as the label)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleGetIconOfFile(file: *const u16, named: i32) -> u32 {
+pub unsafe extern "stdcall" fn OleGetIconOfFile(file: *const u16, named: i32) -> usize {
     if file.is_null() {
         return 0;
     }
     let p = unsafe { wstr(file) };
-    icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION) }, if named != 0 { base(&p) } else { &[] })
+    icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION as usize) }, if named != 0 { base(&p) } else { &[] })
 }
 
 // ---- Objects from files ----
@@ -219,7 +221,7 @@ pub unsafe extern "stdcall" fn OleGetIconOfFile(file: *const u16, named: i32) ->
 /// OleCreateFromFile(CLSID_NULL, file, iid, renderopt, format, site,
 /// storage, ppv)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: u32, file: *const u16, iid: *const Guid, render: u32, _fmt: u32, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: usize, file: *const u16, iid: *const Guid, render: u32, _fmt: usize, site: usize, stg: usize, o: *mut usize) -> u32 {
     if o.is_null() || file.is_null() || iid.is_null() || stg == 0 {
         return E_INVALIDARG;
     }
@@ -243,9 +245,9 @@ pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: u32, file: *const u16, 
 }
 
 /// The file loaded by its class's server, whose data goes to the storage.
-unsafe fn embed(clsid: &Guid, path: &[u16], render: u32, stg: u32) -> u32 {
+unsafe fn embed(clsid: &Guid, path: &[u16], render: u32, stg: usize) -> u32 {
     unsafe {
-        let mut pf = 0u32;
+        let mut pf = 0usize;
         // CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER
         let r = crate::com::CoCreateInstance(clsid, 0, 5, &IID_IPERSISTFILE, &mut pf);
         if r != S_OK {
@@ -254,13 +256,13 @@ unsafe fn embed(clsid: &Guid, path: &[u16], render: u32, stg: u32) -> u32 {
         let ole = crate::query(pf, &IID_IOLEOBJECT);
         let data = crate::query(pf, &IID_IDATAOBJECT);
         // Load(file, STGM_READ | STGM_SHARE_DENY_NONE)
-        let mut r = call_method(pf, 5, &[z(path).as_ptr() as u32, 0x40]);
+        let mut r = call_method(pf, 5, &[z(path).as_ptr() as usize, 0x40]);
         if r & 0x8000_0000 == 0 {
             crate::storage::WriteClassStg(stg, clsid as *const Guid as *const u8);
-            let f = [RegisterClipboardFormatA(c"Embed Source".as_ptr() as *const u8), 0, 1, u32::MAX, TYMED_ISTORAGE];
-            let mut m = [TYMED_ISTORAGE, stg, 0];
+            let f = Format::new(RegisterClipboardFormatA(c"Embed Source".as_ptr() as *const u8), 1, TYMED_ISTORAGE);
+            let mut m = Medium { tymed: TYMED_ISTORAGE, h: stg, unk: 0 };
             // IDataObject::GetDataHere; a server without it may save.
-            r = if data != 0 { call_method(data, 4, &[f.as_ptr() as u32, m.as_mut_ptr() as u32]) } else { E_FAIL };
+            r = if data != 0 { call_method(data, 4, &[f.ptr(), m.ptr()]) } else { E_FAIL };
             if crate::tracing() {
                 crate::trace(format_args!("GetDataHere(Embed Source): {r:#x}"));
             }
@@ -273,11 +275,11 @@ unsafe fn embed(clsid: &Guid, path: &[u16], render: u32, stg: u32) -> u32 {
                 }
             }
             if r == S_OK && render != 0 && data != 0 {
-                let f = [CF_METAFILEPICT, 0, 1, u32::MAX, TYMED_MFPICT];
-                let mut m = [0u32; 3];
-                if call_method(data, 3, &[f.as_ptr() as u32, m.as_mut_ptr() as u32]) == S_OK {
-                    keep(stg, m[1]);
-                    crate::ole2::ReleaseStgMedium(m.as_mut_ptr());
+                let f = Format::new(CF_METAFILEPICT, 1, TYMED_MFPICT);
+                let mut m = Medium::NONE;
+                if call_method(data, 3, &[f.ptr(), m.ptr()]) == S_OK {
+                    keep(stg, m.h);
+                    crate::ole2::ReleaseStgMedium(&mut m);
                 }
             }
             if r == S_OK {
@@ -297,12 +299,12 @@ unsafe fn embed(clsid: &Guid, path: &[u16], render: u32, stg: u32) -> u32 {
 }
 
 /// A METAFILEPICT as a storage's cached picture.
-fn keep(stg: u32, h: u32) -> bool {
+fn keep(stg: usize, h: usize) -> bool {
     Pres::of_handle(CF_METAFILEPICT, 1, h).is_some_and(|p| write_stream(stg, &crate::handler::pres_name(0), &p.bytes()) == S_OK)
 }
 
 /// The file as a package (`link`: only its path).
-pub fn package(path: &[u16], stg: u32, link: bool) -> u32 {
+pub fn package(path: &[u16], stg: usize, link: bool) -> u32 {
     let Ok(data) = crate::storage::read_file(path) else { return MK_E_CANTOPENFILE };
     let data = if link { Vec::new() } else { data };
     let (label, full) = (ansi(base(path)), ansi(path));
@@ -327,10 +329,10 @@ pub fn package(path: &[u16], stg: u32, link: bool) -> u32 {
     if r != S_OK {
         return r;
     }
-    let h = icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION) }, base(path));
+    let h = icon_picture(unsafe { LoadIconA(0, IDI_APPLICATION as usize) }, base(path));
     if h != 0 {
         keep(stg, h);
-        unsafe { crate::ole2::ReleaseStgMedium([TYMED_MFPICT, h, 0].as_mut_ptr()) };
+        unsafe { crate::ole2::ReleaseStgMedium(&mut Medium { tymed: TYMED_MFPICT, h, unk: 0 }) };
     }
     unsafe { call_method(stg, 9, &[0]) }
 }
@@ -365,7 +367,7 @@ fn unpack(b: &[u8]) -> Option<(Vec<u16>, Option<&[u8]>)> {
 
 /// Open a package: a copy of its file, in TEMP, in the file's program.
 /// What is changed there does not come back.
-pub fn open(stg: u32, parent: u32) -> u32 {
+pub fn open(stg: usize, parent: u32) -> u32 {
     let Some(b) = read_stream(stg, &name(1, "Ole10Native")) else { return E_FAIL };
     let Some((file, data)) = unpack(&b) else { return E_FAIL };
     let dot = file.iter().rposition(|&c| c == b'.' as u16).unwrap_or(file.len());
@@ -421,7 +423,7 @@ fn shell(p: &[u16], parent: u32) -> u32 {
         if f == 0 {
             return E_FAIL;
         }
-        let r = crate::invoke::call_stdcall(f, &[parent, 0, p.as_ptr() as u32, 0, 0, 1]).0;
+        let r = crate::invoke::call_stdcall(f, &[crate::handle(parent), 0, p.as_ptr() as usize, 0, 0, 1]).0;
         if crate::tracing() {
             crate::trace(format_args!("package: opened {}: {r}", alloc::string::String::from_utf16_lossy(&p[..p.len() - 1])));
         }

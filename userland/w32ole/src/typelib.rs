@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{guid_string, parse_guid, Guid, LIBID_STDOLE};
-use crate::{wstr, Global, E_INVALIDARG, E_OUTOFMEMORY, S_OK};
+use crate::{wstr, Global, E_INVALIDARG, E_OUTOFMEMORY, PTR, S_OK};
 
 pub const TKIND_ENUM: u32 = 0;
 pub const TKIND_RECORD: u32 = 1;
@@ -220,7 +220,7 @@ pub struct Import {
 /// address is the ITypeLib pointer.
 #[repr(C)]
 pub struct TypeLib {
-    pub vtbl: *const u32,
+    pub vtbl: *const usize,
     pub guid: Guid,
     pub lcid: u32,
     pub syskind: u32,
@@ -241,9 +241,9 @@ pub struct TypeLib {
     pub path: Vec<u16>,
     /// Its ITypeInfo objects (index * 2 + twin -> object), made on first
     /// use, and (0x80000000 + index) its ICreateTypeInfo objects.
-    pub objs: Global<Vec<(u32, u32)>>,
+    pub objs: Global<Vec<(u32, usize)>>,
     /// A library being made: its ICreateTypeLib2 object (create.rs).
-    pub create: core::cell::Cell<u32>,
+    pub create: core::cell::Cell<usize>,
     /// The files of `imports` (for a library being made).
     pub import_paths: Vec<Vec<u16>>,
 }
@@ -377,7 +377,7 @@ impl TypeLib {
         for &(lib, i) in chain.iter().rev() {
             for f in &lib.infos[i].funcs {
                 if f.funckind != FUNC_DISPATCH {
-                    let slot = f.ovft / 4;
+                    let slot = f.ovft / PTR as u16;
                     out.retain(|&(s, _)| s != slot);
                     out.push((slot, f));
                 }
@@ -422,8 +422,10 @@ fn upper(s: &[u16]) -> Vec<u16> {
 fn finish(mut lib: TypeLib, path: &[u16]) -> &'static TypeLib {
     lib.vtbl = crate::typeinfo::typelib_vtbl();
     lib.path = path.to_vec();
-    let lib: &'static TypeLib = Box::leak(Box::new(lib));
+    let p = Box::leak(Box::new(lib)) as *mut TypeLib;
+    let lib: &'static TypeLib = unsafe { &*p };
     LIBS.with(|l| l.push(lib));
+    crate::create::to_native(p);
     lib
 }
 
@@ -445,29 +447,29 @@ pub fn parse(data: &[u8]) -> Result<TypeLib, u32> {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, tmpl: u32) -> u32;
     #[link_name = "W32KERN.ReadFile"]
-    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.GetFileSize"]
     fn GetFileSize(h: u32, hi: *mut u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.GetModuleHandleW"]
-    fn GetModuleHandleW(name: *const u16) -> u32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
     #[link_name = "W32KERN.GetSystemDirectoryW"]
     fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.LoadLibraryExW"]
-    fn LoadLibraryExW(name: *const u16, f: u32, flags: u32) -> u32;
+    fn LoadLibraryExW(name: *const u16, f: usize, flags: u32) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32KERN.FindResourceW"]
-    fn FindResourceW(h: u32, name: u32, ty: *const u16) -> u32;
+    fn FindResourceW(h: usize, name: usize, ty: *const u16) -> usize;
     #[link_name = "W32KERN.LoadResource"]
-    fn LoadResource(h: u32, r: u32) -> u32;
+    fn LoadResource(h: usize, r: usize) -> usize;
     #[link_name = "W32KERN.LockResource"]
-    fn LockResource(g: u32) -> *const u8;
+    fn LockResource(g: usize) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
-    fn SizeofResource(h: u32, r: u32) -> u32;
+    fn SizeofResource(h: usize, r: usize) -> u32;
 }
 
 fn z(s: &[u16]) -> Vec<u16> {
@@ -502,7 +504,7 @@ fn read_resource(path: &[u16], index: u32) -> Option<Vec<u8>> {
         }
     }
     let ty: Vec<u16> = "TYPELIB\0".encode_utf16().collect();
-    let r = unsafe { FindResourceW(h, index, ty.as_ptr()) };
+    let r = unsafe { FindResourceW(h, index as usize, ty.as_ptr()) };
     let out = (r != 0).then(|| unsafe {
         let g = LoadResource(h, r);
         let n = SizeofResource(h, r) as usize;
@@ -569,7 +571,7 @@ pub fn load(path: &[u16]) -> Result<&'static TypeLib, u32> {
 
 // ---- stdole2's types, built in ----
 
-static STDOLE: Global<u32> = Global::new(0);
+static STDOLE: Global<usize> = Global::new(0);
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -966,7 +968,7 @@ pub fn stdole() -> &'static TypeLib {
     lib.dispatch = 4 << 2;
     let path = w("stdole2.tlb");
     let l = finish(lib, &path);
-    STDOLE.with(|s| *s = l as *const TypeLib as u32);
+    STDOLE.with(|s| *s = l as *const TypeLib as usize);
     l
 }
 
@@ -978,15 +980,15 @@ const KEY_ALL: u32 = 0xf_003f;
 
 unsafe extern "C" {
     #[link_name = "REGISTRY.RegOpenKeyExW"]
-    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
+    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut usize) -> u32;
     #[link_name = "REGISTRY.RegCreateKeyExW"]
-    fn RegCreateKeyExW(key: u32, sub: *const u16, res: u32, class: *const u16, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    fn RegCreateKeyExW(key: u32, sub: *const u16, res: u32, class: *const u16, opt: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegSetValueExW"]
     fn RegSetValueExW(key: u32, name: *const u16, res: u32, ty: u32, data: *const u8, n: u32) -> u32;
     #[link_name = "REGISTRY.RegQueryValueExW"]
-    fn RegQueryValueExW(key: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(key: u32, name: *const u16, res: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegEnumKeyExW"]
-    fn RegEnumKeyExW(key: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, class: *mut u16, cn: *mut u32, ft: u32) -> u32;
+    fn RegEnumKeyExW(key: u32, i: u32, name: *mut u16, n: *mut u32, res: usize, class: *mut u16, cn: *mut u32, ft: usize) -> u32;
     #[link_name = "REGISTRY.RegDeleteKeyW"]
     fn RegDeleteKeyW(key: u32, sub: *const u16) -> u32;
     #[link_name = "REGISTRY.RegCloseKey"]
@@ -1003,8 +1005,8 @@ pub fn reg_set(path: &str, name: &str, v: &[u16]) -> bool {
     }
     let n = z(&w(name));
     let d = z(v);
-    let r = unsafe { RegSetValueExW(key, n.as_ptr(), 0, 1, d.as_ptr() as *const u8, (d.len() * 2) as u32) };
-    unsafe { RegCloseKey(key) };
+    let r = unsafe { RegSetValueExW(key as u32, n.as_ptr(), 0, 1, d.as_ptr() as *const u8, (d.len() * 2) as u32) };
+    unsafe { RegCloseKey(key as u32) };
     r == 0
 }
 
@@ -1019,8 +1021,8 @@ pub fn reg_get(path: &[u16], name: &str) -> Option<Vec<u16>> {
     let mut n = (buf.len() * 2) as u32;
     let mut ty = 0;
     let nm = z(&w(name));
-    let r = unsafe { RegQueryValueExW(key, nm.as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
-    unsafe { RegCloseKey(key) };
+    let r = unsafe { RegQueryValueExW(key as u32, nm.as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
+    unsafe { RegCloseKey(key as u32) };
     if r != 0 || !(ty == 1 || ty == 2) {
         return None;
     }
@@ -1036,7 +1038,7 @@ pub fn reg_exists(path: &[u16]) -> bool {
     if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
         return false;
     }
-    unsafe { RegCloseKey(key) };
+    unsafe { RegCloseKey(key as u32) };
     true
 }
 
@@ -1051,12 +1053,12 @@ pub fn reg_subkeys(path: &[u16]) -> Vec<Vec<u16>> {
     for i in 0.. {
         let mut buf = [0u16; 260];
         let mut n = 260;
-        if unsafe { RegEnumKeyExW(key, i, buf.as_mut_ptr(), &mut n, 0, core::ptr::null_mut(), core::ptr::null_mut(), 0) } != 0 {
+        if unsafe { RegEnumKeyExW(key as u32, i, buf.as_mut_ptr(), &mut n, 0, core::ptr::null_mut(), core::ptr::null_mut(), 0) } != 0 {
             break;
         }
         out.push(buf[..n as usize].to_vec());
     }
-    unsafe { RegCloseKey(key) };
+    unsafe { RegCloseKey(key as u32) };
     out
 }
 
@@ -1088,7 +1090,7 @@ pub fn register(lib: &TypeLib, path: &[u16], helpdir: &[u16]) -> u32 {
     let base = alloc::format!("TypeLib\\{}\\{}", gs(&lib.guid), hexver(lib.major, lib.minor));
     let name = if lib.doc.is_empty() { &lib.name } else { &lib.doc };
     let mut ok = reg_set(&base, "", name);
-    ok &= reg_set(&alloc::format!("{base}\\{:x}\\win32", lib.lcid), "", path);
+    ok &= reg_set(&alloc::format!("{base}\\{:x}\\{}", lib.lcid, WIN[0]), "", path);
     ok &= reg_set(&alloc::format!("{base}\\FLAGS"), "", &w(&alloc::format!("{}", lib.flags & !8)));
     ok &= reg_set(&alloc::format!("{base}\\HELPDIR"), "", helpdir);
     if !ok {
@@ -1141,6 +1143,10 @@ pub fn reg_path(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>>
     r
 }
 
+/// The names of a library's files under its language: this width's,
+/// then the other's (its types serve as well: see `to_native`).
+const WIN: [&str; 2] = if PTR == 8 { ["win64", "win32"] } else { ["win32", "win64"] };
+
 fn reg_path_of(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>> {
     let lk = alloc::format!("TypeLib\\{}", gs(g));
     let mut best: Option<(u16, Vec<u16>)> = None;
@@ -1159,21 +1165,26 @@ fn reg_path_of(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>> 
     vk.push(b'\\' as u16);
     vk.extend_from_slice(&ver);
     for l in [alloc::format!("{lcid:x}"), alloc::format!("{:x}", lcid & 0x3ff), "0".into(), "9".into()] {
-        let mut k = vk.clone();
-        k.extend(alloc::format!("\\{l}\\win32").encode_utf16());
-        if let Some(p) = reg_get(&k, "") {
-            return Some(p);
+        for win in WIN {
+            let mut k = vk.clone();
+            k.extend(alloc::format!("\\{l}\\{win}").encode_utf16());
+            if let Some(p) = reg_get(&k, "") {
+                return Some(p);
+            }
         }
     }
     // Any language's (a library registered for its own).
     for l in reg_subkeys(&vk) {
         if l.iter().all(|&c| char::from_u32(c as u32).is_some_and(|c| c.is_ascii_hexdigit())) {
-            let mut k = vk.clone();
-            k.push(b'\\' as u16);
-            k.extend_from_slice(&l);
-            k.extend(w("\\win32"));
-            if let Some(p) = reg_get(&k, "") {
-                return Some(p);
+            for win in WIN {
+                let mut k = vk.clone();
+                k.push(b'\\' as u16);
+                k.extend_from_slice(&l);
+                k.push(b'\\' as u16);
+                k.extend(w(win));
+                if let Some(p) = reg_get(&k, "") {
+                    return Some(p);
+                }
             }
         }
     }
@@ -1215,7 +1226,7 @@ pub fn interface_info(iid: &Guid) -> Option<(&'static TypeLib, usize)> {
 // ---- Exports ----
 
 /// A library pointer from ITypeLib (only W32OLE's own).
-pub unsafe fn from_itypelib(p: u32) -> Option<&'static TypeLib> {
+pub unsafe fn from_itypelib(p: usize) -> Option<&'static TypeLib> {
     if p == 0 {
         return None;
     }
@@ -1224,14 +1235,14 @@ pub unsafe fn from_itypelib(p: u32) -> Option<&'static TypeLib> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadTypeLib(path: *const u16, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LoadTypeLib(path: *const u16, out: *mut usize) -> u32 {
     unsafe { LoadTypeLibEx(path, 2, out) }
 }
 
 /// LoadTypeLibEx: REGKIND_DEFAULT (0) and REGKIND_REGISTER (1) register
 /// the library, REGKIND_NONE (2) does not.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadTypeLibEx(path: *const u16, kind: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LoadTypeLibEx(path: *const u16, kind: u32, out: *mut usize) -> u32 {
     if out.is_null() || path.is_null() {
         return E_INVALIDARG;
     }
@@ -1243,7 +1254,7 @@ pub unsafe extern "stdcall" fn LoadTypeLibEx(path: *const u16, kind: u32, out: *
                 let dir_end = p.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
                 register(lib, &p, &p[..dir_end]);
             }
-            unsafe { *out = lib as *const TypeLib as u32 };
+            unsafe { *out = lib as *const TypeLib as usize };
             S_OK
         }
         Err(e) => e,
@@ -1251,14 +1262,14 @@ pub unsafe extern "stdcall" fn LoadTypeLibEx(path: *const u16, kind: u32, out: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadRegTypeLib(g: *const Guid, major: u32, minor: u32, _lcid: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn LoadRegTypeLib(g: *const Guid, major: u32, minor: u32, _lcid: u32, out: *mut usize) -> u32 {
     if out.is_null() || g.is_null() {
         return E_INVALIDARG;
     }
     unsafe { *out = 0 };
     match load_reg(unsafe { &*g }, major as u16, minor as u16) {
         Ok(lib) => {
-            unsafe { *out = lib as *const TypeLib as u32 };
+            unsafe { *out = lib as *const TypeLib as usize };
             S_OK
         }
         Err(e) => e,
@@ -1283,7 +1294,7 @@ pub unsafe extern "stdcall" fn QueryPathOfRegTypeLib(g: *const Guid, major: u32,
 /// RegisterTypeLib: a server registering its type library (REGSVR32,
 /// Delphi's "/regserver").
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RegisterTypeLib(tl: u32, path: *const u16, help: *const u16) -> u32 {
+pub unsafe extern "stdcall" fn RegisterTypeLib(tl: usize, path: *const u16, help: *const u16) -> u32 {
     let Some(lib) = (unsafe { from_itypelib(tl) }) else {
         return S_OK;
     };
@@ -1295,7 +1306,7 @@ pub unsafe extern "stdcall" fn RegisterTypeLib(tl: u32, path: *const u16, help: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegisterTypeLibForUser(tl: u32, path: *const u16, help: *const u16) -> u32 {
-    unsafe { RegisterTypeLib(tl, path, help) }
+    unsafe { RegisterTypeLib(tl as usize, path, help) }
 }
 
 /// UnRegisterTypeLib: its version's key, and its interfaces' keys.

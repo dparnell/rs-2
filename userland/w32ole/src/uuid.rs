@@ -52,7 +52,7 @@ pub unsafe extern "stdcall" fn UuidToStringA(u: *const Guid, out: *mut *mut u8) 
         return RPC_S_INVALID_ARG;
     }
     let t = text(u);
-    let p = CoTaskMemAlloc(t.len() as u32 + 1);
+    let p = CoTaskMemAlloc((t.len() as u32 + 1) as usize);
     if p.is_null() {
         return RPC_S_OUT_OF_MEMORY;
     }
@@ -70,7 +70,7 @@ pub unsafe extern "stdcall" fn UuidToStringW(u: *const Guid, out: *mut *mut u16)
         return RPC_S_INVALID_ARG;
     }
     let t = text(u);
-    let p = CoTaskMemAlloc(2 * (t.len() as u32 + 1)) as *mut u16;
+    let p = CoTaskMemAlloc((2 * (t.len() as u32 + 1)) as usize) as *mut u16;
     if p.is_null() {
         return RPC_S_OUT_OF_MEMORY;
     }

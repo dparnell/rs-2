@@ -103,7 +103,7 @@ pub struct Manager {
 
 #[repr(C)]
 pub struct Proxy {
-    vtbl: *const u32,
+    vtbl: *const usize,
     mgr: *mut Manager,
     iid: Guid,
     shape: Shape,
@@ -113,6 +113,7 @@ static MANAGERS: Global<Vec<*mut Manager>> = Global::new(Vec::new());
 
 const NSLOTS: usize = 512;
 
+// (`mov eax, slot`, `jmp`: the same bytes in both modes.)
 core::arch::global_asm!(
     ".balign 16",
     ".globl rs2_proxy_slots",
@@ -127,6 +128,38 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    // A proxy method: proxy_call(slot, args, fp), its arguments where the
+    // caller has room for the four in registers, those as floating point
+    // numbers at fp.
+    ".globl rs2_proxy_tramp",
+    ".def rs2_proxy_tramp; .scl 2; .type 32; .endef",
+    ".seh_proc rs2_proxy_tramp",
+    "rs2_proxy_tramp:",
+    "mov [rsp + 8], rcx",
+    "mov [rsp + 16], rdx",
+    "mov [rsp + 24], r8",
+    "mov [rsp + 32], r9",
+    "sub rsp, 72",
+    ".seh_stackalloc 72",
+    ".seh_endprologue",
+    "movsd [rsp + 32], xmm0",
+    "movsd [rsp + 40], xmm1",
+    "movsd [rsp + 48], xmm2",
+    "movsd [rsp + 56], xmm3",
+    "mov ecx, eax",
+    "lea rdx, [rsp + 80]",
+    "lea r8, [rsp + 32]",
+    "call {f}",
+    "mov eax, eax",
+    "add rsp, 72",
+    "ret",
+    ".seh_endproc",
+    f = sym proxy_call,
+);
+
+#[cfg(target_arch = "x86")]
 core::arch::global_asm!(
     // A proxy method: proxy_call(slot, &args) returns the result (EAX)
     // and the bytes of arguments to pop (EDX).
@@ -159,52 +192,52 @@ unsafe extern "C" {
     fn rs2_proxy_slots();
 }
 
-static VTBL: Global<u32> = Global::new(0);
+static VTBL: Global<usize> = Global::new(0);
 
 /// A vtable of the slots' thunks (inproc.rs has one of its own).
-pub fn slots() -> Vec<u32> {
-    let base = rs2_proxy_slots as unsafe extern "C" fn() as usize as u32;
-    (0..NSLOTS as u32).map(|k| base + 16 * k).collect()
+pub fn slots() -> Vec<usize> {
+    let base = rs2_proxy_slots as unsafe extern "C" fn() as usize;
+    (0..NSLOTS).map(|k| base + 16 * k).collect()
 }
 
-fn vtbl() -> *const u32 {
+fn vtbl() -> *const usize {
     VTBL.with(|v| {
         if *v == 0 {
-            *v = Box::leak(slots().into_boxed_slice()).as_ptr() as u32;
+            *v = Box::leak(slots().into_boxed_slice()).as_ptr() as usize;
         }
-        *v as *const u32
+        *v as *const usize
     })
 }
 
-unsafe fn proxy_of(p: u32) -> Option<&'static Proxy> {
-    if p == 0 || unsafe { *(p as *const *const u32) } != vtbl() {
+unsafe fn proxy_of(p: usize) -> Option<&'static Proxy> {
+    if p == 0 || unsafe { *(p as *const *const usize) } != vtbl() {
         return None;
     }
     Some(unsafe { &*(p as *const Proxy) })
 }
 
 /// The object reference a proxy stands for.
-pub unsafe fn remote_of(p: u32) -> Option<ObjRef> {
+pub unsafe fn remote_of(p: usize) -> Option<ObjRef> {
     let x = unsafe { proxy_of(p) }?;
     Some(unsafe { (*x.mgr).r })
 }
 
 /// A proxy of a manager for an interface (one more local reference).
-fn proxy_for(m: *mut Manager, iid: &Guid, shape: Shape) -> u32 {
+fn proxy_for(m: *mut Manager, iid: &Guid, shape: Shape) -> usize {
     MANAGERS.with(|_| unsafe {
         (*m).local += 1;
         if let Some(&p) = (*m).proxies.iter().find(|&&p| (*p).iid == *iid) {
-            return p as u32;
+            return p as usize;
         }
         let p = Box::into_raw(Box::new(Proxy { vtbl: vtbl(), mgr: m, iid: *iid, shape }));
         (*m).proxies.push(p);
-        p as u32
+        p as usize
     })
 }
 
 /// An object reference from another process as a proxy (its reference
 /// is the manager's now).
-pub unsafe fn import(o: &ObjRef) -> Res<u32> {
+pub unsafe fn import(o: &ObjRef) -> Res<usize> {
     let shape = describe(&o.iid);
     let m = MANAGERS.with(|v| {
         if let Some(&m) = v.iter().find(|&&m| unsafe { (*m).r.apt == o.apt && (*m).r.oid == o.oid }) {
@@ -230,7 +263,7 @@ pub unsafe fn import(o: &ObjRef) -> Res<u32> {
 }
 
 /// QueryInterface in the object's process: the interface pointer.
-pub fn remote_query(r: &ObjRef, iid: &Guid) -> Res<u32> {
+pub fn remote_query(r: &ObjRef, iid: &Guid) -> Res<usize> {
     let mut w = W::default();
     w.u32(r.oid);
     w.guid(iid);
@@ -297,7 +330,7 @@ unsafe fn pm_release(p: *mut Proxy) -> u32 {
     0
 }
 
-unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -308,7 +341,7 @@ unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut u32) -> u32 {
     // are answered here.
     if let Some(x) = MANAGERS.with(|_| unsafe { (*m).proxies.iter().find(|&&x| (*x).iid == g).copied() }) {
         unsafe { pm_add_ref(x) };
-        unsafe { *out = x as u32 };
+        unsafe { *out = x as usize };
         return S_OK;
     }
     if g == IID_IUNKNOWN || g == IID_ISUPPORTERRORINFO {
@@ -316,7 +349,7 @@ unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut u32) -> u32 {
         return S_OK;
     }
     if g == crate::inproc::IID_IMARSHAL {
-        unsafe { *out = crate::inproc::std_marshal(p as *const Proxy as u32) };
+        unsafe { *out = crate::inproc::std_marshal(p as *const Proxy as usize) };
         return S_OK;
     }
     // The marshaling machinery's other interfaces: none.
@@ -367,16 +400,18 @@ fn send_call(p: &Proxy, slot: u32, body: &[u8]) -> Res<Vec<u8>> {
 }
 
 /// A proxy's method: (result, bytes of arguments to pop).
-extern "C" fn proxy_call(slot: u32, args: *const u32) -> u64 {
+/// (In Win64 those are nobody's to pop; `fp`: the first four arguments
+/// if they are floating point numbers.)
+extern "C" fn proxy_call(slot: u32, args: *mut usize, fp: *const u64) -> u64 {
     if unsafe { crate::inproc::is_proxy(*args) } {
-        let (r, n) = unsafe { crate::inproc::call(slot, args) };
+        let (r, n) = unsafe { crate::inproc::call(slot, args, fp) };
         return (r as u64) | (((n as u64 + 1) * 4) << 32);
     }
     let this = unsafe { *args } as *mut Proxy;
     let a = |i: usize| unsafe { *args.add(i + 1) };
     let p = unsafe { &*this };
     let (r, n): (u32, usize) = match slot {
-        0 => (unsafe { pm_query(p, a(0) as *const Guid, a(1) as *mut u32) }, 2),
+        0 => (unsafe { pm_query(p, a(0) as *const Guid, a(1) as *mut usize) }, 2),
         1 => (unsafe { pm_add_ref(this) }, 0),
         2 => (unsafe { pm_release(this) }, 0),
         _ => match p.shape {
@@ -386,7 +421,7 @@ extern "C" fn proxy_call(slot: u32, args: *const u32) -> u64 {
             Shape::SupportErrorInfo if slot == 3 => (S_OK, 1),
             Shape::Fixed(f) => crate::oleproxy::call(f, slot, &a, &|b| send_call(p, slot, b)),
             Shape::Typed(d) => match d.slots.iter().find(|s| s.0 as u32 == slot) {
-                Some(&(_, f)) => typed(p, d, f, slot, args),
+                Some(&(_, f)) => typed(p, d, f, slot, args, fp),
                 None => (E_UNEXPECTED, 0),
             },
             _ => (E_UNEXPECTED, 0),
@@ -395,11 +430,11 @@ extern "C" fn proxy_call(slot: u32, args: *const u32) -> u64 {
     (r as u64) | (((n as u64 + 1) * 4) << 32)
 }
 
-fn class_factory(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
+fn class_factory(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> usize) -> (u32, usize) {
     match slot {
         3 => {
             // CreateInstance(outer, riid, ppv)
-            let out = a(2) as *mut u32;
+            let out = a(2) as *mut usize;
             if out.is_null() || a(1) == 0 {
                 return (E_POINTER, 3);
             }
@@ -424,7 +459,7 @@ fn class_factory(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize)
         }
         4 => {
             let mut w = W::default();
-            w.u32(a(0));
+            w.u32(a(0) as u32);
             let r = send_call(p, 4, &w.0).and_then(|reply| {
                 let mut rd = Rd::new(&reply);
                 let hr = rd.u32()?;
@@ -437,7 +472,7 @@ fn class_factory(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize)
     }
 }
 
-fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
+fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> usize) -> (u32, usize) {
     match slot {
         3 => {
             let out = a(0) as *mut u32;
@@ -454,14 +489,14 @@ fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
             (r.unwrap_or_else(|e| e), 1)
         }
         4 => {
-            let out = a(2) as *mut u32;
+            let out = a(2) as *mut usize;
             if out.is_null() {
                 return (E_POINTER, 3);
             }
             unsafe { *out = 0 };
             let mut w = W::default();
-            w.u32(a(0));
-            w.u32(a(1));
+            w.u32(a(0) as u32);
+            w.u32(a(1) as u32);
             let r = send_call(p, 4, &w.0).and_then(|reply| {
                 let mut rd = Rd::new(&reply);
                 let hr = rd.u32()?;
@@ -482,7 +517,7 @@ fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
         }
         5 => {
             // GetIDsOfNames(riid, names, n, lcid, ids)
-            let n = a(2) as usize;
+            let n = a(2) as u32 as usize;
             let ids = a(4) as *mut i32;
             if a(1) == 0 || ids.is_null() {
                 return (E_INVALIDARG, 5);
@@ -494,7 +529,7 @@ fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
                 let s = unsafe { *(a(1) as *const *const u16).add(k) };
                 w.wstr(Some(unsafe { crate::wstr(s) }));
             }
-            w.u32(a(3));
+            w.u32(a(3) as u32);
             let r = send_call(p, 5, &w.0).and_then(|reply| {
                 let mut rd = Rd::new(&reply);
                 let hr = rd.u32()?;
@@ -513,18 +548,17 @@ fn dispatch(p: &Proxy, slot: u32, a: &dyn Fn(usize) -> u32) -> (u32, usize) {
 
 /// IDispatch::Invoke(dispid, riid, lcid, flags, params, result, excepinfo,
 /// argerr) in the other process.
-fn invoke(p: &Proxy, a: &dyn Fn(usize) -> u32) -> Res<u32> {
-    let dp = a(4) as *const u32;
-    let (args, named, n, nn) = if dp.is_null() { (0, 0, 0, 0) } else { unsafe { (*dp, *dp.add(1), *dp.add(2) as usize, *dp.add(3) as usize) } };
+fn invoke(p: &Proxy, a: &dyn Fn(usize) -> usize) -> Res<u32> {
+    let (args, named, n, nn) = if a(4) == 0 { (0, 0, 0, 0) } else { unsafe { crate::invoke::dispparams(a(4)) } };
     let arg = |k: usize| unsafe { &mut *((args as *mut Variant).add(k)) };
     let res = a(5) as *mut Variant;
-    let exc = a(6) as *mut u32;
+    let exc = a(6) as *mut usize;
     let argerr = a(7) as *mut u32;
     let mut w = W::default();
-    w.u32(a(0));
+    w.u32(a(0) as u32);
     w.guid(&if a(1) != 0 { unsafe { *(a(1) as *const Guid) } } else { Guid::NULL });
-    w.u32(a(2));
-    w.u32(a(3) & 0xffff);
+    w.u32(a(2) as u32);
+    w.u32(a(3) as u32 & 0xffff);
     w.u32(n as u32);
     w.u32(nn as u32);
     for k in 0..n {
@@ -549,7 +583,7 @@ fn invoke(p: &Proxy, a: &dyn Fn(usize) -> u32) -> Res<u32> {
         let v = arg(k);
         if v.vt & VT_BYREF != 0 && rd.u8()? != 0 {
             let base = v.vt & !VT_BYREF;
-            let dst = v.val as u32 as *mut u8;
+            let dst = v.val as usize as *mut u8;
             if !dst.is_null() {
                 unsafe {
                     if base == VT_VARIANT {
@@ -569,12 +603,12 @@ fn invoke(p: &Proxy, a: &dyn Fn(usize) -> u32) -> Res<u32> {
         if !exc.is_null() {
             unsafe {
                 core::ptr::write_bytes(exc, 0, 8);
-                *exc = code as u32;
-                *exc.add(1) = s as u32;
-                *exc.add(2) = d as u32;
-                *exc.add(3) = h as u32;
-                *exc.add(4) = ctx;
-                *exc.add(7) = scode;
+                *exc = code as usize;
+                *exc.add(1) = s as usize;
+                *exc.add(2) = d as usize;
+                *exc.add(3) = h as usize;
+                *exc.add(4) = ctx as usize;
+                *exc.add(7) = scode as usize;
             }
         }
     }
@@ -587,23 +621,29 @@ fn invoke(p: &Proxy, a: &dyn Fn(usize) -> u32) -> Res<u32> {
 }
 
 /// A type library interface's function: its parameters from the stack.
-fn typed(p: &Proxy, d: &Desc, f: &Func, slot: u32, args: *const u32) -> (u32, usize) {
+fn typed(p: &Proxy, d: &Desc, f: &Func, slot: u32, args: *mut usize, fp: *const u64) -> (u32, usize) {
     let lib = d.lib;
     let kinds: Vec<Kind> = f.params.iter().map(|q| kind_of(lib, &q.ty)).collect();
-    // Where each parameter is on the stack (in dwords after `this`).
+    // Where each parameter is on the stack (in words after `this`).
     let mut at = Vec::new();
     let mut pos = 1usize;
     for k in &kinds {
+        if crate::PTR == 8 && pos < 4 && k.float().is_some() {
+            unsafe { *args.add(pos) = *fp.add(pos) as usize };
+        }
         at.push(pos);
-        pos += if matches!(k, Kind::Ptr(_)) { 1 } else { k.dwords() };
+        pos += k.words();
     }
     let words = pos - 1;
-    let stack = |i: usize| unsafe { args.add(at[i]) } as *const u8;
+    let stack = |i: usize| unsafe {
+        let p = args.add(at[i]);
+        if kinds[i].by_address() { *p as *const u8 } else { p as *const u8 }
+    };
     let hresult = f.ret == TDesc::Vt(VT_HRESULT);
     // [out] values start empty (they stay so if the call fails).
     for (i, (q, k)) in f.params.iter().zip(&kinds).enumerate() {
         if let Kind::Ptr(inner) = k {
-            let dst = unsafe { *(stack(i) as *const u32) } as *mut u8;
+            let dst = unsafe { *(stack(i) as *const usize) } as *mut u8;
             if !dst.is_null() && q.flags & (PARAMFLAG_FIN | PARAMFLAG_FOUT) == PARAMFLAG_FOUT {
                 unsafe { core::ptr::write_bytes(dst, 0, wire::storage(inner)) };
             }
@@ -613,7 +653,7 @@ fn typed(p: &Proxy, d: &Desc, f: &Func, slot: u32, args: *const u32) -> (u32, us
         let mut w = W::default();
         for (i, (q, k)) in f.params.iter().zip(&kinds).enumerate() {
             if let Kind::Ptr(inner) = k {
-                let ptr = unsafe { *(stack(i) as *const u32) } as *const u8;
+                let ptr = unsafe { *(stack(i) as *const usize) } as *const u8;
                 w.u8(!ptr.is_null() as u8);
                 let input = q.flags & PARAMFLAG_FIN != 0 || q.flags & (PARAMFLAG_FIN | PARAMFLAG_FOUT) == 0;
                 if !ptr.is_null() && input {
@@ -631,7 +671,7 @@ fn typed(p: &Proxy, d: &Desc, f: &Func, slot: u32, args: *const u32) -> (u32, us
         }
         for (i, (q, k)) in f.params.iter().zip(&kinds).enumerate() {
             if let Kind::Ptr(inner) = k {
-                let dst = unsafe { *(stack(i) as *const u32) } as *mut u8;
+                let dst = unsafe { *(stack(i) as *const usize) } as *mut u8;
                 if q.flags & PARAMFLAG_FOUT != 0 && !dst.is_null() {
                     if q.flags & PARAMFLAG_FIN != 0 {
                         // In and out: the old value goes.

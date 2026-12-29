@@ -19,12 +19,12 @@ pub const OLEUPDATE_ONCALL: u32 = 3;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetFullPathNameW"]
-    fn GetFullPathNameW(name: *const u16, n: u32, p: *mut u16, part: u32) -> u32;
+    fn GetFullPathNameW(name: *const u16, n: u32, p: *mut u16, part: usize) -> u32;
 }
 
 /// What a link has beside the handler's: its source (a reference).
 pub struct Link {
-    pub mk: u32,
+    pub mk: usize,
     pub options: u32,
     /// The source's time of last change when the pictures were taken.
     pub time: u64,
@@ -39,11 +39,11 @@ impl Drop for Link {
 }
 
 /// The source's time of last change (0: not known).
-pub fn source_time(mk: u32) -> u64 {
-    let (mut bc, mut t) = (0u32, 0u64);
+pub fn source_time(mk: usize) -> u64 {
+    let (mut bc, mut t) = (0usize, 0u64);
     unsafe {
         crate::moniker::CreateBindCtx(0, &mut bc);
-        let r = call_method(mk, 16, &[bc, 0, &mut t as *mut u64 as u32]);
+        let r = call_method(mk, 16, &[bc, 0, &mut t as *mut u64 as usize]);
         crate::release(bc);
         if r == S_OK { t } else { 0 }
     }
@@ -52,7 +52,7 @@ pub fn source_time(mk: u32) -> u64 {
 /// The "\1Ole" stream.
 pub fn bytes(l: &Link, class: &Guid) -> Vec<u8> {
     let mut v = Vec::new();
-    let mut word = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
+    let word = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
     // The version, a linked object, when to update, reserved; no reserved
     // and no relative moniker.
     for n in [0x0200_0001, 1, l.options, 0, 0, 0] {
@@ -117,7 +117,7 @@ pub fn parse(b: &[u8]) -> Option<(Link, Option<Guid>)> {
 
 /// OleCreateLink(moniker, iid, renderopt, format, site, storage, ppv)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLink(mk: u32, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreateLink(mk: usize, iid: *const Guid, render: u32, fmt: *const Format, site: usize, stg: usize, o: *mut usize) -> u32 {
     if mk == 0 || iid.is_null() || o.is_null() || stg == 0 {
         return E_INVALIDARG;
     }
@@ -130,7 +130,7 @@ pub unsafe extern "stdcall" fn OleCreateLink(mk: u32, iid: *const Guid, render: 
 /// OleCreateLinkToFile(file, iid, renderopt, format, site, storage, ppv):
 /// a package with the file's name for a file without a server.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLinkToFile(file: *const u16, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreateLinkToFile(file: *const u16, iid: *const Guid, render: u32, fmt: *const Format, site: usize, stg: usize, o: *mut usize) -> u32 {
     if file.is_null() || iid.is_null() || o.is_null() || stg == 0 {
         return E_INVALIDARG;
     }
@@ -150,7 +150,7 @@ pub unsafe extern "stdcall" fn OleCreateLinkToFile(file: *const u16, iid: *const
             let r = crate::package::package(&full[..n], stg, true);
             return if r != S_OK { r } else { crate::dataobj::OleLoad(stg, iid, site, o) };
         }
-        let mut mk = 0u32;
+        let mut mk = 0usize;
         crate::moniker::CreateFileMoniker(full.as_ptr(), &mut mk);
         let r = crate::handler::create_link(mk, None, iid, render, fmt, site, stg, o);
         crate::release(mk);
@@ -160,7 +160,7 @@ pub unsafe extern "stdcall" fn OleCreateLinkToFile(file: *const u16, iid: *const
 
 /// "Link Source" from a data object: the moniker, then its object's class
 /// (which may be left out).
-fn source(data: u32) -> Option<(u32, Option<Guid>)> {
+fn source(data: usize) -> Option<(usize, Option<Guid>)> {
     let b = crate::dataobj::stream_format(data, crate::dataobj::named(c"Link Source"))?;
     let mut rest = &b[..];
     let mk = crate::moniker::read(&mut |n| {
@@ -173,7 +173,7 @@ fn source(data: u32) -> Option<(u32, Option<Guid>)> {
 
 /// OleQueryLinkFromData: whether a link can be made from the data.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleQueryLinkFromData(data: u32) -> u32 {
+pub extern "stdcall" fn OleQueryLinkFromData(data: usize) -> u32 {
     if data == 0 {
         E_INVALIDARG
     } else if crate::dataobj::has_stream(data, crate::dataobj::named(c"Link Source")) {
@@ -186,7 +186,7 @@ pub extern "stdcall" fn OleQueryLinkFromData(data: u32) -> u32 {
 /// OleCreateLinkFromData(data, iid, renderopt, format, site, storage,
 /// ppv): a link to what was copied (Paste Link).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLinkFromData(data: u32, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreateLinkFromData(data: usize, iid: *const Guid, render: u32, fmt: *const Format, site: usize, stg: usize, o: *mut usize) -> u32 {
     if data == 0 || iid.is_null() || o.is_null() || stg == 0 {
         return E_INVALIDARG;
     }

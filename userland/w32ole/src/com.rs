@@ -42,17 +42,17 @@ pub extern "stdcall" fn CoFreeAllLibraries() {}
 /// CoInitializeSecurity: rs2's calls between processes have no
 /// authentication to set up.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInitializeSecurity(_sd: u32, _n: i32, _auth: u32, _res: u32, _level: u32, _imp: u32, _list: u32, _caps: u32, _res3: u32) -> u32 {
+pub extern "stdcall" fn CoInitializeSecurity(_sd: usize, _n: i32, _auth: usize, _res: usize, _level: u32, _imp: u32, _list: usize, _caps: u32, _res3: usize) -> u32 {
     crate::S_OK
 }
 
-static MESSAGE_FILTER: crate::Global<u32> = crate::Global::new(0);
+static MESSAGE_FILTER: crate::Global<usize> = crate::Global::new(0);
 
 /// CoRegisterMessageFilter: the apartment's IMessageFilter (kept and
 /// handed back; calls between processes here never block on a busy
 /// server, so it is not asked).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoRegisterMessageFilter(new: u32, old: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoRegisterMessageFilter(new: usize, old: *mut usize) -> u32 {
     if new != 0 {
         unsafe { crate::call_method(new, 1, &[]) };
     }
@@ -68,7 +68,7 @@ pub unsafe extern "stdcall" fn CoRegisterMessageFilter(new: u32, old: *mut u32) 
 /// CoLoadLibrary: LoadLibrary (the auto-free flag only matters to
 /// CoFreeUnusedLibraries, which keeps every library).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoLoadLibrary(name: *const u16, _auto_free: i32) -> u32 {
+pub unsafe extern "stdcall" fn CoLoadLibrary(name: *const u16, _auto_free: i32) -> usize {
     if name.is_null() {
         return 0;
     }
@@ -77,7 +77,7 @@ pub unsafe extern "stdcall" fn CoLoadLibrary(name: *const u16, _auto_free: i32) 
 
 /// CoFreeLibrary: FreeLibrary.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoFreeLibrary(h: u32) {
+pub unsafe extern "stdcall" fn CoFreeLibrary(h: usize) {
     unsafe { FreeLibrary(h) };
 }
 
@@ -100,7 +100,7 @@ pub unsafe extern "stdcall" fn CoFileTimeNow(ft: *mut u64) -> u32 {
 // is dropped on them yet); a drag ends at once, cancelled. ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterDragDrop(hwnd: u32, target: u32) -> u32 {
+pub extern "stdcall" fn RegisterDragDrop(hwnd: u32, target: usize) -> u32 {
     if hwnd == 0 || target == 0 { crate::E_INVALIDARG } else { S_OK }
 }
 
@@ -111,7 +111,7 @@ pub extern "stdcall" fn RevokeDragDrop(_hwnd: u32) -> u32 {
 
 /// DRAGDROP_S_CANCEL, nothing done.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DoDragDrop(_data: u32, _source: u32, _ok: u32, effect: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn DoDragDrop(_data: usize, _source: usize, _ok: u32, effect: *mut u32) -> u32 {
     if !effect.is_null() {
         unsafe { effect.write(0) };
     }
@@ -128,20 +128,20 @@ const IID_ICLASSFACTORY: Guid =
 // REGISTRY.DLL's calls are _System (the caller pops).
 unsafe extern "C" {
     #[link_name = "REGISTRY.RegOpenKeyExW"]
-    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
+    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut usize) -> u32;
     #[link_name = "REGISTRY.RegQueryValueExW"]
-    fn RegQueryValueExW(key: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    fn RegQueryValueExW(key: u32, name: *const u16, res: usize, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
     #[link_name = "REGISTRY.RegCloseKey"]
     fn RegCloseKey(key: u32) -> u32;
 }
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryW"]
-    fn LoadLibraryW(name: *const u16) -> u32;
+    fn LoadLibraryW(name: *const u16) -> usize;
     #[link_name = "W32KERN.FreeLibrary"]
-    fn FreeLibrary(h: u32) -> i32;
+    fn FreeLibrary(h: usize) -> i32;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
     #[link_name = "W32KERN.ExpandEnvironmentStringsW"]
     fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, n: u32) -> u32;
 }
@@ -157,8 +157,8 @@ pub fn class_value(path: &[u16]) -> Option<alloc::vec::Vec<u16>> {
     let mut buf = alloc::vec![0u16; 300];
     let mut n = (buf.len() * 2) as u32;
     let mut ty = 0;
-    let r = unsafe { RegQueryValueExW(key, [0u16].as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
-    unsafe { RegCloseKey(key) };
+    let r = unsafe { RegQueryValueExW(key as u32, [0u16].as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
+    unsafe { RegCloseKey(key as u32) };
     if r != 0 || !(ty == 1 || ty == 2) {
         return None;
     }
@@ -211,7 +211,7 @@ fn free_threaded(g: &Guid) -> bool {
 /// apartment if its threading model is Free; a local server's, another
 /// process's (rpc.rs: registered there, or its program started).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _info: u32, iid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _info: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -221,12 +221,12 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
     }
     let g = unsafe { &*clsid };
     if let Some(cf) = crate::rpc::local_class(g, ctx) {
-        return unsafe { crate::call_method(cf, 0, &[iid as u32, out as u32]) };
+        return unsafe { crate::call_method(cf, 0, &[iid as usize, out as usize]) };
     }
     let mut r = REGDB_E_CLASSNOTREG;
     if crate::rpc::wants_inproc(ctx) {
         if let Some(cf) = crate::urlsec::class(g) {
-            return unsafe { crate::call_method(cf, 0, &[iid as u32, out as u32]) };
+            return unsafe { crate::call_method(cf, 0, &[iid as usize, out as usize]) };
         }
         if let Some(path) = crate::sxs::class(g).or_else(|| class_value(&class_key(g, "\\InprocServer32"))) {
             let h = unsafe { LoadLibraryW(path.as_ptr()) };
@@ -240,7 +240,7 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
                     r = if free_threaded(g) && crate::context::sta().is_some() {
                         unsafe { crate::inproc::class_in_mta(f, clsid, iid, out) }
                     } else {
-                        let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
+                        let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut usize) -> u32 = unsafe { core::mem::transmute(f) };
                         unsafe { f(clsid, iid, out) }
                     };
                     if r == S_OK {
@@ -268,17 +268,17 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
 
 /// CoCreateInstance: the class factory's CreateInstance.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoCreateInstance(clsid: *const Guid, outer: u32, ctx: u32, iid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoCreateInstance(clsid: *const Guid, outer: usize, ctx: u32, iid: *const Guid, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = 0 };
-    let mut cf = 0u32;
+    let mut cf = 0usize;
     let r = unsafe { CoGetClassObject(clsid, ctx, 0, &IID_ICLASSFACTORY, &mut cf) };
     let r = if r != S_OK {
         r
     } else {
-        let r = unsafe { crate::call_method(cf, 3, &[outer, iid as u32, out as u32]) };
+        let r = unsafe { crate::call_method(cf, 3, &[outer, iid as usize, out as usize]) };
         unsafe { crate::release(cf) };
         r
     };
@@ -290,23 +290,24 @@ pub unsafe extern "stdcall" fn CoCreateInstance(clsid: *const Guid, outer: u32, 
 
 /// CoCreateInstanceEx: the object, then each MULTI_QI's interface.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoCreateInstanceEx(clsid: *const Guid, outer: u32, ctx: u32, _server: u32, n: u32, mqi: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoCreateInstanceEx(clsid: *const Guid, outer: usize, ctx: u32, _server: usize, n: u32, mqi: *mut usize) -> u32 {
     if n == 0 || mqi.is_null() {
         return E_INVALIDARG;
     }
-    let mut unk = 0u32;
+    let mut unk = 0usize;
     let r = unsafe { CoCreateInstance(clsid, outer, ctx, &IID_IUNKNOWN, &mut unk) };
     let mut got = 0;
     for i in 0..n as usize {
+        // MULTI_QI: the IID, the interface, the HRESULT.
         let q = unsafe { mqi.add(3 * i) };
         unsafe {
             *q.add(1) = 0;
             if r != S_OK {
-                *q.add(2) = r;
+                *(q.add(2) as *mut u32) = r;
                 continue;
             }
-            let hr = crate::call_method(unk, 0, &[*q, q.add(1) as u32]);
-            *q.add(2) = hr;
+            let hr = crate::call_method(unk, 0, &[*q, q.add(1) as usize]);
+            *(q.add(2) as *mut u32) = hr;
             got += (hr == S_OK) as u32;
         }
     }
@@ -320,7 +321,7 @@ pub unsafe extern "stdcall" fn CoCreateInstanceEx(clsid: *const Guid, outer: u32
 /// CoDisconnectObject: other processes' references to the object are
 /// dead.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoDisconnectObject(unk: u32, _res: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoDisconnectObject(unk: usize, _res: u32) -> u32 {
     if unk != 0 {
         unsafe { crate::stub::disconnect(unk) };
     }
@@ -329,7 +330,7 @@ pub unsafe extern "stdcall" fn CoDisconnectObject(unk: u32, _res: u32) -> u32 {
 
 /// CoLockObjectExternal: a reference the object keeps while locked.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: u32, lock: i32, last: i32) -> u32 {
+pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: usize, lock: i32, last: i32) -> u32 {
     if unk == 0 {
         return E_INVALIDARG;
     }
@@ -349,19 +350,19 @@ pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: u32, lock: i32, last: i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoIsHandlerConnected(_unk: u32) -> i32 {
+pub extern "stdcall" fn CoIsHandlerConnected(_unk: usize) -> i32 {
     1
 }
 
 // ---- Task memory ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoTaskMemAlloc(n: u32) -> *mut u8 {
+pub extern "stdcall" fn CoTaskMemAlloc(n: usize) -> *mut u8 {
     alloc_zeroed(n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoTaskMemRealloc(p: *mut u8, n: u32) -> *mut u8 {
+pub extern "stdcall" fn CoTaskMemRealloc(p: *mut u8, n: usize) -> *mut u8 {
     realloc(p, n)
 }
 
@@ -373,7 +374,7 @@ pub extern "stdcall" fn CoTaskMemFree(p: *mut u8) {
 // The task allocator, an IMalloc whose methods are CoTaskMem*'s.
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn Rs2MallocQuery(this: u32, _iid: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn Rs2MallocQuery(this: usize, _iid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -383,41 +384,42 @@ pub unsafe extern "stdcall" fn Rs2MallocQuery(this: u32, _iid: u32, out: *mut u3
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocAddRef(_this: u32) -> u32 {
+pub extern "stdcall" fn Rs2MallocAddRef(_this: usize) -> u32 {
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocAlloc(_this: u32, n: u32) -> *mut u8 {
+pub extern "stdcall" fn Rs2MallocAlloc(_this: usize, n: usize) -> *mut u8 {
     alloc_zeroed(n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocRealloc(_this: u32, p: *mut u8, n: u32) -> *mut u8 {
+pub extern "stdcall" fn Rs2MallocRealloc(_this: usize, p: *mut u8, n: usize) -> *mut u8 {
     realloc(p, n)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocFree(_this: u32, p: *mut u8) {
+pub extern "stdcall" fn Rs2MallocFree(_this: usize, p: *mut u8) {
     free(p)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocGetSize(_this: u32, p: *mut u8) -> u32 {
-    if p.is_null() { u32::MAX } else { unsafe { crate::LocalSize(p as u32) } }
+pub extern "stdcall" fn Rs2MallocGetSize(_this: usize, p: *mut u8) -> usize {
+    if p.is_null() { usize::MAX } else { unsafe { crate::LocalSize(p as usize) } }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocDidAlloc(_this: u32, p: *mut u8) -> i32 {
+pub extern "stdcall" fn Rs2MallocDidAlloc(_this: usize, p: *mut u8) -> i32 {
     if p.is_null() { -1 } else { 1 }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2MallocHeapMinimize(_this: u32) {}
+pub extern "stdcall" fn Rs2MallocHeapMinimize(_this: usize) {}
 
 // Its methods are exported so that they get the stack-aligning thunks
 // (programs call them with a 4-byte aligned stack); the table holds the
 // thunks.
+#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     fn __w32t_Rs2MallocQuery();
     fn __w32t_Rs2MallocAddRef();
@@ -428,6 +430,23 @@ unsafe extern "C" {
     fn __w32t_Rs2MallocDidAlloc();
     fn __w32t_Rs2MallocHeapMinimize();
 }
+
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocQuery, Rs2MallocQuery, 3);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocAddRef, Rs2MallocAddRef, 1);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocAlloc, Rs2MallocAlloc, 2);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocRealloc, Rs2MallocRealloc, 3);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocFree, Rs2MallocFree, 2);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocGetSize, Rs2MallocGetSize, 2);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocDidAlloc, Rs2MallocDidAlloc, 2);
+#[cfg(target_arch = "x86_64")]
+crate::thunk!(__w32t_Rs2MallocHeapMinimize, Rs2MallocHeapMinimize, 1);
 
 #[repr(C)]
 struct MallocVtbl([unsafe extern "C" fn(); 9]);
@@ -450,11 +469,11 @@ struct Malloc(&'static MallocVtbl);
 static MALLOC: Malloc = Malloc(&MALLOC_VTBL);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetMalloc(_ctx: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetMalloc(_ctx: u32, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
-    unsafe { *out = &MALLOC as *const Malloc as u32 };
+    unsafe { *out = &MALLOC as *const Malloc as usize };
     S_OK
 }
 
@@ -663,7 +682,7 @@ pub unsafe extern "stdcall" fn ProgIDFromCLSID(g: *const Guid, out: *mut *mut u1
     k.extend_from_slice(&guid_string(unsafe { &*g }));
     k.extend("\\ProgID".encode_utf16());
     let Some(v) = class_value(&k) else { return REGDB_E_CLASSNOTREG };
-    let p = CoTaskMemAlloc(v.len() as u32 * 2) as *mut u16;
+    let p = CoTaskMemAlloc(v.len() * 2) as *mut u16;
     if p.is_null() {
         return crate::E_OUTOFMEMORY;
     }
@@ -759,13 +778,13 @@ pub extern "stdcall" fn OleBuildVersion() -> u32 {
 }
 
 /// IStream::Read (vtable slot 3) or Write (slot 4) of four bytes.
-unsafe fn stream_io(stm: u32, slot: usize, p: *mut u8) -> u32 {
+unsafe fn stream_io(stm: usize, slot: usize, p: *mut u8) -> u32 {
     if stm == 0 {
         return crate::E_INVALIDARG;
     }
     unsafe {
         let vtbl = *(stm as *const *const usize);
-        let f: unsafe extern "stdcall" fn(u32, *mut u8, u32, *mut u32) -> u32 = core::mem::transmute(*vtbl.add(slot));
+        let f: unsafe extern "stdcall" fn(usize, *mut u8, u32, *mut u32) -> u32 = core::mem::transmute(*vtbl.add(slot));
         let mut n = 0u32;
         let hr = f(stm, p, 4, &mut n);
         if hr as i32 >= 0 && n != 4 { 0x8003_001E } else { hr } // STG_E_READFAULT
@@ -774,13 +793,13 @@ unsafe fn stream_io(stm: u32, slot: usize, p: *mut u8) -> u32 {
 
 /// CoMarshalHresult and CoUnmarshalHresult: the HRESULT's four bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoMarshalHresult(stm: u32, hr: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoMarshalHresult(stm: usize, hr: u32) -> u32 {
     let mut v = hr.to_le_bytes();
     unsafe { stream_io(stm, 4, v.as_mut_ptr()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoUnmarshalHresult(stm: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoUnmarshalHresult(stm: usize, out: *mut u32) -> u32 {
     if out.is_null() {
         return crate::E_INVALIDARG;
     }
@@ -818,14 +837,19 @@ pub unsafe extern "stdcall" fn CoRegisterPSClsid(iid: *const [u32; 4], class: *c
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CoSetProxyBlanket(_p: u32, _authn: u32, _authz: u32, _name: u32, _level: u32, _imp: u32, _id: u32, _caps: u32) -> u32 {
+pub extern "stdcall" fn CoSetProxyBlanket(_p: usize, _authn: u32, _authz: u32, _name: usize, _level: u32, _imp: u32, _id: usize, _caps: u32) -> u32 {
     crate::S_OK
 }
 
 /// What every call has: no authentication, the caller is impersonated.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoQueryProxyBlanket(_p: u32, authn: *mut u32, authz: *mut u32, name: *mut u32, level: *mut u32, imp: *mut u32, id: *mut u32, caps: *mut u32) -> u32 {
-    for (p, v) in [(authn, 10), (authz, 0), (name, 0), (level, 2), (imp, 3), (id, 0), (caps, 0)] {
+pub unsafe extern "stdcall" fn CoQueryProxyBlanket(_p: usize, authn: *mut u32, authz: *mut u32, name: *mut usize, level: *mut u32, imp: *mut u32, id: *mut usize, caps: *mut u32) -> u32 {
+    for p in [name, id] {
+        if !p.is_null() {
+            unsafe { p.write_unaligned(0) };
+        }
+    }
+    for (p, v) in [(authn, 10), (authz, 0), (level, 2), (imp, 3), (caps, 0)] {
         if !p.is_null() {
             unsafe { p.write_unaligned(v) };
         }

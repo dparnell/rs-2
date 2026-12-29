@@ -26,7 +26,14 @@ pub struct Bound {
 
 /// What comes before a descriptor: the element type, the IRecordInfo
 /// (FADF_RECORD) or the interface's GUID (FADF_HAVEIID, all 16 bytes).
-const PRE: u32 = 16;
+const PRE: usize = 16;
+/// The descriptor without its bounds.
+const HEAD: usize = size_of::<SafeArray>();
+
+fn descriptor_size(dims: u32) -> usize {
+    PRE + HEAD + size_of::<Bound>() * dims as usize
+}
+
 const FADF_RECORD: u16 = 0x20;
 const FADF_HAVEIID: u16 = 0x40;
 const FADF_HAVEVARTYPE: u16 = 0x80;
@@ -43,7 +50,7 @@ const E_UNEXPECTED: u32 = 0x8000_ffff;
 const FADF_PLACED: u16 = 0x1 | 0x2 | 0x4 | 0x10;
 
 unsafe fn bounds<'a>(a: *mut SafeArray) -> &'a mut [Bound] {
-    unsafe { core::slice::from_raw_parts_mut((a as *mut u8).add(16) as *mut Bound, (*a).dims as usize) }
+    unsafe { core::slice::from_raw_parts_mut((a as *mut u8).add(HEAD) as *mut Bound, (*a).dims as usize) }
 }
 
 /// The element type: the one kept before the descriptor
@@ -86,12 +93,12 @@ unsafe fn descriptor(vt: u16, dims: u32) -> Result<*mut SafeArray, u32> {
         VT_RECORD => 0,
         _ => variant::size_of(vt).ok_or(DISP_E_BADVARTYPE)?,
     };
-    let p = alloc_zeroed(PRE + 16 + 8 * dims);
+    let p = alloc_zeroed(descriptor_size(dims));
     if p.is_null() {
         return Err(E_OUTOFMEMORY);
     }
     unsafe {
-        let a = p.add(PRE as usize) as *mut SafeArray;
+        let a = p.add(PRE) as *mut SafeArray;
         (a as *mut u32).sub(1).write(vt as u32);
         (*a).dims = dims as u16;
         (*a).elem = elem;
@@ -114,9 +121,9 @@ unsafe fn create(vt: u16, given: &[Bound]) -> *mut SafeArray {
             *d = *g;
         }
         let n = count(a).saturating_mul((*a).elem);
-        (*a).data = alloc_zeroed(n);
+        (*a).data = alloc_zeroed(n as usize);
         if (*a).data.is_null() {
-            free((a as *mut u8).sub(PRE as usize));
+            free((a as *mut u8).sub(PRE));
             return core::ptr::null_mut();
         }
     }
@@ -137,15 +144,15 @@ pub unsafe extern "stdcall" fn SafeArrayCreateVector(vt: u32, lower: i32, n: u32
 }
 
 /// The IRecordInfo of an array of records.
-unsafe fn record_info(a: *mut SafeArray) -> u32 {
-    unsafe { if (*a).features & FADF_RECORD != 0 { *(a as *const u32).sub(1) } else { 0 } }
+unsafe fn record_info(a: *mut SafeArray) -> usize {
+    unsafe { if (*a).features & FADF_RECORD != 0 { *(a as *const usize).sub(1) } else { 0 } }
 }
 
 /// Free a descriptor, and its record type's reference.
 unsafe fn free_descriptor(a: *mut SafeArray) {
     unsafe {
         crate::release(record_info(a));
-        free((a as *mut u8).sub(PRE as usize));
+        free((a as *mut u8).sub(PRE));
     }
 }
 
@@ -157,7 +164,7 @@ unsafe fn clear_elements(a: *mut SafeArray, from: u32, to: u32) {
         let info = unsafe { record_info(a) };
         for i in from..to {
             if info != 0 {
-                unsafe { crate::call_method(info, 4, &[(*a).data.add((i * e) as usize) as u32]) };
+                unsafe { crate::call_method(info, 4, &[(*a).data.add((i * e) as usize) as usize]) };
             }
         }
         return;
@@ -193,12 +200,12 @@ pub unsafe extern "stdcall" fn SafeArrayAllocDescriptor(dims: u32, out: *mut *mu
         return E_INVALIDARG;
     }
     // No element type before it (VT_EMPTY): its elements own nothing.
-    let p = alloc_zeroed(PRE + 16 + 8 * dims);
+    let p = alloc_zeroed(descriptor_size(dims));
     if p.is_null() {
         return E_OUTOFMEMORY;
     }
     unsafe {
-        let a = p.add(PRE as usize) as *mut SafeArray;
+        let a = p.add(PRE) as *mut SafeArray;
         (*a).dims = dims as u16;
         *out = a;
     }
@@ -214,7 +221,7 @@ pub unsafe extern "stdcall" fn SafeArrayAllocData(a: *mut SafeArray) -> u32 {
     }
     unsafe {
         let n = count(a).saturating_mul((*a).elem);
-        (*a).data = alloc_zeroed(n.max(1));
+        (*a).data = alloc_zeroed(n.max(1) as usize);
         if (*a).data.is_null() {
             return E_OUTOFMEMORY;
         }
@@ -389,7 +396,7 @@ pub unsafe extern "stdcall" fn SafeArrayGetElement(a: *mut SafeArray, idx: *cons
             return variant::VariantCopy(out as *mut Variant, p as *const Variant);
         }
         if t == VT_RECORD {
-            return crate::call_method(record_info(a), 5, &[p as u32, out as u32]);
+            return crate::call_method(record_info(a), 5, &[p as usize, out as usize]);
         }
         core::ptr::copy_nonoverlapping(p, out, (*a).elem as usize);
         variant::own_value(t, out)
@@ -406,14 +413,14 @@ pub unsafe extern "stdcall" fn SafeArrayPutElement(a: *mut SafeArray, idx: *cons
         let t = vt(a);
         match t {
             VT_VARIANT => variant::VariantCopy(p as *mut Variant, v as *const Variant),
-            VT_RECORD => crate::call_method(record_info(a), 5, &[v as u32, p as u32]),
+            VT_RECORD => crate::call_method(record_info(a), 5, &[v as usize, p as usize]),
             VT_BSTR | VT_UNKNOWN | VT_DISPATCH => {
                 // `v` is the BSTR or the object itself.
-                let mut copy = v as u32;
-                let r = variant::own_value(t, &mut copy as *mut u32 as *mut u8);
+                let mut copy = v as usize;
+                let r = variant::own_value(t, &mut copy as *mut usize as *mut u8);
                 if r == S_OK {
                     variant::clear_value(t, p);
-                    *(p as *mut u32) = copy;
+                    *(p as *mut usize) = copy;
                 }
                 r
             }
@@ -447,7 +454,7 @@ pub unsafe extern "stdcall" fn SafeArrayRedim(a: *mut SafeArray, new: *const Bou
         if n < old {
             clear_elements(a, n, old);
         }
-        let d = realloc((*a).data, n.saturating_mul((*a).elem));
+        let d = realloc((*a).data, n.saturating_mul((*a).elem) as usize);
         if d.is_null() {
             bounds(a)[0] = keep;
             return E_OUTOFMEMORY;
@@ -471,13 +478,12 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
     }
     unsafe {
         let dims = (*a).dims as u32;
-        let size = PRE + 16 + 8 * dims;
-        let p = alloc_zeroed(size);
+        let p = alloc_zeroed(descriptor_size(dims));
         if p.is_null() {
             return E_OUTOFMEMORY;
         }
-        core::ptr::copy_nonoverlapping((a as *const u8).add(16), p.add(PRE as usize + 16), 8 * dims as usize);
-        let c = p.add(PRE as usize) as *mut SafeArray;
+        core::ptr::copy_nonoverlapping((a as *const u8).add(HEAD), p.add(PRE + HEAD), size_of::<Bound>() * dims as usize);
+        let c = p.add(PRE) as *mut SafeArray;
         (*c).dims = dims as u16;
         (*c).features = (*a).features & !FADF_PLACED;
         (*c).elem = (*a).elem;
@@ -486,7 +492,7 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
         crate::add_ref(record_info(c));
         let n = count(a);
         let e = (*a).elem;
-        (*c).data = alloc_zeroed(n.saturating_mul(e));
+        (*c).data = alloc_zeroed(n.saturating_mul(e) as usize);
         if (*c).data.is_null() {
             free(p);
             return E_OUTOFMEMORY;
@@ -507,7 +513,8 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
 unsafe fn before(a: *const SafeArray) -> usize {
     match unsafe { (*a).features } {
         f if f & FADF_HAVEIID != 0 => 16,
-        f if f & (FADF_HAVEVARTYPE | FADF_RECORD) != 0 => 4,
+        f if f & FADF_RECORD != 0 => crate::PTR,
+        f if f & FADF_HAVEVARTYPE != 0 => 4,
         _ => 0,
     }
 }
@@ -520,7 +527,7 @@ unsafe fn copy_elements(a: *mut SafeArray, c: *mut SafeArray, n: u32) -> u32 {
         if t == VT_RECORD {
             for i in 0..n {
                 let o = (i * e) as usize;
-                let r = crate::call_method(record_info(a), 5, &[(*a).data.add(o) as u32, (*c).data.add(o) as u32]);
+                let r = crate::call_method(record_info(a), 5, &[(*a).data.add(o) as usize, (*c).data.add(o) as usize]);
                 if r != S_OK {
                     return r;
                 }
@@ -579,7 +586,7 @@ pub unsafe extern "stdcall" fn SafeArrayAllocDescriptorEx(vt: u32, dims: u32, ou
 /// SafeArrayCreateEx: `extra` is the IRecordInfo of VT_RECORD elements,
 /// the IID of objects.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SafeArrayCreateEx(vt: u32, dims: u32, b: *const Bound, extra: u32) -> *mut SafeArray {
+pub unsafe extern "stdcall" fn SafeArrayCreateEx(vt: u32, dims: u32, b: *const Bound, extra: usize) -> *mut SafeArray {
     let none = core::ptr::null_mut();
     if b.is_null() || dims == 0 {
         return none;
@@ -592,7 +599,7 @@ pub unsafe extern "stdcall" fn SafeArrayCreateEx(vt: u32, dims: u32, b: *const B
         unsafe {
             let Ok(a) = descriptor(VT_RECORD, dims) else { return none };
             let mut size = 0u32;
-            crate::call_method(extra, 8, &[&mut size as *mut u32 as u32]);
+            crate::call_method(extra, 8, &[&mut size as *mut u32 as usize]);
             (*a).elem = size;
             (*a).features = 0;
             SafeArraySetRecordInfo(a, extra);
@@ -614,26 +621,26 @@ pub unsafe extern "stdcall" fn SafeArrayCreateEx(vt: u32, dims: u32, b: *const B
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SafeArrayCreateVectorEx(vt: u32, lower: i32, n: u32, extra: u32) -> *mut SafeArray {
+pub unsafe extern "stdcall" fn SafeArrayCreateVectorEx(vt: u32, lower: i32, n: u32, extra: usize) -> *mut SafeArray {
     unsafe { SafeArrayCreateEx(vt, 1, &Bound { count: n, lower }, extra) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SafeArraySetRecordInfo(a: *mut SafeArray, info: u32) -> u32 {
+pub unsafe extern "stdcall" fn SafeArraySetRecordInfo(a: *mut SafeArray, info: usize) -> u32 {
     if a.is_null() {
         return E_INVALIDARG;
     }
     unsafe {
         crate::add_ref(info);
         crate::release(record_info(a));
-        (a as *mut u32).sub(1).write(info);
+        (a as *mut usize).sub(1).write(info);
         (*a).features = (*a).features & !FADF_HAVEVARTYPE | FADF_RECORD;
     }
     S_OK
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn SafeArrayGetRecordInfo(a: *mut SafeArray, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn SafeArrayGetRecordInfo(a: *mut SafeArray, out: *mut usize) -> u32 {
     if a.is_null() || out.is_null() || unsafe { (*a).features } & FADF_RECORD == 0 {
         return E_INVALIDARG;
     }

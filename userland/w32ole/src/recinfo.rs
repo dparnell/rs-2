@@ -9,7 +9,7 @@ use crate::com::{Guid, IID_IUNKNOWN};
 use crate::typeinfo::{self, Vtbl};
 use crate::typelib::{self, TDesc, TypeLib};
 use crate::variant::{self, Variant, VT_BYREF, VT_EMPTY, VT_RECORD};
-use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, S_OK};
+use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, PTR, S_OK};
 
 const IID_IRECORDINFO: Guid = Guid { d1: 0x0000_002f, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
 const TYPE_E_FIELDNOTFOUND: u32 = 0x8002_8017;
@@ -20,7 +20,7 @@ struct Field {
     off: u32,
     /// Its VARIANT type (VT_RECORD: `rec`).
     vt: u16,
-    rec: u32,
+    rec: usize,
     /// The elements of an array in the record (1: no array).
     count: u32,
     size: u32,
@@ -28,7 +28,7 @@ struct Field {
 
 #[repr(C)]
 struct Rec {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     lib: &'static TypeLib,
     index: usize,
@@ -36,7 +36,7 @@ struct Rec {
     fields: Vec<Field>,
 }
 
-fn new_rec(lib: &'static TypeLib, index: usize) -> Result<u32, u32> {
+fn new_rec(lib: &'static TypeLib, index: usize) -> Result<usize, u32> {
     let info = &lib.infos[index];
     if info.kind != TKIND_RECORD {
         return Err(E_INVALIDARG);
@@ -47,7 +47,7 @@ fn new_rec(lib: &'static TypeLib, index: usize) -> Result<u32, u32> {
         describe(lib, &v.ty, &mut f, 0)?;
         fields.push(f);
     }
-    Ok(Box::into_raw(Box::new(Rec { vtbl: VTBL.ptr(), refs: 1, lib, index, size: info.size, fields })) as u32)
+    Ok(Box::into_raw(Box::new(Rec { vtbl: VTBL.ptr(), refs: 1, lib, index, size: info.size, fields })) as usize)
 }
 
 fn describe(lib: &'static TypeLib, t: &TDesc, f: &mut Field, depth: u32) -> Result<(), u32> {
@@ -57,12 +57,12 @@ fn describe(lib: &'static TypeLib, t: &TDesc, f: &mut Field, depth: u32) -> Resu
     match t {
         TDesc::Vt(vt) => {
             f.vt = *vt;
-            f.size = variant::size_of(*vt).unwrap_or(4);
+            f.size = if *vt == variant::VT_DECIMAL { 16 } else { variant::size_of(*vt).unwrap_or(4) };
         }
         TDesc::Ptr(_) => {
             // An object's interface, or some other pointer.
-            f.vt = variant::VT_UI4;
-            f.size = 4;
+            f.vt = if PTR == 8 { variant::VT_UI8 } else { variant::VT_UI4 };
+            f.size = PTR as u32;
             if let TDesc::Ptr(p) = t {
                 if let TDesc::User(h) = **p {
                     if lib.resolve(h).is_some_and(|(l, i, _)| matches!(l.infos[i].kind, 3 | 4 | 5)) {
@@ -73,7 +73,7 @@ fn describe(lib: &'static TypeLib, t: &TDesc, f: &mut Field, depth: u32) -> Resu
         }
         TDesc::SafeArray(e) => {
             f.vt = variant::VT_ARRAY | if let TDesc::Vt(v) = **e { v } else { 0 };
-            f.size = 4;
+            f.size = PTR as u32;
         }
         TDesc::CArray(e, dims) => {
             f.count = dims.iter().fold(1u32, |n, d| n.saturating_mul(d.0));
@@ -104,7 +104,7 @@ fn describe(lib: &'static TypeLib, t: &TDesc, f: &mut Field, depth: u32) -> Resu
     Ok(())
 }
 
-unsafe fn rec<'a>(p: u32) -> &'a mut Rec {
+unsafe fn rec<'a>(p: usize) -> &'a mut Rec {
     unsafe { &mut *(p as *mut Rec) }
 }
 
@@ -138,7 +138,7 @@ unsafe fn own(r: &Rec, p: *mut u8) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn query(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn query(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if iid.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -154,12 +154,12 @@ unsafe extern "stdcall" fn query(this: u32, iid: *const Guid, out: *mut u32) -> 
     E_NOINTERFACE
 }
 
-unsafe extern "stdcall" fn add_ref(this: u32) -> u32 {
+unsafe extern "stdcall" fn add_ref(this: usize) -> u32 {
     let r = unsafe { &*(&raw const rec(this).refs as *const core::sync::atomic::AtomicU32) };
     r.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1
 }
 
-unsafe extern "stdcall" fn release(this: u32) -> u32 {
+unsafe extern "stdcall" fn release(this: usize) -> u32 {
     let r = unsafe { &*(&raw const rec(this).refs as *const core::sync::atomic::AtomicU32) };
     let n = r.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) - 1;
     if n == 0 {
@@ -173,7 +173,7 @@ unsafe extern "stdcall" fn release(this: u32) -> u32 {
     n
 }
 
-unsafe extern "stdcall" fn record_init(this: u32, p: *mut u8) -> u32 {
+unsafe extern "stdcall" fn record_init(this: usize, p: *mut u8) -> u32 {
     if p.is_null() {
         return E_INVALIDARG;
     }
@@ -181,7 +181,7 @@ unsafe extern "stdcall" fn record_init(this: u32, p: *mut u8) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn record_clear(this: u32, p: *mut u8) -> u32 {
+unsafe extern "stdcall" fn record_clear(this: usize, p: *mut u8) -> u32 {
     if p.is_null() {
         return E_INVALIDARG;
     }
@@ -189,7 +189,7 @@ unsafe extern "stdcall" fn record_clear(this: u32, p: *mut u8) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn record_copy(this: u32, src: *const u8, dst: *mut u8) -> u32 {
+unsafe extern "stdcall" fn record_copy(this: usize, src: *const u8, dst: *mut u8) -> u32 {
     if src.is_null() || dst.is_null() {
         return E_INVALIDARG;
     }
@@ -204,7 +204,7 @@ unsafe extern "stdcall" fn record_copy(this: u32, src: *const u8, dst: *mut u8) 
     }
 }
 
-unsafe extern "stdcall" fn get_guid(this: u32, out: *mut Guid) -> u32 {
+unsafe extern "stdcall" fn get_guid(this: usize, out: *mut Guid) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -213,7 +213,7 @@ unsafe extern "stdcall" fn get_guid(this: u32, out: *mut Guid) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn get_name(this: u32, out: *mut *mut u16) -> u32 {
+unsafe extern "stdcall" fn get_name(this: usize, out: *mut *mut u16) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -222,7 +222,7 @@ unsafe extern "stdcall" fn get_name(this: u32, out: *mut *mut u16) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn get_size(this: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn get_size(this: usize, out: *mut u32) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -230,7 +230,7 @@ unsafe extern "stdcall" fn get_size(this: u32, out: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn get_typeinfo(this: u32, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn get_typeinfo(this: usize, out: *mut usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -247,27 +247,27 @@ fn find<'a>(r: &'a Rec, name: *const u16) -> Option<&'a Field> {
 
 /// A field as a VARIANT that points at it (VT_BYREF).
 fn field_ref(f: &Field, p: *mut u8) -> Variant {
-    let q = unsafe { p.add(f.off as usize) } as u32;
+    let q = unsafe { p.add(f.off as usize) } as usize;
     if f.vt == VT_RECORD {
-        Variant { vt: VT_RECORD | VT_BYREF, r: [0; 3], val: q as u64 | (f.rec as u64) << 32 }
+        Variant::record(VT_RECORD | VT_BYREF, q, f.rec)
     } else {
-        Variant { vt: f.vt | VT_BYREF, r: [0; 3], val: q as u64 }
+        Variant { vt: f.vt | VT_BYREF, r: [0; 3], x: [0; variant::X], val: q as u64 }
     }
 }
 
-unsafe extern "stdcall" fn get_field(this: u32, data: *mut u8, name: *const u16, out: *mut Variant) -> u32 {
+unsafe extern "stdcall" fn get_field(this: usize, data: *mut u8, name: *const u16, out: *mut Variant) -> u32 {
     if data.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
     let Some(f) = find(unsafe { rec(this) }, name) else { return TYPE_E_FIELDNOTFOUND };
     if f.vt == VT_RECORD {
-        let v = Variant { vt: VT_RECORD, r: [0; 3], val: data as u32 as u64 + f.off as u64 | (f.rec as u64) << 32 };
+        let v = Variant::record(VT_RECORD, data as usize + f.off as usize, f.rec);
         return unsafe { variant::VariantCopy(out, &v) };
     }
     unsafe { variant::VariantCopyInd(out, &field_ref(f, data)) }
 }
 
-unsafe extern "stdcall" fn get_field_nocopy(this: u32, data: *mut u8, name: *const u16, out: *mut Variant, ppv: *mut u32) -> u32 {
+unsafe extern "stdcall" fn get_field_nocopy(this: usize, data: *mut u8, name: *const u16, out: *mut Variant, ppv: *mut usize) -> u32 {
     if data.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -280,13 +280,13 @@ unsafe extern "stdcall" fn get_field_nocopy(this: u32, data: *mut u8, name: *con
         }
         *out = v;
         if !ppv.is_null() {
-            *ppv = v.val as u32;
+            *ppv = v.val as usize;
         }
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn put_field(this: u32, _flags: u32, data: *mut u8, name: *const u16, v: *const Variant) -> u32 {
+unsafe extern "stdcall" fn put_field(this: usize, _flags: u32, data: *mut u8, name: *const u16, v: *const Variant) -> u32 {
     if data.is_null() || v.is_null() {
         return E_INVALIDARG;
     }
@@ -297,9 +297,9 @@ unsafe extern "stdcall" fn put_field(this: u32, _flags: u32, data: *mut u8, name
         if v.vt & !VT_BYREF != VT_RECORD {
             return variant::DISP_E_TYPEMISMATCH;
         }
-        return unsafe { record_copy(f.rec, v.val as u32 as *const u8, p) };
+        return unsafe { record_copy(f.rec, v.val as usize as *const u8, p) };
     }
-    let mut t = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
+    let mut t = Variant { vt: VT_EMPTY, r: [0; 3], x: [0; variant::X], val: 0 };
     let r = unsafe { variant::VariantChangeType(&mut t, v, 2, f.vt as u32) };
     if r != S_OK {
         return r;
@@ -307,7 +307,7 @@ unsafe extern "stdcall" fn put_field(this: u32, _flags: u32, data: *mut u8, name
     unsafe {
         variant::clear_value(f.vt, p);
         if f.vt == variant::VT_DECIMAL || f.vt == variant::VT_VARIANT {
-            core::ptr::copy_nonoverlapping(&t as *const Variant as *const u8, p, 16);
+            core::ptr::copy_nonoverlapping(&t as *const Variant as *const u8, p, f.size as usize);
         } else {
             core::ptr::copy_nonoverlapping(&t.val as *const u64 as *const u8, p, f.size as usize);
         }
@@ -315,7 +315,7 @@ unsafe extern "stdcall" fn put_field(this: u32, _flags: u32, data: *mut u8, name
     S_OK
 }
 
-unsafe extern "stdcall" fn get_field_names(this: u32, n: *mut u32, names: *mut *mut u16) -> u32 {
+unsafe extern "stdcall" fn get_field_names(this: usize, n: *mut u32, names: *mut *mut u16) -> u32 {
     if n.is_null() {
         return E_INVALIDARG;
     }
@@ -332,25 +332,25 @@ unsafe extern "stdcall" fn get_field_names(this: u32, n: *mut u32, names: *mut *
     S_OK
 }
 
-unsafe extern "stdcall" fn is_matching(this: u32, other: u32) -> i32 {
+unsafe extern "stdcall" fn is_matching(this: usize, other: usize) -> i32 {
     if other == 0 {
         return 0;
     }
-    if unsafe { *(other as *const *const u32) } != VTBL.ptr() {
+    if unsafe { *(other as *const *const usize) } != VTBL.ptr() {
         let mut g = Guid::NULL;
         let mine = unsafe { rec(this) };
-        unsafe { crate::call_method(other, 6, &[&mut g as *mut Guid as u32]) };
+        unsafe { crate::call_method(other, 6, &[&mut g as *mut Guid as usize]) };
         return (g == mine.lib.infos[mine.index].guid) as i32;
     }
     let (a, b) = unsafe { (rec(this), rec(other)) };
     (a.lib.infos[a.index].guid == b.lib.infos[b.index].guid && a.size == b.size) as i32
 }
 
-unsafe extern "stdcall" fn record_create(this: u32) -> u32 {
-    alloc_zeroed(unsafe { rec(this).size }) as u32
+unsafe extern "stdcall" fn record_create(this: usize) -> usize {
+    alloc_zeroed(unsafe { rec(this).size } as usize) as usize
 }
 
-unsafe extern "stdcall" fn record_create_copy(this: u32, src: *const u8, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn record_create_copy(this: usize, src: *const u8, out: *mut usize) -> u32 {
     if src.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -362,7 +362,7 @@ unsafe extern "stdcall" fn record_create_copy(this: u32, src: *const u8, out: *m
     unsafe { record_copy(this, src, p as *mut u8) }
 }
 
-unsafe extern "stdcall" fn record_destroy(this: u32, p: *mut u8) -> u32 {
+unsafe extern "stdcall" fn record_destroy(this: usize, p: *mut u8) -> u32 {
     if !p.is_null() {
         unsafe { clear(rec(this), p) };
         free(p);
@@ -413,7 +413,7 @@ static VTBL: Vtbl<19> = Vtbl([
 ]);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetRecordInfoFromTypeInfo(info: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetRecordInfoFromTypeInfo(info: usize, out: *mut usize) -> u32 {
     if info == 0 || out.is_null() {
         return E_INVALIDARG;
     }
@@ -436,7 +436,7 @@ pub unsafe extern "stdcall" fn GetRecordInfoFromTypeInfo(info: u32, out: *mut u3
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetRecordInfoFromGuids(libid: *const Guid, major: u32, minor: u32, _lcid: u32, guid: *const Guid, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetRecordInfoFromGuids(libid: *const Guid, major: u32, minor: u32, _lcid: u32, guid: *const Guid, out: *mut usize) -> u32 {
     if libid.is_null() || guid.is_null() || out.is_null() {
         return E_INVALIDARG;
     }

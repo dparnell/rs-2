@@ -7,7 +7,7 @@ use crate::{alloc_zeroed, free, wstr};
 /// A new BSTR of `bytes` bytes, a copy of `src` if not null.
 pub unsafe fn alloc_bytes(src: *const u8, bytes: u32) -> *mut u16 {
     let Some(size) = bytes.checked_add(6) else { return core::ptr::null_mut() };
-    let p = alloc_zeroed(size);
+    let p = alloc_zeroed(size as usize);
     if p.is_null() {
         return core::ptr::null_mut();
     }

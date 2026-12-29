@@ -1,3 +1,3 @@
 fn main() {
-    w64build::run_part("w32ole");
+    w64build::run("w32ole");
 }

@@ -12,7 +12,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{CoTaskMemAlloc, Guid, IID_IUNKNOWN};
 use crate::typeinfo::Vtbl;
-use crate::{call_method, thunk, Global, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
+use crate::{at, call_method, thunk, Global, PTR, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
 
 const IID_IRUNNINGOBJECTTABLE: Guid = Guid::ole(0x0000_0010);
 const IID_IMONIKER: Guid = Guid::ole(0x0000_000f);
@@ -41,7 +41,7 @@ const MKSYS_ITEMMONIKER: u32 = 4;
 const MK_E_SYNTAX: u32 = 0x8004_01e4;
 const MK_E_INTERMEDIATEINTERFACENOTSUPPORTED: u32 = 0x8004_01e7;
 
-unsafe fn out(p: *mut u32, v: u32) -> u32 {
+unsafe fn out(p: *mut usize, v: usize) -> u32 {
     if p.is_null() {
         return E_POINTER;
     }
@@ -71,16 +71,16 @@ unsafe fn wstr(p: *const u16) -> Vec<u16> {
 }
 
 /// A moniker's display name, case folded (none if it gives none).
-fn key_of(mk: u32) -> Option<Vec<u16>> {
+fn key_of(mk: usize) -> Option<Vec<u16>> {
     if mk == 0 {
         return None;
     }
-    if unsafe { *(mk as *const *const u32) } == FILE_VTBL.ptr() {
+    if unsafe { *(mk as *const *const usize) } == FILE_VTBL.ptr() {
         return Some(lower(&unsafe { &*(mk as *const FileMk) }.path));
     }
     let bc = new_bind_ctx();
-    let mut name = 0u32;
-    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut u32 as u32]) };
+    let mut name = 0usize;
+    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut usize as usize]) };
     unsafe { call_method(bc, 2, &[]) };
     if r != S_OK || name == 0 {
         return None;
@@ -90,13 +90,13 @@ fn key_of(mk: u32) -> Option<Vec<u16>> {
     Some(lower(&s))
 }
 
-fn add_ref(p: u32) {
+fn add_ref(p: usize) {
     if p != 0 {
         unsafe { call_method(p, 1, &[]) };
     }
 }
 
-fn release(p: u32) {
+fn release(p: usize) {
     if p != 0 {
         unsafe { call_method(p, 2, &[]) };
     }
@@ -104,8 +104,9 @@ fn release(p: u32) {
 
 extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
     unsafe {
-        *this.add(1) += 1;
-        *this.add(1)
+        let refs = this.add(PTR / 4);
+        *refs += 1;
+        *refs
     }
 }
 
@@ -113,8 +114,8 @@ extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
 
 struct Entry {
     cookie: u32,
-    unk: u32,
-    mk: u32,
+    unk: usize,
+    mk: usize,
     key: Vec<u16>,
     /// FILETIME of the last change.
     time: u64,
@@ -132,16 +133,16 @@ static TABLE: Global<Table> = Global::new(Table { next: 1, entries: Vec::new() }
 /// The table object: one, never freed.
 #[repr(C)]
 struct Rot {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
 }
 
-static ROT: Global<u32> = Global::new(0);
+static ROT: Global<usize> = Global::new(0);
 
-fn rot() -> u32 {
+fn rot() -> usize {
     ROT.with(|r| {
         if *r == 0 {
-            *r = Box::into_raw(Box::new(Rot { vtbl: ROT_VTBL.ptr(), refs: 1 })) as u32;
+            *r = Box::into_raw(Box::new(Rot { vtbl: ROT_VTBL.ptr(), refs: 1 })) as usize;
         }
         *r
     })
@@ -160,7 +161,7 @@ unsafe extern "stdcall" {
     fn GetFileAttributesExW(name: *const u16, level: u32, d: *mut u32) -> i32;
 }
 
-unsafe extern "stdcall" fn rot_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn rot_query(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -173,15 +174,15 @@ unsafe extern "stdcall" fn rot_query(this: u32, iid: *const Guid, o: *mut u32) -
     }
 }
 
-extern "stdcall" fn rot_addref(_this: u32) -> u32 {
+extern "stdcall" fn rot_addref(_this: usize) -> u32 {
     2
 }
 
-extern "stdcall" fn rot_release(_this: u32) -> u32 {
+extern "stdcall" fn rot_release(_this: usize) -> u32 {
     1
 }
 
-unsafe extern "stdcall" fn rot_register(_this: u32, _flags: u32, unk: u32, mk: u32, cookie: *mut u32) -> u32 {
+unsafe extern "stdcall" fn rot_register(_this: usize, _flags: u32, unk: usize, mk: usize, cookie: *mut u32) -> u32 {
     if unk == 0 || mk == 0 || cookie.is_null() {
         return E_INVALIDARG;
     }
@@ -207,7 +208,7 @@ unsafe extern "stdcall" fn rot_register(_this: u32, _flags: u32, unk: u32, mk: u
     if dup { 0x0004_01e7 } else { S_OK }
 }
 
-extern "stdcall" fn rot_revoke(_this: u32, cookie: u32) -> u32 {
+extern "stdcall" fn rot_revoke(_this: usize, cookie: u32) -> u32 {
     let e = TABLE.with(|t| t.entries.iter().position(|e| e.cookie == cookie).map(|i| t.entries.remove(i)));
     match e {
         Some(e) => {
@@ -222,7 +223,7 @@ extern "stdcall" fn rot_revoke(_this: u32, cookie: u32) -> u32 {
     }
 }
 
-fn find<R>(mk: u32, f: impl FnOnce(&Entry) -> R) -> Option<R> {
+fn find<R>(mk: usize, f: impl FnOnce(&Entry) -> R) -> Option<R> {
     let key = key_of(mk)?;
     TABLE.with(|t| t.entries.iter().find(|e| e.key == key).map(f))
 }
@@ -243,7 +244,7 @@ fn hash(key: &[u16]) -> Guid {
 
 /// The object running under a moniker's name, here or in another
 /// process (a new reference).
-fn running(mk: u32) -> Option<u32> {
+fn running(mk: usize) -> Option<usize> {
     if let Some(unk) = find(mk, |e| e.unk) {
         add_ref(unk);
         return Some(unk);
@@ -251,15 +252,15 @@ fn running(mk: u32) -> Option<u32> {
     crate::rpc::shared_object(&hash(&key_of(mk)?))
 }
 
-fn is_running(mk: u32) -> bool {
+fn is_running(mk: usize) -> bool {
     find(mk, |_| ()).is_some() || key_of(mk).is_some_and(|k| crate::rpc::shared_time(&hash(&k)).is_some())
 }
 
-extern "stdcall" fn rot_is_running(_this: u32, mk: u32) -> u32 {
+extern "stdcall" fn rot_is_running(_this: usize, mk: usize) -> u32 {
     if is_running(mk) { S_OK } else { S_FALSE }
 }
 
-unsafe extern "stdcall" fn rot_get_object(_this: u32, mk: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn rot_get_object(_this: usize, mk: usize, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -270,7 +271,7 @@ unsafe extern "stdcall" fn rot_get_object(_this: u32, mk: u32, o: *mut u32) -> u
     }
 }
 
-unsafe extern "stdcall" fn rot_note_change(_this: u32, cookie: u32, ft: *const u64) -> u32 {
+unsafe extern "stdcall" fn rot_note_change(_this: usize, cookie: u32, ft: *const u64) -> u32 {
     if ft.is_null() {
         return E_INVALIDARG;
     }
@@ -287,7 +288,7 @@ unsafe extern "stdcall" fn rot_note_change(_this: u32, cookie: u32, ft: *const u
     if shared.is_some() { S_OK } else { E_INVALIDARG }
 }
 
-unsafe extern "stdcall" fn rot_time(_this: u32, mk: u32, ft: *mut u64) -> u32 {
+unsafe extern "stdcall" fn rot_time(_this: usize, mk: usize, ft: *mut u64) -> u32 {
     if ft.is_null() {
         return E_POINTER;
     }
@@ -300,8 +301,8 @@ unsafe extern "stdcall" fn rot_time(_this: u32, mk: u32, ft: *mut u64) -> u32 {
     }
 }
 
-unsafe extern "stdcall" fn rot_enum(_this: u32, o: *mut u32) -> u32 {
-    let mks: Vec<u32> = TABLE.with(|t| t.entries.iter().map(|e| e.mk).collect());
+unsafe extern "stdcall" fn rot_enum(_this: usize, o: *mut usize) -> u32 {
+    let mks: Vec<usize> = TABLE.with(|t| t.entries.iter().map(|e| e.mk).collect());
     for &m in &mks {
         add_ref(m);
     }
@@ -334,7 +335,7 @@ static ROT_VTBL: Vtbl<10> = Vtbl([
 
 /// GetRunningObjectTable: the process's table.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetRunningObjectTable(_reserved: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn GetRunningObjectTable(_reserved: u32, o: *mut usize) -> u32 {
     unsafe { out(o, rot()) }
 }
 
@@ -342,24 +343,24 @@ pub unsafe extern "stdcall" fn GetRunningObjectTable(_reserved: u32, o: *mut u32
 
 #[repr(C)]
 struct EnumMk {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
-    items: Vec<u32>,
+    items: Vec<usize>,
     pos: usize,
 }
 
-fn new_enum(items: Vec<u32>) -> u32 {
-    Box::into_raw(Box::new(EnumMk { vtbl: ENUM_VTBL.ptr(), refs: 1, items, pos: 0 })) as u32
+fn new_enum(items: Vec<usize>) -> usize {
+    Box::into_raw(Box::new(EnumMk { vtbl: ENUM_VTBL.ptr(), refs: 1, items, pos: 0 })) as usize
 }
 
-unsafe extern "stdcall" fn en_query(this: *mut EnumMk, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn en_query(this: *mut EnumMk, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_IENUMMONIKER {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -380,7 +381,7 @@ unsafe extern "stdcall" fn en_release(this: *mut EnumMk) -> u32 {
     }
 }
 
-unsafe extern "stdcall" fn en_next(this: &mut EnumMk, n: u32, o: *mut u32, got: *mut u32) -> u32 {
+unsafe extern "stdcall" fn en_next(this: &mut EnumMk, n: u32, o: *mut usize, got: *mut u32) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -408,7 +409,7 @@ extern "stdcall" fn en_reset(this: &mut EnumMk) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn en_clone(this: &mut EnumMk, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn en_clone(this: &mut EnumMk, o: *mut usize) -> u32 {
     for &m in &this.items {
         add_ref(m);
     }
@@ -434,31 +435,31 @@ enum Kind {
     /// An item of what is left of it: its delimiter's length in `path`.
     Item(usize),
     /// Monikers (references), left to right.
-    Composite(Vec<u32>),
+    Composite(Vec<usize>),
 }
 
 #[repr(C)]
 struct FileMk {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     /// The display name: a file's path, an item's delimiter and name.
     path: Vec<u16>,
     kind: Kind,
 }
 
-fn new_kind(path: Vec<u16>, kind: Kind) -> u32 {
-    Box::into_raw(Box::new(FileMk { vtbl: FILE_VTBL.ptr(), refs: 1, path, kind })) as u32
+fn new_kind(path: Vec<u16>, kind: Kind) -> usize {
+    Box::into_raw(Box::new(FileMk { vtbl: FILE_VTBL.ptr(), refs: 1, path, kind })) as usize
 }
 
-fn new_file(path: Vec<u16>) -> u32 {
+fn new_file(path: Vec<u16>) -> usize {
     new_kind(path, Kind::File)
 }
 
 /// A moniker's display name as it gives it.
-fn name_of(mk: u32) -> Vec<u16> {
+fn name_of(mk: usize) -> Vec<u16> {
     let bc = new_bind_ctx();
-    let mut name = 0u32;
-    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut u32 as u32]) };
+    let mut name = 0usize;
+    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut usize as usize]) };
     release(bc);
     if r != S_OK || name == 0 {
         return Vec::new();
@@ -469,10 +470,10 @@ fn name_of(mk: u32) -> Vec<u16> {
 }
 
 /// `a` then `b` (a new moniker; the parts of ours taken apart).
-fn compose(a: u32, b: u32) -> u32 {
+fn compose(a: usize, b: usize) -> usize {
     let mut parts = Vec::new();
     for m in [a, b] {
-        let mine = unsafe { *(m as *const *const u32) } == FILE_VTBL.ptr();
+        let mine = unsafe { *(m as *const *const usize) } == FILE_VTBL.ptr();
         match if mine { Some(&unsafe { &*(m as *const FileMk) }.kind) } else { None } {
             Some(Kind::Composite(v)) => parts.extend_from_slice(v),
             _ => parts.push(m),
@@ -486,14 +487,14 @@ fn compose(a: u32, b: u32) -> u32 {
     new_kind(path, Kind::Composite(parts))
 }
 
-unsafe extern "stdcall" fn fm_query(this: *mut FileMk, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_query(this: *mut FileMk, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_IMONIKER || *g == IID_IPERSIST || *g == IID_IPERSISTSTREAM {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -530,12 +531,12 @@ unsafe extern "stdcall" fn fm_class(this: &mut FileMk, o: *mut Guid) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn fm_dirty(_this: u32) -> u32 {
+extern "stdcall" fn fm_dirty(_this: usize) -> u32 {
     S_FALSE
 }
 
 /// Load: what Save wrote (the class was read before).
-unsafe extern "stdcall" fn fm_load(this: &mut FileMk, stm: u32) -> u32 {
+unsafe extern "stdcall" fn fm_load(this: &mut FileMk, stm: usize) -> u32 {
     let mut clsid = IID_IUNKNOWN;
     unsafe { fm_class(this, &mut clsid) };
     let Some(mk) = read_body(&clsid, &mut stream_reader(stm)) else { return E_FAIL };
@@ -546,18 +547,18 @@ unsafe extern "stdcall" fn fm_load(this: &mut FileMk, stm: u32) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn fm_save(this: u32, stm: u32, _clear: u32) -> u32 {
+extern "stdcall" fn fm_save(this: usize, stm: usize, _clear: u32) -> u32 {
     let Some(b) = to_bytes(this) else { return E_FAIL };
     let mut done = 0u32;
     // (OleSaveToStream has written the class.)
-    unsafe { call_method(stm, 4, &[b[16..].as_ptr() as u32, b.len() as u32 - 16, &mut done as *mut u32 as u32]) }
+    unsafe { call_method(stm, 4, &[b[16..].as_ptr() as usize, b.len() - 16, &mut done as *mut u32 as usize]) }
 }
 
 /// A moniker as Windows stores it (MS-OLEDS 2.3.3.1, MS-OSHARED
 /// 2.3.7.5 to 2.3.7.8): its class, then its data. None for one that isn't
 /// a file's, an item's or made of those.
-pub fn to_bytes(mk: u32) -> Option<Vec<u8>> {
-    if mk == 0 || unsafe { *(mk as *const *const u32) } != FILE_VTBL.ptr() {
+pub fn to_bytes(mk: usize) -> Option<Vec<u8>> {
+    if mk == 0 || unsafe { *(mk as *const *const usize) } != FILE_VTBL.ptr() {
         return None;
     }
     let m = unsafe { &*(mk as *const FileMk) };
@@ -603,19 +604,19 @@ pub fn to_bytes(mk: u32) -> Option<Vec<u8>> {
 type Read<'a> = dyn FnMut(usize) -> Option<Vec<u8>> + 'a;
 
 /// Reads of exactly so many bytes from a stream.
-pub fn stream_reader(stm: u32) -> impl FnMut(usize) -> Option<Vec<u8>> {
+pub fn stream_reader(stm: usize) -> impl FnMut(usize) -> Option<Vec<u8>> {
     move |n| {
         let mut b = alloc::vec![0u8; n];
         let mut got = 0u32;
         if n > 0 {
-            unsafe { call_method(stm, 3, &[b.as_mut_ptr() as u32, n as u32, &mut got as *mut u32 as u32]) };
+            unsafe { call_method(stm, 3, &[b.as_mut_ptr() as usize, n as usize, &mut got as *mut u32 as usize]) };
         }
         (got as usize == n).then_some(b)
     }
 }
 
 /// A stored moniker (a new one), its class first.
-pub fn read(get: &mut Read) -> Option<u32> {
+pub fn read(get: &mut Read) -> Option<usize> {
     let c: [u8; 16] = get(16)?.try_into().ok()?;
     read_body(&Guid::from_bytes(&c), get)
 }
@@ -625,8 +626,8 @@ pub fn is_ours(clsid: &Guid) -> bool {
     *clsid == CLSID_FILEMONIKER || *clsid == CLSID_ITEMMONIKER || *clsid == CLSID_COMPOSITEMONIKER
 }
 
-pub fn read_body(clsid: &Guid, get: &mut Read) -> Option<u32> {
-    let mut word = |get: &mut Read| -> Option<usize> {
+pub fn read_body(clsid: &Guid, get: &mut Read) -> Option<usize> {
+    let word = |get: &mut Read| -> Option<usize> {
         let n = u32::from_le_bytes(get(4)?.try_into().ok()?) as usize;
         (n <= 0x1_0000).then_some(n)
     };
@@ -666,7 +667,7 @@ pub fn read_body(clsid: &Guid, get: &mut Read) -> Option<u32> {
         Some(new_kind(path, Kind::Item(d)))
     } else if *clsid == CLSID_COMPOSITEMONIKER {
         let n = word(get)?;
-        let mut all = 0u32;
+        let mut all = 0usize;
         for _ in 0..n {
             // (One inside another would be no composite of OLE's.)
             let c: [u8; 16] = get(16)?.try_into().ok()?;
@@ -698,13 +699,13 @@ unsafe extern "stdcall" fn fm_size(this: &mut FileMk, o: *mut u64) -> u32 {
 /// BindToObject: the object registered as running under this name; else
 /// a file's, loaded by its class (IPersistFile), an item's from what is
 /// left of it (IOleItemContainer), a composite's from its parts.
-unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_bind(this: usize, bc: usize, left: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     unsafe { *o = 0 };
     if let Some(unk) = running(this) {
-        let r = unsafe { call_method(unk, 0, &[iid as u32, o as u32]) };
+        let r = unsafe { call_method(unk, 0, &[iid as usize, o as usize]) };
         release(unk);
         return r;
     }
@@ -718,16 +719,16 @@ unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Gu
             if r != S_OK {
                 return r;
             }
-            let mut pf = 0u32;
+            let mut pf = 0usize;
             // CLSCTX_SERVER
             let r = unsafe { crate::com::CoCreateInstance(&clsid, 0, 5, &IID_IPERSISTFILE, &mut pf) };
             if r != S_OK {
                 return r;
             }
             // Load(name, STGM_READWRITE | STGM_SHARE_DENY_NONE)
-            let mut r = unsafe { call_method(pf, 5, &[z.as_ptr() as u32, 0x42]) };
+            let mut r = unsafe { call_method(pf, 5, &[z.as_ptr() as usize, 0x42]) };
             if r & 0x8000_0000 == 0 {
-                r = unsafe { call_method(pf, 0, &[iid as u32, o as u32]) };
+                r = unsafe { call_method(pf, 0, &[iid as usize, o as usize]) };
             }
             release(pf);
             r
@@ -736,22 +737,22 @@ unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Gu
             if left == 0 {
                 return E_INVALIDARG;
             }
-            let mut c = 0u32;
-            let r = unsafe { call_method(left, 8, &[bc, 0, &IID_IOLEITEMCONTAINER as *const Guid as u32, &mut c as *mut u32 as u32]) };
+            let mut c = 0usize;
+            let r = unsafe { call_method(left, 8, &[bc, 0, &IID_IOLEITEMCONTAINER as *const Guid as usize, &mut c as *mut usize as usize]) };
             if r != S_OK {
                 return if r == E_NOINTERFACE { MK_E_INTERMEDIATEINTERFACENOTSUPPORTED } else { r };
             }
             let mut z = m.path[*d..].to_vec();
             z.push(0);
             // GetObject(item, BINDSPEED_INDEFINITE, bc, iid, ppv)
-            let r = unsafe { call_method(c, 6, &[z.as_ptr() as u32, 1, bc, iid as u32, o as u32]) };
+            let r = unsafe { call_method(c, 6, &[z.as_ptr() as usize, 1, bc, iid as usize, o as usize]) };
             release(c);
             r
         }
         Kind::Composite(v) => {
             let Some((&last, rest)) = v.split_last() else { return MK_E_NOOBJECT };
             let to_left = join(rest);
-            let r = unsafe { call_method(last, 8, &[bc, to_left, iid as u32, o as u32]) };
+            let r = unsafe { call_method(last, 8, &[bc, to_left, iid as usize, o as usize]) };
             release(to_left);
             r
         }
@@ -759,7 +760,7 @@ unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Gu
 }
 
 /// The composite of monikers (one: itself; none: 0).
-fn join(v: &[u32]) -> u32 {
+fn join(v: &[usize]) -> usize {
     let mut all = 0;
     for &p in v {
         let n = if all == 0 { new_join(&[p]) } else { compose(all, p) };
@@ -770,19 +771,19 @@ fn join(v: &[u32]) -> u32 {
 }
 
 /// One moniker alone is itself.
-fn new_join(v: &[u32]) -> u32 {
+fn new_join(v: &[usize]) -> usize {
     add_ref(v[0]);
     v[0]
 }
 
-unsafe extern "stdcall" fn fm_bind_storage(_this: u32, _bc: u32, _left: u32, _iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_bind_storage(_this: usize, _bc: usize, _left: usize, _iid: *const Guid, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn fm_reduce(this: u32, _bc: u32, _how: u32, left: *mut u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_reduce(this: usize, _bc: usize, _how: u32, left: *mut usize, o: *mut usize) -> u32 {
     let _ = left;
     if o.is_null() {
         return E_POINTER;
@@ -792,7 +793,7 @@ unsafe extern "stdcall" fn fm_reduce(this: u32, _bc: u32, _how: u32, left: *mut 
     MK_S_REDUCED_TO_SELF
 }
 
-unsafe extern "stdcall" fn fm_compose(this: u32, right: u32, only: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_compose(this: usize, right: usize, only: u32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -810,7 +811,7 @@ unsafe extern "stdcall" fn fm_compose(this: u32, right: u32, only: u32, o: *mut 
 
 /// Enum: a composite's parts, left to right or back (none: no
 /// enumerator).
-unsafe extern "stdcall" fn fm_enum(this: &FileMk, fwd: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_enum(this: &FileMk, fwd: u32, o: *mut usize) -> u32 {
     let e = match &this.kind {
         Kind::Composite(v) => {
             let mut v = v.clone();
@@ -825,7 +826,7 @@ unsafe extern "stdcall" fn fm_enum(this: &FileMk, fwd: u32, o: *mut u32) -> u32 
     unsafe { out(o, e) }
 }
 
-extern "stdcall" fn fm_is_equal(this: u32, other: u32) -> u32 {
+extern "stdcall" fn fm_is_equal(this: usize, other: usize) -> u32 {
     match (key_of(this), key_of(other)) {
         (Some(a), Some(b)) if a == b => S_OK,
         _ => S_FALSE,
@@ -834,11 +835,15 @@ extern "stdcall" fn fm_is_equal(this: u32, other: u32) -> u32 {
 
 unsafe extern "stdcall" fn fm_hash(this: &mut FileMk, o: *mut u32) -> u32 {
     let h = lower(&this.path).iter().fold(0u32, |h, &c| h.rotate_left(3) ^ c as u32);
-    unsafe { out(o, h) }
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = h };
+    S_OK
 }
 
 /// IsRunning: registered; or an item its running container says runs.
-extern "stdcall" fn fm_is_running(this: u32, bc: u32, left: u32, _newly: u32) -> u32 {
+extern "stdcall" fn fm_is_running(this: usize, bc: usize, left: usize, _newly: usize) -> u32 {
     if left == 0 && is_running(this) {
         return S_OK;
     }
@@ -855,12 +860,12 @@ extern "stdcall" fn fm_is_running(this: u32, bc: u32, left: u32, _newly: u32) ->
             if unsafe { call_method(left, 15, &[bc, 0, 0]) } != S_OK {
                 return S_FALSE;
             }
-            let mut c = 0u32;
+            let mut c = 0usize;
             if unsafe { BindMoniker(left, 0, &IID_IOLEITEMCONTAINER, &mut c) } != S_OK {
                 return S_FALSE;
             }
             let z: Vec<u16> = m.path[*d..].iter().copied().chain([0]).collect();
-            let r = unsafe { call_method(c, 8, &[z.as_ptr() as u32]) };
+            let r = unsafe { call_method(c, 8, &[z.as_ptr() as usize]) };
             release(c);
             if r == S_OK { S_OK } else { S_FALSE }
         }
@@ -870,7 +875,7 @@ extern "stdcall" fn fm_is_running(this: u32, bc: u32, left: u32, _newly: u32) ->
 
 /// GetTimeOfLastChange: the running object's, else the file's (of a
 /// composite, its first part's).
-unsafe extern "stdcall" fn fm_time(this: u32, bc: u32, _left: u32, ft: *mut u64) -> u32 {
+unsafe extern "stdcall" fn fm_time(this: usize, bc: usize, _left: usize, ft: *mut u64) -> u32 {
     let r = unsafe { rot_time(0, this, ft) };
     if r != MK_E_UNAVAILABLE {
         return r;
@@ -887,45 +892,45 @@ unsafe extern "stdcall" fn fm_time(this: u32, bc: u32, _left: u32, ft: *mut u64)
             unsafe { ft.write_unaligned(d[5] as u64 | (d[6] as u64) << 32) };
             S_OK
         }
-        Kind::Composite(v) => unsafe { call_method(v[0], 16, &[bc, 0, ft as u32]) },
+        Kind::Composite(v) => unsafe { call_method(v[0], 16, &[bc, 0, ft as usize]) },
         Kind::Item(_) => r,
     }
 }
 
-unsafe extern "stdcall" fn fm_inverse(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_inverse(_this: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     MK_E_NOINVERSE
 }
 
-unsafe extern "stdcall" fn fm_prefix(_this: u32, _other: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_prefix(_this: usize, _other: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     MK_E_NOPREFIX
 }
 
-unsafe extern "stdcall" fn fm_relative(_this: u32, _other: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_relative(_this: usize, _other: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn fm_name(this: &mut FileMk, _bc: u32, _left: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_name(this: &mut FileMk, _bc: usize, _left: usize, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
     let n = (this.path.len() + 1) * 2;
-    let p = CoTaskMemAlloc(n as u32) as *mut u16;
+    let p = CoTaskMemAlloc(n) as *mut u16;
     if p.is_null() {
         return crate::E_OUTOFMEMORY;
     }
     unsafe {
         core::ptr::copy_nonoverlapping(this.path.as_ptr(), p, this.path.len());
         *p.add(this.path.len()) = 0;
-        out(o, p as u32)
+        out(o, p as usize)
     }
 }
 
@@ -933,7 +938,7 @@ unsafe extern "stdcall" fn fm_name(this: &mut FileMk, _bc: u32, _left: u32, o: *
 /// named so far makes the moniker, as only it knows its items' names
 /// (Excel's "!Quick Tour!R15C1:R19C6" is one item). A file's class may do
 /// it without the file being loaded.
-unsafe extern "stdcall" fn fm_parse(this: u32, bc: u32, left: u32, name: *const u16, eaten: *mut u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_parse(this: usize, bc: usize, left: usize, name: *const u16, eaten: *mut u32, o: *mut usize) -> u32 {
     if eaten.is_null() || o.is_null() || name.is_null() || bc == 0 {
         return E_INVALIDARG;
     }
@@ -942,7 +947,7 @@ unsafe extern "stdcall" fn fm_parse(this: u32, bc: u32, left: u32, name: *const 
         *o = 0;
     }
     let iid = &IID_IPARSEDISPLAYNAME as *const Guid;
-    let mut p = 0u32;
+    let mut p = 0usize;
     let m = unsafe { &*(this as *const FileMk) };
     if let Kind::File = m.kind {
         if left != 0 {
@@ -967,7 +972,7 @@ unsafe extern "stdcall" fn fm_parse(this: u32, bc: u32, left: u32, name: *const 
     let r = unsafe {
         // RegisterObjectBound: it stays open while the context lives.
         call_method(bc, 3, &[p]);
-        call_method(p, 3, &[bc, name as u32, eaten as u32, o as u32])
+        call_method(p, 3, &[bc, name as usize, eaten as usize, o as usize])
     };
     release(p);
     r
@@ -979,7 +984,11 @@ unsafe extern "stdcall" fn fm_is_system(this: &mut FileMk, o: *mut u32) -> u32 {
         Kind::Item(_) => MKSYS_ITEMMONIKER,
         Kind::Composite(_) => MKSYS_GENERICCOMPOSITE,
     };
-    unsafe { out(o, k) }
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = k };
+    S_OK
 }
 
 thunk!(__fm_query, fm_query, 3);
@@ -1034,7 +1043,7 @@ static FILE_VTBL: Vtbl<23> = Vtbl([
 
 /// CreateFileMoniker: a moniker for the file `path`.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileMoniker(path: *const u16, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateFileMoniker(path: *const u16, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -1051,7 +1060,7 @@ pub unsafe extern "stdcall" fn CreateFileMoniker(path: *const u16, o: *mut u32) 
 
 /// CreateItemMoniker(delimiter, item, ppmk): its display name is both.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateItemMoniker(delim: *const u16, item: *const u16, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateItemMoniker(delim: *const u16, item: *const u16, o: *mut usize) -> u32 {
     if o.is_null() || item.is_null() {
         return E_INVALIDARG;
     }
@@ -1063,7 +1072,7 @@ pub unsafe extern "stdcall" fn CreateItemMoniker(delim: *const u16, item: *const
 
 /// CreateGenericComposite(first, rest, ppmk)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateGenericComposite(a: u32, b: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateGenericComposite(a: usize, b: usize, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -1078,12 +1087,12 @@ pub unsafe extern "stdcall" fn CreateGenericComposite(a: u32, b: u32, o: *mut u3
 
 /// BindMoniker(moniker, options, iid, ppv)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BindMoniker(mk: u32, _opts: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn BindMoniker(mk: usize, _opts: u32, iid: *const Guid, o: *mut usize) -> u32 {
     if mk == 0 || iid.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
     let bc = new_bind_ctx();
-    let r = unsafe { call_method(mk, 8, &[bc, 0, iid as u32, o as u32]) };
+    let r = unsafe { call_method(mk, 8, &[bc, 0, iid as usize, o as usize]) };
     release(bc);
     r
 }
@@ -1092,7 +1101,7 @@ pub unsafe extern "stdcall" fn BindMoniker(mk: u32, _opts: u32, iid: *const Guid
 /// class's to parse (IParseDisplayName); a file's path is a file moniker,
 /// and what follows it ("!item") is the object's in the file to parse.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eaten: *mut u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn MkParseDisplayName(bc: usize, name: *const u16, eaten: *mut u32, o: *mut usize) -> u32 {
     if name.is_null() || eaten.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
@@ -1106,7 +1115,7 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
         id.push(0);
         let mut clsid = IID_IUNKNOWN;
         if unsafe { crate::com::CLSIDFromProgID(id.as_ptr(), &mut clsid) } == S_OK {
-            let mut p = 0u32;
+            let mut p = 0usize;
             let mut r = unsafe { crate::com::CoGetClassObject(&clsid, 5, 0, &IID_IPARSEDISPLAYNAME, &mut p) };
             if r != S_OK {
                 r = unsafe { crate::com::CoCreateInstance(&clsid, 0, 5, &IID_IPARSEDISPLAYNAME, &mut p) };
@@ -1114,7 +1123,7 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
             if r != S_OK {
                 return r;
             }
-            let r = unsafe { call_method(p, 3, &[bc, name as u32, eaten as u32, o as u32]) };
+            let r = unsafe { call_method(p, 3, &[bc, name as usize, eaten as usize, o as usize]) };
             release(p);
             return r;
         }
@@ -1137,8 +1146,8 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
         let (mut mk, mut at) = (f, e);
         unsafe { *eaten = at as u32 };
         while at < n.len() {
-            let (mut ate, mut it) = (0u32, 0u32);
-            let r = unsafe { call_method(mk, 21, &[bc, 0, name.add(at) as u32, &mut ate as *mut u32 as u32, &mut it as *mut u32 as u32]) };
+            let (mut ate, mut it) = (0u32, 0usize);
+            let r = unsafe { call_method(mk, 21, &[bc, 0, name.add(at) as usize, &mut ate as *mut u32 as usize, &mut it as *mut usize as usize]) };
             if crate::tracing() {
                 let rest = alloc::string::String::from_utf16_lossy(&n[at..]);
                 crate::trace(format_args!("MkParseDisplayName: \"{rest}\": {r:#x}, {ate} read"));
@@ -1166,28 +1175,32 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
 
 #[repr(C)]
 struct BindCtx {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
-    bound: Vec<u32>,
-    /// BIND_OPTS2's words after cbStruct.
-    opts: [u32; 7],
+    bound: Vec<usize>,
+    /// BIND_OPTS2 (32 or 48 bytes): its cbStruct is set when it is given.
+    opts: [u8; OPTS],
     /// RegisterObjectParam's objects by key (URLMON's bind status
     /// callback is "_BSCB_Holder_").
-    params: Vec<(Vec<u16>, u32)>,
+    params: Vec<(Vec<u16>, usize)>,
 }
 
-fn new_bind_ctx() -> u32 {
-    Box::into_raw(Box::new(BindCtx { vtbl: BC_VTBL.ptr(), refs: 1, bound: Vec::new(), opts: [0, 2, 0, 0, 0, 0, 0], params: Vec::new() })) as u32
+const OPTS: usize = at(32, 48);
+
+fn new_bind_ctx() -> usize {
+    let mut opts = [0u8; OPTS];
+    opts[8] = 2; // grfMode: STGM_READWRITE
+    Box::into_raw(Box::new(BindCtx { vtbl: BC_VTBL.ptr(), refs: 1, bound: Vec::new(), opts, params: Vec::new() })) as usize
 }
 
-unsafe extern "stdcall" fn bc_query(this: *mut BindCtx, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bc_query(this: *mut BindCtx, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_IBINDCTX {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -1211,13 +1224,13 @@ unsafe extern "stdcall" fn bc_release(this: *mut BindCtx) -> u32 {
     }
 }
 
-extern "stdcall" fn bc_register_bound(this: &mut BindCtx, p: u32) -> u32 {
+extern "stdcall" fn bc_register_bound(this: &mut BindCtx, p: usize) -> u32 {
     add_ref(p);
     this.bound.push(p);
     S_OK
 }
 
-extern "stdcall" fn bc_revoke_bound(this: &mut BindCtx, p: u32) -> u32 {
+extern "stdcall" fn bc_revoke_bound(this: &mut BindCtx, p: usize) -> u32 {
     match this.bound.iter().position(|&b| b == p) {
         Some(i) => {
             this.bound.remove(i);
@@ -1239,9 +1252,9 @@ unsafe extern "stdcall" fn bc_set_opts(this: &mut BindCtx, p: *const u32) -> u32
     if p.is_null() {
         return E_INVALIDARG;
     }
-    let n = (unsafe { *p } as usize / 4).saturating_sub(1).min(7);
-    for i in 0..n {
-        this.opts[i] = unsafe { *p.add(1 + i) };
+    let n = (unsafe { *p } as usize).min(OPTS);
+    if n > 4 {
+        unsafe { core::ptr::copy_nonoverlapping((p as *const u8).add(4), this.opts.as_mut_ptr().add(4), n - 4) };
     }
     S_OK
 }
@@ -1250,18 +1263,18 @@ unsafe extern "stdcall" fn bc_get_opts(this: &mut BindCtx, p: *mut u32) -> u32 {
     if p.is_null() {
         return E_INVALIDARG;
     }
-    let n = (unsafe { *p } as usize / 4).saturating_sub(1).min(7);
-    for i in 0..n {
-        unsafe { *p.add(1 + i) = this.opts[i] };
+    let n = (unsafe { *p } as usize).min(OPTS);
+    if n > 4 {
+        unsafe { core::ptr::copy_nonoverlapping(this.opts.as_ptr().add(4), (p as *mut u8).add(4), n - 4) };
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn bc_rot(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bc_rot(_this: usize, o: *mut usize) -> u32 {
     unsafe { out(o, rot()) }
 }
 
-unsafe extern "stdcall" fn bc_register_param(this: &mut BindCtx, key: *const u16, p: u32) -> u32 {
+unsafe extern "stdcall" fn bc_register_param(this: &mut BindCtx, key: *const u16, p: usize) -> u32 {
     if key.is_null() {
         return E_INVALIDARG;
     }
@@ -1274,7 +1287,7 @@ unsafe extern "stdcall" fn bc_register_param(this: &mut BindCtx, key: *const u16
     S_OK
 }
 
-unsafe extern "stdcall" fn bc_get_param(this: &mut BindCtx, key: *const u16, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bc_get_param(this: &mut BindCtx, key: *const u16, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
@@ -1293,7 +1306,7 @@ unsafe extern "stdcall" fn bc_get_param(this: &mut BindCtx, key: *const u16, o: 
     }
 }
 
-unsafe extern "stdcall" fn bc_enum_param(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bc_enum_param(_this: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
@@ -1347,6 +1360,6 @@ static BC_VTBL: Vtbl<13> = Vtbl([
 /// CreateBindCtx: a bind context (its options; the objects bound in it
 /// released with it).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateBindCtx(_reserved: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateBindCtx(_reserved: u32, o: *mut usize) -> u32 {
     unsafe { out(o, new_bind_ctx()) }
 }

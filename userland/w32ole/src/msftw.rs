@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::com::Guid;
 use crate::typelib::*;
-use crate::{E_OUTOFMEMORY, S_OK};
+use crate::{E_OUTOFMEMORY, PTR, S_OK};
 
 const STG_E_WRITEFAULT: u32 = 0x8003_001d;
 const STG_E_ACCESSDENIED: u32 = 0x8003_0005;
@@ -34,6 +34,8 @@ impl Seg {
 }
 
 struct W<'a> {
+    /// The size of pointers in the file.
+    ptr: usize,
     lib: &'a TypeLib,
     impinfo: Seg,
     impfiles: Seg,
@@ -213,7 +215,7 @@ impl W<'_> {
             let ret = self.tdesc(&f.ret);
             recs.i32(ret);
             recs.i32(f.flags as i32);
-            recs.i16(f.ovft as i16);
+            recs.i16((f.ovft as usize / PTR * self.ptr) as i16);
             // The size of the FUNCDESC that OLEAUT32 rebuilds from this
             // record (it allocates that much): the FUNCDESC, an ELEMDESC a
             // parameter, its type descriptions and default values.
@@ -297,9 +299,9 @@ fn lhash(b: &[u8]) -> u32 {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateFileW"]
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disp: u32, flags: u32, tmpl: u32) -> u32;
     #[link_name = "W32KERN.WriteFile"]
-    fn WriteFile(h: u32, buf: *const u8, n: u32, done: *mut u32, ov: u32) -> i32;
+    fn WriteFile(h: u32, buf: *const u8, n: u32, done: *mut u32, ov: usize) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.GetSystemDirectoryW"]
@@ -322,7 +324,7 @@ fn inheritance(lib: &TypeLib, t: usize) -> i32 {
         cur = i;
     }
     let info = &lib.infos[t];
-    let inherited = if info.impls.is_empty() { 0 } else { (info.vft as usize / 4).saturating_sub(info.funcs.len()) };
+    let inherited = if info.impls.is_empty() { 0 } else { (info.vft as usize / PTR).saturating_sub(info.funcs.len()) };
     (inherited as i32) << 16 | depth
 }
 
@@ -340,6 +342,7 @@ fn desc_extra(t: &TDesc) -> usize {
 /// The bytes of a library's MSFT file.
 pub fn build(lib: &TypeLib) -> Vec<u8> {
     let mut w = W {
+        ptr: crate::create::file_ptr(lib.syskind),
         lib,
         impinfo: Seg::default(),
         impfiles: Seg::default(),
@@ -472,11 +475,11 @@ pub fn build(lib: &TypeLib) -> Vec<u8> {
         f[18] = -1;
         // A (not dual) dispinterface's vtable size is 4 bytes a method, as
         // Microsoft's files have it (OLEAUT32 reports IDispatch's 28).
-        let vft = if info.kind == TKIND_DISPATCH && info.flags & 0x40 == 0 { 4 * info.funcs.len() as i32 } else { info.vft as i32 };
+        let vft = if info.kind == TKIND_DISPATCH && info.flags & 0x40 == 0 { (w.ptr * info.funcs.len()) as i32 } else { (info.vft as usize / PTR * w.ptr) as i32 };
         f[19] = (nimpl as i32 & 0xffff) | vft << 16;
         // An interface's instance is its vtable pointer.
         let iface = matches!(info.kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS);
-        f[20] = if info.size == 0 && iface { 4 } else { info.size as i32 };
+        f[20] = if iface { w.ptr as i32 } else { info.size as i32 };
         f[21] = dt1;
         // An interface's inheritance: the functions it inherits (16-31)
         // and how deep it is (0-15).

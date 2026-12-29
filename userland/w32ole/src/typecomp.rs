@@ -10,7 +10,7 @@
 use crate::com::{Guid, IID_IUNKNOWN};
 use crate::typeinfo::*;
 use crate::typelib::*;
-use crate::{alloc_zeroed, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_OK};
+use crate::{alloc_zeroed, at, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const IID_ITYPECOMP: Guid = Guid::ole(0x0002_0403);
 const TYPE_E_TYPEMISMATCH: u32 = 0x8002_8ca0;
@@ -24,26 +24,26 @@ const DESCKIND_IMPLICITAPPOBJ: u32 = 4;
 
 #[repr(C)]
 struct TComp {
-    vtbl: *const u32,
+    vtbl: *const usize,
     lib: &'static TypeLib,
     /// The type, or None for the library's.
     info: Option<&'static TInfo>,
 }
 
 /// The ITypeComp of a library (`info` None) or of one of its types.
-pub fn object(lib: &'static TypeLib, info: Option<&'static TInfo>) -> u32 {
+pub fn object(lib: &'static TypeLib, info: Option<&'static TInfo>) -> usize {
     let key = 0x4000_0000 | info.map_or(0x3fff_ffff, |i| i.index << 1 | i.twin);
     lib.objs.with(|v| {
         if let Some(&(_, o)) = v.iter().find(|e| e.0 == key) {
             return o;
         }
-        let o = alloc::boxed::Box::leak(alloc::boxed::Box::new(TComp { vtbl: VTBL.ptr(), lib, info })) as *mut TComp as u32;
+        let o = alloc::boxed::Box::leak(alloc::boxed::Box::new(TComp { vtbl: VTBL.ptr(), lib, info })) as *mut TComp as usize;
         v.push((key, o));
         o
     })
 }
 
-unsafe extern "stdcall" fn query(this: u32, iid: *const Guid, out: *mut u32) -> u32 {
+unsafe extern "stdcall" fn query(this: usize, iid: *const Guid, out: *mut usize) -> u32 {
     if iid.is_null() || out.is_null() {
         return E_POINTER;
     }
@@ -88,11 +88,11 @@ fn bind_type(t: &'static TInfo, name: &[u16], flags: u16) -> Bound {
     if mismatch { Bound::Mismatch } else { Bound::None }
 }
 
-unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u32, flags: u32, out_ti: *mut u32, out_kind: *mut u32, out_ptr: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u32, flags: u32, out_ti: *mut usize, out_kind: *mut u32, out_ptr: *mut usize) -> u32 {
     if name.is_null() || out_ti.is_null() || out_kind.is_null() || out_ptr.is_null() {
         return E_INVALIDARG;
     }
-    let set = |ti: u32, kind: u32, p: u32| unsafe {
+    let set = |ti: usize, kind: u32, p: usize| unsafe {
         *out_ti = ti;
         *out_kind = kind;
         *out_ptr = p;
@@ -109,7 +109,7 @@ unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u
         if p == 0 {
             return Some(E_OUTOFMEMORY);
         }
-        set(ti as *const TInfo as u32, kind, p);
+        set(ti as *const TInfo as usize, kind, p);
         Some(S_OK)
     };
     let mut mismatch = false;
@@ -136,17 +136,17 @@ unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u
                 // The member belongs to the application object: a
                 // VARDESC of that object's type, with the coclass; the
                 // caller binds the name again in it.
-                let d = alloc_zeroed(36);
+                let d = alloc_zeroed(VARDESC);
                 if d.is_null() {
                     return E_OUTOFMEMORY;
                 }
                 unsafe {
                     (d as *mut i32).write_unaligned(MEMBERID_NIL);
-                    (d.add(12) as *mut u32).write_unaligned((i as u32) << 2);
-                    (d.add(16) as *mut u16).write_unaligned(VT_USERDEFINED);
-                    (d.add(32) as *mut u32).write_unaligned(1); // VAR_STATIC
+                    (d.add(at(12, 24)) as *mut u32).write_unaligned((i as u32) << 2);
+                    (d.add(at(16, 32)) as *mut u16).write_unaligned(VT_USERDEFINED);
+                    (d.add(at(32, 60)) as *mut u32).write_unaligned(1); // VAR_STATIC
                 }
-                set(t as *const TInfo as u32, DESCKIND_IMPLICITAPPOBJ, d as u32);
+                set(t as *const TInfo as usize, DESCKIND_IMPLICITAPPOBJ, d as usize);
                 return S_OK;
             }
             if let Some(r) = done(b) {
@@ -161,7 +161,7 @@ unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u
 }
 
 /// BindType: a type of the library by name (a type has none).
-unsafe extern "stdcall" fn bind_type_name(this: &'static TComp, name: *const u16, _hash: u32, out_ti: *mut u32, out_tc: *mut u32) -> u32 {
+unsafe extern "stdcall" fn bind_type_name(this: &'static TComp, name: *const u16, _hash: u32, out_ti: *mut usize, out_tc: *mut usize) -> u32 {
     if name.is_null() || out_ti.is_null() || out_tc.is_null() {
         return E_INVALIDARG;
     }
@@ -178,11 +178,11 @@ unsafe extern "stdcall" fn bind_type_name(this: &'static TComp, name: *const u16
     S_OK
 }
 
-extern "stdcall" fn add_ref(_this: u32) -> u32 {
+extern "stdcall" fn add_ref(_this: usize) -> u32 {
     2
 }
 
-extern "stdcall" fn release(_this: u32) -> u32 {
+extern "stdcall" fn release(_this: usize) -> u32 {
     1
 }
 

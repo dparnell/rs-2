@@ -22,8 +22,9 @@ use alloc::{boxed::Box, rc::Rc, vec::Vec};
 
 use crate::com::{CoTaskMemAlloc, CoTaskMemFree};
 use crate::invoke::{call_float, call_stdcall};
-use crate::ndr::{self, put32, u16at, u32at, u8at, Call, Contexts, RPC_X_BAD_STUB_DATA};
+use crate::ndr::{self, ptrat, putptr, u16at, u32at, u8at, Call, Contexts, RPC_X_BAD_STUB_DATA};
 use crate::wire::{Rd, Res, W};
+use crate::PTR;
 use crate::{thunk, wstr, GetCurrentProcessId, GetCurrentThreadId, Global};
 
 const RPC_S_OK: u32 = 0;
@@ -48,9 +49,9 @@ const ERROR_PIPE_BUSY: u32 = 231;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.RaiseException"]
-    fn RaiseException(code: u32, flags: u32, n: u32, args: *const u32);
+    fn RaiseException(code: u32, flags: u32, n: u32, args: *const usize);
     #[link_name = "W32KERN.CreateThread"]
-    fn CreateThread(sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32;
+    fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, tid: *mut u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
 }
@@ -123,9 +124,9 @@ const CONTEXT: u32 = 0x5458_4e43;
 /// A server's handle for the call it serves.
 const SERVING: u32 = 0x5652_4553;
 
-fn call_handle() -> u32 {
+fn call_handle() -> usize {
     static CALL: u32 = SERVING;
-    &CALL as *const u32 as u32
+    &CALL as *const u32 as usize
 }
 
 struct Binding {
@@ -160,15 +161,15 @@ fn clone(b: &Rc<Global<Binding>>) -> Rc<Global<Binding>> {
     COUNTS.with(|_| b.clone())
 }
 
-fn new_handle(magic: u32, number: u32, b: Rc<Global<Binding>>) -> u32 {
-    Box::into_raw(Box::new(Handle { magic, number, b })) as u32
+fn new_handle(magic: u32, number: u32, b: Rc<Global<Binding>>) -> usize {
+    Box::into_raw(Box::new(Handle { magic, number, b })) as usize
 }
 
-unsafe fn handle<'a>(h: u32, magic: u32) -> Option<&'a Handle> {
+unsafe fn handle<'a>(h: usize, magic: u32) -> Option<&'a Handle> {
     (h != 0 && h % 4 == 0 && unsafe { u32at(h) } == magic).then(|| unsafe { &*(h as *const Handle) })
 }
 
-unsafe fn drop_handle(h: u32) {
+unsafe fn drop_handle(h: usize) {
     let mut b = unsafe { Box::from_raw(h as *mut Handle) };
     b.magic = 0;
     let last = COUNTS.with(|_| {
@@ -267,7 +268,7 @@ fn parse(s: &[u16]) -> Option<(Vec<u16>, Vec<u16>)> {
 }
 
 unsafe fn give_w(s: &[u16], out: *mut *mut u16) -> u32 {
-    let p = CoTaskMemAlloc(2 * (s.len() as u32 + 1)) as *mut u16;
+    let p = CoTaskMemAlloc(2 * (s.len() + 1)) as *mut u16;
     if p.is_null() {
         return RPC_S_OUT_OF_MEMORY;
     }
@@ -280,7 +281,7 @@ unsafe fn give_w(s: &[u16], out: *mut *mut u16) -> u32 {
 }
 
 unsafe fn give_a(s: &[u16], out: *mut *mut u8) -> u32 {
-    let p = CoTaskMemAlloc(s.len() as u32 + 1);
+    let p = CoTaskMemAlloc(s.len() + 1);
     if p.is_null() {
         return RPC_S_OUT_OF_MEMORY;
     }
@@ -315,7 +316,7 @@ pub unsafe extern "stdcall" fn RpcStringBindingComposeA(uuid: *const u8, protseq
     unsafe { give_a(&compose(&wide(uuid), &wide(protseq), &wide(addr), &wide(endpoint), &wide(options)), out) }
 }
 
-fn from_string(s: &[u16], out: *mut u32) -> u32 {
+fn from_string(s: &[u16], out: *mut usize) -> u32 {
     let Some((protseq, endpoint)) = parse(s) else { return RPC_S_INVALID_STRING_BINDING };
     if !local(&protseq) {
         return RPC_S_PROTSEQ_NOT_SUPPORTED;
@@ -331,7 +332,7 @@ fn from_string(s: &[u16], out: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingFromStringBindingW(s: *const u16, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingFromStringBindingW(s: *const u16, out: *mut usize) -> u32 {
     if out.is_null() {
         return RPC_S_INVALID_ARG;
     }
@@ -339,7 +340,7 @@ pub unsafe extern "stdcall" fn RpcBindingFromStringBindingW(s: *const u16, out: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingFromStringBindingA(s: *const u8, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingFromStringBindingA(s: *const u8, out: *mut usize) -> u32 {
     if out.is_null() {
         return RPC_S_INVALID_ARG;
     }
@@ -347,7 +348,7 @@ pub unsafe extern "stdcall" fn RpcBindingFromStringBindingA(s: *const u8, out: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingToStringBindingW(h: u32, out: *mut *mut u16) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingToStringBindingW(h: usize, out: *mut *mut u16) -> u32 {
     match unsafe { handle(h, BINDING) } {
         Some(x) => unsafe { give_w(&x.b.with(|b| b.text.clone()), out) },
         None => RPC_S_INVALID_BINDING,
@@ -355,7 +356,7 @@ pub unsafe extern "stdcall" fn RpcBindingToStringBindingW(h: u32, out: *mut *mut
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingFree(h: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingFree(h: *mut usize) -> u32 {
     if h.is_null() || unsafe { handle(*h, BINDING) }.is_none() {
         return RPC_S_INVALID_BINDING;
     }
@@ -367,7 +368,7 @@ pub unsafe extern "stdcall" fn RpcBindingFree(h: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingCopy(h: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingCopy(h: usize, out: *mut usize) -> u32 {
     match unsafe { handle(h, BINDING) } {
         Some(x) => from_string(&x.b.with(|b| b.text.clone()), out),
         None => RPC_S_INVALID_BINDING,
@@ -376,18 +377,18 @@ pub unsafe extern "stdcall" fn RpcBindingCopy(h: u32, out: *mut u32) -> u32 {
 
 /// (There is nobody else to authenticate to on this machine.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcBindingSetAuthInfoExW(_h: u32, _name: u32, _level: u32, _svc: u32, _id: u32, _authz: u32, _qos: u32) -> u32 {
+pub extern "stdcall" fn RpcBindingSetAuthInfoExW(_h: usize, _name: usize, _level: u32, _svc: u32, _id: usize, _authz: u32, _qos: usize) -> u32 {
     RPC_S_OK
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcBindingSetAuthInfoW(_h: u32, _name: u32, _level: u32, _svc: u32, _id: u32, _authz: u32) -> u32 {
+pub extern "stdcall" fn RpcBindingSetAuthInfoW(_h: usize, _name: usize, _level: u32, _svc: u32, _id: usize, _authz: u32) -> u32 {
     RPC_S_OK
 }
 
 /// The client's side of a context handle its server is gone from.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcSsDestroyClientContext(h: *mut u32) {
+pub unsafe extern "stdcall" fn RpcSsDestroyClientContext(h: *mut usize) {
     unsafe {
         if !h.is_null() && handle(*h, CONTEXT).is_some() {
             drop_handle(*h);
@@ -422,16 +423,16 @@ pub extern "stdcall" fn I_RpcMapWin32Status(status: u32) -> u32 {
 
 /// The calls being served, by thread: (thread, connection, interface,
 /// association), the innermost last.
-static SERVED: Global<Vec<(u32, u32, u32, u32)>> = Global::new(Vec::new());
+static SERVED: Global<Vec<(u32, u32, usize, u32)>> = Global::new(Vec::new());
 
-fn serving() -> Option<(u32, u32, u32)> {
+fn serving() -> Option<(u32, usize, u32)> {
     let t = unsafe { GetCurrentThreadId() };
     SERVED.with(|s| s.iter().rev().find(|e| e.0 == t).map(|e| (e.1, e.2, e.3)))
 }
 
 /// Send a call on a connection and wait for its reply, serving callbacks
 /// of interface `spec` meanwhile.
-fn transact(h: u32, kind: u32, number: u32, spec: u32, body: &[u8]) -> Res<Vec<u8>> {
+fn transact(h: u32, kind: u32, number: u32, spec: usize, body: &[u8]) -> Res<Vec<u8>> {
     // (GUID and version, behind the structure's length.)
     let id = unsafe { core::slice::from_raw_parts((spec + 4) as *const u8, 20) };
     if !send(h, kind, number, &[id, body]) {
@@ -460,7 +461,7 @@ fn answer(h: u32, r: Res<Vec<u8>>) -> bool {
 }
 
 /// A call on a binding: on an idle connection of it, or a new one.
-fn call(b: &Global<Binding>, number: u32, spec: u32, body: &[u8]) -> Res<Vec<u8>> {
+fn call(b: &Global<Binding>, number: u32, spec: usize, body: &[u8]) -> Res<Vec<u8>> {
     let (mut h, pipe, assoc) = b.with(|b| (b.idle.pop(), b.pipe.clone(), b.assoc));
     loop {
         let (c, old) = match h.take() {
@@ -485,11 +486,12 @@ pub struct Proc {
     handle: u8,
     flags: u8,
     number: u32,
-    pub stack: u32,
+    /// The bytes of the arguments.
+    pub stack: usize,
     /// The explicit binding handle's description.
-    binding: u32,
+    binding: usize,
     pub robust: bool,
-    params: u32,
+    params: usize,
     pub count: u32,
 }
 
@@ -500,7 +502,7 @@ const PF_BASE: u32 = 0x40;
 const PF_VALUE: u32 = 0x80;
 const PF_SIMPLE_REF: u32 = 0x100;
 
-pub unsafe fn proc_at(p: u32) -> Proc {
+pub unsafe fn proc_at(p: usize) -> Proc {
     unsafe {
         let (handle, flags) = (u8at(p), u8at(p + 1));
         let mut q = p + if flags & 8 != 0 { 6 } else { 2 };
@@ -516,18 +518,32 @@ pub unsafe fn proc_at(p: u32) -> Proc {
         let mut robust = false;
         if oi2 & 0x40 != 0 {
             robust = u8at(q + 1) & 1 != 0;
-            q += u8at(q) as u32;
+            q += u8at(q) as usize;
         }
-        Proc { handle, flags, number, stack, binding, robust, params: q, count }
+        Proc { handle, flags, number: number as u32, stack, binding, robust, params: q, count }
+    }
+}
+
+/// Is the compound type `t`, passed by value, where the stack says? In
+/// Win64 it is if it does not fit a register.
+unsafe fn value_by_address(t: usize) -> bool {
+    unsafe {
+        crate::invoke::by_address(match u8at(t) {
+            0x15 | 0x16 | 0x1a => u16at(t + 2),
+            // An encapsulated union's arms, behind its tag.
+            0x2a => u16at(t + 2) + (u8at(t + 1) >> 4) as usize,
+            0xb4 => u16at(t + 4),
+            _ => PTR,
+        })
     }
 }
 
 /// A parameter: (flags, type, place on the stack, whether what the stack
 /// has there is its address).
-pub unsafe fn param(p: &Proc, i: u32, types: u32, stack: u32) -> (u32, u32, u32, bool) {
+pub unsafe fn param(p: &Proc, i: u32, types: usize, stack: usize) -> (u32, usize, usize, bool) {
     unsafe {
-        let d = p.params + 6 * i;
-        let (flags, at) = (u16at(d), stack + u16at(d + 2));
+        let d = p.params + 6 * i as usize;
+        let (flags, at) = (u16at(d) as u32, stack + u16at(d + 2));
         if flags & PF_BASE != 0 {
             return (flags, d + 4, at, flags & PF_SIMPLE_REF != 0);
         }
@@ -536,9 +552,9 @@ pub unsafe fn param(p: &Proc, i: u32, types: u32, stack: u32) -> (u32, u32, u32,
             return (flags, t, at, true);
         }
         match u8at(t) {
-            0x11 => (flags, if u8at(t + 1) & 8 != 0 { t + 2 } else { (t + 2).wrapping_add(ndr::i16at(t + 2) as u32) }, at, true),
+            0x11 => (flags, if u8at(t + 1) & 8 != 0 { t + 2 } else { (t + 2).wrapping_add(ndr::i16at(t + 2) as usize) }, at, true),
             0x12..=0x14 | 0x2f | 0x30 => (flags, t, at, false),
-            _ => (flags, t, at, flags & PF_VALUE == 0),
+            _ => (flags, t, at, flags & PF_VALUE == 0 || value_by_address(t)),
         }
     }
 }
@@ -549,9 +565,9 @@ struct ClientContexts {
 }
 
 impl Contexts for ClientContexts {
-    unsafe fn put(&mut self, at: u32, desc: u32, w: &mut W) -> Res<()> {
+    unsafe fn put(&mut self, at: usize, desc: usize, w: &mut W) -> Res<()> {
         unsafe {
-            let h = u32at(at);
+            let h = ptrat(at);
             match handle(h, CONTEXT) {
                 Some(c) => w.u32(c.number),
                 None if h == 0 && u8at(desc + 1) & 1 == 0 => w.u32(0),
@@ -562,10 +578,10 @@ impl Contexts for ClientContexts {
         }
     }
 
-    unsafe fn get(&mut self, at: u32, _desc: u32, r: &mut Rd) -> Res<()> {
+    unsafe fn get(&mut self, at: usize, _desc: usize, r: &mut Rd) -> Res<()> {
         unsafe {
             let n = r.u32()?;
-            let old = u32at(at);
+            let old = ptrat(at);
             let known = handle(old, CONTEXT).map(|c| c.number);
             if known == Some(n) {
                 return Ok(());
@@ -574,7 +590,7 @@ impl Contexts for ClientContexts {
                 drop_handle(old);
             }
             let b = self.b.as_ref().ok_or(RPC_S_INVALID_BINDING)?;
-            put32(at, if n == 0 { 0 } else { new_handle(CONTEXT, n, clone(b)) });
+            putptr(at, if n == 0 { 0 } else { new_handle(CONTEXT, n, clone(b)) });
             Ok(())
         }
     }
@@ -586,16 +602,16 @@ struct Association {
     id: u32,
     connections: u32,
     /// (number, the program's value, its rundown routine)
-    contexts: Vec<(u32, u32, u32)>,
+    contexts: Vec<(u32, usize, usize)>,
 }
 
 static ASSOCIATIONS: Global<Vec<Association>> = Global::new(Vec::new());
 
 struct ServerContexts {
     assoc: u32,
-    stub: u32,
+    stub: usize,
     /// The numbers of those read into variables.
-    read: Vec<(u32, u32)>,
+    read: Vec<(usize, u32)>,
 }
 
 impl ServerContexts {
@@ -605,9 +621,9 @@ impl ServerContexts {
 }
 
 impl Contexts for ServerContexts {
-    unsafe fn put(&mut self, at: u32, desc: u32, w: &mut W) -> Res<()> {
+    unsafe fn put(&mut self, at: usize, desc: usize, w: &mut W) -> Res<()> {
         static NEXT: Global<u32> = Global::new(0);
-        let value = unsafe { u32at(at) };
+        let value = unsafe { ptrat(at) };
         let mut number = self.read.iter().find(|e| e.0 == at).map_or(0, |e| e.1);
         if value == 0 {
             self.with(|a| a.contexts.retain(|c| c.0 != number))?;
@@ -619,21 +635,21 @@ impl Contexts for ServerContexts {
                 *n += 1;
                 *n
             });
-            let table = unsafe { u32at(self.stub + 0x10) };
-            let rundown = if table == 0 { 0 } else { unsafe { u32at(table + 4 * u8at(desc + 2) as u32) } };
+            let table = unsafe { ptrat(self.stub + 4 * PTR) };
+            let rundown = if table == 0 { 0 } else { unsafe { ptrat(table + PTR * u8at(desc + 2) as usize) } };
             self.with(|a| a.contexts.push((number, value, rundown)))?;
         }
         w.u32(number);
         Ok(())
     }
 
-    unsafe fn get(&mut self, at: u32, _desc: u32, r: &mut Rd) -> Res<()> {
+    unsafe fn get(&mut self, at: usize, _desc: usize, r: &mut Rd) -> Res<()> {
         let n = r.u32()?;
         let v = match n {
             0 => 0,
             _ => self.with(|a| a.contexts.iter().find(|c| c.0 == n).map(|c| c.1))?.ok_or(ERROR_INVALID_HANDLE)?,
         };
-        unsafe { put32(at, v) };
+        unsafe { putptr(at, v) };
         self.read.push((at, n));
         Ok(())
     }
@@ -641,17 +657,17 @@ impl Contexts for ServerContexts {
 
 /// The binding a call's client is to use: a callback goes to the client
 /// being served (None).
-unsafe fn binding_of(stub: u32, p: &Proc, stack: u32) -> Res<Option<Rc<Global<Binding>>>> {
+unsafe fn binding_of(stub: usize, p: &Proc, stack: usize) -> Res<Option<Rc<Global<Binding>>>> {
     unsafe {
         let h = match p.handle {
             0x34 => return Ok(None),
             // Implicit: the variable the stub names.
-            0x31..=0x33 => u32at(u32at(stub + 0xc)),
+            0x31..=0x33 => ptrat(ptrat(stub + 3 * PTR)),
             0 => {
                 let d = p.binding;
-                let mut h = u32at(stack + u16at(d + 2));
+                let mut h = ptrat(stack + u16at(d + 2));
                 if u8at(d + 1) & 0x80 != 0 && h != 0 {
-                    h = u32at(h);
+                    h = ptrat(h);
                 }
                 if u8at(d) == 0x30 {
                     return match handle(h, CONTEXT) {
@@ -662,8 +678,8 @@ unsafe fn binding_of(stub: u32, p: &Proc, stack: u32) -> Res<Option<Rc<Global<Bi
                 }
                 if u8at(d) == 0x31 {
                     // A generic handle: the program's bind routine.
-                    let pair = u32at(stub + 0x14) + 8 * u16at(d + 4);
-                    h = call_stdcall(u32at(pair), &[h]).0;
+                    let pair = ptrat(stub + 5 * PTR) + 2 * PTR * u16at(d + 4);
+                    h = call_stdcall(ptrat(pair), &[h]).0;
                 }
                 h
             }
@@ -674,17 +690,17 @@ unsafe fn binding_of(stub: u32, p: &Proc, stack: u32) -> Res<Option<Rc<Global<Bi
 }
 
 /// Make a call: its result (EAX, EDX).
-unsafe fn client_call(stub: u32, p: &Proc, stack: u32) -> Res<u64> {
+unsafe fn client_call(stub: usize, p: &Proc, stack: usize) -> Res<u64> {
     unsafe {
-        let spec = u32at(stub);
-        let types = u32at(stub + 0x20);
+        let spec = ptrat(stub);
+        let types = ptrat(stub + 8 * PTR);
         let b = binding_of(stub, p, stack)?;
         let mut contexts = ClientContexts { b: b.as_ref().map(clone) };
         let mut w = W::default();
         let mut c = Call { stub, stack, robust: p.robust, server: false, arena: Vec::new(), fresh: false, ctx: &mut contexts, visit: None };
-        let place = |at: u32, by_ref: bool| match by_ref {
-            true if u32at(at) == 0 => Err(RPC_X_NULL_REF_POINTER),
-            true => Ok(u32at(at)),
+        let place = |at: usize, by_ref: bool| match by_ref {
+            true if ptrat(at) == 0 => Err(RPC_X_NULL_REF_POINTER),
+            true => Ok(ptrat(at)),
             false => Ok(at),
         };
         for i in 0..p.count {
@@ -695,7 +711,7 @@ unsafe fn client_call(stub: u32, p: &Proc, stack: u32) -> Res<u64> {
             let at = place(at, by_ref)?;
             if flags & PF_IN != 0 {
                 if by_ref {
-                    w.u32(c.size_of(t, at)?);
+                    w.u32(c.size_of(t, at)? as u32);
                 }
                 c.put(t, at, at, &mut w)?;
             }
@@ -716,12 +732,12 @@ unsafe fn client_call(stub: u32, p: &Proc, stack: u32) -> Res<u64> {
             }
             c.fresh = flags & PF_IN == 0;
             if flags & PF_RETURN != 0 {
-                let at = result.as_mut_ptr() as u32;
+                let at = result.as_mut_ptr() as usize;
                 c.get(t, at, at, &mut r).map_err(bad_data)?;
             } else {
                 let at = place(at, by_ref)?;
                 if c.fresh && u8at(t) == 0x30 {
-                    put32(at, 0);
+                    putptr(at, 0);
                 }
                 c.get(t, at, at, &mut r).map_err(bad_data)?;
             }
@@ -735,8 +751,11 @@ fn bad_data(e: u32) -> u32 {
     if e == crate::wire::RPC_E_INVALID_DATA { RPC_X_BAD_STUB_DATA } else { e }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn NdrClientCall2(stub: u32, format: u32, args: u32) -> u64 {
+/// (In Win64 the arguments follow the format string, themselves: `args` is
+/// where they are, exports64.extra.)
+#[cfg_attr(target_arch = "x86", unsafe(no_mangle))]
+#[cfg_attr(target_arch = "x86_64", unsafe(export_name = "rs2_NdrClientCall2"))]
+pub unsafe extern "C" fn NdrClientCall2(stub: usize, format: usize, args: usize) -> u64 {
     unsafe {
         let p = proc_at(format);
         let e = match client_call(stub, &p, args) {
@@ -747,13 +766,13 @@ pub unsafe extern "C" fn NdrClientCall2(stub: u32, format: u32, args: u32) -> u6
             crate::trace(format_args!("rpc: call {} failed: {e}", p.number));
         }
         // [comm_status] and [fault_status] parameters take the error.
-        let table = u32at(stub + 0x34);
+        let table = ptrat(stub + crate::at(0x34, 96));
         if p.flags & 0x20 != 0 && table != 0 {
-            let d = table + 4 * p.number + if matches!(e, RPC_S_SERVER_UNAVAILABLE | RPC_S_CALL_FAILED) { 0 } else { 2 };
+            let d = table + 4 * p.number as usize + if matches!(e, RPC_S_SERVER_UNAVAILABLE | RPC_S_CALL_FAILED) { 0 } else { 2 };
             match ndr::i16at(d) {
                 -1 => return e as u64,
                 o if o >= 0 => {
-                    put32(u32at(args + o as u32), e);
+                    (ptrat(args + o as usize) as *mut u32).write_unaligned(e);
                     return 0;
                 }
                 _ => {}
@@ -766,78 +785,87 @@ pub unsafe extern "C" fn NdrClientCall2(stub: u32, format: u32, args: u32) -> u6
 
 // ---- The server ----
 
+/// RPC_MESSAGE.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Message {
+    handle: usize,
+    data_rep: u32,
+    buffer: usize,
+    len: u32,
+    number: u32,
+    syntax: usize,
+    spec: usize,
+    reserved: usize,
+    epv: usize,
+    context: usize,
+    flags: u32,
+}
+
 /// An interface's procedure called with the bytes of its parameters, by
 /// way of its dispatch table (NdrServerCall2): the reply's bytes.
-fn dispatch(spec: u32, epv: u32, number: u32, data: &[u8], h: u32, assoc: u32) -> Res<Vec<u8>> {
+fn dispatch(spec: usize, epv: usize, number: u32, data: &[u8], h: u32, assoc: u32) -> Res<Vec<u8>> {
     unsafe {
-        let table = u32at(spec + 0x2c);
+        let table = ptrat(spec + crate::at(0x2c, 48));
         if table == 0 || number >= u32at(table) {
             return Err(RPC_S_PROCNUM_OUT_OF_RANGE);
         }
-        let f = u32at(u32at(table + 4) + 4 * number);
-        // RPC_MESSAGE
-        let mut m = [0u32; 11];
-        m[0] = call_handle();
-        m[1] = 0x10;
-        m[2] = data.as_ptr() as u32;
-        m[3] = data.len() as u32;
-        m[4] = number;
-        m[6] = spec;
-        m[8] = epv;
+        let f = ptrat(ptrat(table + PTR) + PTR * number as usize);
+        let mut m = Message { handle: call_handle(), data_rep: 0x10, buffer: data.as_ptr() as usize, len: data.len() as u32, number, spec, epv, ..Default::default() };
         let t = GetCurrentThreadId();
         SERVED.with(|s| s.push((t, h, spec, assoc)));
-        call_stdcall(f, &[m.as_mut_ptr() as u32]);
+        call_stdcall(f, &[&mut m as *mut Message as usize]);
         SERVED.with(|s| {
             if let Some(i) = s.iter().rposition(|e| e.0 == t) {
                 s.remove(i);
             }
         });
         let m = core::hint::black_box(m);
-        if m[7] != SERVING {
+        if m.reserved != SERVING as usize {
             // A stub of another kind served it.
             return Err(RPC_S_CALL_FAILED);
         }
-        let reply = *Box::from_raw(m[2] as *mut Vec<u8>);
-        if m[10] != 0 { Err(m[10]) } else { Ok(reply) }
+        let reply = *Box::from_raw(m.buffer as *mut Vec<u8>);
+        if m.flags != 0 { Err(m.flags) } else { Ok(reply) }
     }
 }
 
 /// The dispatch tables' entry: calls the interface's routine with the
 /// parameters in the message, and leaves the reply there.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NdrServerCall2(m: *mut u32) {
+pub unsafe extern "stdcall" fn NdrServerCall2(m: *mut Message) {
     unsafe {
-        let g = |i: usize| *m.add(i);
-        let data = core::slice::from_raw_parts(g(2) as *const u8, g(3) as usize);
-        let (reply, e) = match server_call(g(6), g(8), g(4), data) {
+        let g = &mut *m;
+        let data = core::slice::from_raw_parts(g.buffer as *const u8, g.len as usize);
+        let (reply, e) = match server_call(g.spec, g.epv, g.number, data) {
             Ok(b) => (b, 0),
             Err(e) => (Vec::new(), bad_data(e)),
         };
         if e != 0 && crate::tracing() {
-            crate::trace(format_args!("rpc: serving {} failed: {e}", g(4)));
+            crate::trace(format_args!("rpc: serving {} failed: {e}", g.number));
         }
-        *m.add(2) = Box::into_raw(Box::new(reply)) as u32;
-        *m.add(7) = SERVING;
-        *m.add(10) = e;
+        g.buffer = Box::into_raw(Box::new(reply)) as usize;
+        g.reserved = SERVING as usize;
+        g.flags = e;
     }
 }
 
-unsafe fn server_call(spec: u32, epv: u32, number: u32, data: &[u8]) -> Res<Vec<u8>> {
+unsafe fn server_call(spec: usize, epv: usize, number: u32, data: &[u8]) -> Res<Vec<u8>> {
     unsafe {
         // MIDL_SERVER_INFO
-        let info = u32at(spec + 0x3c);
+        let info = ptrat(spec + crate::at(0x3c, 80));
         if info == 0 {
             return Err(RPC_S_UNKNOWN_IF);
         }
-        let stub = u32at(info);
-        let p = proc_at(u32at(info + 8) + u16at(u32at(info + 0xc) + 2 * number));
-        let types = u32at(stub + 0x20);
-        let mut args = alloc::vec![0u32; p.stack as usize / 4 + 2];
-        let stack = args.as_mut_ptr() as u32;
+        let stub = ptrat(info);
+        let p = proc_at(ptrat(info + 2 * PTR) + u16at(ptrat(info + 3 * PTR) + 2 * number as usize));
+        let types = ptrat(stub + 8 * PTR);
+        let mut args = alloc::vec![0usize; p.stack / PTR + 2];
+        let stack = args.as_mut_ptr() as usize;
         let mut contexts = ServerContexts { assoc: serving().map_or(0, |s| s.2), stub, read: Vec::new() };
         let mut c = Call { stub, stack, robust: p.robust, server: true, arena: Vec::new(), fresh: false, ctx: &mut contexts, visit: None };
         if p.handle == 0 && u8at(p.binding) == 0x32 {
-            put32(stack + u16at(p.binding + 2), call_handle());
+            putptr(stack + u16at(p.binding + 2), call_handle());
         }
         let mut r = Rd::new(data);
         for i in 0..p.count {
@@ -847,40 +875,40 @@ unsafe fn server_call(spec: u32, epv: u32, number: u32, data: &[u8]) -> Res<Vec<
             }
             let mut to = at;
             if by_ref {
-                let n = r.u32()?;
+                let n = r.u32()? as usize;
                 to = c.block(n)?;
-                put32(at, to);
+                putptr(at, to);
             }
             c.get(t, to, to, &mut r)?;
         }
         let mut ret = 0;
-        let mut words = p.stack / 4;
+        let mut words = p.stack / PTR;
         for i in 0..p.count {
             let (flags, t, at, by_ref) = param(&p, i, types, stack);
             if flags & PF_RETURN != 0 {
                 ret = t;
-                words = (at - stack) / 4;
+                words = (at - stack) / PTR;
             } else if flags & (PF_IN | PF_OUT) == PF_OUT && by_ref {
                 let to = c.out(t)?;
-                put32(at, to);
+                putptr(at, to);
             }
         }
-        let routines = if epv != 0 { epv } else { u32at(info + 4) };
-        let f = u32at(routines + 4 * number);
+        let routines = if epv != 0 { epv } else { ptrat(info + PTR) };
+        let f = ptrat(routines + PTR * number as usize);
         if crate::tracing() {
-            crate::trace(format_args!("rpc: {number} ({f:#x}) {:x?}", &args[..words as usize]));
+            crate::trace(format_args!("rpc: {number} ({f:#x}) {:x?}", &args[..words]));
         }
-        let given = core::slice::from_raw_parts(stack as *const u32, words as usize).to_vec();
+        let given = core::slice::from_raw_parts(stack as *const usize, words).to_vec();
         let mut result = [0u32; 2];
         match if ret != 0 { u8at(ret) } else { 0 } {
-            0x0a => result[0] = (call_float(f, &given) as f32).to_bits(),
+            0x0a => result[0] = call_float(f, &given, false) as u32,
             0x0c => {
-                let v = call_float(f, &given).to_bits();
+                let v = call_float(f, &given, true);
                 result = [v as u32, (v >> 32) as u32];
             }
             _ => {
                 let (a, d) = call_stdcall(f, &given);
-                result = [a, d];
+                result = [a as u32, d];
             }
         }
         let mut w = W::default();
@@ -890,9 +918,9 @@ unsafe fn server_call(spec: u32, epv: u32, number: u32, data: &[u8]) -> Res<Vec<
                 continue;
             }
             let at = if flags & PF_RETURN != 0 {
-                result.as_mut_ptr() as u32
+                result.as_mut_ptr() as usize
             } else if by_ref {
-                u32at(at)
+                ptrat(at)
             } else {
                 at
             };
@@ -903,9 +931,9 @@ unsafe fn server_call(spec: u32, epv: u32, number: u32, data: &[u8]) -> Res<Vec<
 }
 
 struct Interface {
-    spec: u32,
-    epv: u32,
-    callback: u32,
+    spec: usize,
+    epv: usize,
+    callback: usize,
 }
 
 struct Server {
@@ -952,16 +980,16 @@ fn use_endpoint(protseq: &[u16], endpoint: &[u16]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcServerUseProtseqEpW(protseq: *const u16, _max: u32, endpoint: *const u16, _sd: u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcServerUseProtseqEpW(protseq: *const u16, _max: u32, endpoint: *const u16, _sd: usize) -> u32 {
     use_endpoint(unsafe { wstr(protseq) }, unsafe { wstr(endpoint) })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcServerUseProtseqEpA(protseq: *const u8, _max: u32, endpoint: *const u8, _sd: u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcServerUseProtseqEpA(protseq: *const u8, _max: u32, endpoint: *const u8, _sd: usize) -> u32 {
     use_endpoint(&unsafe { wide(protseq) }, &unsafe { wide(endpoint) })
 }
 
-fn register(spec: u32, epv: u32, callback: u32) -> u32 {
+fn register(spec: usize, epv: usize, callback: usize) -> u32 {
     if spec == 0 {
         return RPC_S_INVALID_ARG;
     }
@@ -975,17 +1003,17 @@ fn register(spec: u32, epv: u32, callback: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcServerRegisterIf(spec: u32, _ty: u32, epv: u32) -> u32 {
+pub extern "stdcall" fn RpcServerRegisterIf(spec: usize, _ty: usize, epv: usize) -> u32 {
     register(spec, epv, 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcServerRegisterIfEx(spec: u32, _ty: u32, epv: u32, flags: u32, _max: u32, callback: u32) -> u32 {
+pub extern "stdcall" fn RpcServerRegisterIfEx(spec: usize, _ty: usize, epv: usize, flags: u32, _max: u32, callback: usize) -> u32 {
     auto_listen(flags, register(spec, epv, callback))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcServerRegisterIf2(spec: u32, _ty: u32, epv: u32, flags: u32, _max: u32, _size: u32, callback: u32) -> u32 {
+pub extern "stdcall" fn RpcServerRegisterIf2(spec: usize, _ty: usize, epv: usize, flags: u32, _max: u32, _size: u32, callback: usize) -> u32 {
     auto_listen(flags, register(spec, epv, callback))
 }
 
@@ -998,7 +1026,7 @@ fn auto_listen(flags: u32, rc: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcServerUnregisterIf(spec: u32, _ty: u32, _wait: u32) -> u32 {
+pub extern "stdcall" fn RpcServerUnregisterIf(spec: usize, _ty: usize, _wait: u32) -> u32 {
     SERVER.with(|s| {
         let n = s.interfaces.len();
         s.interfaces.retain(|i| spec != 0 && i.spec != spec);
@@ -1007,14 +1035,14 @@ pub extern "stdcall" fn RpcServerUnregisterIf(spec: u32, _ty: u32, _wait: u32) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcServerUnregisterIfEx(spec: u32, ty: u32, _rundown: i32) -> u32 {
+pub extern "stdcall" fn RpcServerUnregisterIfEx(spec: usize, ty: usize, _rundown: i32) -> u32 {
     RpcServerUnregisterIf(spec, ty, 0)
 }
 
 /// Run `f` (a thunk) on a thread of its own with `arg`.
-fn thread(f: unsafe extern "C" fn(), arg: u32) -> bool {
+fn thread(f: unsafe extern "C" fn(), arg: usize) -> bool {
     let mut tid = 0;
-    let h = unsafe { CreateThread(0, 0, f as usize as u32, arg, 0, &mut tid) };
+    let h = unsafe { CreateThread(0, 0, f as usize, arg, 0, &mut tid) };
     if h != 0 {
         unsafe { CloseHandle(h) };
     }
@@ -1022,12 +1050,12 @@ fn thread(f: unsafe extern "C" fn(), arg: u32) -> bool {
 }
 
 fn listen_at(pipe: Vec<u8>, h: u32) {
-    let arg = Box::into_raw(Box::new((pipe, h))) as u32;
+    let arg = Box::into_raw(Box::new((pipe, h))) as usize;
     thread(__rpc_accept, arg);
 }
 
 /// Takes an endpoint's connections.
-unsafe extern "stdcall" fn accept(arg: u32) -> u32 {
+unsafe extern "stdcall" fn accept(arg: usize) -> u32 {
     let (pipe, mut h) = *unsafe { Box::from_raw(arg as *mut (Vec<u8>, u32)) };
     while h != 0 {
         let rc = unsafe { os2::DosConnectNPipe(h) };
@@ -1036,7 +1064,7 @@ unsafe extern "stdcall" fn accept(arg: u32) -> u32 {
             break;
         }
         let next = instance(&pipe);
-        if rc != 0 || !thread(__rpc_serve, h) {
+        if rc != 0 || !thread(__rpc_serve, h as usize) {
             unsafe { os2::DosClose(h) };
         }
         h = next;
@@ -1047,7 +1075,8 @@ unsafe extern "stdcall" fn accept(arg: u32) -> u32 {
 thunk!(__rpc_accept, accept, 1);
 
 /// Serves a connection until the client closes it.
-unsafe extern "stdcall" fn serve(h: u32) -> u32 {
+unsafe extern "stdcall" fn serve(h: usize) -> u32 {
+    let h = h as u32;
     if let Some((K_HELLO, _, b)) = receive(h) {
         let mut r = Rd::new(&b);
         let client = (r.u32().unwrap_or(0), r.u32().unwrap_or(0));
@@ -1091,7 +1120,7 @@ unsafe extern "stdcall" fn serve(h: u32) -> u32 {
 
 thunk!(__rpc_serve, serve, 1);
 
-fn serve_call(h: u32, assoc: u32, number: u32, b: &[u8], allowed: &mut Vec<u32>) -> Res<Vec<u8>> {
+fn serve_call(h: u32, assoc: u32, number: u32, b: &[u8], allowed: &mut Vec<usize>) -> Res<Vec<u8>> {
     let id = b.get(..20).ok_or(RPC_X_BAD_STUB_DATA)?;
     let (spec, epv, callback) = SERVER
         .with(|s| {
@@ -1108,7 +1137,7 @@ fn serve_call(h: u32, assoc: u32, number: u32, b: &[u8], allowed: &mut Vec<u32>)
         // The program's say on who may call.
         let t = unsafe { GetCurrentThreadId() };
         SERVED.with(|s| s.push((t, h, spec, assoc)));
-        let (rc, _) = unsafe { call_stdcall(callback, &[spec, call_handle()]) };
+        let rc = unsafe { call_stdcall(callback, &[spec, call_handle()]).0 } as u32;
         SERVED.with(|s| {
             if let Some(i) = s.iter().rposition(|e| e.0 == t) {
                 s.remove(i);
@@ -1156,7 +1185,7 @@ pub extern "stdcall" fn RpcMgmtWaitServerListen() -> u32 {
 
 /// Stops this process's server (of another's nothing is asked).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcMgmtStopServerListening(h: u32) -> u32 {
+pub extern "stdcall" fn RpcMgmtStopServerListening(h: usize) -> u32 {
     if h != 0 {
         return 5;
     }
@@ -1171,7 +1200,7 @@ pub extern "stdcall" fn RpcMgmtStopServerListening(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcMgmtIsServerListening(h: u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcMgmtIsServerListening(h: usize) -> u32 {
     if h == 0 {
         return if SERVER.with(|s| s.listening) { RPC_S_OK } else { RPC_S_NOT_LISTENING };
     }
@@ -1192,7 +1221,7 @@ pub unsafe extern "stdcall" fn RpcMgmtIsServerListening(h: u32) -> u32 {
 /// This process's calls: RPC_STATS_VECTOR (calls in and out, packets in
 /// and out).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcMgmtInqStats(_h: u32, out: *mut *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcMgmtInqStats(_h: usize, out: *mut *mut u32) -> u32 {
     let p = CoTaskMemAlloc(20) as *mut u32;
     if p.is_null() {
         return RPC_S_OUT_OF_MEMORY;
@@ -1218,13 +1247,18 @@ pub unsafe extern "stdcall" fn RpcMgmtStatsVectorFree(p: *mut *mut u32) -> u32 {
 
 fn impersonate(on: bool) -> u32 {
     // (The TEB's IsImpersonating, for W32ADV's OpenThreadToken.)
-    unsafe { core::arch::asm!("mov fs:[0xf9c], {}", in(reg) on as u32, options(nostack, preserves_flags)) };
+        unsafe {
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("mov fs:[0xf9c], {}", in(reg) on as u32, options(nostack, preserves_flags));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("mov gs:[0x179c], {:e}", in(reg) on as u32, options(nostack, preserves_flags));
+    }
     RPC_S_OK
 }
 
 /// (Programs all run as the one user.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcImpersonateClient(_h: u32) -> u32 {
+pub extern "stdcall" fn RpcImpersonateClient(_h: usize) -> u32 {
     if serving().is_some() { impersonate(true) } else { RPC_S_NO_CALL_ACTIVE }
 }
 
@@ -1234,20 +1268,20 @@ pub extern "stdcall" fn RpcRevertToSelf() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RpcRevertToSelfEx(_h: u32) -> u32 {
+pub extern "stdcall" fn RpcRevertToSelfEx(_h: usize) -> u32 {
     impersonate(false)
 }
 
 /// The client as authenticated by NTLM, its calls private (a local one).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn RpcBindingInqAuthClientW(_h: u32, privs: *mut u32, name: *mut *mut u16, level: *mut u32, svc: *mut u32, authz: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn RpcBindingInqAuthClientW(_h: usize, privs: *mut usize, name: *mut *mut u16, level: *mut u32, svc: *mut u32, authz: *mut u32) -> u32 {
     if serving().is_none() {
         return RPC_S_NO_CALL_ACTIVE;
     }
     static USER: [u16; 5] = [b'U' as u16, b'S' as u16, b'E' as u16, b'R' as u16, 0];
     unsafe {
         if !privs.is_null() {
-            *privs = USER.as_ptr() as u32;
+            *privs = USER.as_ptr() as usize;
         }
         if !name.is_null() {
             *name = core::ptr::null_mut();
@@ -1262,11 +1296,11 @@ pub unsafe extern "stdcall" fn RpcBindingInqAuthClientW(_h: u32, privs: *mut u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NdrOleAllocate(n: u32) -> u32 {
-    CoTaskMemAlloc(n) as u32
+pub extern "stdcall" fn NdrOleAllocate(n: usize) -> usize {
+    CoTaskMemAlloc(n) as usize
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NdrOleFree(p: u32) {
-    unsafe { CoTaskMemFree(p as *mut u8) };
+pub unsafe extern "stdcall" fn NdrOleFree(p: usize) {
+    CoTaskMemFree(p as *mut u8);
 }

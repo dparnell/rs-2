@@ -489,8 +489,8 @@ unsafe extern "stdcall" {
 
 /// OleIconToCursor: an icon as a cursor (one is the other here).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleIconToCursor(_inst: u32, icon: u32) -> u32 {
-    unsafe { CopyIcon(icon) }
+pub unsafe extern "stdcall" fn OleIconToCursor(_inst: usize, icon: u32) -> usize {
+    crate::handle(unsafe { CopyIcon(icon) })
 }
 
 /// OLE_COLOR to COLORREF: 0x80000000 | n is system colour n, the rest
@@ -511,7 +511,7 @@ pub unsafe extern "stdcall" fn OleTranslateColor(clr: u32, _hpal: u32, out: *mut
 // Pictures (IPicture) and property frames: not here yet.
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleLoadPicture(_stream: u32, _size: i32, _keep: i32, _iid: u32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleLoadPicture(_stream: usize, _size: i32, _keep: i32, _iid: usize, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -519,7 +519,7 @@ pub unsafe extern "stdcall" fn OleLoadPicture(_stream: u32, _size: i32, _keep: i
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreatePictureIndirect(_desc: u32, _iid: u32, _own: i32, out: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreatePictureIndirect(_desc: usize, _iid: usize, _own: i32, out: *mut usize) -> u32 {
     if !out.is_null() {
         unsafe { *out = 0 };
     }
@@ -527,12 +527,12 @@ pub unsafe extern "stdcall" fn OleCreatePictureIndirect(_desc: u32, _iid: u32, _
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleCreatePropertyFrameIndirect(_params: u32) -> u32 {
+pub extern "stdcall" fn OleCreatePropertyFrameIndirect(_params: usize) -> u32 {
     E_NOTIMPL
 }
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "stdcall" fn OleCreatePropertyFrame(_owner: u32, _x: u32, _y: u32, _caption: u32, _n: u32, _objs: u32, _npages: u32, _pages: u32, _lcid: u32, _res: u32, _res2: u32) -> u32 {
+pub extern "stdcall" fn OleCreatePropertyFrame(_owner: u32, _x: u32, _y: u32, _caption: usize, _n: u32, _objs: usize, _npages: u32, _pages: usize, _lcid: u32, _res: u32, _res2: usize) -> u32 {
     E_NOTIMPL
 }

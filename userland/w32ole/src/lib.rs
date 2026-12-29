@@ -71,6 +71,7 @@ mod sltg;
 mod storage;
 mod stub;
 mod sxs;
+#[cfg(target_arch = "x86")]
 mod thunks;
 mod typecomp;
 mod typeinfo;
@@ -83,8 +84,24 @@ mod variant;
 mod varmath;
 mod wire;
 
+#[cfg(target_arch = "x86_64")]
+include!(concat!(env!("OUT_DIR"), "/w64.rs"));
+
+/// The size of a pointer, handle, WPARAM or LPARAM (docs/WIN64.md).
+pub const PTR: usize = size_of::<usize>();
+
+/// An offset in a structure: in the 32-bit and in the 64-bit one.
+pub const fn at(o32: usize, o64: usize) -> usize {
+    if PTR == 8 { o64 } else { o32 }
+}
+
+/// A handle to return, or for a structure: sign-extended in Win64.
+pub const fn handle(h: u32) -> usize {
+    h as i32 as isize as usize
+}
+
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.start")]
+#[cfg_attr(target_arch = "x86", unsafe(link_section = ".text.start"))]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
@@ -108,54 +125,54 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
     pub fn GetSystemTimeAsFileTime(ft: *mut u64);
     #[link_name = "W32KERN.LocalAlloc"]
-    pub fn LocalAlloc(flags: u32, n: u32) -> u32;
+    pub fn LocalAlloc(flags: u32, n: usize) -> usize;
     #[link_name = "W32KERN.LocalReAlloc"]
-    pub fn LocalReAlloc(h: u32, n: u32, flags: u32) -> u32;
+    pub fn LocalReAlloc(h: usize, n: usize, flags: u32) -> usize;
     #[link_name = "W32KERN.LocalFree"]
-    pub fn LocalFree(h: u32) -> u32;
+    pub fn LocalFree(h: usize) -> usize;
     #[link_name = "W32KERN.LocalSize"]
-    pub fn LocalSize(h: u32) -> u32;
+    pub fn LocalSize(h: usize) -> usize;
 }
 
 const LMEM_ZEROINIT: u32 = 0x40;
 const LMEM_MOVEABLE: u32 = 0x2;
 
 /// `n` zeroed bytes (null if there is no memory).
-pub fn alloc_zeroed(n: u32) -> *mut u8 {
+pub fn alloc_zeroed(n: usize) -> *mut u8 {
     unsafe { LocalAlloc(LMEM_ZEROINIT, n.max(1)) as *mut u8 }
 }
 
 /// Resize a block from [`alloc_zeroed`] (its new bytes zeroed).
-pub fn realloc(p: *mut u8, n: u32) -> *mut u8 {
+pub fn realloc(p: *mut u8, n: usize) -> *mut u8 {
     if p.is_null() {
         return alloc_zeroed(n);
     }
-    unsafe { LocalReAlloc(p as u32, n.max(1), LMEM_MOVEABLE | LMEM_ZEROINIT) as *mut u8 }
+    unsafe { LocalReAlloc(p as usize, n.max(1), LMEM_MOVEABLE | LMEM_ZEROINIT) as *mut u8 }
 }
 
 pub fn free(p: *mut u8) {
     if !p.is_null() {
-        unsafe { LocalFree(p as u32) };
+        unsafe { LocalFree(p as usize) };
     }
 }
 
 /// A COM object's IUnknown::AddRef (vtable slot 1) or Release (slot 2).
-pub unsafe fn unknown_call(obj: u32, slot: usize) -> u32 {
+pub unsafe fn unknown_call(obj: usize, slot: usize) -> u32 {
     if obj == 0 {
         return 0;
     }
     unsafe {
-        let vtbl = *(obj as *const *const u32);
-        let f: unsafe extern "stdcall" fn(u32) -> u32 = core::mem::transmute(*vtbl.add(slot));
+        let vtbl = *(obj as *const *const usize);
+        let f: unsafe extern "stdcall" fn(usize) -> u32 = core::mem::transmute(*vtbl.add(slot));
         f(obj)
     }
 }
 
-pub unsafe fn add_ref(obj: u32) {
+pub unsafe fn add_ref(obj: usize) {
     unsafe { unknown_call(obj, 1) };
 }
 
-pub unsafe fn release(obj: u32) {
+pub unsafe fn release(obj: usize) {
     unsafe { unknown_call(obj, 2) };
 }
 
@@ -234,6 +251,7 @@ impl<T> Global<T> {
 /// realigns the stack to 16 bytes for Rust, copies the `$n` 4-byte
 /// arguments, calls `$target` and returns as stdcall. Programs get the
 /// thunk's address (`$label`) in vtables.
+#[cfg(target_arch = "x86")]
 #[macro_export]
 macro_rules! thunk {
     ($label:ident, $target:path, $n:expr) => {
@@ -268,26 +286,51 @@ macro_rules! thunk {
     };
 }
 
+/// In Win64 a function can be called as it is; the label is its other
+/// name. (`$n` counts the 32-bit stack's dwords.)
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! thunk {
+    ($label:ident, $target:path, $n:expr) => {
+        core::arch::global_asm!(
+            concat!(".globl ", stringify!($label)),
+            concat!(stringify!($label), ":"),
+            "jmp {f}",
+            f = sym $target,
+        );
+        unsafe extern "C" {
+            fn $label();
+        }
+    };
+}
 
-/// Call a COM method: slot `slot` of `obj`'s vtable, with `args` (each 4
-/// bytes; `obj` goes first). Returns EAX.
-pub unsafe fn call_method(obj: u32, slot: usize, args: &[u32]) -> u32 {
+/// Call a COM method: slot `slot` of `obj`'s vtable, with `args` (each as
+/// `call_stdcall` takes them; `obj` goes first). Returns EAX.
+pub unsafe fn call_method(obj: usize, slot: usize, args: &[usize]) -> u32 {
     unsafe {
-        let vtbl = *(obj as *const *const u32);
+        let vtbl = *(obj as *const *const usize);
         let f = *vtbl.add(slot);
         let mut all = alloc::vec::Vec::with_capacity(args.len() + 1);
         all.push(obj);
         all.extend_from_slice(args);
-        invoke::call_stdcall(f, &all).0
+        invoke::call_stdcall(f, &all).0 as u32
     }
 }
 
 /// QueryInterface on `obj` (null on failure).
-pub unsafe fn query(obj: u32, iid: &com::Guid) -> u32 {
+pub unsafe fn query(obj: usize, iid: &com::Guid) -> usize {
     if obj == 0 {
         return 0;
     }
-    let mut out = 0u32;
-    let r = unsafe { call_method(obj, 0, &[iid as *const com::Guid as u32, &mut out as *mut u32 as u32]) };
+    let mut out = 0usize;
+    let r = unsafe { call_method(obj, 0, &[iid as *const com::Guid as usize, &mut out as *mut usize as usize]) };
     if r == S_OK { out } else { 0 }
+}
+
+/// f64's `%` calls it; x64 Windows targets take it from the C library,
+/// which these DLLs do without.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+extern "C" fn fmod(a: f64, b: f64) -> f64 {
+    libm::fmod(a, b)
 }

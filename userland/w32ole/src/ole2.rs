@@ -10,7 +10,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{guid_string, CoTaskMemAlloc, CoTaskMemFree, Guid, IID_IUNKNOWN};
 use crate::typeinfo::Vtbl;
-use crate::{call_method, thunk, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use crate::{at, call_method, handle, thunk, PTR, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
 
 pub const IID_ISEQUENTIALSTREAM: Guid =
     Guid { d1: 0x0c73_3a30, d2: 0x2a1c, d3: 0x11ce, d4: [0xad, 0xe5, 0x00, 0xaa, 0x00, 0x44, 0x77, 0x3d] };
@@ -32,21 +32,21 @@ const REGDB_E_READREGDB: u32 = 0x8004_0150;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GlobalAlloc"]
-    fn GlobalAlloc(flags: u32, n: u32) -> u32;
+    fn GlobalAlloc(flags: u32, n: usize) -> usize;
     #[link_name = "W32KERN.GlobalReAlloc"]
-    fn GlobalReAlloc(h: u32, n: u32, flags: u32) -> u32;
+    fn GlobalReAlloc(h: usize, n: usize, flags: u32) -> usize;
     #[link_name = "W32KERN.GlobalLock"]
-    fn GlobalLock(h: u32) -> u32;
+    fn GlobalLock(h: usize) -> usize;
     #[link_name = "W32KERN.GlobalUnlock"]
-    fn GlobalUnlock(h: u32) -> i32;
+    fn GlobalUnlock(h: usize) -> i32;
     #[link_name = "W32KERN.GlobalSize"]
-    fn GlobalSize(h: u32) -> u32;
+    fn GlobalSize(h: usize) -> usize;
     #[link_name = "W32KERN.GlobalFree"]
-    fn GlobalFree(h: u32) -> u32;
+    fn GlobalFree(h: usize) -> usize;
     #[link_name = "W32KERN.LoadLibraryA"]
-    fn LoadLibraryA(name: *const u8) -> u32;
+    fn LoadLibraryA(name: *const u8) -> usize;
     #[link_name = "W32KERN.GetProcAddress"]
-    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
 }
 
 const GMEM_MOVEABLE_ZERO: u32 = 0x42;
@@ -54,12 +54,13 @@ const GMEM_MOVEABLE_ZERO: u32 = 0x42;
 extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
     // Every object here keeps its count right after its vtable.
     unsafe {
-        *this.add(1) += 1;
-        *this.add(1)
+        let refs = this.add(PTR / 4);
+        *refs += 1;
+        *refs
     }
 }
 
-unsafe fn out(p: *mut u32, v: u32) -> u32 {
+unsafe fn out(p: *mut usize, v: usize) -> u32 {
     if p.is_null() {
         return E_POINTER;
     }
@@ -68,15 +69,56 @@ unsafe fn out(p: *mut u32, v: u32) -> u32 {
 }
 
 /// The object's `iid` interface (a reference), if it has one.
-fn query(obj: u32, iid: &Guid) -> Option<u32> {
+fn query(obj: usize, iid: &Guid) -> Option<usize> {
     let p = unsafe { crate::query(obj, iid) };
     (p != 0).then_some(p)
+}
+
+/// FORMATETC. (cfFormat is 16 bits: what programs leave in the two bytes
+/// after it is masked off where one is read.)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Format {
+    pub cf: u32,
+    pub ptd: usize,
+    pub aspect: u32,
+    pub lindex: u32,
+    pub tymed: u32,
+}
+
+impl Format {
+    /// Of the whole object (lindex -1), for no device.
+    pub const fn new(cf: u32, aspect: u32, tymed: u32) -> Format {
+        Format { cf, ptd: 0, aspect, lindex: u32::MAX, tymed }
+    }
+
+    pub fn ptr(&self) -> usize {
+        self as *const Format as usize
+    }
+}
+
+/// STGMEDIUM.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Medium {
+    pub tymed: u32,
+    /// The handle, name or interface.
+    pub h: usize,
+    pub unk: usize,
+}
+
+impl Medium {
+    pub const NONE: Medium = Medium { tymed: 0, h: 0, unk: 0 };
+
+    pub fn ptr(&mut self) -> usize {
+        self as *mut Medium as usize
+    }
 }
 
 // ---- A memory block on an HGLOBAL, shared by its streams ----
 
 struct Mem {
-    h: u32,
+    h: usize,
     size: u32,
     /// Free the HGLOBAL with the last reference.
     free: bool,
@@ -90,7 +132,7 @@ impl Mem {
         }
         // Exactly: callers read the stream's size from the HGLOBAL's
         // (GlobalSize), as Wine's keeps them equal.
-        let nh = unsafe { GlobalReAlloc(self.h, n, GMEM_MOVEABLE_ZERO) };
+        let nh = unsafe { GlobalReAlloc(self.h, n as usize, GMEM_MOVEABLE_ZERO) };
         if nh == 0 {
             return false;
         }
@@ -134,12 +176,12 @@ impl Mem {
     }
 }
 
-fn new_mem(h: u32, free: bool) -> Option<*mut Mem> {
+fn new_mem(h: usize, free: bool) -> Option<*mut Mem> {
     let (h, size) = if h == 0 {
         let h = unsafe { GlobalAlloc(GMEM_MOVEABLE_ZERO, 0) };
         (h, 0)
     } else {
-        (h, unsafe { GlobalSize(h) })
+        (h, unsafe { GlobalSize(h) } as u32)
     };
     (h != 0).then(|| Box::into_raw(Box::new(Mem { h, size, free, refs: 1 })))
 }
@@ -162,9 +204,9 @@ unsafe fn stat(p: *mut u8, ty: u32, size: u32) -> u32 {
         return STG_E_INVALIDPOINTER;
     }
     unsafe {
-        core::ptr::write_bytes(p, 0, 72);
-        (p.add(4) as *mut u32).write_unaligned(ty);
-        (p.add(8) as *mut u32).write_unaligned(size);
+        core::ptr::write_bytes(p, 0, at(72, 80));
+        (p.add(PTR) as *mut u32).write_unaligned(ty);
+        (p.add(2 * PTR) as *mut u32).write_unaligned(size);
     }
     S_OK
 }
@@ -173,7 +215,7 @@ unsafe fn stat(p: *mut u8, ty: u32, size: u32) -> u32 {
 
 #[repr(C)]
 struct HStream {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     mem: *mut Mem,
     pos: u32,
@@ -185,18 +227,18 @@ impl HStream {
     }
 }
 
-fn new_stream(mem: *mut Mem, pos: u32) -> u32 {
-    Box::into_raw(Box::new(HStream { vtbl: STREAM_VTBL.ptr(), refs: 1, mem, pos })) as u32
+fn new_stream(mem: *mut Mem, pos: u32) -> usize {
+    Box::into_raw(Box::new(HStream { vtbl: STREAM_VTBL.ptr(), refs: 1, mem, pos })) as usize
 }
 
-unsafe extern "stdcall" fn st_query(this: *mut HStream, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn st_query(this: *mut HStream, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_ISTREAM || *g == IID_ISEQUENTIALSTREAM {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -245,15 +287,20 @@ unsafe extern "stdcall" fn st_write(this: &mut HStream, buf: *const u8, n: u32, 
     S_OK
 }
 
-unsafe extern "stdcall" fn st_seek(this: &mut HStream, lo: u32, hi: u32, origin: u32, newpos: *mut u64) -> u32 {
-    let d = (lo as u64 | (hi as u64) << 32) as i64;
+/// IStream::Seek: a LARGE_INTEGER by value is two words of the 32-bit
+/// stack and one register of Win64.
+pub unsafe fn seek(stm: usize, to: i64, from: u32, new: usize) -> u32 {
+    unsafe { crate::invoke::u64_call(stm, 5, to as u64, &[from as usize, new]) }
+}
+
+unsafe extern "stdcall" fn st_seek(this: &mut HStream, by: u64, origin: u32, newpos: *mut u64) -> u32 {
     let base = match origin {
         0 => 0i64,
         1 => this.pos as i64,
         2 => this.mem().size as i64,
         _ => return STG_E_INVALIDFUNCTION,
     };
-    let p = base + d;
+    let p = base + by as i64;
     if !(0..=u32::MAX as i64).contains(&p) {
         return STG_E_INVALIDFUNCTION;
     }
@@ -264,21 +311,20 @@ unsafe extern "stdcall" fn st_seek(this: &mut HStream, lo: u32, hi: u32, origin:
     S_OK
 }
 
-unsafe extern "stdcall" fn st_set_size(this: &mut HStream, lo: u32, hi: u32) -> u32 {
-    if hi != 0 || !this.mem().set_size(lo) {
+unsafe extern "stdcall" fn st_set_size(this: &mut HStream, size: u64) -> u32 {
+    if size > u32::MAX as u64 || !this.mem().set_size(size as u32) {
         return STG_E_MEDIUMFULL;
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn st_copy_to(this: &mut HStream, dst: u32, lo: u32, hi: u32, rd: *mut u64, wr: *mut u64) -> u32 {
-    let want = if hi != 0 { u32::MAX } else { lo };
-    let n = want.min(this.mem().size.saturating_sub(this.pos));
+unsafe extern "stdcall" fn st_copy_to(this: &mut HStream, dst: usize, want: u64, rd: *mut u64, wr: *mut u64) -> u32 {
+    let n = (want.min(u32::MAX as u64) as u32).min(this.mem().size.saturating_sub(this.pos));
     let mut buf = alloc::vec![0u8; n as usize];
     let k = this.mem().read(this.pos, buf.as_mut_ptr(), n);
     this.pos += k;
     let mut done = 0u32;
-    let r = unsafe { call_method(dst, 4, &[buf.as_ptr() as u32, k, &mut done as *mut u32 as u32]) };
+    let r = unsafe { call_method(dst, 4, &[buf.as_ptr() as usize, k as usize, &mut done as *mut u32 as usize]) };
     unsafe {
         if !rd.is_null() {
             rd.write_unaligned(k as u64);
@@ -290,15 +336,15 @@ unsafe extern "stdcall" fn st_copy_to(this: &mut HStream, dst: u32, lo: u32, hi:
     r
 }
 
-extern "stdcall" fn st_commit(_this: u32, _f: u32) -> u32 {
+extern "stdcall" fn st_commit(_this: usize, _f: u32) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn st_revert(_this: u32) -> u32 {
+extern "stdcall" fn st_revert(_this: usize) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn st_lock(_this: u32, _a: u32, _b: u32, _c: u32, _d: u32, _t: u32) -> u32 {
+extern "stdcall" fn st_lock(_this: usize, _at: u64, _n: u64, _t: u32) -> u32 {
     STG_E_INVALIDFUNCTION
 }
 
@@ -309,7 +355,7 @@ unsafe extern "stdcall" fn st_stat(this: &mut HStream, p: *mut u8, _flag: u32) -
     unsafe { stat(p, 2, this.mem().size) }
 }
 
-unsafe extern "stdcall" fn st_clone(this: &mut HStream, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn st_clone(this: &mut HStream, o: *mut usize) -> u32 {
     this.mem().refs += 1;
     unsafe { out(o, new_stream(this.mem, this.pos)) }
 }
@@ -348,7 +394,7 @@ static STREAM_VTBL: Vtbl<14> = Vtbl([
 /// CreateStreamOnHGlobal: a stream on `h` (a new one when 0); the
 /// HGLOBAL is freed with the stream's last reference if `delete`.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateStreamOnHGlobal(h: u32, delete: i32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateStreamOnHGlobal(h: usize, delete: i32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
@@ -363,8 +409,8 @@ pub unsafe extern "stdcall" fn CreateStreamOnHGlobal(h: u32, delete: i32, o: *mu
 
 /// GetHGlobalFromStream: the HGLOBAL of CreateStreamOnHGlobal's stream.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetHGlobalFromStream(s: u32, o: *mut u32) -> u32 {
-    if s == 0 || unsafe { *(s as *const *const u32) } != STREAM_VTBL.ptr() {
+pub unsafe extern "stdcall" fn GetHGlobalFromStream(s: usize, o: *mut usize) -> u32 {
+    if s == 0 || unsafe { *(s as *const *const usize) } != STREAM_VTBL.ptr() {
         return E_INVALIDARG;
     }
     let m = unsafe { &*(*(s as *const HStream)).mem };
@@ -378,19 +424,19 @@ pub unsafe extern "stdcall" fn GetHGlobalFromStream(s: u32, o: *mut u32) -> u32 
 
 #[repr(C)]
 struct HBytes {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     mem: *mut Mem,
 }
 
-unsafe extern "stdcall" fn lb_query(this: *mut HBytes, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn lb_query(this: *mut HBytes, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_ILOCKBYTES {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -409,16 +455,16 @@ unsafe extern "stdcall" fn lb_release(this: *mut HBytes) -> u32 {
     }
 }
 
-unsafe extern "stdcall" fn lb_read_at(this: &mut HBytes, lo: u32, hi: u32, buf: *mut u8, n: u32, got: *mut u32) -> u32 {
-    let k = if hi != 0 { 0 } else { unsafe { (*this.mem).read(lo, buf, n) } };
+unsafe extern "stdcall" fn lb_read_at(this: &mut HBytes, at: u64, buf: *mut u8, n: u32, got: *mut u32) -> u32 {
+    let k = if at > u32::MAX as u64 { 0 } else { unsafe { (*this.mem).read(at as u32, buf, n) } };
     if !got.is_null() {
         unsafe { *got = k };
     }
     S_OK
 }
 
-unsafe extern "stdcall" fn lb_write_at(this: &mut HBytes, lo: u32, hi: u32, buf: *const u8, n: u32, done: *mut u32) -> u32 {
-    if hi != 0 || !unsafe { (*this.mem).write(lo, buf, n) } {
+unsafe extern "stdcall" fn lb_write_at(this: &mut HBytes, at: u64, buf: *const u8, n: u32, done: *mut u32) -> u32 {
+    if at > u32::MAX as u64 || !unsafe { (*this.mem).write(at as u32, buf, n) } {
         return STG_E_MEDIUMFULL;
     }
     if !done.is_null() {
@@ -427,12 +473,12 @@ unsafe extern "stdcall" fn lb_write_at(this: &mut HBytes, lo: u32, hi: u32, buf:
     S_OK
 }
 
-extern "stdcall" fn lb_flush(_this: u32) -> u32 {
+extern "stdcall" fn lb_flush(_this: usize) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn lb_set_size(this: &mut HBytes, lo: u32, hi: u32) -> u32 {
-    if hi != 0 || !unsafe { (*this.mem).set_size(lo) } {
+unsafe extern "stdcall" fn lb_set_size(this: &mut HBytes, size: u64) -> u32 {
+    if size > u32::MAX as u64 || !unsafe { (*this.mem).set_size(size as u32) } {
         return STG_E_MEDIUMFULL;
     }
     S_OK
@@ -456,19 +502,19 @@ static LOCKBYTES_VTBL: Vtbl<10> =
     Vtbl([__lb_query, __lb_addref, __lb_release, __lb_read_at, __lb_write_at, __lb_flush, __lb_set_size, __lb_lock, __lb_lock, __lb_stat]);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateILockBytesOnHGlobal(h: u32, delete: i32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateILockBytesOnHGlobal(h: usize, delete: i32, o: *mut usize) -> u32 {
     if o.is_null() {
         return E_INVALIDARG;
     }
     match new_mem(h, delete != 0) {
-        Some(mem) => unsafe { out(o, Box::into_raw(Box::new(HBytes { vtbl: LOCKBYTES_VTBL.ptr(), refs: 1, mem })) as u32) },
+        Some(mem) => unsafe { out(o, Box::into_raw(Box::new(HBytes { vtbl: LOCKBYTES_VTBL.ptr(), refs: 1, mem })) as usize) },
         None => E_OUTOFMEMORY,
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetHGlobalFromILockBytes(b: u32, o: *mut u32) -> u32 {
-    if b == 0 || unsafe { *(b as *const *const u32) } != LOCKBYTES_VTBL.ptr() {
+pub unsafe extern "stdcall" fn GetHGlobalFromILockBytes(b: usize, o: *mut usize) -> u32 {
+    if b == 0 || unsafe { *(b as *const *const usize) } != LOCKBYTES_VTBL.ptr() {
         return E_INVALIDARG;
     }
     unsafe { out(o, (*(*(b as *const HBytes)).mem).h) }
@@ -478,36 +524,36 @@ pub unsafe extern "stdcall" fn GetHGlobalFromILockBytes(b: u32, o: *mut u32) -> 
 
 #[repr(C)]
 struct Holder {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     /// (connection, sink, the data object's FORMATETC and ADVF).
-    sinks: Vec<(u32, u32, [u32; 5], u32)>,
+    sinks: Vec<(u32, usize, Format, u32)>,
     next: u32,
 }
 
-fn new_holder(vtbl: *const u32) -> u32 {
-    Box::into_raw(Box::new(Holder { vtbl, refs: 1, sinks: Vec::new(), next: 1 })) as u32
+fn new_holder(vtbl: *const usize) -> usize {
+    Box::into_raw(Box::new(Holder { vtbl, refs: 1, sinks: Vec::new(), next: 1 })) as usize
 }
 
-unsafe fn holder_query(this: *mut Holder, iid: *const Guid, o: *mut u32, own: &Guid) -> u32 {
+unsafe fn holder_query(this: *mut Holder, iid: *const Guid, o: *mut usize, own: &Guid) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || g == own {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
     }
 }
 
-unsafe extern "stdcall" fn ah_query(this: *mut Holder, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ah_query(this: *mut Holder, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { holder_query(this, iid, o, &IID_IOLEADVISEHOLDER) }
 }
 
-unsafe extern "stdcall" fn dh_query(this: *mut Holder, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn dh_query(this: *mut Holder, iid: *const Guid, o: *mut usize) -> u32 {
     unsafe { holder_query(this, iid, o, &IID_IDATAADVISEHOLDER) }
 }
 
@@ -525,7 +571,7 @@ unsafe extern "stdcall" fn holder_release(this: *mut Holder) -> u32 {
     }
 }
 
-fn add_sink(h: &mut Holder, sink: u32, fmt: [u32; 5], advf: u32, conn: *mut u32) -> u32 {
+fn add_sink(h: &mut Holder, sink: usize, fmt: Format, advf: u32, conn: *mut u32) -> u32 {
     if sink == 0 {
         return E_INVALIDARG;
     }
@@ -539,8 +585,8 @@ fn add_sink(h: &mut Holder, sink: u32, fmt: [u32; 5], advf: u32, conn: *mut u32)
     S_OK
 }
 
-unsafe extern "stdcall" fn ah_advise(this: &mut Holder, sink: u32, conn: *mut u32) -> u32 {
-    add_sink(this, sink, [0; 5], 0, conn)
+unsafe extern "stdcall" fn ah_advise(this: &mut Holder, sink: usize, conn: *mut u32) -> u32 {
+    add_sink(this, sink, Format::default(), 0, conn)
 }
 
 unsafe extern "stdcall" fn holder_unadvise(this: &mut Holder, conn: u32) -> u32 {
@@ -554,7 +600,7 @@ unsafe extern "stdcall" fn holder_unadvise(this: &mut Holder, conn: u32) -> u32 
     }
 }
 
-unsafe extern "stdcall" fn holder_enum(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn holder_enum(_this: usize, o: *mut usize) -> u32 {
     if !o.is_null() {
         unsafe { *o = 0 };
     }
@@ -562,14 +608,14 @@ unsafe extern "stdcall" fn holder_enum(_this: u32, o: *mut u32) -> u32 {
 }
 
 /// Call every sink's IAdviseSink method `slot` with `args`.
-fn notify(h: &Holder, slot: usize, args: &[u32]) {
-    let sinks: Vec<u32> = h.sinks.iter().map(|s| s.1).collect();
+fn notify(h: &Holder, slot: usize, args: &[usize]) {
+    let sinks: Vec<usize> = h.sinks.iter().map(|s| s.1).collect();
     for s in sinks {
         unsafe { call_method(s, slot, args) };
     }
 }
 
-unsafe extern "stdcall" fn ah_rename(this: &mut Holder, mk: u32) -> u32 {
+unsafe extern "stdcall" fn ah_rename(this: &mut Holder, mk: usize) -> u32 {
     notify(this, 5, &[mk]);
     S_OK
 }
@@ -590,26 +636,25 @@ const ADVF_PRIMEFIRST: u32 = 2;
 
 /// One data advise: the data (unless ADVF_NODATA) to the sink's
 /// OnDataChange.
-fn send_data(obj: u32, sink: u32, fmt: &[u32; 5], advf: u32) {
-    let mut med = [0u32; 3];
+fn send_data(obj: usize, sink: usize, fmt: &Format, advf: u32) {
+    let mut med = Medium::NONE;
     let got = advf & ADVF_NODATA == 0
         && obj != 0
-        && unsafe { call_method(obj, 3, &[fmt.as_ptr() as u32, med.as_mut_ptr() as u32]) } == S_OK;
+        && unsafe { call_method(obj, 3, &[fmt.ptr(), med.ptr()]) } == S_OK;
     unsafe {
-        call_method(sink, 3, &[fmt.as_ptr() as u32, med.as_mut_ptr() as u32]);
+        call_method(sink, 3, &[fmt.ptr(), med.ptr()]);
         if got {
-            ReleaseStgMedium(med.as_mut_ptr());
+            ReleaseStgMedium(&mut med);
         }
     }
 }
 
-unsafe extern "stdcall" fn dh_advise(this: &mut Holder, obj: u32, fmt: *const u32, advf: u32, sink: u32, conn: *mut u32) -> u32 {
+unsafe extern "stdcall" fn dh_advise(this: &mut Holder, obj: usize, fmt: *const Format, advf: u32, sink: usize, conn: *mut u32) -> u32 {
     if fmt.is_null() {
         return E_INVALIDARG;
     }
-    let mut f = [0u32; 5];
-    unsafe { core::ptr::copy_nonoverlapping(fmt, f.as_mut_ptr(), 5) };
-    f[1] = 0; // (no DVTARGETDEVICE kept)
+    let mut f = unsafe { *fmt };
+    f.ptd = 0; // (no DVTARGETDEVICE kept)
     let r = add_sink(this, sink, f, advf, conn);
     if r == S_OK && advf & ADVF_PRIMEFIRST != 0 {
         send_data(obj, sink, &f, advf);
@@ -621,8 +666,8 @@ unsafe extern "stdcall" fn dh_advise(this: &mut Holder, obj: u32, fmt: *const u3
     r
 }
 
-unsafe extern "stdcall" fn dh_send(this: &mut Holder, obj: u32, _res: u32, advf: u32) -> u32 {
-    let list: Vec<(u32, u32, [u32; 5], u32)> = this.sinks.clone();
+unsafe extern "stdcall" fn dh_send(this: &mut Holder, obj: usize, _res: u32, advf: u32) -> u32 {
+    let list: Vec<(u32, usize, Format, u32)> = this.sinks.clone();
     for (c, sink, f, a) in list {
         send_data(obj, sink, &f, a | (advf & ADVF_NODATA));
         if a & ADVF_ONLYONCE != 0 {
@@ -650,12 +695,12 @@ static OLE_HOLDER_VTBL: Vtbl<9> =
 static DATA_HOLDER_VTBL: Vtbl<7> = Vtbl([__dh_query, __h_addref, __h_release, __dh_advise, __h_unadvise, __h_enum, __dh_send]);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateOleAdviseHolder(o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateOleAdviseHolder(o: *mut usize) -> u32 {
     unsafe { out(o, new_holder(OLE_HOLDER_VTBL.ptr())) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateDataAdviseHolder(o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CreateDataAdviseHolder(o: *mut usize) -> u32 {
     unsafe { out(o, new_holder(DATA_HOLDER_VTBL.ptr())) }
 }
 
@@ -664,12 +709,12 @@ pub unsafe extern "stdcall" fn CreateDataAdviseHolder(o: *mut u32) -> u32 {
 /// ReleaseStgMedium: what the medium holds is freed (or its
 /// pUnkForRelease released instead).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReleaseStgMedium(m: *mut u32) {
+pub unsafe extern "stdcall" fn ReleaseStgMedium(m: *mut Medium) {
     if m.is_null() {
         return;
     }
     unsafe {
-        let (tymed, h, unk) = (*m, *m.add(1), *m.add(2));
+        let Medium { tymed, h, unk } = *m;
         match tymed {
             // TYMED_ISTREAM, TYMED_ISTORAGE: the interface, always.
             4 | 8 if h != 0 => {
@@ -683,11 +728,11 @@ pub unsafe extern "stdcall" fn ReleaseStgMedium(m: *mut u32) {
             2 if unk == 0 && h != 0 => CoTaskMemFree(h as *mut u8),
             // TYMED_MFPICT: METAFILEPICT's metafile, then itself.
             32 if unk == 0 && h != 0 => {
-                let p = GlobalLock(h) as *const u32;
+                let p = GlobalLock(h) as *const u8;
                 if !p.is_null() {
                     let f = gdi_free(32);
-                    if f != 0 && GlobalSize(h) >= 16 {
-                        crate::invoke::call_stdcall(f, &[*p.add(3)]);
+                    if f != 0 && GlobalSize(h) >= at(16, 24) {
+                        crate::invoke::call_stdcall(f, &[*(p.add(at(12, 16)) as *const usize)]);
                     }
                     GlobalUnlock(h);
                 }
@@ -705,12 +750,12 @@ pub unsafe extern "stdcall" fn ReleaseStgMedium(m: *mut u32) {
         if unk != 0 {
             call_method(unk, 2, &[]);
         }
-        core::ptr::write_bytes(m, 0, 3);
+        *m = Medium::NONE;
     }
 }
 
 /// GDI32's function that frees a TYMED_GDI, _MFPICT or _ENHMF handle.
-fn gdi_free(tymed: u32) -> u32 {
+fn gdi_free(tymed: u32) -> usize {
     let h = unsafe { LoadLibraryA(c"GDI32.DLL".as_ptr() as *const u8) };
     if h == 0 {
         return 0;
@@ -738,15 +783,15 @@ fn sub(base: &[u16], s: &str) -> Vec<u16> {
     k
 }
 
-fn co_string(s: &[u16]) -> u32 {
-    let p = CoTaskMemAlloc((s.len() as u32 + 1) * 2) as *mut u16;
+fn co_string(s: &[u16]) -> usize {
+    let p = CoTaskMemAlloc((s.len() + 1) * 2) as *mut u16;
     if !p.is_null() {
         unsafe {
             core::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len());
             *p.add(s.len()) = 0;
         }
     }
-    p as u32
+    p as usize
 }
 
 fn registered(g: &Guid) -> bool {
@@ -755,7 +800,7 @@ fn registered(g: &Guid) -> bool {
 
 /// OleRegGetUserType: AuxUserType\<form>, else the class's own name.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleRegGetUserType(g: *const Guid, form: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleRegGetUserType(g: *const Guid, form: u32, o: *mut usize) -> u32 {
     if g.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
@@ -802,24 +847,24 @@ struct Verb {
 
 #[repr(C)]
 struct VerbEnum {
-    vtbl: *const u32,
+    vtbl: *const usize,
     refs: u32,
     verbs: Vec<Verb>,
     at: usize,
 }
 
-fn new_verbs(verbs: Vec<Verb>, at: usize) -> u32 {
-    Box::into_raw(Box::new(VerbEnum { vtbl: VERBS_VTBL.ptr(), refs: 1, verbs, at })) as u32
+fn new_verbs(verbs: Vec<Verb>, at: usize) -> usize {
+    Box::into_raw(Box::new(VerbEnum { vtbl: VERBS_VTBL.ptr(), refs: 1, verbs, at })) as usize
 }
 
-unsafe extern "stdcall" fn ve_query(this: *mut VerbEnum, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ve_query(this: *mut VerbEnum, iid: *const Guid, o: *mut usize) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_IENUMOLEVERB {
         unsafe { (*this).refs += 1 };
-        unsafe { out(o, this as u32) }
+        unsafe { out(o, this as usize) }
     } else {
         unsafe { *o = 0 };
         E_NOINTERFACE
@@ -837,7 +882,7 @@ unsafe extern "stdcall" fn ve_release(this: *mut VerbEnum) -> u32 {
     }
 }
 
-unsafe extern "stdcall" fn ve_next(this: &mut VerbEnum, n: u32, dst: *mut u32, got: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ve_next(this: &mut VerbEnum, n: u32, dst: *mut usize, got: *mut u32) -> u32 {
     if dst.is_null() {
         return E_INVALIDARG;
     }
@@ -845,11 +890,11 @@ unsafe extern "stdcall" fn ve_next(this: &mut VerbEnum, n: u32, dst: *mut u32, g
     while k < n as usize && this.at < this.verbs.len() {
         let v = &this.verbs[this.at];
         unsafe {
-            let p = dst.add(4 * k);
-            *p = v.id as u32;
-            *p.add(1) = co_string(&v.name);
-            *p.add(2) = v.flags;
-            *p.add(3) = v.attrs;
+            // OLEVERB: the verb, its name, flags and attributes.
+            let p = (dst as *mut u8).add(at(16, 24) * k);
+            *(p as *mut i32) = v.id;
+            *(p.add(PTR) as *mut usize) = co_string(&v.name);
+            *(p.add(2 * PTR) as *mut [u32; 2]) = [v.flags, v.attrs];
         }
         k += 1;
         this.at += 1;
@@ -875,7 +920,7 @@ unsafe extern "stdcall" fn ve_reset(this: &mut VerbEnum) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn ve_clone(this: &mut VerbEnum, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn ve_clone(this: &mut VerbEnum, o: *mut usize) -> u32 {
     unsafe { out(o, new_verbs(this.verbs.clone(), this.at)) }
 }
 
@@ -905,7 +950,7 @@ fn number(s: &[u16]) -> Option<i32> {
 /// OleRegEnumVerbs: the class's Verb subkeys ("name,flags,attributes"),
 /// by number.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleRegEnumVerbs(g: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleRegEnumVerbs(g: *const Guid, o: *mut usize) -> u32 {
     if g.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
@@ -939,7 +984,7 @@ pub unsafe extern "stdcall" fn OleRegEnumVerbs(g: *const Guid, o: *mut u32) -> u
 /// OleRegEnumFormatEtc(clsid, direction, ppenum): the formats of the
 /// class's DataFormats\GetSet subkeys ("format,aspect,media,direction").
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleRegEnumFormatEtc(g: *const Guid, dir: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleRegEnumFormatEtc(g: *const Guid, dir: u32, o: *mut usize) -> u32 {
     if g.is_null() || o.is_null() || !(1..=2).contains(&dir) {
         return E_INVALIDARG;
     }
@@ -969,7 +1014,7 @@ pub unsafe extern "stdcall" fn OleRegEnumFormatEtc(g: *const Guid, dir: u32, o: 
             u32::MAX => 1,
             a => a,
         };
-        list.push((id, [cf & 0xffff, 0, aspect, u32::MAX, num(2, 1)]));
+        list.push((id, Format::new(cf & 0xffff, aspect, num(2, 1))));
     }
     list.sort_by_key(|e| e.0);
     unsafe { *o = crate::dataobj::new_enum(list.into_iter().map(|e| e.1).collect(), 0) };
@@ -980,7 +1025,7 @@ pub unsafe extern "stdcall" fn OleRegEnumFormatEtc(g: *const Guid, dir: u32, o: 
 
 /// Call IRunnableObject's method `slot` with `args`, if the object has
 /// that interface (else None).
-fn runnable(unk: u32, slot: usize, args: &[u32]) -> Option<u32> {
+fn runnable(unk: usize, slot: usize, args: &[usize]) -> Option<u32> {
     let r = query(unk, &IID_IRUNNABLEOBJECT)?;
     let v = unsafe { call_method(r, slot, args) };
     unsafe { call_method(r, 2, &[]) };
@@ -988,7 +1033,7 @@ fn runnable(unk: u32, slot: usize, args: &[u32]) -> Option<u32> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleRun(unk: u32) -> u32 {
+pub extern "stdcall" fn OleRun(unk: usize) -> u32 {
     if unk == 0 {
         return E_INVALIDARG;
     }
@@ -996,7 +1041,7 @@ pub extern "stdcall" fn OleRun(unk: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleIsRunning(unk: u32) -> i32 {
+pub extern "stdcall" fn OleIsRunning(unk: usize) -> i32 {
     if unk == 0 {
         return 0;
     }
@@ -1004,29 +1049,29 @@ pub extern "stdcall" fn OleIsRunning(unk: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleLockRunning(unk: u32, lock: i32, close: i32) -> u32 {
+pub extern "stdcall" fn OleLockRunning(unk: usize, lock: i32, close: i32) -> u32 {
     if unk == 0 {
         return E_INVALIDARG;
     }
-    runnable(unk, 6, &[lock as u32, close as u32]).unwrap_or(S_OK)
+    runnable(unk, 6, &[lock as usize, close as usize]).unwrap_or(S_OK)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleSetContainedObject(unk: u32, contained: i32) -> u32 {
+pub extern "stdcall" fn OleSetContainedObject(unk: usize, contained: i32) -> u32 {
     if unk == 0 {
         return E_INVALIDARG;
     }
-    runnable(unk, 7, &[contained as u32]).unwrap_or(S_OK)
+    runnable(unk, 7, &[contained as usize]).unwrap_or(S_OK)
 }
 
 /// OleDraw: IViewObject::Draw into `rc` (a RECT, as a RECTL).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleDraw(unk: u32, aspect: u32, hdc: u32, rc: u32) -> u32 {
+pub extern "stdcall" fn OleDraw(unk: usize, aspect: u32, hdc: u32, rc: usize) -> u32 {
     if unk == 0 || rc == 0 {
         return E_INVALIDARG;
     }
     let Some(v) = query(unk, &IID_IVIEWOBJECT) else { return 0x8004_0008 }; // OLE_E_BLANK
-    let r = unsafe { call_method(v, 3, &[aspect, u32::MAX, 0, 0, 0, hdc, rc, 0, 0, 0]) };
+    let r = unsafe { call_method(v, 3, &[aspect as usize, u32::MAX as usize, 0, 0, 0, handle(hdc), rc, 0, 0, 0]) };
     unsafe { call_method(v, 2, &[]) };
     r
 }
@@ -1036,12 +1081,12 @@ pub extern "stdcall" fn OleDraw(unk: u32, aspect: u32, hdc: u32, rc: u32) -> u32
 /// OleCreateMenuDescriptor: a handle for OleSetMenuDescriptor (rs2
 /// merges no menus: the container's stay).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleCreateMenuDescriptor(menu: u32, _widths: u32) -> u32 {
-    Box::into_raw(Box::new(menu)) as u32
+pub extern "stdcall" fn OleCreateMenuDescriptor(menu: u32, _widths: usize) -> usize {
+    Box::into_raw(Box::new(menu)) as usize
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleDestroyMenuDescriptor(h: u32) -> u32 {
+pub extern "stdcall" fn OleDestroyMenuDescriptor(h: usize) -> u32 {
     if h != 0 {
         drop(unsafe { Box::from_raw(h as *mut u32) });
     }
@@ -1049,7 +1094,7 @@ pub extern "stdcall" fn OleDestroyMenuDescriptor(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OleSetMenuDescriptor(_h: u32, _frame: u32, _active: u32, _ipframe: u32, _ipobj: u32) -> u32 {
+pub extern "stdcall" fn OleSetMenuDescriptor(_h: usize, _frame: u32, _active: u32, _ipframe: usize, _ipobj: usize) -> u32 {
     S_OK
 }
 
@@ -1067,9 +1112,9 @@ pub unsafe extern "stdcall" fn IsAccelerator(table: u32, n: i32, msg: *const u32
         return 0;
     }
     let mut buf = alloc::vec![0u16; 3 * n as usize];
-    let got = unsafe { crate::invoke::call_stdcall(copy, &[table, buf.as_mut_ptr() as u32, n as u32]).0 } as usize;
-    let (m, wp) = unsafe { (*msg.add(1), *msg.add(2)) };
-    let down = |vk: u32| unsafe { crate::invoke::call_stdcall(key_state, &[vk]).0 } & 0x8000 != 0;
+    let got = unsafe { crate::invoke::call_stdcall(copy, &[handle(table), buf.as_mut_ptr() as usize, n as usize]).0 };
+    let (m, wp) = unsafe { (*msg.add(PTR / 4), *msg.add(2 * PTR / 4)) };
+    let down = |vk: u32| unsafe { crate::invoke::call_stdcall(key_state, &[vk as usize]).0 } & 0x8000 != 0;
     let mods = (down(0x10) as u8) << 2 | (down(0x11) as u8) << 3 | (down(0x12) as u8) << 4; // FSHIFT FCONTROL FALT
     for e in buf.chunks(3).take(got.min(n as usize)) {
         let (fvirt, key, id) = (e[0] as u8, e[1] as u32, e[2]);
@@ -1100,13 +1145,13 @@ const HERE: u8 = 5;
 
 /// The interface pointer marshaled data stands for; `last`: the data is
 /// done with (CoReleaseMarshalData).
-unsafe fn unmarshal(b: &[u8], last: bool) -> Result<u32, u32> {
+unsafe fn unmarshal(b: &[u8], last: bool) -> Result<usize, u32> {
     let mut r = crate::wire::Rd::new(b);
     if b.first() != Some(&HERE) {
         return unsafe { crate::wire::get_iface(&mut r) };
     }
     r.u8()?;
-    let (q, table) = (r.u32()?, r.u32()? != 0);
+    let (q, table) = (r.u32()? as usize, r.u32()? != 0);
     unsafe {
         if table && !last {
             call_method(q, 1, &[]);
@@ -1123,7 +1168,7 @@ const MARSHAL_STD: u32 = 4 + 4 + 1 + 12 + 16;
 
 /// CoGetMarshalSizeMax: the bytes CoMarshalInterface writes at most.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetMarshalSizeMax(size: *mut u32, iid: *const Guid, unk: u32, ctx: u32, pv: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetMarshalSizeMax(size: *mut u32, iid: *const Guid, unk: usize, ctx: u32, pv: usize, flags: u32) -> u32 {
     if size.is_null() {
         return E_POINTER;
     }
@@ -1132,7 +1177,7 @@ pub unsafe extern "stdcall" fn CoGetMarshalSizeMax(size: *mut u32, iid: *const G
     let m = if unk != 0 { query(unk, &IID_IMARSHAL) } else { None };
     if let (Some(m), false) = (m, iid.is_null()) {
         let mut own = 0u32;
-        if unsafe { call_method(m, 4, &[iid as u32, unk, ctx, pv, flags, &mut own as *mut u32 as u32]) } == S_OK {
+        if unsafe { call_method(m, 4, &[iid as usize, unk, ctx as usize, pv, flags as usize, &mut own as *mut u32 as usize]) } == S_OK {
             n = n.max(4 + 4 + 1 + 16 + 16 + 4 + own);
         }
         unsafe { call_method(m, 2, &[]) };
@@ -1146,7 +1191,7 @@ const IID_IMARSHAL: Guid = Guid { d1: 3, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0,
 /// CoMarshalInterface: the interface (for this process or another one)
 /// written to a stream.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk: u32, ctx: u32, _pv: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoMarshalInterface(s: usize, iid: *const Guid, unk: usize, ctx: u32, _pv: usize, flags: u32) -> u32 {
     if s == 0 || iid.is_null() || unk == 0 {
         return E_INVALIDARG;
     }
@@ -1161,7 +1206,7 @@ pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk:
     let r = match unsafe { if ctx == 3 { crate::wire::custom_marshal(p, &iid, ctx).map(|c| c.is_none()) } else { Ok(false) } } {
         Ok(true) => {
             body.u8(HERE);
-            body.u32(unsafe { crate::inproc::wrap(p, &iid) });
+            body.u32(unsafe { crate::inproc::wrap(p, &iid) } as u32);
             body.u32(flags & 3);
             Ok(())
         }
@@ -1177,7 +1222,7 @@ pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk:
     w.u32(body.0.len() as u32);
     w.0.extend_from_slice(&body.0);
     let mut put = 0u32;
-    let r = unsafe { call_method(s, 4, &[w.0.as_ptr() as u32, w.0.len() as u32, &mut put as *mut u32 as u32]) };
+    let r = unsafe { call_method(s, 4, &[w.0.as_ptr() as usize, w.0.len(), &mut put as *mut u32 as usize]) };
     if crate::tracing() {
         crate::trace(format_args!("CoMarshalInterface {:#x} {} ctx {ctx}: {r:#x}", unk, alloc::string::String::from_utf16_lossy(&crate::com::guid_string(&iid))));
     }
@@ -1185,15 +1230,15 @@ pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk:
 }
 
 /// What CoMarshalInterface wrote (the interface pointer's bytes).
-unsafe fn read_marshaled(s: u32) -> Result<Vec<u8>, u32> {
+unsafe fn read_marshaled(s: usize) -> Result<Vec<u8>, u32> {
     let mut h = [0u32; 2];
     let mut got = 0u32;
-    let r = unsafe { call_method(s, 3, &[h.as_mut_ptr() as u32, 8, &mut got as *mut u32 as u32]) };
+    let r = unsafe { call_method(s, 3, &[h.as_mut_ptr() as usize, 8, &mut got as *mut u32 as usize]) };
     if (r != S_OK && r != S_FALSE) || got != 8 || h[0] != MARSHAL_TAG || h[1] > 1 << 20 {
         return Err(crate::wire::RPC_E_INVALID_DATA);
     }
     let mut b = alloc::vec![0u8; h[1] as usize];
-    let r = unsafe { call_method(s, 3, &[b.as_mut_ptr() as u32, h[1], &mut got as *mut u32 as u32]) };
+    let r = unsafe { call_method(s, 3, &[b.as_mut_ptr() as usize, h[1] as usize, &mut got as *mut u32 as usize]) };
     if (r != S_OK && r != S_FALSE) || got != h[1] {
         return Err(crate::wire::RPC_E_INVALID_DATA);
     }
@@ -1204,7 +1249,7 @@ unsafe fn read_marshaled(s: u32) -> Result<Vec<u8>, u32> {
 /// (the object itself in its own process, else a proxy or what the
 /// object's unmarshal class makes).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoUnmarshalInterface(s: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoUnmarshalInterface(s: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if s == 0 || o.is_null() {
         return E_INVALIDARG;
     }
@@ -1240,7 +1285,7 @@ pub unsafe extern "stdcall" fn CoUnmarshalInterface(s: u32, iid: *const Guid, o:
 /// CoReleaseMarshalData: gives back what a marshaled interface holds,
 /// without using it.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoReleaseMarshalData(s: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoReleaseMarshalData(s: usize) -> u32 {
     if s == 0 {
         return E_INVALIDARG;
     }
@@ -1262,7 +1307,7 @@ pub unsafe extern "stdcall" fn CoReleaseMarshalData(s: u32) -> u32 {
 /// CoMarshalInterThreadInterfaceInStream: CoMarshalInterface into a new
 /// stream (the same data: programs unmarshal it with either function).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoMarshalInterThreadInterfaceInStream(iid: *const Guid, unk: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoMarshalInterThreadInterfaceInStream(iid: *const Guid, unk: usize, o: *mut usize) -> u32 {
     if iid.is_null() || unk == 0 || o.is_null() {
         return E_INVALIDARG;
     }
@@ -1278,7 +1323,7 @@ pub unsafe extern "stdcall" fn CoMarshalInterThreadInterfaceInStream(iid: *const
         return r;
     }
     unsafe {
-        call_method(s, 5, &[0, 0, 0, 0]);
+        seek(s, 0, 0, 0);
         *o = s;
     }
     S_OK
@@ -1287,7 +1332,7 @@ pub unsafe extern "stdcall" fn CoMarshalInterThreadInterfaceInStream(iid: *const
 /// CoGetInterfaceAndReleaseStream: CoUnmarshalInterface, then the
 /// stream released.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoGetInterfaceAndReleaseStream(s: u32, iid: *const Guid, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn CoGetInterfaceAndReleaseStream(s: usize, iid: *const Guid, o: *mut usize) -> u32 {
     if s == 0 || iid.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
