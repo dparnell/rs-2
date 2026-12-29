@@ -352,6 +352,7 @@ impl FileLocks {
 
 /// `pid` changed the file (its data, size or locks) through `of`.
 pub fn changed(of: &OpenFile, pid: u32) {
+    super::fslog::note(super::fslog::MODIFIED, &of.path);
     of.locks.fire(pid, of.watch.load(Ordering::Relaxed));
 }
 

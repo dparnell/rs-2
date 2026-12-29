@@ -568,6 +568,11 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
         }
     }
     let of = OpenFile::new(p, file, omode)?;
+    match action {
+        2 => super::fslog::note(super::fslog::ADDED, &of.path),
+        3 => super::fslog::note(super::fslog::MODIFIED, &of.path),
+        _ => {}
+    }
     let h = add(c, Handle::File(of))?;
     if omode & mode::NOINHERIT != 0 {
         c.process.noinherit.lock().insert(h);
@@ -956,10 +961,15 @@ fn delete(c: &Ctx, keep: bool) -> u32 {
         }
         if keep {
             if let Some(r) = super::deldir::keep(c, f, p) {
+                if r.is_ok() {
+                    super::fslog::note(super::fslog::REMOVED, p);
+                }
                 return r;
             }
         }
-        f.delete(&p.rel())
+        f.delete(&p.rel())?;
+        super::fslog::note(super::fslog::REMOVED, p);
+        Ok(())
     })
 }
 
@@ -981,6 +991,7 @@ fn create_dir(c: &Ctx, eas: OpenEas) -> u32 {
                 return Err(e);
             }
         }
+        super::fslog::note(super::fslog::ADDED, p);
         Ok(())
     })
 }
@@ -1012,7 +1023,9 @@ pub fn dos_delete_dir(c: &mut Ctx) -> u32 {
             Ok(i) if !i.is_dir() => return Err(err::ACCESS_DENIED),
             _ => {}
         }
-        f.rmdir(&p.rel())
+        f.rmdir(&p.rel())?;
+        super::fslog::note(super::fslog::REMOVED, p);
+        Ok(())
     })
 }
 
@@ -1033,7 +1046,9 @@ pub fn dos_move(c: &mut Ctx) -> u32 {
         if crate::keychain::contains_protected(p) {
             return Err(err::ACCESS_DENIED);
         }
-        f.rename(&p.rel(), &to.rel())
+        f.rename(&p.rel(), &to.rel())?;
+        super::fslog::renamed(p, &to);
+        Ok(())
     })
 }
 
@@ -1204,7 +1219,11 @@ pub fn dos_set_path_info(c: &mut Ctx) -> u32 {
         return err::INVALID_LEVEL;
     }
     let Some(info) = parse_set_info(c, buf, cb, level) else { return err::INVALID_ADDRESS };
-    path_op(c, 0, |f, p| f.set_info(&p.rel(), &info))
+    path_op(c, 0, |f, p| {
+        f.set_info(&p.rel(), &info)?;
+        super::fslog::note(super::fslog::MODIFIED, p);
+        Ok(())
+    })
 }
 
 pub fn dos_set_file_info(c: &mut Ctx) -> u32 {
@@ -1233,7 +1252,13 @@ pub fn dos_set_file_info(c: &mut Ctx) -> u32 {
     }
     let Some(info) = parse_set_info(c, buf, cb, level) else { return err::INVALID_ADDRESS };
     match get(c, hf) {
-        Some(Handle::File(f)) => f.file.set_info(&info).err().unwrap_or(0),
+        Some(Handle::File(f)) => match f.file.set_info(&info) {
+            Ok(()) => {
+                super::fslog::note(super::fslog::MODIFIED, &f.path);
+                0
+            }
+            Err(e) => e,
+        },
         Some(_) => 0,
         None => err::INVALID_HANDLE,
     }
@@ -2025,7 +2050,10 @@ fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnM
         match dfs.stat(&dst.rel()) {
             Ok(d) if d.is_dir() => {}
             Ok(_) => return Err(err::ACCESS_DENIED),
-            Err(_) => dfs.mkdir(&dst.rel())?,
+            Err(_) => {
+                dfs.mkdir(&dst.rel())?;
+                super::fslog::note(super::fslog::ADDED, dst);
+            }
         }
         if !src.parts.is_empty() && !dst.parts.is_empty() {
             copy_eas(sfs.as_ref(), src, dfs.as_ref(), dst, opt)?;
@@ -2072,7 +2100,11 @@ fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnM
             (f, 0)
         }
         Some(_) => return Err(err::ACCESS_DENIED),
-        None => (dfs.create(&dst.rel(), info.attr & 0x27)?, 0),
+        None => {
+            let f = dfs.create(&dst.rel(), info.attr & 0x27)?;
+            super::fslog::note(super::fslog::ADDED, dst);
+            (f, 0)
+        }
     };
     let start = at;
     let mut buf = alloc::vec![0u8; 0x10000];
@@ -2100,6 +2132,7 @@ fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnM
     if opt & DCPY_APPEND == 0 {
         copy_eas(sfs.as_ref(), src, dfs.as_ref(), dst, opt)?;
     }
+    super::fslog::note(super::fslog::MODIFIED, dst);
     let _ = to.set_info(&SetInfo {
         attr: Some(info.attr & 0x27),
         created: Some(info.created),

@@ -150,6 +150,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (724, 0),          // Rs2VmProtect(pv, cb, prot)
     (725, 0),          // Rs2VmDiscard(pv, cb)
     (726, 0),          // Rs2InterruptThread(tid)
+    (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

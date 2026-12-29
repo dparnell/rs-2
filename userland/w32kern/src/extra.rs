@@ -168,11 +168,6 @@ pub extern "stdcall" fn CreateHardLinkA(_new: *const u8, _old: *const u8, _sa: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ReadDirectoryChangesW(_h: u32, _buf: usize, _n: u32, _sub: i32, _filter: u32, _ret: usize, _ov: usize, _done: usize) -> i32 {
-    fail(err::NOT_SUPPORTED, FALSE)
-}
-
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn BackupRead(_h: u32, _buf: usize, _n: u32, _read: *mut u32, _abort: i32, _sec: i32, _ctx: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }

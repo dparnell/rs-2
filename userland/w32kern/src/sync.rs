@@ -321,7 +321,12 @@ fn queue_apc(a: Apc) {
 /// A completion routine's call, for the calling thread's next alertable
 /// wait.
 pub fn queue_completion(func: usize, error: u32, n: u32, ov: usize) {
-    queue_apc(Apc { tid: tid(), func, args: [error as usize, n as usize, ov], completion: true });
+    queue_completion_for(tid(), func, error, n, ov);
+}
+
+/// The same for thread `tid`.
+pub fn queue_completion_for(tid: u32, func: usize, error: u32, n: u32, ov: usize) {
+    queue_apc(Apc { tid, func, args: [error as usize, n as usize, ov], completion: true });
 }
 
 /// Run the calling thread's.

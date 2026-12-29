@@ -447,7 +447,7 @@ pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: us
         (p.clone(), handles::add(Obj::Port(p)))
     };
     if file != INVALID_HANDLE_VALUE {
-        let Some(hf) = handles::file(file) else {
+        let Some(hf) = handles::file(file).or_else(|| crate::dirwatch::port_key(file)) else {
             if existing == 0 {
                 handles::CloseHandle(h);
             }

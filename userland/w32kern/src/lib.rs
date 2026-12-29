@@ -52,6 +52,7 @@ mod ipc;
 mod lz;
 mod mapping;
 mod mem;
+mod dirwatch;
 mod notify;
 mod misc;
 mod pool;
