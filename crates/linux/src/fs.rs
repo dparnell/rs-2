@@ -13,6 +13,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::errno::*;
+use crate::log::{Log, Rec, sum};
 
 pub const PAGE: u64 = 4096;
 pub const ROOT: Ino = 1;
@@ -30,6 +31,10 @@ pub trait Page: Clone {
     fn read(&self, off: usize, out: &mut [u8]);
     /// Seen through every clone.
     fn write(&self, off: usize, data: &[u8]);
+    /// Whether nobody has it besides the file and the caller.
+    fn sole(&self) -> bool {
+        false
+    }
 }
 
 pub mod mode {
@@ -128,6 +133,8 @@ pub struct Fs<P> {
     inodes: BTreeMap<Ino, Inode<P>>,
     next: Ino,
     pages: u64,
+    /// (See log.rs.)
+    pub(crate) log: Option<Log>,
 }
 
 fn check_name(name: &[u8]) -> Result<(), Errno> {
@@ -146,23 +153,30 @@ impl<P: Page> Default for Fs<P> {
 impl<P: Page> Fs<P> {
     /// An empty root directory.
     pub fn new() -> Self {
-        let mut f = Fs { inodes: BTreeMap::new(), next: ROOT, pages: 0 };
-        f.add(mode::DIR | 0o755, Who::default(), Data::Dir { entries: BTreeMap::new(), parent: ROOT });
+        let mut f = Fs { inodes: BTreeMap::new(), next: ROOT, pages: 0, log: None };
+        f.add(mode::DIR | 0o755, 0, Who::default(), Data::Dir { entries: BTreeMap::new(), parent: ROOT });
         f
     }
 
     /// A second file system with the same contents, all pages shared until
     /// they are written. Files without a name do not come along.
     pub fn snapshot(&mut self) -> Self {
+        let mut f = self.whole();
+        let gone: Vec<Ino> = f.inodes.iter().filter(|(_, i)| i.st.nlink == 0).map(|(&n, _)| n).collect();
+        gone.into_iter().for_each(|n| f.reap(n));
+        f
+    }
+
+    /// [`Fs::snapshot`] with the files that have no name (now), for a
+    /// [`Fs::dump`] that more of the log is to follow.
+    pub fn whole(&mut self) -> Self {
         for i in self.inodes.values_mut() {
             if let Data::File(p) = &mut i.data {
                 p.values_mut().for_each(|s| s.cow = true);
             }
         }
-        let mut f = Fs { inodes: self.inodes.clone(), next: self.next, pages: self.pages };
+        let mut f = Fs { inodes: self.inodes.clone(), next: self.next, pages: self.pages, log: None };
         f.inodes.values_mut().for_each(|i| i.held = 0);
-        let gone: Vec<Ino> = f.inodes.iter().filter(|(_, i)| i.st.nlink == 0).map(|(&n, _)| n).collect();
-        gone.into_iter().for_each(|n| f.reap(n));
         f
     }
 
@@ -171,11 +185,133 @@ impl<P: Page> Fs<P> {
         (self.pages, self.inodes.len() as u64)
     }
 
-    fn add(&mut self, m: u32, who: Who, data: Data<P>) -> Ino {
+    pub(crate) fn record(&mut self, r: Rec) {
+        if let Some(l) = &mut self.log {
+            let had = l.buf.len();
+            r.put(&mut l.buf);
+            l.total += (l.buf.len() - had) as u64;
+        }
+    }
+
+    /// Log an inode's attributes.
+    fn record_attr(&mut self, ino: Ino) {
+        if self.log.is_some() {
+            if let Ok(st) = self.get(ino).map(|i| i.st) {
+                self.record(Rec::Attr { st: &st });
+            }
+        }
+    }
+
+    // What log.rs needs of the insides.
+
+    pub(crate) fn stats(&self) -> impl Iterator<Item = Stat> + '_ {
+        self.inodes.values().map(|i| i.st)
+    }
+
+    pub(crate) fn page_numbers(&self, ino: Ino) -> Vec<u64> {
+        self.file(ino).map_or(Vec::new(), |f| f.0.keys().copied().collect())
+    }
+
+    /// A page of a file, if it has one there, and the file's size.
+    pub(crate) fn page_at(&self, ino: Ino, index: u64) -> Option<(P, u64)> {
+        let (p, size) = self.file(ino).ok()?;
+        p.get(&index).map(|s| (s.page.clone(), size))
+    }
+
+    pub(crate) fn raw_inode(&mut self, st: Stat, link: &[u8]) -> Result<(), Errno> {
+        let data = match st.mode & mode::FMT {
+            mode::REG => Data::File(BTreeMap::new()),
+            mode::DIR => Data::Dir { entries: BTreeMap::new(), parent: ROOT },
+            mode::LNK => Data::Link(link.to_vec()),
+            _ => Data::Special,
+        };
+        if st.ino <= ROOT || st.ino > 1 << 60 || self.inodes.contains_key(&st.ino) {
+            return Err(EPROTO);
+        }
+        self.next = self.next.max(st.ino + 1);
+        self.inodes.insert(st.ino, Inode { st, held: 0, data });
+        Ok(())
+    }
+
+    pub(crate) fn raw_enter(&mut self, dir: Ino, name: &[u8], ino: Ino, now: i64) -> Result<(), Errno> {
+        check_name(name)?;
+        if let Data::Dir { parent, .. } = &mut self.get_mut(ino)?.data {
+            *parent = dir;
+        }
+        let d = self.get_mut(dir)?;
+        let Data::Dir { entries, .. } = &mut d.data else { return Err(EPROTO) };
+        entries.insert(name.to_vec(), ino);
+        (d.st.mtime, d.st.ctime) = (now, now);
+        Ok(())
+    }
+
+    pub(crate) fn raw_leave(&mut self, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
+        let d = self.get_mut(dir)?;
+        let Data::Dir { entries, .. } = &mut d.data else { return Err(EPROTO) };
+        entries.remove(name);
+        (d.st.mtime, d.st.ctime) = (now, now);
+        Ok(())
+    }
+
+    pub(crate) fn raw_attr(&mut self, n: Stat) -> Result<(), Errno> {
+        let st = &mut self.get_mut(n.ino)?.st;
+        st.mode = st.mode & mode::FMT | n.mode & 0o7777;
+        (st.uid, st.gid, st.atime, st.mtime, st.ctime) = (n.uid, n.gid, n.atime, n.mtime, n.ctime);
+        Ok(())
+    }
+
+    pub(crate) fn raw_gone(&mut self, ino: Ino) {
+        if ino != ROOT {
+            if let Some(Inode { data: Data::File(p), .. }) = self.inodes.remove(&ino) {
+                self.pages -= p.len() as u64;
+            }
+        }
+    }
+
+    /// After the last [`Fs::replay`]: count the names, and drop what has
+    /// none.
+    pub fn settled(&mut self) {
+        let known: Vec<(Ino, bool)> = self.inodes.iter().map(|(&n, i)| (n, i.st.is_dir())).collect();
+        let is_dir = |n: Ino| known.binary_search_by_key(&n, |k| k.0).ok().map(|i| known[i].1);
+        let mut links: BTreeMap<Ino, u32> = BTreeMap::new();
+        // From the root down: what hangs together only with itself goes.
+        let mut todo = alloc::vec![ROOT];
+        links.insert(ROOT, 2);
+        while let Some(d) = todo.pop() {
+            let Some(Inode { data: Data::Dir { entries, .. }, .. }) = self.inodes.get_mut(&d) else { continue };
+            entries.retain(|_, n| match is_dir(*n) {
+                None => false,
+                // (A directory has one name.)
+                Some(true) if links.contains_key(n) => false,
+                Some(true) => {
+                    links.insert(*n, 2);
+                    *links.get_mut(&d).unwrap() += 1;
+                    todo.push(*n);
+                    true
+                }
+                Some(false) => {
+                    *links.entry(*n).or_insert(0) += 1;
+                    true
+                }
+            });
+        }
+        for (n, _) in known {
+            match links.get(&n) {
+                Some(&l) => self.inodes.get_mut(&n).unwrap().st.nlink = l,
+                None => self.raw_gone(n),
+            }
+        }
+    }
+
+    fn add(&mut self, m: u32, rdev: u32, who: Who, data: Data<P>) -> Ino {
         let ino = self.next;
         self.next += 1;
         let nlink = if m & mode::FMT == mode::DIR { 2 } else { 1 };
-        let st = Stat { ino, mode: m, nlink, uid: who.uid, gid: who.gid, atime: who.now, mtime: who.now, ctime: who.now, ..Stat::default() };
+        let st = Stat { ino, mode: m, nlink, uid: who.uid, gid: who.gid, rdev, atime: who.now, mtime: who.now, ctime: who.now, ..Stat::default() };
+        if self.log.is_some() {
+            let link: &[u8] = if let Data::Link(t) = &data { t } else { &[] };
+            self.record(Rec::Inode { st: &st, link });
+        }
         self.inodes.insert(ino, Inode { st, held: 0, data });
         ino
     }
@@ -215,6 +351,7 @@ impl<P: Page> Fs<P> {
             if let Some(Inode { data: Data::File(p), .. }) = self.inodes.remove(&ino) {
                 self.pages -= p.len() as u64;
             }
+            self.record(Rec::Gone { ino });
         }
     }
 
@@ -292,7 +429,7 @@ impl<P: Page> Fs<P> {
         v
     }
 
-    fn enter(&mut self, dir: Ino, name: &[u8], m: u32, who: Who, data: Data<P>) -> Result<Ino, Errno> {
+    fn enter(&mut self, dir: Ino, name: &[u8], m: u32, rdev: u32, who: Who, data: Data<P>) -> Result<Ino, Errno> {
         check_name(name)?;
         if self.dir_mut(dir, who.now)?.contains_key(name) {
             return Err(EEXIST);
@@ -308,8 +445,9 @@ impl<P: Page> Fs<P> {
             }
         }
         let is_dir = matches!(data, Data::Dir { .. });
-        let ino = self.add(m, who, data);
+        let ino = self.add(m, rdev, who, data);
         self.dir_mut(dir, who.now)?.insert(name.to_vec(), ino);
+        self.record(Rec::Enter { dir, name, ino, now: who.now });
         if is_dir {
             self.get_mut(dir)?.st.nlink += 1;
         }
@@ -323,15 +461,13 @@ impl<P: Page> Fs<P> {
             mode::FIFO | mode::SOCK | mode::CHR | mode::BLK => Data::Special,
             _ => return Err(EINVAL),
         };
-        let ino = self.enter(dir, name, m, who, data)?;
-        self.get_mut(ino)?.st.rdev = rdev;
-        Ok(ino)
+        self.enter(dir, name, m, rdev, who, data)
     }
 
     /// A file without a name (memfd_create, O_TMPFILE, shared memory),
     /// held once.
     pub fn anonymous(&mut self, m: u32, who: Who) -> Ino {
-        let ino = self.add(mode::REG | m & 0o7777, who, Data::File(BTreeMap::new()));
+        let ino = self.add(mode::REG | m & 0o7777, 0, who, Data::File(BTreeMap::new()));
         if let Some(i) = self.inodes.get_mut(&ino) {
             i.st.nlink = 0;
             i.held = 1;
@@ -340,14 +476,14 @@ impl<P: Page> Fs<P> {
     }
 
     pub fn mkdir(&mut self, dir: Ino, name: &[u8], perm: u32, who: Who) -> Result<Ino, Errno> {
-        self.enter(dir, name, mode::DIR | perm & 0o7777, who, Data::Dir { entries: BTreeMap::new(), parent: dir })
+        self.enter(dir, name, mode::DIR | perm & 0o7777, 0, who, Data::Dir { entries: BTreeMap::new(), parent: dir })
     }
 
     pub fn symlink(&mut self, dir: Ino, name: &[u8], target: &[u8], who: Who) -> Result<Ino, Errno> {
         if target.is_empty() {
             return Err(ENOENT);
         }
-        self.enter(dir, name, mode::LNK | 0o777, who, Data::Link(target.to_vec()))
+        self.enter(dir, name, mode::LNK | 0o777, 0, who, Data::Link(target.to_vec()))
     }
 
     pub fn link(&mut self, ino: Ino, dir: Ino, name: &[u8], now: i64) -> Result<(), Errno> {
@@ -363,6 +499,7 @@ impl<P: Page> Fs<P> {
         let st = &mut self.get_mut(ino)?.st;
         st.nlink += 1;
         st.ctime = now;
+        self.record(Rec::Enter { dir, name, ino, now });
         Ok(())
     }
 
@@ -372,6 +509,7 @@ impl<P: Page> Fs<P> {
             return Err(EISDIR);
         }
         self.dir_mut(dir, now)?.remove(name);
+        self.record(Rec::Leave { dir, name, now });
         let st = &mut self.get_mut(ino)?.st;
         st.nlink = st.nlink.saturating_sub(1);
         st.ctime = now;
@@ -391,6 +529,7 @@ impl<P: Page> Fs<P> {
             return Err(ENOTEMPTY);
         }
         self.dir_mut(dir, now)?.remove(name);
+        self.record(Rec::Leave { dir, name, now });
         self.get_mut(dir)?.st.nlink -= 1;
         self.get_mut(ino)?.st.nlink = 0;
         self.reap(ino);
@@ -460,6 +599,8 @@ impl<P: Page> Fs<P> {
         }
         self.dir_mut(from_dir, now)?.remove(from);
         self.dir_mut(to_dir, now)?.insert(to.to_vec(), ino);
+        self.record(Rec::Leave { dir: from_dir, name: from, now });
+        self.record(Rec::Enter { dir: to_dir, name: to, ino, now });
         let i = self.get_mut(ino)?;
         i.st.ctime = now;
         if let Data::Dir { parent, .. } = &mut i.data {
@@ -478,6 +619,8 @@ impl<P: Page> Fs<P> {
         }
         self.dir_mut(a_dir, now)?.insert(a.to_vec(), y);
         self.dir_mut(b_dir, now)?.insert(b.to_vec(), x);
+        self.record(Rec::Enter { dir: a_dir, name: a, ino: y, now });
+        self.record(Rec::Enter { dir: b_dir, name: b, ino: x, now });
         Ok(())
     }
 
@@ -485,6 +628,7 @@ impl<P: Page> Fs<P> {
         let st = &mut self.get_mut(ino)?.st;
         st.mode = st.mode & mode::FMT | perm & 0o7777;
         st.ctime = now;
+        self.record_attr(ino);
         Ok(())
     }
 
@@ -496,6 +640,7 @@ impl<P: Page> Fs<P> {
             st.mode &= !(mode::SUID | mode::SGID);
         }
         st.ctime = now;
+        self.record_attr(ino);
         Ok(())
     }
 
@@ -504,6 +649,7 @@ impl<P: Page> Fs<P> {
         st.atime = atime.unwrap_or(st.atime);
         st.mtime = mtime.unwrap_or(st.mtime);
         st.ctime = now;
+        self.record_attr(ino);
         Ok(())
     }
 
@@ -551,6 +697,25 @@ impl<P: Page> Fs<P> {
         Ok(p)
     }
 
+    /// The file is about to grow, with a gap up to `to`: what a program
+    /// wrote behind its end through a mapping is not to come to light.
+    fn clear_tail(&mut self, ino: Ino, to: u64) -> Result<(), Errno> {
+        let (pages, size) = self.file(ino)?;
+        let o = (size % PAGE) as usize;
+        if to > size && o != 0 && pages.contains_key(&(size / PAGE)) {
+            let zero = [0u8; PAGE as usize];
+            self.own_page(ino, size / PAGE)?.write(o, &zero[o..]);
+        }
+        Ok(())
+    }
+
+    /// What a program wrote through a mapping counts as a change now.
+    pub(crate) fn touched(&mut self, ino: Ino, now: i64) {
+        if let Ok(i) = self.get_mut(ino) {
+            (i.st.mtime, i.st.ctime) = (now, now);
+        }
+    }
+
     pub fn write(&mut self, ino: Ino, off: u64, data: &[u8], now: i64) -> Result<usize, Errno> {
         self.file(ino)?;
         if data.is_empty() {
@@ -559,6 +724,7 @@ impl<P: Page> Fs<P> {
         if off.checked_add(data.len() as u64).is_none_or(|e| e > SIZE_MAX) {
             return Err(EFBIG);
         }
+        self.clear_tail(ino, off)?;
         let mut done = 0;
         let mut r = Ok(());
         while done < data.len() {
@@ -581,6 +747,7 @@ impl<P: Page> Fs<P> {
         st.size = st.size.max(off + done as u64);
         st.mtime = now;
         st.ctime = now;
+        self.record(Rec::Data { ino, off, data: &data[..done], now });
         Ok(done)
     }
 
@@ -589,6 +756,7 @@ impl<P: Page> Fs<P> {
         if size > SIZE_MAX {
             return Err(EFBIG);
         }
+        self.clear_tail(ino, size)?;
         if size < old {
             // What is left of the last page is zero if the file grows again.
             let tail = size % PAGE;
@@ -605,6 +773,7 @@ impl<P: Page> Fs<P> {
         st.size = size;
         st.mtime = now;
         st.ctime = now;
+        self.record(Rec::Size { ino, size, now });
         Ok(())
     }
 
@@ -630,6 +799,7 @@ impl<P: Page> Fs<P> {
             at += k;
         }
         self.get_mut(ino)?.st.mtime = now;
+        self.record(Rec::Punch { ino, off, len, now });
         Ok(())
     }
 
@@ -642,7 +812,15 @@ impl<P: Page> Fs<P> {
             return Err(EFAULT);
         }
         if own {
-            return self.own_page(ino, index).map(Some);
+            let p = self.own_page(ino, index)?;
+            if self.log.as_ref().is_some_and(|l| !l.loose.contains_key(&(ino, index))) {
+                let mut b = [0u8; PAGE as usize];
+                p.read(0, &mut b);
+                if let Some(l) = &mut self.log {
+                    l.loose.insert((ino, index), sum(0, &b));
+                }
+            }
+            return Ok(Some(p));
         }
         Ok(pages.get(&index).map(|s| s.page.clone()))
     }

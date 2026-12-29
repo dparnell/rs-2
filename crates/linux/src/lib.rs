@@ -8,6 +8,7 @@ extern crate alloc;
 pub mod elf;
 pub mod errno;
 pub mod fs;
+pub mod log;
 pub mod tar;
 
 #[cfg(test)]

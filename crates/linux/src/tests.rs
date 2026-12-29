@@ -6,6 +6,7 @@ use core::cell::RefCell;
 use crate::elf::*;
 use crate::errno::*;
 use crate::fs::*;
+use crate::log;
 use crate::tar::Unpacker;
 
 #[derive(Clone)]
@@ -225,4 +226,174 @@ fn real_image() {
     f.read(i, o, &mut ph).unwrap();
     let e = Elf::parse(&h, &ph).unwrap();
     assert!(e.dynamic && e.interp.is_some() && e.phdr.is_some());
+}
+
+/// Everything about a file system that its log keeps: paths with their
+/// attributes, contents and which names are one file.
+fn picture(f: &F) -> Vec<(Vec<u8>, u64, u32, u32, u32, u32, u32, i64, Vec<u8>)> {
+    let mut v = Vec::new();
+    let mut todo = alloc::vec![(ROOT, Vec::new())];
+    while let Some((i, path)) = todo.pop() {
+        let s = f.stat(i).unwrap();
+        let data = if s.is_file() { all(f, i) } else if s.is_link() { f.readlink(i).unwrap() } else { Vec::new() };
+        v.push((path.clone(), i, s.mode, s.nlink, s.uid, s.gid, s.rdev, if s.is_dir() { 0 } else { s.mtime }, data));
+        if s.is_dir() {
+            for (n, k, _) in f.list(i, None, usize::MAX).unwrap() {
+                assert!(n != b".");
+                if f.stat(k).unwrap().is_dir() {
+                    assert_eq!(f.lookup(k, b".."), Ok(i));
+                }
+                todo.push((k, [&path[..], b"/", &n].concat()));
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+struct Rng(u64);
+impl Rng {
+    fn n(&mut self, max: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % max
+    }
+}
+
+/// Something at random; what fails, fails.
+fn act(f: &mut F, r: &mut Rng, held: &mut Vec<Ino>, mapped: &mut Vec<Pg>, now: i64) {
+    let dirs: Vec<Ino> = f.stats().filter(|s| s.is_dir() && s.nlink > 0).map(|s| s.ino).collect();
+    let files: Vec<Ino> = f.stats().filter(|s| s.is_file()).map(|s| s.ino).collect();
+    let d = dirs[r.n(dirs.len() as u64) as usize];
+    let e = dirs[r.n(dirs.len() as u64) as usize];
+    let name = [b'a' + r.n(6) as u8];
+    let to = [b'a' + r.n(6) as u8];
+    let who = Who { uid: r.n(3) as u32, gid: r.n(3) as u32, now };
+    let i = if files.is_empty() { 0 } else { files[r.n(files.len() as u64) as usize] };
+    let _ = match r.n(18) {
+        0 | 1 => f.create(d, &name, mode::REG | 0o640, 0, who).map(|_| ()),
+        2 => f.mkdir(d, &name, 0o2755, who).map(|_| ()),
+        3 => f.symlink(d, &name, b"some/where", who).map(|_| ()),
+        4 => f.create(d, &name, mode::CHR | 0o600, 0x103, who).map(|_| ()),
+        5 => f.link(i, d, &name, now),
+        6 => f.unlink(d, &name, now),
+        7 => f.rmdir(d, &name, now),
+        8 | 9 => f.rename(d, &name, e, &to, r.n(4) == 0, now),
+        10 => f.exchange(d, &name, e, &to, now),
+        11 => f.truncate(i, r.n(30_000), now),
+        12 => f.punch(i, r.n(20_000), r.n(20_000), now),
+        13 => f.chmod(i, r.n(0o10000) as u32, now),
+        14 => f.chown(i, Some(r.n(5) as u32), None, now),
+        15 => {
+            // Open files, with or without a name.
+            if r.n(2) == 0 && i != 0 {
+                f.hold(i);
+                held.push(i);
+            } else if !held.is_empty() {
+                let k = r.n(held.len() as u64) as usize;
+                f.release(held.swap_remove(k));
+            }
+            Ok(())
+        }
+        16 => {
+            // A program with a shared mapping.
+            if let Ok(Some(p)) = f.map(i, r.n(4), true) {
+                p.write(r.n(4000) as usize, &[r.n(256) as u8; 50]);
+                mapped.push(p);
+            }
+            Ok(())
+        }
+        _ => {
+            let data: Vec<u8> = (0..r.n(9000)).map(|k| (k as u64 * now as u64) as u8).collect();
+            f.write(i, r.n(20_000), &data, now).map(|_| ())
+        }
+    };
+}
+
+/// A page past the file's end, or its rest, is no content.
+#[test]
+fn log_replays() {
+    for seed in 1..=300u64 {
+        let mut r = Rng(seed * 0x1234_5677 + 1);
+        let mut f = F::new();
+        f.start_log();
+        let (mut held, mut mapped) = (Vec::new(), Vec::new());
+        // The "disk", and what the file system was at each frame's end.
+        let mut disk = Vec::new();
+        let mut states = alloc::vec![(0, picture(&f))];
+        for round in 0..12 {
+            for k in 0..25 {
+                act(&mut f, &mut r, &mut held, &mut mapped, 1 + round * 100 + k);
+            }
+            f.log_loose(None, round * 100 + 99);
+            let (d, _) = f.drain();
+            log::frame(seed, disk.len() as u64, &d, &mut disk);
+            states.push((disk.len(), picture(&f)));
+        }
+        // The machine stops at any byte; or a byte of the last frame is bad.
+        for _ in 0..6 {
+            let cut = r.n(disk.len() as u64 + 1) as usize;
+            let mut torn = disk[..cut].to_vec();
+            if r.n(2) == 0 {
+                torn.resize(cut + r.n(100) as usize, r.n(256) as u8);
+            }
+            let (mut g, mut at) = (F::new(), 0);
+            while let Some(h) = torn.get(at..at + log::FRAME_HEAD) {
+                let h = h.try_into().unwrap();
+                let Some(d) = log::frame_len(h).and_then(|n| torn.get(at + log::FRAME_HEAD..at + log::FRAME_HEAD + n)) else { break };
+                if !log::frame_whole(seed, at as u64, h, d) {
+                    break;
+                }
+                g.replay(d).unwrap();
+                at += log::FRAME_HEAD + d.len();
+            }
+            g.settled();
+            let want = states.iter().rev().find(|s| s.0 <= cut).unwrap();
+            assert_eq!(at, want.0);
+            let got = picture(&g);
+            if got != want.1 {
+                for (a, b) in got.iter().zip(&want.1).filter(|(a, b)| a != b).take(3) {
+                    let at = a.8.iter().zip(&b.8).position(|(x, y)| x != y);
+                    std::eprintln!("{:?}\n{:?}\ndata differs at {at:?}, {} {}", (&a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7), (&b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7), a.8.len(), b.8.len());
+                }
+                panic!("seed {seed}, cut {cut}");
+            }
+        }
+        // A dump makes the same, and what is logged after fits onto it.
+        let mut g = F::new();
+        f.drain();
+        let copy = f.whole();
+        copy.dump(5000, &mut |d| g.replay(d)).unwrap();
+        for k in 0..30 {
+            act(&mut f, &mut r, &mut held, &mut Vec::new(), 5000 + k);
+        }
+        f.log_loose(None, 6000);
+        g.replay(&f.drain().0).unwrap();
+        g.settled();
+        assert!(picture(&g) == picture(&f), "seed {seed}: dump");
+    }
+}
+
+/// Damaged records give errors, never a panic.
+#[test]
+fn log_damaged() {
+    let mut r = Rng(99);
+    let mut f = F::new();
+    f.start_log();
+    for k in 0..200 {
+        act(&mut f, &mut r, &mut Vec::new(), &mut Vec::new(), k);
+    }
+    let (d, _) = f.drain();
+    for _ in 0..3000 {
+        let mut b = d.clone();
+        for _ in 0..1 + r.n(4) {
+            let i = r.n(b.len() as u64) as usize;
+            b[i] = r.n(256) as u8;
+        }
+        let mut g = F::new();
+        let _ = g.replay(&b);
+        g.settled();
+        picture(&g);
+    }
 }
