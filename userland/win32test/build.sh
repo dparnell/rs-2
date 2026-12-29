@@ -123,7 +123,12 @@ fi
 # MTESTM64, MCPP64.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
-    x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/W32TST64.EXE" "$dir/w32test.c" "$dir/obj/w32dll64.a"
+    # (W32TEST has __try, which GCC does not know.)
+    if command -v clang >/dev/null 2>&1; then
+        inc=$(echo '#include <windows.h>' | x86_64-w64-mingw32-gcc -M -xc - | tr ' ' '\n' | grep '/windows\.h$')
+        clang --target=x86_64-w64-windows-gnu -O1 -fms-extensions -Wno-everything -isystem "$(dirname "$inc")" -c "$dir/w32test.c" -o "$dir/obj/w32tst64.o"
+        x86_64-w64-mingw32-gcc -static -o "$dir/bin/W32TST64.EXE" "$dir/obj/w32tst64.o" "$dir/obj/w32dll64.a"
+    fi
     x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/MTEST64.EXE" "$dir/mtest.c"
     x86_64-w64-mingw32-gcc -O1 -static -nodefaultlibs -o "$dir/bin/MTESTM64.EXE" "$dir/mtest.c" \
         -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt-os -lkernel32 -luser32 -ladvapi32 \

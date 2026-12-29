@@ -1540,6 +1540,48 @@ fn program(p: PathBuf) -> PathBuf {
     if !p.exists() && exe.exists() { exe } else { p }
 }
 
+/// What a file is, for `convert`: a small one by its contents (icons are
+/// written anew by each build), a large one by its size and time.
+fn file_state(p: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match std::fs::metadata(p) {
+        Ok(m) if m.len() < 1 << 20 => std::fs::read(p).ok().hash(&mut h),
+        Ok(m) => (m.len(), m.modified().ok()).hash(&mut h),
+        Err(_) => {}
+    }
+    h.finish()
+}
+
+/// elf2lx, built: what it is.
+fn elf2lx_state() -> Option<u64> {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+    let ok = c.current_dir(root()).args(["build", "-q", "--release", "-p", "elf2lx"]).status().ok()?.success();
+    let dir = std::env::var("CARGO_TARGET_DIR").map_or(root().join("target"), |d| root().join(d));
+    ok.then(|| file_state(&program(dir.join("release/elf2lx"))))
+}
+
+/// Run an elf2lx command that writes `out`, unless `out` is there from
+/// the same command with the same files (noted in `out`.stamp).
+fn convert(cmd: &mut Command, out: &Path, tool: u64) -> bool {
+    let mut state = format!("elf2lx {tool:x}\n");
+    for a in cmd.get_args() {
+        let p = Path::new(a);
+        let of = if p != out && p.is_file() { file_state(p) } else { 0 };
+        state.push_str(&format!("{} {of:x}\n", p.display()));
+    }
+    let stamp = PathBuf::from(format!("{}.stamp", out.display()));
+    if out.exists() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == state) {
+        return true;
+    }
+    let _ = std::fs::remove_file(&stamp);
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    if ok {
+        let _ = std::fs::write(&stamp, state);
+    }
+    ok
+}
+
 /// The 32-bit programs of userland/ (all, or the packages named) as LX.
 fn build_userland32(only: &[String]) -> Option<image::FileList> {
     let ul = root().join("userland");
@@ -1555,6 +1597,7 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
     }
     let out_dir = root().join("work/userland");
     std::fs::create_dir_all(&out_dir).unwrap();
+    let tool = elf2lx_state()?;
     let mut files = Vec::new();
     for (bin, dest) in USER_PROGRAMS {
         if !only.is_empty() && !only.iter().any(|o| o == bin) {
@@ -1592,11 +1635,7 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
             let defs = ul.join(bin).join("exports.def");
             cmd.arg("--dll").arg("--exports").arg(defs);
         }
-        let ok = cmd
-            .status()
-            .ok()?
-            .success();
-        if !ok {
+        if !convert(&mut cmd, &lx, tool) {
             return None;
         }
         files.push((lx, dest.to_string()));
@@ -2010,6 +2049,7 @@ fn build_userland_std() -> Option<image::FileList> {
         return None;
     }
     let out_dir = root().join("work/userland");
+    let tool = elf2lx_state()?;
     let mut files = Vec::new();
     for (bin, dest, pm) in STD_PROGRAMS {
         let elf = program(dir.join("target/i686-unknown-linux-gnu/release").join(bin));
@@ -2030,7 +2070,7 @@ fn build_userland_std() -> Option<image::FileList> {
             std::fs::write(&path, ico).unwrap();
             cmd.arg("--res").arg("1").arg("1").arg(&path);
         }
-        if !cmd.status().ok()?.success() {
+        if !convert(&mut cmd, &lx, tool) {
             return None;
         }
         files.push((lx, dest.to_string()));

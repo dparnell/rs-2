@@ -107,6 +107,11 @@ fn is_w32(p: &Process) -> bool {
     p.w32.load(Ordering::Relaxed) != 0
 }
 
+/// A 32- or 64-bit Windows program.
+fn is_windows(p: &Process) -> bool {
+    is_w32(p) || p.w64.load(Ordering::Relaxed) != 0
+}
+
 /// Rs2W32Init(pfnDispatcher)
 pub fn init(c: &mut Ctx) -> u32 {
     if !is_w32(&c.process) {
@@ -387,13 +392,13 @@ pub fn cont(c: &mut Ctx) -> u32 {
     0
 }
 
-fn other_thread(c: &Ctx, tid: u32) -> Option<Arc<Thread>> {
+pub(super) fn other_thread(c: &Ctx, tid: u32) -> Option<Arc<Thread>> {
     c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead).cloned()
 }
 
 /// Wait until `t`, which has been suspended, is off its CPU: it enters the
 /// kernel (made to, if it runs user code) and is held there.
-fn settle(t: &Thread) -> bool {
+pub(super) fn settle(t: &Thread) -> bool {
     let running = || t.state() == State::Running && t.on_cpu.load(Ordering::Acquire);
     for i in 0..1000 {
         if !running() {
@@ -420,6 +425,9 @@ fn settle(t: &Thread) -> bool {
 /// Rs2W32ThreadContext(tid, pctx, fSet)
 pub fn thread_context(c: &mut Ctx) -> u32 {
     let (tid, pctx, set) = (c.arg(0), c.arg(1), c.arg(2) != 0);
+    if c.process.w64.load(Ordering::Relaxed) != 0 {
+        return super::win64::thread_context(c, tid, pctx as u64, set);
+    }
     let Some(t) = other_thread(c, tid).filter(|t| !Arc::ptr_eq(t, &c.thread)) else {
         return super::err::INVALID_THREADID;
     };
@@ -657,7 +665,7 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
     let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
         return super::err::INVALID_PROCID;
     };
-    if !is_w32(&p) {
+    if !is_windows(&p) {
         return super::err::NOT_DESCENDANT;
     }
     p.exit(0, code); // TC_EXIT
@@ -668,7 +676,7 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
 pub fn post_sem(c: &mut Ctx) -> u32 {
     let (pid, hev) = (c.arg(0), c.arg(1));
     match crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) {
-        Some(p) if is_w32(&p) => {
+        Some(p) if is_windows(&p) => {
             super::sem::post_event_handle(pid, hev);
             0
         }

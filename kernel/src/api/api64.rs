@@ -50,10 +50,14 @@ const PLAIN: &[u16] = &[
     // Modules.
     318, 319, 320, 322, 323, 353, 572, 586, 873, 874,
     // Time, information, national language support.
-    212, 230, 286, 289, 290, 291, 292, 348, 350, 351, 362, 363, 395, 396, 397, 398,
+    288, 447, 212, 230, 286, 289, 290, 291, 292, 348, 350, 351, 362, 363, 395, 396, 397, 398,
     // Queues.
     661, 662, 663, 664, 665, 666, 667, 668,
 ];
+
+/// Entries for 64-bit Windows programs alone (their W32KERN calls these
+/// with the 32-bit structures; the 64-bit C headers' have wider handles).
+const WIN64_ONLY: &[u16] = &[337, 339, 340, 360, 368];
 
 /// VIOCALLS and KBDCALLS entries 64-bit code may call (Win64's console):
 /// the 16-bit calls' arguments, each in a 64-bit register or stack slot,
@@ -91,7 +95,29 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (217, 0b1011),     // Rs2NetResolve(name, addrs, max, count)
     (4, 0b1),          // Rs2DebugTrace(psz): a line on the serial port
     (421, 0),          // Rs2Win16Selector(op, sel, value): no pointers but op 11's
+    (27, 0b100),       // Rs2PowerControl(fn, param, pBuf, cb)
+    (28, 0),           // Rs2TakeStartControl()
+    (29, 0b100),       // Rs2TimeZone(fn, fl, pBuf, cb)
+    (218, 0),          // Rs2SockCancel(s)
+    (219, 0b101),      // Rs2NetQuerySockets(info, max, count)
+    (220, 0),          // Rs2SockTake(s)
+    (221, 0),          // Rs2SockRelease(s)
+    (240, 0b1_1010),   // Rs2NetControl(fn, pIn, cbIn, pOut, pcbOut)
     (433, 0b1),        // Rs2W32Modules(pBuf, cMax)
+    (434, 0b1),        // Rs2W32AllocAt(addr, cb, fl)
+    (435, 0b1),        // Rs2W32DebugRaise(pRecord)
+    (436, 0b10_0110),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
+    (437, 0b1110),     // Rs2W32QueryMemEx(pid, addr, pcb, pFlag)
+    (438, 0b110),      // Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)
+    (439, 0b1_1010),   // Rs2W32PeekPipe(hf, pBuf, cb, pcbRead, pcbAvail)
+    (440, 0b10),       // Rs2W32ThreadContext(tid, pContext, fSet): x64's CONTEXT
+    (441, 0b100),      // Rs2W32SuspendThread(tid, fResume, pcPrev)
+    (442, 0b10),       // Rs2W32FileId(hf, pid)
+    (443, 0b1),        // Rs2W32PatchCode(addr, cb, fWrite)
+    (444, 0b1_0010),   // Rs2W32AllocMemEx(pid, addr, cb, fl, pBase)
+    (445, 0),          // Rs2W32KillProcess(pid, code)
+    (446, 0),          // Rs2W32Stacks(pid)
+    (447, 0),          // Rs2W32PostSem(pid, hev)
     (448, 0b1),        // Rs2W64Init(pfnDispatcher) (api/win64.rs)
     (449, 0),          // Rs2W64Continue(pContext): any address
     (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
@@ -201,7 +227,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         312 => return Some(dos_get_info_blocks64),
         _ => {}
     }
-    if PLAIN.contains(&ordinal) || PTR_OUT.iter().any(|p| p.0 == ordinal) {
+    if PLAIN.contains(&ordinal) || WIN64_ONLY.contains(&ordinal) || PTR_OUT.iter().any(|p| p.0 == ordinal) {
         return super::doscalls::handler(module, ordinal);
     }
     None
@@ -277,6 +303,11 @@ const PTR_ARGS: &[(u16, u16)] = &[
     (325, 0b11),       // DosOpenEventSem(psz, phev)
     (327, 0b10),       // DosResetEventSem(hev, pulPostCt)
     (330, 0b10),       // DosQueryEventSem(hev, pulPostCt)
+    (337, 0b1011),     // DosCreateMuxWaitSem(psz, phmux, cRec, pRec, fl)
+    (340, 0b100),      // DosWaitMuxWaitSem(hmux, ms, pulUser)
+    (360, 0b11_1011),  // DosQueryModFromEIP(phmod, pobj, cb, pBuf, poff, eip)
+    (368, 0b1_0000),   // DosQuerySysState(func, level, pid, tid, pBuf, cb)
+    (447, 0b10),       // DosGetProcessorStatus(id, pstatus)
     (331, 0b11),       // DosCreateMutexSem(psz, phmtx, fl, state)
     (332, 0b11),       // DosOpenMutexSem(psz, phmtx)
     (336, 0b1110),     // DosQueryMutexSem(hmtx, ppid, ptid, pulCount)
@@ -339,6 +370,9 @@ pub fn refused(c: &Ctx, module: u8, ordinal: u16) -> Option<u32> {
     }
     if module != 0 {
         return None;
+    }
+    if WIN64_ONLY.contains(&ordinal) && c.process.w64.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        return Some(err::INVALID_FUNCTION);
     }
     if !HIGH_OK.contains(&ordinal) {
         let mask = ptr_args(ordinal);

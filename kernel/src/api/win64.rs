@@ -23,7 +23,7 @@ use super::Ctx;
 use crate::arch::gdt::{TIB_SEL, USER_CS64, USER_DS};
 use crate::arch::idt::TrapFrame;
 use crate::task::process::{teb64, Process};
-use crate::task::thread::Thread;
+use crate::task::thread::{FpuState, Thread};
 use crate::vm;
 
 const RECORD_SIZE: usize = 0x98;
@@ -119,7 +119,7 @@ pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>) -> bool {
     for (i, v) in info.iter().take(15).enumerate() {
         put(&mut r, 32 + i * 8, &v.to_le_bytes());
     }
-    let cx = save_context(&mut cf);
+    let cx = save_context(&mut cf, &live_fpu());
     // As if called: a return address (none) and room for four arguments.
     let sp = record.wrapping_sub(0x28);
     {
@@ -147,7 +147,7 @@ pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>) -> bool {
 }
 
 /// A CONTEXT from the registers in `f` and the FPU's live ones.
-fn save_context(f: &mut TrapFrame) -> Vec<u8> {
+fn save_context(f: &mut TrapFrame, fx: &FpuState) -> Vec<u8> {
     let mut b = alloc::vec![0u8; CONTEXT_SIZE];
     let flags = ctx::AMD64 | ctx::CONTROL | ctx::INTEGER | ctx::HAS_SEGMENTS | ctx::FLOATING_POINT;
     put(&mut b, ctx::FLAGS, &flags.to_le_bytes());
@@ -159,14 +159,13 @@ fn save_context(f: &mut TrapFrame) -> Vec<u8> {
     for (i, v) in regs(f).into_iter().enumerate() {
         put(&mut b, ctx::REGS + i * 8, &v.to_le_bytes());
     }
-    let fx = live_fpu();
     put(&mut b, ctx::FX, &fx.0);
     put(&mut b, ctx::MXCSR, &fx.0[24..28]);
     b
 }
 
 /// Load a CONTEXT into a trap frame and the FPU, the parts its flags name.
-fn load_context(b: &[u8], f: &mut TrapFrame) {
+fn load_registers(b: &[u8], f: &mut TrapFrame) {
     let flags = get32(b, ctx::FLAGS);
     let old = *f;
     if flags & ctx::INTEGER != 0 {
@@ -192,14 +191,53 @@ fn load_context(b: &[u8], f: &mut TrapFrame) {
         f.fs = user_sel(seg(3), TIB_SEL);
         // (GS is the TEB's, whatever a program made up.)
     }
-    if flags & ctx::FLOATING_POINT != 0 {
+}
+
+fn load_float(b: &[u8], fx: &mut FpuState) {
+    fx.0.copy_from_slice(&b[ctx::FX..ctx::FX + 512]);
+    // Reserved MXCSR bits make FXRSTOR fault.
+    fx.0[26] = 0;
+    fx.0[27] = 0;
+}
+
+/// A CONTEXT into the running thread.
+fn load_context(b: &[u8], f: &mut TrapFrame) {
+    load_registers(b, f);
+    if get32(b, ctx::FLAGS) & ctx::FLOATING_POINT != 0 {
         let mut fx = live_fpu();
-        fx.0.copy_from_slice(&b[ctx::FX..ctx::FX + 512]);
-        // Reserved MXCSR bits make FXRSTOR fault.
-        fx.0[26] = 0;
-        fx.0[27] = 0;
+        load_float(b, &mut fx);
         unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
     }
+}
+
+/// Get/SetThreadContext for another thread of the process
+/// (Rs2W32ThreadContext).
+pub fn thread_context(c: &mut Ctx, tid: u32, pctx: u64, set: bool) -> u32 {
+    let Some(t) = super::win32::other_thread(c, tid).filter(|t| !alloc::sync::Arc::ptr_eq(t, &c.thread)) else {
+        return super::err::INVALID_THREADID;
+    };
+    let mut b = alloc::vec![0u8; CONTEXT_SIZE];
+    if !c.uread(pctx, &mut b) {
+        return super::err::INVALID_ADDRESS;
+    }
+    if !super::win32::settle(&t) {
+        return super::err::TIMEOUT;
+    }
+    // (It is suspended and off its CPU.)
+    let fpu = unsafe { &mut *t.fpu.get() };
+    if set {
+        load_registers(&b, t.user_frame());
+        if get32(&b, ctx::FLAGS) & ctx::FLOATING_POINT & !ctx::AMD64 != 0 {
+            load_float(&b, fpu);
+            t.fpu_cpu.store(0, Ordering::Relaxed);
+        }
+        return 0;
+    }
+    let mut f = *t.user_frame();
+    let mut full = save_context(&mut f, fpu);
+    let want = get32(&b, ctx::FLAGS);
+    full[ctx::FLAGS..ctx::FLAGS + 4].copy_from_slice(&want.to_le_bytes());
+    if c.uwrite(pctx, &full) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
 /// Rs2W64Continue(pContext)
