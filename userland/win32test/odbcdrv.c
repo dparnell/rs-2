@@ -2,6 +2,7 @@
  * ODBCDRV3.DLL  an ODBC 3 driver with UTF-16 strings (-DWIDE),
  * ODBCDRVA.DLL  an ODBC 3 driver with the code page's bytes,
  * ODBCDRV2.DLL  an ODBC 2 driver (-DV2): other functions, types, states.
+ * For x64: ODBDR643.DLL, ODBDR64A.DLL, ODBDR642.DLL.
  * Its one table, EMP, has three rows: ID, NAME, HIRED. Statements:
  *   SELECT...        the table
  *   UPDATE...        two rows changed
@@ -198,7 +199,7 @@ EX SQLSetEnvAttr(SQLHENV h, SQLINTEGER id, SQLPOINTER v, SQLINTEGER len)
 {
     if (id != SQL_ATTR_ODBC_VERSION)
         return SQL_ERROR;
-    ((Env *)h)->version = (int)v;
+    ((Env *)h)->version = (int)(INT_PTR)v;
     return SQL_SUCCESS;
 }
 
@@ -313,8 +314,8 @@ EX F(SQLSetConnectAttr)(SQLHDBC h, SQLINTEGER id, SQLPOINTER v, SQLINTEGER len)
     Dbc *d = h;
     clear(d);
     switch (id) {
-    case SQL_AUTOCOMMIT: d->autocommit = (int)v; break;
-    case SQL_LOGIN_TIMEOUT: d->login = (int)v; break;
+    case SQL_AUTOCOMMIT: d->autocommit = (int)(INT_PTR)v; break;
+    case SQL_LOGIN_TIMEOUT: d->login = (int)(INT_PTR)v; break;
 #ifdef V2
     case SQL_CURRENT_QUALIFIER: in(d->catalog, 64, (CH *)v, SQL_NTS); break;
 #else
@@ -549,7 +550,12 @@ EX SQLColAttributes(SQLHSTMT h, SQLUSMALLINT i, SQLUSMALLINT id, SQLPOINTER v, S
 {
     enum { COUNT = SQL_COLUMN_COUNT, NAME = SQL_COLUMN_NAME, NUL = SQL_COLUMN_NULLABLE };
 #else
-EX F(SQLColAttribute)(SQLHSTMT h, SQLUSMALLINT i, SQLUSMALLINT id, SQLPOINTER v, SQLSMALLINT cap, SQLSMALLINT *len, SQLPOINTER pnum)
+#ifdef _WIN64
+typedef SQLLEN *NUM;
+#else
+typedef SQLPOINTER NUM;
+#endif
+EX F(SQLColAttribute)(SQLHSTMT h, SQLUSMALLINT i, SQLUSMALLINT id, SQLPOINTER v, SQLSMALLINT cap, SQLSMALLINT *len, NUM pnum)
 {
     SQLLEN *num = pnum;
     enum { COUNT = SQL_DESC_COUNT, NAME = SQL_DESC_NAME, NUL = SQL_DESC_NULLABLE };
@@ -699,7 +705,7 @@ EX F(SQLSetStmtAttr)(SQLHSTMT h, SQLINTEGER id, SQLPOINTER v, SQLINTEGER len)
     case SQL_ATTR_ROW_ARRAY_SIZE: s->array = (SQLULEN)v; break;
     case SQL_ATTR_ROW_STATUS_PTR: s->status = v; break;
     case SQL_ATTR_ROWS_FETCHED_PTR: s->fetched = v; break;
-    case SQL_ROWSET_SIZE: s->count = (int)v; break;
+    case SQL_ROWSET_SIZE: s->count = (int)(INT_PTR)v; break;
     case SQL_ATTR_APP_ROW_DESC:
         if (v && !is(v, SQL_HANDLE_DESC))
             return fail(s, "HY024", "S1009", 0, "not a descriptor of mine");
