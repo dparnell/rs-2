@@ -1,0 +1,8 @@
+[package]
+name = "winunwind"
+description = "Unwinding x86-64 Windows stack frames by their .pdata and .xdata (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
