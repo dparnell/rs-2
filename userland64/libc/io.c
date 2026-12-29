@@ -387,6 +387,10 @@ int open(const char *path, int flags, ...) {
         mode = va_arg(ap, int);
         va_end(ap);
     }
+    /* (With a drive too: programs add one to a path that has none.) */
+    const char *dev = path[0] && path[1] == ':' ? path + 2 : path;
+    if (!strcmp(dev, "/dev/null") || !strcmp(dev, "\\dev\\null"))
+        path = "NUL";
     if (flags & O_DIRECTORY) {
         struct stat st;
         if (stat(path, &st))

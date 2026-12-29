@@ -423,6 +423,19 @@ index 19f6ca8..1d7af10 100644
                                        #+(or sunos) 1025))
     #+android
     (with-alien ((ptr (array char #.path-max)))
+diff --git a/src/code/win32-pathname.lisp b/src/code/win32-pathname.lisp
+index 3fdd449..768c486 100644
+--- a/src/code/win32-pathname.lisp
++++ b/src/code/win32-pathname.lisp
+@@ -169,6 +169,8 @@
+         (split-at-slashes-and-backslashes namestring new-start end)
+       (let* ((components (loop for ((start . end) . rest) on ranges
+                                for piece = (subseq namestring start end)
++                               #+rs2 #+rs2 ; "a//b" is "a/b", as on Unix
++                               unless (and (string= piece "") rest)
+                                collect (if (and (string= piece "..") rest)
+                                            :up
+                                            piece)))
 diff --git a/src/cold/base-target-features.lisp-expr b/src/cold/base-target-features.lisp-expr
 index 892b921..f57ca14 100644
 --- a/src/cold/base-target-features.lisp-expr
@@ -695,10 +708,10 @@ index a9fae20..acfc386 100644
  #endif
 diff --git a/src/runtime/rs2-os.c b/src/runtime/rs2-os.c
 new file mode 100644
-index 0000000..44625a6
+index 0000000..1628065
 --- /dev/null
 +++ b/src/runtime/rs2-os.c
-@@ -0,0 +1,777 @@
+@@ -0,0 +1,819 @@
 +/* rs2: 64-bit OS/2 programs (docs/API64.md, docs/LIBC64.md of rs2).
 + *
 + * Signals. SBCL wants Unix's: handlers that get the interrupted context,
@@ -766,6 +779,7 @@ index 0000000..44625a6
 +
 +struct sigthread {
 +    struct xreg reg;            /* first: the handler gets its address */
++    volatile int finished;      /* rs2_on_exception has only to return (at 16) */
 +    struct sigthread *next;
 +    pthread_t thread;
 +    ULONG tid;
@@ -776,6 +790,7 @@ index 0000000..44625a6
 +    ULONG event;
 +    unsigned int waits;         /* how many there have been */
 +    volatile int busy;          /* it has a queue's lock: no signals now */
++    struct rs2_context *volatile current; /* rs2_on_exception's */
 +    char *alt; size_t altsize;
 +    char stack[24576] __attribute__((aligned(64)));
 +};
@@ -891,12 +906,10 @@ index 0000000..44625a6
 +        : e & 16 ? FPE_FLTUND : e & 32 ? FPE_FLTRES : FPE_FLTINV;
 +}
 +
-+static ULONG on_exception(struct xrec *r, struct xreg *reg, struct rs2_context *c, void __attribute__((unused)) *x)
++static ULONG exception(struct xrec *r, struct sigthread *t, struct rs2_context *c)
 +{
-+    struct sigthread *t = (void*)reg;
 +    siginfo_t info = { .si_addr = (void*)c->rip };
 +    int sig = 0;
-+    if (r->flags & 6) return X_SEARCH; // unwinding
 +    switch (r->num) {
 +    case X_SIGRETURN: {
 +        os_context_t *uc = (void*)r->info[0];
@@ -932,6 +945,41 @@ index 0000000..44625a6
 +    return enter_handler(t, sig, &info, c) ? X_CONTINUE : X_SEARCH;
 +}
 +
++/* The handler starts with this, so that `finished` is only wrong at its very
++ * first instructions. */
++extern char rs2_exception_entry[], rs2_exception_entry_end[];
++asm(".text\n.globl rs2_exception_entry\nrs2_exception_entry:\n"
++    "  testl $0x16, 4(%rdi)\n" // unwinding, or nested
++    "  jnz 1f\n"
++    "  movl $0, 16(%rsi)\n"
++    ".globl rs2_exception_entry_end\nrs2_exception_entry_end:\n"
++    "1: jmp rs2_on_exception\n");
++_Static_assert(offsetof(struct sigthread, finished) == 16, "as above");
++
++ULONG rs2_on_exception(struct xrec *r, struct xreg *reg, struct rs2_context *c)
++{
++    struct sigthread *t = (void*)reg;
++    if (r->flags & 6) return X_SEARCH; // unwinding
++    if (r->flags & 0x10) { // one interrupted another: `c` is in the middle of this function
++        if (r->num != X_INTERRUPT) return exception(r, t, c);
++        // Is there only the return left to do for the other? Else it sees to it.
++        if (t->finished && !(c->rip >= (unsigned long)rs2_exception_entry && c->rip < (unsigned long)rs2_exception_entry_end))
++            deliver_pending(t, t->current);
++        return X_CONTINUE;
++    }
++    t->current = c;
++    __sync_synchronize();
++    if (exception(r, t, c) != X_CONTINUE) return X_SEARCH;
++    for (;;) {
++        t->finished = 1;
++        __sync_synchronize();
++        if (t->busy || !(t->pending & ~t->mask)) return X_CONTINUE;
++        t->finished = 0;
++        __sync_synchronize();
++        deliver_pending(t, c);
++    }
++}
++
 +void rs2_sigreturn(os_context_t *uc)
 +{
 +    struct xrec r = { .num = X_SIGRETURN, .n = 1, .info = { (unsigned long)uc } };
@@ -962,7 +1010,7 @@ index 0000000..44625a6
 +    if (t) return t;
 +    if (!(t = aligned_alloc(64, sizeof *t))) lose("no memory for a thread's signals");
 +    memset(t, 0, sizeof *t);
-+    t->reg.fn = on_exception;
++    t->reg.fn = (void*)rs2_exception_entry;
 +    t->thread = pthread_self();
 +    t->tid = rs2_tid();
 +    pthread_setspecific(key, t);
@@ -1231,13 +1279,19 @@ index 0000000..44625a6
 +
 +/* Threads' stacks are below 4 GB while there is room: Presentation Manager
 + * is 32-bit code, which runs on them and gets the addresses of WITH-ALIEN's
-+ * variables. `low` has a bit for each 64 KB of them. */
++ * variables. `low` has a bit for each 64 KB of them. Only so many: every
++ * thread needs a little of the 512 MB there, which 130 stacks would fill. */
 +static unsigned char low[1 << 13];
++static int low_count;
++#define LOW_MAX 64
 +
 +static void *low_alloc(size_t len)
 +{
 +    void *p;
-+    if (len >> 30 || DosAllocMem(&p, len, 0x10 /* PAG_COMMIT */ | 7)) return 0;
++    if (__sync_add_and_fetch(&low_count, 1) > LOW_MAX || len >> 30 || DosAllocMem(&p, len, 0x10 /* PAG_COMMIT */ | 7)) {
++        __sync_fetch_and_sub(&low_count, 1);
++        return 0;
++    }
 +    for (unsigned long a = (unsigned long)p; a < (unsigned long)p + len; a += 1 << 16)
 +        __atomic_fetch_or(&low[a >> 19], 1 << (a >> 16 & 7), __ATOMIC_SEQ_CST);
 +    return p;
@@ -1255,6 +1309,7 @@ index 0000000..44625a6
 +        for (unsigned long a = (unsigned long)addr; a < (unsigned long)addr + len; a += 1 << 16)
 +            __atomic_fetch_and(&low[a >> 19], ~(1 << (a >> 16 & 7)), __ATOMIC_SEQ_CST);
 +        if (DosFreeMem(addr)) { errno = EINVAL; return -1; }
++        __sync_fetch_and_sub(&low_count, 1);
 +        return 0;
 +    }
 +    if (Rs2VmUnmap(addr, len)) { errno = EINVAL; return -1; }

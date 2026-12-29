@@ -316,6 +316,10 @@ int usleep(unsigned long us) {
 }
 
 int nanosleep(const struct timespec *req, struct timespec *rem) {
+    if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec > 999999999) {
+        errno = EINVAL;
+        return -1;
+    }
     ULONG ms = (ULONG)(req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000), start, now;
     DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof start);
     if (DosSleep(ms) == 95 /* ERROR_INTERRUPT */) {   /* a signal */

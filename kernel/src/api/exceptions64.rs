@@ -253,8 +253,9 @@ pub fn raise(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, fl
     let Some(head) = rd64(&mut sp, head_slot(t)).and_then(link) else { return false };
     let stack = f.rsp;
     // Dispatches whose records are above the stack pointer now were left
-    // by a handler that jumped out instead of returning.
-    t.xcpt.lock().retain(|d| d.stack > stack);
+    // by a handler that jumped out instead of returning. (At the record's
+    // own place it is when a handler has returned to the gate.)
+    t.xcpt.lock().retain(|d| d.stack >= stack);
     let nested = !t.xcpt.lock().is_empty();
     let flags = flags | if nested { xcpt::EH_NESTED_CALL } else { 0 };
     // (Rs2SetExceptionStack. A second one goes on where the first one is.)
