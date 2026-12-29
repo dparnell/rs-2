@@ -46,6 +46,15 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     if let Some(l) = admin_share(p) {
         return os2_path(&l);
     }
+    // \\?\C:\DIR and \\?\UNC\HOST\SHARE, Windows' paths of any length.
+    if let Some(rest) = p.strip_prefix(b"\\\\?\\") {
+        if rest.len() >= 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' {
+            return os2_path(rest);
+        }
+        if rest.len() > 4 && rest[..4].eq_ignore_ascii_case(b"UNC\\") {
+            return os2_path(&[b"\\\\", &rest[4..]].concat());
+        }
+    }
     if let Some((d, rest)) = crate::extra::volume_drive(p) {
         let mut l = alloc::vec![d, b':'];
         l.extend_from_slice(rest);
@@ -782,6 +791,17 @@ fn dir_is_empty(dir: &[u8]) -> bool {
 pub unsafe extern "stdcall" fn MoveFileA(from: *const u8, to: *const u8) -> i32 {
     let t = z(&os2_path(unsafe { cstr(to) }));
     path_call_to(from, Some(&t), |p| unsafe { os2::DosMove(p, t.as_ptr()) })
+}
+
+/// MoveFileWithProgress: without calls of the progress function.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MoveFileWithProgressA(from: *const u8, to: *const u8, _progress: usize, _data: usize, flags: u32) -> i32 {
+    unsafe { MoveFileExA(from, to, flags) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MoveFileWithProgressW(from: *const u16, to: *const u16, _progress: usize, _data: usize, flags: u32) -> i32 {
+    unsafe { crate::extra::MoveFileExW(from, to, flags) }
 }
 
 #[unsafe(no_mangle)]

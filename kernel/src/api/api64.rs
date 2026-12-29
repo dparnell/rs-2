@@ -638,7 +638,9 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     // (64-bit DLLs in a 32-bit program allocate below 4 GB: the program
     // gets pointers from them.)
     let win64 = c.process.w64.load(core::sync::atomic::Ordering::Relaxed) != 0;
-    let r = if win64 {
+    let r = if win64 && high_heaps() {
+        c.space().alloc64(cb as u64, flags & !(pag::OBJ_ANY | pag::OBJ_TILE))
+    } else if win64 {
         // Windows programs' memory stays below 4 GB for now: their DLLs
         // pass much of it to code that knows no other (docs/WIN64.md).
         c.space().alloc(cb, flags, SegKind::Data, None).map(|b| b as u64)
@@ -660,6 +662,20 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
         }
         Err(e) => e.code(),
     }
+}
+
+/// `w64high` on the kernel's command line: what a 64-bit Windows program
+/// and its DLLs allocate (heaps, VirtualAlloc) goes above 4 GB, so that a
+/// pointer cut to 32 bits faults at once (docs/WIN64.md). For finding
+/// those; programs do not run with it yet.
+fn high_heaps() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static ON: AtomicU8 = AtomicU8::new(2);
+    if ON.load(Relaxed) == 2 {
+        let on = crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("w64high"));
+        ON.store(on as u8, Relaxed);
+    }
+    ON.load(Relaxed) == 1
 }
 
 /// DosFreeMem(pb): above 4 GB, an object of the 64-bit arena.
