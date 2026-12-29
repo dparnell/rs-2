@@ -135,6 +135,9 @@ ssize_t read(int fd, void *buf, size_t n) {
         errno = EISDIR;
         return -1;
     }
+    int keys = _rs2_tty_fd(fd);
+    if (keys != fd)
+        return _rs2_rawread(keys, buf, n);
     int fl = _rs2_fdflag(fd);
     if (!(fl & _RS2_FD_TEXT))
         return _rs2_rawread(fd, buf, n);
@@ -769,6 +772,8 @@ int fcntl(int fd, int cmd, ...) {
         va_end(ap);
         return cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC ? _rs2_sock_dup(fd) : _rs2_sock_fcntl(fd, cmd, arg);
     }
+    if (cmd == F_SETFL || cmd == F_GETFL)
+        fd = _rs2_tty_fd(fd);
     switch (cmd) {
     case F_DUPFD:
     case F_DUPFD_CLOEXEC: {

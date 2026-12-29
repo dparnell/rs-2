@@ -1,7 +1,7 @@
 @echo off
 rem The developer disk's settings, for this command prompt. DEVENV DIRECTORY
 rem also goes to a directory of @DIR@.
-set PATH=@DIR@\sdk\bin;@DIR@\go\bin;@DIR@\python\bin;@DIR@\lua\bin;@DIR@\zig;@DIR@\fpc\bin\os2;@DIR@\sbcl;%PATH%
+set PATH=@DIR@\sdk\bin;@DIR@\go\bin;@DIR@\python\bin;@DIR@\lua\bin;@DIR@\zig;@DIR@\fpc\bin\os2;@DIR@\sbcl;@DIR@\emacs\bin;%PATH%
 set BEGINLIBPATH=@DIR@\sdk\bin;@DIR@\python\bin;@DIR@\lua\bin;@DIR@\fpc\dll
 set CARGO_HOME=@DIR@\cargo
 if "%TMPDIR%"=="" set TMPDIR=@DIR@\tmp

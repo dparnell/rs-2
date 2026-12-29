@@ -1,6 +1,6 @@
 # Build the developer disk (docs/DEVDISK.md): an optional CD image with the
 # compilers that run on rs2 (clang, lld, rustc, cargo, Go, Flang, Python,
-# Lua, Zig, Free Pascal, SBCL), samples, rs2's
+# Lua, Zig, Free Pascal, SBCL), GNU Emacs, samples, rs2's
 # sources and an installer. Kept for two weeks as the run's artifact
 # "rs2-dev".
 #
@@ -102,7 +102,7 @@ jobs:
 
   # clang, lld and llvm-ar for rs2 (userland64/llvm), rustc with its own LLVM
   # and cargo (userland64/rustc, userland64/cargo), Flang (userland64/flang),
-  # and what takes minutes: Go, Python, Zig, and Lua, Free Pascal and SBCL ("small").
+  # and what takes minutes: Go, Python, Zig, Emacs, and Lua, Free Pascal and SBCL ("small").
   compilers:
     needs: flang-host
     if: ${{ !cancelled() }}
@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [llvm, rust, flang, go, python, zig, small]
+        part: [llvm, rust, flang, go, python, zig, emacs, small]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -126,6 +126,7 @@ jobs:
             echo "flang=${{ hashFiles('userland64/flang/**', 'userland64/llvm/rs2.patch', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "python=${{ hashFiles('userland64/python/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "zig=${{ hashFiles('userland64/zig/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
+            echo "emacs=${{ hashFiles('userland64/emacs/**', 'userland64/mesa/rs2cc', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "small=${{ hashFiles('userland64/lua/**', 'userland64/fpc/**', 'userland64/sbcl/**', 'crates/msi/examples/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
           } >> "$GITHUB_OUTPUT"
 
@@ -143,6 +144,7 @@ jobs:
             target/lua64
             target/fpc
             target/sbcl
+            target/emacs64
           key: devdisk-${{ matrix.part }}-${{ steps.key.outputs[matrix.part] }}
 
       - name: Room on the disk
@@ -227,6 +229,12 @@ jobs:
         if: matrix.part == 'zig' && steps.built.outputs.cache-hit != 'true'
         run: userland64/zig/build.sh
 
+      - name: Build Emacs
+        if: matrix.part == 'emacs' && steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y libncurses-dev
+          userland64/emacs/build.sh
+
       - name: Build Lua, unpack Free Pascal and SBCL
         if: matrix.part == 'small' && steps.built.outputs.cache-hit != 'true'
         run: |
@@ -255,6 +263,7 @@ jobs:
             target/lua64
             target/fpc
             target/sbcl
+            target/emacs64
           if-no-files-found: error
           retention-days: 1
 

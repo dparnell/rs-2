@@ -418,6 +418,176 @@ static void dialog(void)
         printf("kern32 (%lx, created %d, button %d, verification %d)\n", r, created, id, v);
 }
 
+/* ---- What changes in a directory ---- */
+
+/* The changes in a buffer as "+name -name *name <name >name ", in capitals. */
+static const char *changes(const void *p, DWORD n)
+{
+    static char s[2000];
+    static const char sign[] = "?+-*<>";
+    s[0] = 0;
+    for (const char *b = p; n; ) {
+        const FILE_NOTIFY_INFORMATION *i = (const void *)b;
+        char name[200];
+        int l = WideCharToMultiByte(CP_ACP, 0, i->FileName, i->FileNameLength / 2, name, sizeof name - 1, 0, 0);
+        name[l] = 0;
+        if (strlen(s) + l + 3 < sizeof s)
+            sprintf(s + strlen(s), "%c%s ", sign[i->Action > 5 ? 0 : i->Action], CharUpperA(name));
+        if (!i->NextEntryOffset)
+            break;
+        b += i->NextEntryOffset;
+    }
+    return s;
+}
+
+static void put(const char *name, const char *text)
+{
+    DWORD n;
+    HANDLE h = CreateFileA(name, GENERIC_WRITE, 0, 0, OPEN_ALWAYS, 0, 0);
+    SetFilePointer(h, 0, 0, FILE_END);
+    WriteFile(h, text, strlen(text), &n, 0);
+    CloseHandle(h);
+}
+
+static DWORD routine_error = 99, routine_bytes;
+static OVERLAPPED *routine_ov;
+static void CALLBACK routine(DWORD e, DWORD n, OVERLAPPED *o)
+{
+    routine_error = e;
+    routine_bytes = n;
+    routine_ov = o;
+}
+
+static DWORD WINAPI later(void *p)
+{
+    Sleep(300);
+    put(p, "later");
+    return 0;
+}
+
+#define WATCH (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE)
+
+/* Collect the changes until `want` is among them or nothing comes for 3 s. */
+static int collect(HANDLE d, OVERLAPPED *o, BOOL sub, const char *want)
+{
+    static DWORD buf[1024];
+    static char all[4000];
+    all[0] = 0;
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadDirectoryChangesW(d, buf, sizeof buf, sub, WATCH, 0, o, 0))
+            break;
+        if (WaitForSingleObject(o->hEvent, 3000)) {
+            CancelIo(d);
+            GetOverlappedResult(d, o, &n, TRUE);
+            break;
+        }
+        if (!GetOverlappedResult(d, o, &n, FALSE))
+            break;
+        if (strlen(all) + 2000 < sizeof all)
+            strcat(all, changes(buf, n));
+        if (strstr(all, want))
+            return 1;
+    }
+    printf("kern32 (wanted \"%s\", got \"%s\")\n", want, all);
+    return 0;
+}
+
+static HANDLE opendir(const char *p)
+{
+    return CreateFileA(p, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, 0);
+}
+
+static void watch(void)
+{
+    static DWORD buf[1024];
+    char base[300], in[300], a[340], b[340], c[340];
+    OVERLAPPED o = { 0 }, *po;
+    DWORD n;
+    ULONG_PTR key;
+    HANDLE d, port, t;
+    sprintf(base, "%sKW%d", dir, (int)sizeof(void *) * 8);
+    sprintf(in, "%s\\IN", base);
+    sprintf(a, "%s\\A.TXT", base);
+    sprintf(b, "%s\\B.TXT", base);
+    sprintf(c, "%s\\C.TXT", in);
+    DeleteFileA(a), DeleteFileA(b), DeleteFileA(c), RemoveDirectoryA(in), RemoveDirectoryA(base);
+    CreateDirectoryA(base, 0);
+    o.hEvent = CreateEventA(0, TRUE, FALSE, 0);
+    d = opendir(base);
+    check(ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, 0, &o, 0), "ReadDirectoryChangesW waits for changes");
+    check(!GetOverlappedResult(d, &o, &n, FALSE) && GetLastError() == ERROR_IO_INCOMPLETE, "... and none came yet");
+    CancelIo(d);
+    check(!GetOverlappedResult(d, &o, &n, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED, "... until CancelIo");
+    put(a, "one");
+    check(collect(d, &o, TRUE, "+A.TXT *A.TXT "), "... a new file, written");
+    put(a, "two");
+    check(collect(d, &o, TRUE, "*A.TXT "), "... a file written again");
+    MoveFileA(a, b);
+    check(collect(d, &o, TRUE, "<A.TXT >B.TXT "), "... another name");
+    CreateDirectoryA(in, 0);
+    check(collect(d, &o, TRUE, "+IN "), "... a new directory");
+    MoveFileA(b, c);
+    check(collect(d, &o, TRUE, "-B.TXT +IN\\C.TXT "), "... a move to another directory");
+    SetEnvironmentVariableA("KWFILE", c);
+    check(run("write", FALSE) == 7 && collect(d, &o, TRUE, "*IN\\C.TXT "), "... what another program writes");
+    DeleteFileA(c);
+    check(collect(d, &o, TRUE, "-IN\\C.TXT "), "... a file deleted");
+    CloseHandle(d);
+
+    d = opendir(base);
+    ReadDirectoryChangesW(d, buf, sizeof buf, FALSE, WATCH, 0, &o, 0);
+    put(c, "below");
+    put(b, "here");
+    n = 0;
+    WaitForSingleObject(o.hEvent, 3000);
+    GetOverlappedResult(d, &o, &n, FALSE);
+    check(!strncmp(changes(buf, n), "+B.TXT ", 7), "... without the directories below");
+    CloseHandle(d);
+
+    d = opendir(base);
+    ReadDirectoryChangesW(d, buf, 16, TRUE, WATCH, 0, &o, 0);
+    put(b, "more");
+    n = 99;
+    check(!WaitForSingleObject(o.hEvent, 3000) && GetOverlappedResult(d, &o, &n, FALSE) && n == 0, "... no room: 0 bytes");
+    CloseHandle(d);
+
+    d = opendir(base);
+    o.hEvent = (HANDLE)0x5678;
+    ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, 0, &o, routine);
+    put(b, "more");
+    SleepEx(3000, TRUE);
+    check(!routine_error && routine_ov == &o && o.hEvent == (HANDLE)0x5678 && !strcmp(changes(buf, routine_bytes), "*B.TXT "), "... with a completion routine");
+    ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, 0, &o, routine);
+    CloseHandle(d);
+    SleepEx(3000, TRUE);
+    check(routine_error == ERROR_OPERATION_ABORTED, "... ended by CloseHandle");
+
+    d = opendir(base);
+    o.hEvent = 0;
+    port = CreateIoCompletionPort(d, 0, 0x77, 0);
+    ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, 0, &o, 0);
+    DeleteFileA(b);
+    n = key = 0, po = 0;
+    check(GetQueuedCompletionStatus(port, &n, &key, &po, 3000) && key == 0x77 && po == &o && !strcmp(changes(buf, n), "-B.TXT "), "... to a completion port");
+    CloseHandle(d);
+    CloseHandle(port);
+
+    d = CreateFileA(base, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+    t = CreateThread(0, 0, later, a, 0, &n);
+    n = 0;
+    check(ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, &n, 0, 0) && !strncmp(changes(buf, n), "+A.TXT ", 7), "... without an OVERLAPPED");
+    WaitForSingleObject(t, 5000);
+    CloseHandle(t);
+    CloseHandle(d);
+    d = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    check(!ReadDirectoryChangesW(d, buf, sizeof buf, TRUE, WATCH, &n, 0, 0), "... of a file: refused");
+    CloseHandle(d);
+    DeleteFileA(a), DeleteFileA(c), RemoveDirectoryA(in);
+    check(RemoveDirectoryA(base), "... and the directory goes");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "child"))
@@ -426,8 +596,15 @@ int main(int argc, char **argv)
         WNDCLASSA wc;
         return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
     }
+    if (argc == 3 && !strcmp(argv[2], "write")) {
+        char p[300] = "";
+        GetEnvironmentVariableA("KWFILE", p, sizeof p);
+        put(p, "child");
+        return 7;
+    }
     condition();
     files();
+    watch();
     pipes();
     inherit();
     heap();

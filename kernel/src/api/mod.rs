@@ -21,6 +21,7 @@ pub mod exceptions64;
 pub mod file;
 pub mod filelock;
 pub mod fsctl;
+pub mod fslog;
 pub mod gpu;
 pub mod gpu3d;
 pub mod gpu_i915;

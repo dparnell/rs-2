@@ -9,7 +9,7 @@ API, including PM: see [API64.md](API64.md). They can use memory above
 ([LIBC64.md](LIBC64.md)) and C++ with libc++ ([CXX64.md](CXX64.md)),
 the base route B needs. Rust programs have std, threads, sockets and
 processes included ([STD64.md](STD64.md)). Go,
-Zig, Fortran, Python, Lua, Free Pascal and Common Lisp run there too
+Zig, Fortran, Python, Lua, Free Pascal, Common Lisp and GNU Emacs ([EMACS.md](EMACS.md)) run there too
 ([DEVDISK.md](DEVDISK.md)), though nothing of rs2 needs them.
 
 ## What the build needs

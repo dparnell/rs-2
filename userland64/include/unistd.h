@@ -72,6 +72,7 @@ int getpagesize(void);
 uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
+int getgroups(int, gid_t *);
 gid_t getegid(void);
 int gethostname(char *, size_t);
 /* The program's full path. */

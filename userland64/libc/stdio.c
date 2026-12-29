@@ -510,6 +510,19 @@ void clearerr(FILE *f) { f->flags &= ~(F_EOF | F_ERR); }
 int feof(FILE *f) { return !!(f->flags & F_EOF); }
 int ferror(FILE *f) { return !!(f->flags & F_ERR); }
 
+/* stdio_ext.h */
+size_t __fpending(FILE *f) { return f->mode == M_WRITE ? (size_t)(f->wpos - f->buf) : 0; }
+void __fseterr(FILE *f) { f->flags |= F_ERR; }
+int __freading(FILE *f) { return f->mode == M_READ || !(f->flags & F_WRITE); }
+int __fwriting(FILE *f) { return f->mode == M_WRITE || !(f->flags & F_READ); }
+void __fpurge(FILE *f) {
+    flockfile(f);
+    f->rpos = f->rend = f->wpos = f->buf;
+    f->mode = M_NONE;
+    f->nub = 0;
+    funlockfile(f);
+}
+
 static int parse_mode(const char *m, int *oflags, int *fflags) {
     int o, ff;
     switch (*m) {

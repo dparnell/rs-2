@@ -183,7 +183,7 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 |---------|-------|-----------------|
 | 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
-| Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). Not tried: installing packages, build systems, printing. It is not told when another program changes a file; Python's `asyncio` does not load |
+| Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). A file another program changes is loaded again and the side bar follows. Not tried: installing packages, build systems, printing. Python's `asyncio` does not load |
 
 These three are the only 64-bit programs of others tried so far; the rest is
 checked with rs2's own test programs. Notes:
@@ -284,7 +284,10 @@ cargo run -p xtask -- iso --dist --release -o E:/rs2.iso
 The compilers are on the optional developer disk, `rs2-dev.iso`, which each
 release has too: its installer sets up everything to develop 64-bit programs
 in Rust, C and C++ on rs2 and, if wanted, rs2's sources
-([docs/DEVDISK.md](docs/DEVDISK.md)).
+([docs/DEVDISK.md](docs/DEVDISK.md)). GNU Emacs 31.1 is on it as well, with
+Presentation Manager windows ([docs/EMACS.md](docs/EMACS.md)).
+
+![GNU Emacs on rs2](docs/images/rs2-emacs.png)
 
 The compilers are not on the live ISO. They are LLVM's clang and lld and
 Rust's rustc and cargo, cross-built for rs2 once on another system

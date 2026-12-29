@@ -111,6 +111,10 @@ HIDDEN void _rs2_spin_unlock(volatile int *);
 #define _RS2_FD_NONBLOCK 32
 HIDDEN extern unsigned char _rs2_fdflags[_RS2_FD_MAX];
 HIDDEN int _rs2_fdflag(int fd);
+/* tty.c: the descriptor to read the console's keys from; TIOCGWINSZ. */
+HIDDEN int _rs2_tty_fd(int fd);
+struct winsize;
+HIDDEN void _rs2_tty_size(struct winsize *);
 HIDDEN long _rs2_rawread(int fd, void *buf, size_t n);
 HIDDEN long _rs2_rawwrite(int fd, const void *buf, size_t n);
 

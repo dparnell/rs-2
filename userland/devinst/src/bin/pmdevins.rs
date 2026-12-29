@@ -171,6 +171,7 @@ fn objects(dir: &str, source: bool) {
     if source {
         prompt("rs2's Sources", "RS2_DEVSOURCE", "src");
     }
+    object("WPProgram", "Emacs", &format!("EXENAME={dir}\\emacs\\bin\\EMACSW.EXE;PROGTYPE=PM;OBJECTID=<RS2_DEVEMACS>;"), f);
     object("WPShadow", "Read Me", &format!("SHADOWID={dir}\\README.TXT;OBJECTID=<RS2_DEVREADME>;"), f);
     object("WPShadow", "Samples", &format!("SHADOWID={dir}\\samples;OBJECTID=<RS2_DEVSAMPLES>;"), f);
     object("WPShadow", "Documentation", &format!("SHADOWID={dir}\\docs;OBJECTID=<RS2_DEVDOCS>;"), f);
