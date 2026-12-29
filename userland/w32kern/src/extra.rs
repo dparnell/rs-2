@@ -213,6 +213,12 @@ unsafe extern "C" {
     fn Rs2W32PeekPipe(hf: u32, buf: *mut u8, cb: u32, read: *mut u32, avail: *mut u32) -> u32;
 }
 
+/// Whether a pipe's other end is closed and nothing is left in it.
+pub fn pipe_broken(hf: u32) -> bool {
+    let (mut got, mut total) = (0u32, 0u32);
+    unsafe { Rs2W32PeekPipe(hf, core::ptr::null_mut(), 0, &mut got, &mut total) == 109 }
+}
+
 /// PeekNamedPipe: how much a pipe, anonymous or named, holds, and a copy
 /// of it. ERROR_BROKEN_PIPE ends the loop of a program that polls the
 /// output of one it started (Oracle's RemoteExecService).

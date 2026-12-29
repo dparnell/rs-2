@@ -239,8 +239,13 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     }
     let at = unsafe { at_offset(hf, ov as u32) };
     let mut got = 0u32;
-    let rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
+    let mut rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     drop(at);
+    // A named pipe whose other end is closed: OS/2 reads 0 bytes, Windows
+    // says ERROR_BROKEN_PIPE (SBCL reads a child's output until then).
+    if rc == 0 && got == 0 && n != 0 && GetFileType(h) == 3 && crate::extra::pipe_broken(hf) {
+        rc = 109;
+    }
     if !read.is_null() {
         unsafe { *read = got };
     }
@@ -350,6 +355,7 @@ unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
         p.write(match rc {
             0 => 0,
             err::HANDLE_EOF => 0xC000_0011,
+            109 => 0xC000_014B, // STATUS_PIPE_BROKEN
             _ => 0xC000_0001,
         });
         p.add(1).write(n as usize);
@@ -375,8 +381,11 @@ pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: usize, n: *mut u
         if !n.is_null() {
             *n = p.add(1).read() as u32;
         }
-        if p.read() != 0 {
-            return fail(err::GEN_FAILURE, FALSE);
+        match p.read() as u32 {
+            0 => {}
+            0xC000_0011 => return fail(err::HANDLE_EOF, FALSE),
+            0xC000_014B => return fail(109, FALSE),
+            _ => return fail(err::GEN_FAILURE, FALSE),
         }
     }
     TRUE

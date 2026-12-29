@@ -32,6 +32,7 @@
 //! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
 //! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
 //! | 447 | `Rs2W32PostSem(ULONG pid, HEV hev)`: post an event semaphore of another Win32 process (W32KERN's DuplicateHandle wakes the waiters of an object it has made a shared one) |
+//! | 462 | `Rs2W32NoAccess(PVOID addr, SIZE_T cb)`: every access of the program's to these committed pages is an access violation (PAGE_NOACCESS), until DosSetMem gives them an access again |
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -599,6 +600,17 @@ pub fn module_exports(c: &mut Ctx) -> u32 {
         return 0;
     }
     out.len() as u32
+}
+
+/// Rs2W32NoAccess(addr, cb), from 32- and 64-bit programs.
+pub fn no_access(c: &mut Ctx) -> u32 {
+    let (addr, cb) = (c.arg64(0), c.arg64(1));
+    let r = match (u32::try_from(addr), u32::try_from(cb)) {
+        (Ok(a), Ok(n)) => c.space().set_no_access(a, n, true),
+        (Ok(_), Err(_)) => return super::err::INVALID_ADDRESS,
+        _ => c.space().protect64(addr & !0xfff, cb + (addr & 0xfff), 0),
+    };
+    r.map_or_else(|e| e.code(), |()| 0)
 }
 
 /// Rs2W32AllocAt(addr, cb, fl)
