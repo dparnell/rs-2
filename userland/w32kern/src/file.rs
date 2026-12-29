@@ -542,25 +542,6 @@ pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
-/// A file's index, from its path below the root (as the kernel's
-/// Rs2W32FileId makes it).
-pub fn path_id(p: &[u8]) -> u64 {
-    p.iter().fold(0xcbf2_9ce4_8422_2325, |x, c| (x ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3))
-}
-
-/// The full path of a handle's file or directory.
-pub fn handle_path(h: u32) -> Option<Vec<u8>> {
-    unsafe extern "C" {
-        #[link_name = "RS2API.452"]
-        fn Rs2W32FilePath(hf: u32, buf: *mut u8, cb: u32) -> u32;
-    }
-    if let Some(Obj::Dir(p)) = handles::get(h) {
-        return Some(p.to_vec());
-    }
-    let mut b = [0u8; 520];
-    (unsafe { Rs2W32FilePath(handles::file(h)?, b.as_mut_ptr(), b.len() as u32) } == 0).then(|| unsafe { cstr(b.as_ptr()) }.to_vec())
-}
-
 /// BY_HANDLE_FILE_INFORMATION.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32) -> i32 {
@@ -573,7 +554,11 @@ pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32
     // handles are of one file (WPF does with each font it opens).
     let mut id = [0u32; 3];
     if let Some(Obj::Dir(p)) = handles::get(h) {
-        let x = path_id(p.get(3..).unwrap_or(&[]));
+        // (As the kernel makes it.)
+        let mut x = 0xcbf2_9ce4_8422_2325u64;
+        for c in p.get(3..).unwrap_or(&[]).iter() {
+            x = (x ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3);
+        }
         id = [p.first().map_or(0, |c| (c.to_ascii_uppercase() as u32).wrapping_sub(65)), x as u32, (x >> 32) as u32];
     } else if let Some(hf) = handles::file(h) {
         unsafe { Rs2W32FileId(hf, id.as_mut_ptr()) };

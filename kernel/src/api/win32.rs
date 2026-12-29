@@ -31,7 +31,6 @@
 //! | 444 | `Rs2W32AllocMemEx(ULONG pid, ULONG addr, ULONG cb, ULONG fl, PULONG pBase)`: VirtualAllocEx with MEM_RESERVE in another process (PAG_ flags; `addr` 0 for anywhere); `cb` 0: the object at `addr` is freed |
 //! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
 //! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
-//! | 452 | `Rs2W32FilePath(HFILE hf, PSZ pBuf, ULONG cb)`: the full path of the file a handle is of, for GetFinalPathNameByHandle |
 //! | 447 | `Rs2W32PostSem(ULONG pid, HEV hev)`: post an event semaphore of another Win32 process (W32KERN's DuplicateHandle wakes the waiters of an object it has made a shared one) |
 
 use alloc::boxed::Box;
@@ -500,15 +499,6 @@ pub fn file_id(c: &mut Ctx) -> u32 {
     }
     let ok = c.write_u32(p, f.path.drive as u32) && c.write_u32(p.wrapping_add(4), id as u32) && c.write_u32(p.wrapping_add(8), (id >> 32) as u32);
     if ok { 0 } else { super::err::INVALID_ADDRESS }
-}
-
-/// Rs2W32FilePath(hf, pBuf, cb): the full path of the file a handle is
-/// of (GetFinalPathNameByHandle), cut off at `cb` bytes.
-pub fn file_path(c: &mut Ctx) -> u32 {
-    let (hf, p, cb) = (c.arg(0), c.arg(1), c.arg(2));
-    let h = c.process.handles.lock().get(hf as usize).cloned().flatten();
-    let Some(crate::fs::Handle::File(f)) = h else { return super::err::INVALID_HANDLE };
-    if c.write_str_in(p, &f.path.display(), cb) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
 /// Rs2W32SuspendThread(tid, fResume, pcPrev)

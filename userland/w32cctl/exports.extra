@@ -53,5 +53,3 @@ SendNotifyEx @342
 ; Old names of the A forms
 PropertySheet=__w32t_PropertySheetA
 CreatePropertySheetPage=__w32t_CreatePropertySheetPageA
-TaskDialog @344
-TaskDialogIndirect @345

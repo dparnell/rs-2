@@ -560,14 +560,6 @@ unsafe extern "C-unwind" fn __CxxFrameHandler2(rec: *mut Record, frame: usize, c
     unsafe { __CxxFrameHandler3(rec, frame, cx, d) }
 }
 
-/// The handler of Visual C++ 2019's own, compressed tables (/d2FH4): they
-/// are not read, so such a function catches nothing and its objects are
-/// not destroyed when an exception passes. (Python's DLL has one.)
-#[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn __CxxFrameHandler4(_rec: *mut Record, _frame: usize, _cx: *mut c_void, _d: *mut Dispatcher) -> i32 {
-    CONTINUE_SEARCH
-}
-
 /// `__current_exception()`: where the address of the exception's record
 /// would be; here the object's place, null without one.
 #[unsafe(no_mangle)]

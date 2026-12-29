@@ -504,24 +504,3 @@ pub extern "stdcall" fn GetIpNetTable(table: usize, size: *mut u32, _order: i32)
 pub extern "stdcall" fn GetFriendlyIfIndex(index: u32) -> u32 {
     index & 0x00ff_ffff
 }
-
-// ---- Interfaces by name ----
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn if_nametoindex(name: *const u8) -> u32 {
-    let n = unsafe { crate::cstr(name) };
-    ifaces().iter().find(|f| f.name.eq_ignore_ascii_case(n)).map_or(0, |f| f.index)
-}
-
-/// if_indextoname(index, buffer of IF_NAMESIZE, 257, bytes).
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn if_indextoname(index: u32, out: *mut u8) -> *mut u8 {
-    match ifaces().iter().find(|f| f.index == index) {
-        Some(f) => {
-            put(out as usize, 0, &f.name);
-            put(out as usize, f.name.len(), &[0]);
-            out
-        }
-        None => core::ptr::null_mut(),
-    }
-}

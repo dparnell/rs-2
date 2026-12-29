@@ -54,7 +54,6 @@ mod ddeml;
 mod dialog;
 mod dirlist;
 mod draw;
-mod dwm;
 mod edit;
 mod emf;
 mod foreign;

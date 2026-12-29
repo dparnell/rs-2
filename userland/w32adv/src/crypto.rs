@@ -1123,12 +1123,3 @@ pub unsafe extern "stdcall" fn CryptVerifySignatureA(h: usize, sig: *const u8, l
 pub unsafe extern "stdcall" fn CryptVerifySignatureW(h: usize, sig: *const u8, len: u32, hkey: usize, desc: usize, flags: u32) -> i32 {
     unsafe { CryptVerifySignatureA(h, sig, len, hkey, desc, flags) }
 }
-
-// ---- BCRYPT ----
-
-/// BCryptGenRandom(algorithm, buffer, length, flags), the only one of
-/// BCRYPT's calls here.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn BCryptGenRandom(_alg: usize, buf: *mut u8, len: u32, _flags: u32) -> u32 {
-    if unsafe { CryptGenRandom(0, len, buf) } == FALSE { 0xc000_000d } else { 0 }
-}
