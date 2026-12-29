@@ -422,7 +422,7 @@ Left out or not tried:
 
 | Check | Result |
 |-------|--------|
-| GL64 (GL32 for x64: GL, GLSL, GLU, WGL and its extensions, fonts, color index mode), 157 checks | 0 failures |
+| GL64 (GL32 for x64: GL, GLSL, GLU, WGL and its extensions, fonts, color index mode), 161 checks | 0 failures |
 | AVX64 and AVX32, 11 checks each; 2 each with `noavx` | 0 failures |
 | DBG64 (12 checks), DBG32 (10), ADV64's debugger groups (`debugging`, `hw_breakpoints`, `attaching`) | 0 failures |
 | GL32, PGLTEST, GLDEMO64, and the 32-bit and 64-bit checks of the earlier stages | 0 failures |
@@ -452,7 +452,8 @@ Bugs found on the way:
 - Mesa (26.3.1, its own code): fixed-function drawing from the program's
   memory while the generic vertex attribute 0 of a shader is still enabled
   ends in an access violation (`_mesa_get_derived_vao_masks` takes the
-  arrays for buffer objects). In 32-bit programs too. Not fixed.
+  arrays for buffer objects). In 32-bit programs too. Fixed in
+  `userland64/mesa/rs2.patch`; GL32 and GL64 test it.
 
 Left out or not tried:
 

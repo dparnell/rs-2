@@ -4290,6 +4290,56 @@ index 14a63be..b5128be 100644
      "glesv1" : frozenset(("GL_VERSION_ES_CM_1_0", "GL_OES_point_size_array")),
      "glesv2" : frozenset(("GL_ES_VERSION_2_0", "GL_ES_VERSION_3_0",
              "GL_ES_VERSION_3_1", "GL_ES_VERSION_3_2",
+diff --git a/src/mesa/main/arrayobj.h b/src/mesa/main/arrayobj.h
+index 279d7ec..1579621 100644
+--- a/src/mesa/main/arrayobj.h
++++ b/src/mesa/main/arrayobj.h
+@@ -170,35 +170,17 @@ _mesa_get_derived_vao_masks(const struct gl_context *ctx,
+ {
+    const struct gl_vertex_array_object *const vao = ctx->Array._DrawVAO;
+    const GLbitfield enabled = vao->Enabled;
+-   const GLbitfield enabled_nonuser = enabled & vao->VertexAttribBufferMask;
+-   const GLbitfield enabled_nonzero_divisor = enabled & vao->NonZeroDivisorMask;
+ 
+-   *enabled_user_attribs = ~enabled_nonuser & enabled_attribs;
+-   *nonzero_divisor_attribs = enabled_nonzero_divisor & enabled_attribs;
+-
+-   switch (vao->_AttributeMapMode) {
+-   case ATTRIBUTE_MAP_MODE_POSITION:
+-      /* Copy VERT_ATTRIB_POS enable bit into GENERIC0 position */
+-      *enabled_user_attribs =
+-         (*enabled_user_attribs & ~VERT_BIT_GENERIC0) |
+-         ((*enabled_user_attribs & VERT_BIT_POS) << VERT_ATTRIB_GENERIC0);
+-      *nonzero_divisor_attribs =
+-         (*nonzero_divisor_attribs & ~VERT_BIT_GENERIC0) |
+-         ((*nonzero_divisor_attribs & VERT_BIT_POS) << VERT_ATTRIB_GENERIC0);
+-      break;
+-
+-   case ATTRIBUTE_MAP_MODE_GENERIC0:
+-      /* Copy VERT_ATTRIB_GENERIC0 enable bit into POS position */
+-      *enabled_user_attribs =
+-         (*enabled_user_attribs & ~VERT_BIT_POS) |
+-         ((*enabled_user_attribs & VERT_BIT_GENERIC0) >> VERT_ATTRIB_GENERIC0);
+-      *nonzero_divisor_attribs =
+-         (*nonzero_divisor_attribs & ~VERT_BIT_POS) |
+-         ((*nonzero_divisor_attribs & VERT_BIT_GENERIC0) >> VERT_ATTRIB_GENERIC0);
+-      break;
+-   default:
+-      break;
+-   }
++   /* POS and GENERIC0 are mapped before the masks are trimmed to
++    * enabled_attribs: for fixed-func shaders that lacks GENERIC0, whose
++    * bits POS takes here.
++    */
++   *enabled_user_attribs = enabled_attribs &
++      _mesa_vao_enable_to_vp_inputs(vao->_AttributeMapMode,
++                                    enabled & ~vao->VertexAttribBufferMask);
++   *nonzero_divisor_attribs = enabled_attribs &
++      _mesa_vao_enable_to_vp_inputs(vao->_AttributeMapMode,
++                                    enabled & vao->NonZeroDivisorMask);
+ }
+ 
+ 
 diff --git a/src/meson.build b/src/meson.build
 index c4dece9..752be8f 100644
 --- a/src/meson.build

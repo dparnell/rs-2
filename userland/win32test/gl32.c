@@ -1515,10 +1515,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         checkv("a GLSL program draws magenta", pixel(128, 128) == 0xff00ff, pixel(128, 128));
         useprogram(0);
-        /* (Left enabled, Mesa loses the arrays of fixed-function drawing.) */
+        /* Fixed-function drawing with generic attribute 0 still enabled: it
+         * is the vertex, before glVertexPointer's, from the program's
+         * memory or a buffer. */
         PFNGLDISABLEVERTEXATTRIBARRAYPROC disableattrib = (void *)wglGetProcAddress("glDisableVertexAttribArray");
-        if (disableattrib)
-            disableattrib(0);
+        static const float left[] = {-1, -1, 0, -1, 0, 1, -1, 1};
+        GLuint vbo = 0;
+        genbuffers(1, &vbo);
+        bindbuffer(GL_ARRAY_BUFFER, vbo);
+        bufferdata(GL_ARRAY_BUFFER, sizeof left, left, GL_STATIC_DRAW);
+        glDisable(GL_DEPTH_TEST);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        glEnableClientState(GL_VERTEX_ARRAY);
+        static const char *const cases[] = {"both from memory", "attribute 0 from a buffer", "attribute 0 from memory, the other from a buffer",
+                                            "attribute 0 disabled again"};
+        for (int i = 0; i < 4; i++) {
+            bindbuffer(GL_ARRAY_BUFFER, i == 1 ? vbo : 0);
+            attribptr(0, 2, GL_FLOAT, GL_FALSE, 0, i == 1 ? NULL : left);
+            bindbuffer(GL_ARRAY_BUFFER, i == 2 ? vbo : 0);
+            glVertexPointer(2, GL_FLOAT, 0, i == 2 ? NULL : quad);
+            if (i == 3)
+                disableattrib(0);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glColor3f(1, 1, 0);
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+            DWORD l = pixel(64, 128), r = pixel(192, 128);
+            snprintf(b, sizeof b, "fixed-function drawing with attribute 0 enabled: %s", cases[i]);
+            checkv(b, l == 0xffff00 && r == (i == 3 ? 0xffff00 : 0), l ^ r);
+        }
+        bindbuffer(GL_ARRAY_BUFFER, 0);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        glPopMatrix();
     } else
         check("wglGetProcAddress: shader calls", 0);
 

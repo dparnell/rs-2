@@ -148,9 +148,6 @@ the other DLLs, the registry's 64-bit view, OpenGL, AVX, and debugging.
 Left: a real x64 installer, debugger and OpenGL program have not been
 tried; debugging a program of the other width.
 
-Mesa loses fixed-function arrays while the generic vertex attribute 0 is
-enabled (docs/WIN64.md, "What stage 4 showed"): one for `rs2.patch`.
-
 ## Milestone 5: install media
 
 - installing beside other partitions (the installer erases the whole
