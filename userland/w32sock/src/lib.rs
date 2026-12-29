@@ -65,6 +65,7 @@ pub const WSAVERNOTSUPPORTED: i32 = 10092;
 pub const WSANOTINITIALISED: i32 = 10093;
 pub const WSAENOBUFS: i32 = 10055;
 pub const WSAEWOULDBLOCK: i32 = 10035;
+pub const WSAEINPROGRESS: i32 = 10036;
 
 pub const SOCKET_ERROR: i32 = -1;
 pub const INVALID_SOCKET: u32 = u32::MAX;

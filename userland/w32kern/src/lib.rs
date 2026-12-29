@@ -81,6 +81,7 @@ pub extern "C" fn _start(_hmod: u32, flag: u32) -> u32 {
         process::init();
         handles::init();
         console::init();
+        process::parameters();
     }
     1
 }

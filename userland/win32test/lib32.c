@@ -498,8 +498,27 @@ static void jumps(void)
     check(SendMessageA(h, WM_APP + 2, 0, 2) == WIDE + 2 && DestroyWindow(h), "... the window still works");
 }
 
+/* What Microsoft's C runtime reads of the PEB at exit, and near it. */
+static void peb(void)
+{
+#ifdef _WIN64
+    char *peb = (char *)__readgsqword(0x60);
+#else
+    char *peb = (char *)__readfsdword(0x30);
+#endif
+    int w = sizeof(void *);
+    char *p = *(char **)(peb + 4 * w);
+    check(p && *(int *)(p + 8) == 1, "PEB: ProcessParameters, normalized");
+    if (!p)
+        return;
+    check(*(HANDLE *)(p + 0x10 + 3 * w) == GetStdHandle(STD_OUTPUT_HANDLE), "... the standard output");
+    check(!lstrcmpW(*(WCHAR **)(p + 0x10 + 13 * w), GetCommandLineW()), "... the command line");
+    check(*(WORD *)(p + 0x10 + 12 * w) == 2 * lstrlenW(GetCommandLineW()), "... its length");
+}
+
 int main(int argc, char **argv)
 {
+    peb();
     if (argc > 1 && !strcmp(argv[1], "child"))
         return 77;
     ordinals();

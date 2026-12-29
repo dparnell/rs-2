@@ -39,8 +39,10 @@ pub unsafe extern "stdcall" fn bind(s: u32, addr: *const u8, len: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn connect(s: u32, addr: *const u8, len: i32) -> i32 {
     let r = ret(unsafe { sock::connect(s32(s), addr, len) });
-    if r < 0 && WSAGetLastError() == WSAEWOULDBLOCK {
-        // A non-blocking connect: FD_CONNECT when it is done.
+    if r < 0 && WSAGetLastError() == WSAEINPROGRESS {
+        // A non-blocking connect: FD_CONNECT when it is done. (Windows'
+        // error for it is not the one of BSD's sockets.)
+        set_error(WSAEWOULDBLOCK);
         crate::events::connecting(s);
     } else if r == 0 {
         // Done at once (this machine): a watcher is told all the same.

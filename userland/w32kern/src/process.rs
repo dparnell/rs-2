@@ -16,6 +16,8 @@ struct Proc {
     /// GetCommandLineA's string (NUL-terminated) and its UTF-16 copy.
     cmdline: Vec<u8>,
     cmdline_w: Vec<u16>,
+    /// The program's name, for the process parameters.
+    image_w: Vec<u16>,
     /// VAR=VALUE strings.
     env: Vec<Vec<u8>>,
     /// The ANSI and UTF-16 environment blocks handed out last.
@@ -29,7 +31,7 @@ struct Proc {
     show: u32,
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -108,12 +110,45 @@ pub fn init() {
         x.show = show;
         x.cmdline_w = to_wide(&cl);
         x.cmdline_w.push(0);
+        x.image_w = to_wide(prog);
+        x.image_w.push(0);
         cl.push(0);
         x.cmdline = cl;
         x.env = env;
         x.tz = tz;
         x.pid = pib.pid;
     });
+}
+
+/// The PEB's ProcessParameters (RTL_USER_PROCESS_PARAMETERS), in the
+/// PEB's own page: Microsoft's C runtime, linked into a program (Visual
+/// Studio 2015 on), looks at their Flags when the program ends.
+pub fn parameters() {
+    const AT: usize = 0x800;
+    const W: usize = size_of::<usize>();
+    let peb = crate::teb_ptr(crate::TEB_PEB);
+    let p = peb + AT;
+    let put = |o: usize, v: usize| unsafe { ((p + o) as *mut usize).write(v) };
+    let string = |o: usize, s: &[u16]| {
+        // UNICODE_STRING: Length, MaximumLength (bytes), Buffer.
+        let n = 2 * s.len() as u32;
+        unsafe { ((p + o) as *mut u32).write(n << 16 | (n - 2) & 0xffff) };
+        put(o + W, s.as_ptr() as usize);
+    };
+    let size = if W == 8 { 0x400 } else { 0x298 };
+    // MaximumLength, Length, Flags (1: its pointers are addresses).
+    unsafe { (p as *mut [u32; 3]).write([size, size, 1]) };
+    let std = 0x10 + 2 * W;
+    for i in 0..3 {
+        put(std + i * W, crate::handles::GetStdHandle(-10i32 as u32 - i as u32));
+    }
+    P.with(|x| {
+        // After CurrentDirectory (a string and a handle) and DllPath.
+        let image = std + 8 * W;
+        string(image, &x.image_w);
+        string(image + 2 * W, &x.cmdline_w);
+    });
+    unsafe { ((peb + 4 * W) as *mut usize).write(p) };
 }
 
 #[unsafe(no_mangle)]
