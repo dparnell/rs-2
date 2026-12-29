@@ -1250,7 +1250,7 @@ pub unsafe extern "C" fn qsort(base: *mut u8, n: usize, size: usize, cmp: usize)
         return;
     }
     let at = |i: usize| unsafe { base.add(i * size) };
-    let less = |a: usize, b: usize| (crate::call(cmp, (at(a) as u32) as usize, (at(b) as u32) as usize, 0, 0) as i32) < 0;
+    let less = |a: usize, b: usize| (crate::call(cmp, at(a) as usize, at(b) as usize, 0, 0) as i32) < 0;
     let sift = |mut root: usize, end: usize| {
         loop {
             let mut child = 2 * root + 1;
@@ -1286,7 +1286,7 @@ pub unsafe extern "C" fn qsort_s(base: *mut u8, n: usize, size: usize, cmp: usiz
     // Insertion sort: qsort_s is rare.
     for i in 1..n {
         let mut j = i;
-        while j > 0 && (crate::call(cmp, ctx, (at(j - 1) as u32) as usize, (at(j) as u32) as usize, 0) as i32) > 0 {
+        while j > 0 && (crate::call(cmp, ctx, at(j - 1) as usize, at(j) as usize, 0) as i32) > 0 {
             unsafe { swap(at(j - 1), at(j), size) };
             j -= 1;
         }
@@ -1299,7 +1299,7 @@ pub unsafe extern "C" fn bsearch(key: *const u8, base: *const u8, n: usize, size
     while lo < hi {
         let mid = (lo + hi) / 2;
         let p = unsafe { base.add(mid * size) };
-        let r = crate::call(cmp, (key as u32) as usize, (p as u32) as usize, 0, 0) as i32;
+        let r = crate::call(cmp, key as usize, p as usize, 0, 0) as i32;
         if r == 0 {
             return p;
         }
@@ -1316,7 +1316,7 @@ pub unsafe extern "C" fn bsearch(key: *const u8, base: *const u8, n: usize, size
 pub unsafe extern "C" fn _lfind(key: *const u8, base: *const u8, n: *const u32, size: u32, cmp: usize) -> *const u8 {
     for i in 0..unsafe { *n } {
         let p = unsafe { base.add((i * size) as usize) };
-        if crate::call(cmp, (key as u32) as usize, (p as u32) as usize, 0, 0) == 0 {
+        if crate::call(cmp, key as usize, p as usize, 0, 0) == 0 {
             return p;
         }
     }

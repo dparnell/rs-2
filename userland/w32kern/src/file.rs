@@ -294,19 +294,19 @@ unsafe fn with_completion(ov: *mut u32, done: u32, f: impl FnOnce(*mut u32) -> i
             return r;
         }
     }
-    crate::sync::queue_completion(done as usize, 0, n, (ov as u32) as usize);
+    crate::sync::queue_completion(done as usize, 0, n, ov as usize);
     crate::set_error(0);
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: usize) -> i32 {
-    unsafe { with_completion(ov, done as u32, |got| ReadFile(h, buf, n, got, (ov as u32) as usize)) }
+    unsafe { with_completion(ov, done as u32, |got| ReadFile(h, buf, n, got, ov as usize)) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: usize) -> i32 {
-    unsafe { with_completion(ov, done as u32, |got| WriteFile(h, buf, n, got, (ov as u32) as usize)) }
+    unsafe { with_completion(ov, done as u32, |got| WriteFile(h, buf, n, got, ov as usize)) }
 }
 
 unsafe extern "C" {

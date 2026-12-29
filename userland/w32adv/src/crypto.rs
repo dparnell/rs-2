@@ -112,9 +112,9 @@ fn open_container(machine: bool, name: &[u8], create: bool) -> Option<u32> {
     let (mut k, mut disp) = (0u32, 0u32);
     let rc = unsafe {
         if create {
-            crate::reg::RegCreateKeyExW(root, (path.as_ptr() as u32) as usize, 0, 0, 0, 0xf_003f, 0, (&mut k as *mut u32 as u32) as usize, (&mut disp as *mut u32 as u32) as usize)
+            crate::reg::RegCreateKeyExW(root, path.as_ptr() as usize, 0, 0, 0, 0xf_003f, 0, &mut k as *mut u32 as usize, &mut disp as *mut u32 as usize)
         } else {
-            crate::reg::RegOpenKeyExW(root, (path.as_ptr() as u32) as usize, 0, 0xf_003f, (&mut k as *mut u32 as u32) as usize)
+            crate::reg::RegOpenKeyExW(root, path.as_ptr() as usize, 0, 0xf_003f, &mut k as *mut u32 as usize)
         }
     };
     (rc == 0).then_some(k)
@@ -124,7 +124,7 @@ fn load_pair(k: u32, value: &[u8]) -> Option<Rsa> {
     let n = z(value);
     let mut v = vec![0u8; 16384];
     let (mut ty, mut size) = (0u32, v.len() as u32);
-    let rc = unsafe { crate::reg::RegQueryValueExW(k, (n.as_ptr() as u32) as usize, 0, (&mut ty as *mut u32 as u32) as usize, (v.as_mut_ptr() as u32) as usize, (&mut size as *mut u32 as u32) as usize) };
+    let rc = unsafe { crate::reg::RegQueryValueExW(k, n.as_ptr() as usize, 0, &mut ty as *mut u32 as usize, v.as_mut_ptr() as usize, &mut size as *mut u32 as usize) };
     if rc != 0 {
         return None;
     }
@@ -140,7 +140,7 @@ impl Prov {
             if let Some(b) = key.to_blob([CALG_RSA_KEYX, CALG_RSA_SIGN][i], true) {
                 let n = z(VALUES[i]);
                 // REG_BINARY 3
-                unsafe { crate::reg::RegSetValueExW(k, (n.as_ptr() as u32) as usize, 0, 3, (b.as_ptr() as u32) as usize, b.len() as u32) };
+                unsafe { crate::reg::RegSetValueExW(k, n.as_ptr() as usize, 0, 3, b.as_ptr() as usize, b.len() as u32) };
             }
             unsafe { crate::reg::RegCloseKey(k) };
         }
@@ -175,7 +175,7 @@ fn acquire(out: *mut usize, container: Option<Vec<u8>>, name: Option<Vec<u8>>, t
         let id = container.unwrap_or_else(crate::security::user_name);
         if flags & DELETEKEYSET != 0 {
             let (root, path) = container_key(machine, &id);
-            let rc = unsafe { crate::reg::RegDeleteKeyW(root, (path.as_ptr() as u32) as usize) };
+            let rc = unsafe { crate::reg::RegDeleteKeyW(root, path.as_ptr() as usize) };
             return if rc == 0 { TRUE } else { fail(NTE_BAD_KEYSET, FALSE) };
         }
         let there = open_container(machine, &id, false);
@@ -197,7 +197,7 @@ fn acquire(out: *mut usize, container: Option<Vec<u8>>, name: Option<Vec<u8>>, t
         (if machine { Store::Machine } else { Store::User }, keys, id)
     };
     let p = Prov { refs: core::sync::atomic::AtomicU32::new(1), ty, name: pname.to_vec(), container: id, store, keys, next_alg: 0 };
-    unsafe { *out = (Box::into_raw(Box::new(p)) as u32) as usize };
+    unsafe { *out = Box::into_raw(Box::new(p)) as usize };
     TRUE
 }
 
@@ -576,14 +576,14 @@ pub unsafe extern "stdcall" fn CryptCreateHash(prov: usize, alg: u32, hkey: usiz
         let Some(hash) = Hash::new(alg) else { return fail(NTE_BAD_ALGID, FALSE) };
         HashObj { prov: prov as u32, alg, hash, value: None, hmac: None }
     };
-    unsafe { *out = (Box::into_raw(Box::new(o)) as u32) as usize };
+    unsafe { *out = Box::into_raw(Box::new(o)) as usize };
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptDuplicateHash(h: usize, _res: usize, _flags: u32, out: *mut usize) -> i32 {
     let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
-    unsafe { *out = (Box::into_raw(Box::new(o.clone())) as u32) as usize };
+    unsafe { *out = Box::into_raw(Box::new(o.clone())) as usize };
     TRUE
 }
 
@@ -679,7 +679,7 @@ unsafe fn key<'a>(h: u32) -> Option<&'a mut Key> {
 }
 
 unsafe fn put_key(out: *mut usize, k: Key) -> i32 {
-    unsafe { *out = (Box::into_raw(Box::new(k)) as u32) as usize };
+    unsafe { *out = Box::into_raw(Box::new(k)) as usize };
     TRUE
 }
 

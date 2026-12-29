@@ -41,8 +41,8 @@ fn release(s: &Waitable) {
 }
 
 /// Run `f(arg)` on a new thread, its handle closed.
-fn thread(f: extern "stdcall" fn(u32) -> u32, arg: u32) -> bool {
-    let h = sync::CreateThread(0, 0, f as *const () as usize, arg as usize, 0, core::ptr::null_mut());
+fn thread(f: extern "stdcall" fn(usize) -> u32, arg: usize) -> bool {
+    let h = sync::CreateThread(0, 0, f as *const () as usize, arg, 0, core::ptr::null_mut());
     if h == 0 {
         return false;
     }
@@ -79,7 +79,7 @@ fn submit(w: Work) -> bool {
     !more || thread(pool_thread, 0) || POOL.with(|p| p.idle > 0)
 }
 
-extern "stdcall" fn pool_thread(_: u32) -> u32 {
+extern "stdcall" fn pool_thread(_: usize) -> u32 {
     let items = POOL.with(|p| {
         p.idle += 1;
         p.items.clone()
@@ -132,7 +132,7 @@ struct RegisteredWait {
 static WAITS: Global<Vec<(u32, Arc<RegisteredWait>)>> = Global::new(Vec::new());
 static NEXT: AtomicU32 = AtomicU32::new(0x5741_0000);
 
-extern "stdcall" fn wait_thread(p: u32) -> u32 {
+extern "stdcall" fn wait_thread(p: usize) -> u32 {
     let w = unsafe { Arc::from_raw(p as *const RegisteredWait) };
     w.tid.store(sync::GetCurrentThreadId(), Ordering::Release);
     let objs = [w.cancel.clone(), w.object.clone()];
@@ -162,7 +162,7 @@ pub unsafe extern "stdcall" fn RegisterWaitForSingleObject(out: *mut usize, obje
     let h = NEXT.fetch_add(1, Ordering::Relaxed);
     unsafe { *out = h as usize };
     WAITS.with(|v| v.push((h, w.clone())));
-    let p = Arc::into_raw(w) as u32;
+    let p = Arc::into_raw(w) as usize;
     if !thread(wait_thread, p) {
         drop(unsafe { Arc::from_raw(p as *const RegisteredWait) });
         WAITS.with(|v| v.retain(|x| x.0 != h));
@@ -263,10 +263,11 @@ fn new_queue(id: u32) -> bool {
         qs.push(Queue { id, timers: Vec::new(), changed: event(false), ended: false });
         true
     });
-    !made || thread(timer_thread, id)
+    !made || thread(timer_thread, id as usize)
 }
 
-extern "stdcall" fn timer_thread(id: u32) -> u32 {
+extern "stdcall" fn timer_thread(id: usize) -> u32 {
+    let id = id as u32;
     loop {
         let now = ms();
         // The timers due, and how long until the next.
@@ -507,7 +508,8 @@ pub extern "stdcall" fn PostQueuedCompletionStatus(h: u32, n: u32, key: usize, o
 /// The port BindIoCompletionCallback's files share.
 static BOUND: AtomicU32 = AtomicU32::new(0);
 
-extern "stdcall" fn bound_thread(h: u32) -> u32 {
+extern "stdcall" fn bound_thread(h: usize) -> u32 {
+    let h = h as u32;
     loop {
         let (mut n, mut func, mut ov) = (0u32, 0usize, 0usize);
         let ok = unsafe { GetQueuedCompletionStatus(h, &mut n, &mut func, &mut ov, INFINITE) };
@@ -530,7 +532,7 @@ pub extern "stdcall" fn BindIoCompletionCallback(file: u32, func: usize, _flags:
         h = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0) as u32;
         match BOUND.compare_exchange(0, h, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
-                thread(bound_thread, h);
+                thread(bound_thread, h as usize);
             }
             Err(other) => {
                 handles::CloseHandle(h);

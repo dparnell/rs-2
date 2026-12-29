@@ -349,8 +349,8 @@ pub unsafe fn put_wstr(s: &[u16], buf: *mut u16, size: u32) -> u32 {
 pub struct Lock(AtomicBool);
 
 impl Lock {
-    pub fn addr(&self) -> u32 {
-        self.0.as_ptr() as u32
+    pub fn addr(&self) -> usize {
+        self.0.as_ptr() as usize
     }
 
     pub const fn new() -> Lock {
@@ -394,8 +394,8 @@ impl<T> Global<T> {
     }
 
     /// Where the data is (and is in other processes: dup.rs).
-    pub fn addr(&self) -> u32 {
-        self.v.get() as u32
+    pub fn addr(&self) -> usize {
+        self.v.get() as usize
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {

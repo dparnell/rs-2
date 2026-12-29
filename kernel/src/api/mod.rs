@@ -248,9 +248,19 @@ pub struct Ctx<'a> {
     /// that the DosGetMessage library stub pushes in front of the
     /// arguments of DosTrueGetMessage).
     pop32: u32,
+    /// Pointer arguments above 4 GB (bit n: argument n) of a 64-bit call
+    /// whose code knows only 32-bit addresses: it gets one in `HIGH_ARGS`,
+    /// which `read` and `write` take back to the pointer.
+    high_args: u16,
     /// The call is traced (`apitrace`): file calls also show their paths.
     pub trace: bool,
 }
+
+/// Where argument n's memory appears for `Ctx::high_args`: 16 MB each.
+/// (Were there also memory at such an address, a call would have to have a
+/// pointer to it and one above 4 GB to get the wrong one.)
+const HIGH_ARGS: u32 = 0xf000_0000;
+const HIGH_ARG_SIZE: u32 = 0x100_0000;
 
 pub type Handler = fn(&mut Ctx) -> u32;
 
@@ -343,6 +353,9 @@ impl Ctx<'_> {
 
     pub fn arg(&self, i: usize) -> u32 {
         if self.is64 {
+            if self.high_args >> i.min(15) & 1 != 0 {
+                return HIGH_ARGS + i as u32 * HIGH_ARG_SIZE;
+            }
             return self.arg64(i) as u32;
         }
         if self.is16 {
@@ -363,6 +376,9 @@ impl Ctx<'_> {
             // truncated: code that takes such pointers uses `uptr`; here
             // it is an invalid address. (api64 refuses such arguments to
             // calls not written for them before they run.)
+            if self.high_args >> i.min(15) & 1 != 0 {
+                return self.arg(i);
+            }
             let v = self.arg64(i);
             return if v > u32::MAX as u64 { 0xffff_ffff } else { v as u32 };
         }
@@ -409,11 +425,29 @@ impl Ctx<'_> {
         self.uread(addr, &mut v).then_some(v)
     }
 
+    /// The pointer above 4 GB that `addr` stands for, if it is one.
+    fn high(&self, addr: u32, len: usize) -> Option<u64> {
+        let i = addr.checked_sub(HIGH_ARGS)? / HIGH_ARG_SIZE;
+        let off = addr % HIGH_ARG_SIZE;
+        let ok = self.high_args >> i & 1 != 0 && len <= (HIGH_ARG_SIZE - off) as usize;
+        ok.then(|| self.arg64(i as usize) + off as u64)
+    }
+
     pub fn read(&self, addr: u32, out: &mut [u8]) -> bool {
+        if self.high_args != 0
+            && let Some(a) = self.high(addr, out.len())
+        {
+            return self.uread(a, out);
+        }
         addr != 0 && self.space().read_bytes(addr, out)
     }
 
     pub fn write(&self, addr: u32, data: &[u8]) -> bool {
+        if self.high_args != 0
+            && let Some(a) = self.high(addr, data.len())
+        {
+            return self.uwrite(a, data);
+        }
         addr != 0 && self.space().write_bytes(addr, data)
     }
 
@@ -645,6 +679,7 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
             no_return: true,
             dx: None,
             pop32: 0,
+            high_args: 0,
             trace: false,
         };
         proc::thread_returned(&mut ctx);
@@ -693,8 +728,12 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
         no_return: false,
         dx: None,
         pop32: if !is16 && module == 4 && ordinal == 6 { 4 } else { 0 },
+        high_args: 0,
         trace: false,
     };
+    if is64 {
+        ctx.high_args = api64::high_args(&ctx, module as u8, ordinal as u16);
+    }
     let trace = TRACE.load(core::sync::atomic::Ordering::Relaxed) || traced(&process);
     ctx.trace = trace;
     if trace {

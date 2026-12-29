@@ -457,7 +457,7 @@ fn report_kernel32(pid: u32, tid: u32) {
     for k in 0..SYSTEM_DLLS.len() {
         let Some((base, image)) = shadow_image(k) else { continue };
         let mut done = 0u32;
-        if unsafe { Rs2W32ProcessMemory(pid, base, image.as_ptr() as u32, image.len() as u32, 1, &mut done) } != 0 {
+        if unsafe { Rs2W32ProcessMemory(pid, base as usize, image.as_ptr() as usize, image.len() as u32, 1, &mut done) } != 0 {
             continue;
         }
         let Some(path) = shadow_file(image, SYSTEM_DLLS[k].file) else { continue };
@@ -1298,19 +1298,19 @@ pub unsafe extern "stdcall" fn ReadProcessMemory(h: u32, addr: usize, buf: *mut 
         set(n as u32);
         return TRUE;
     }
-    other_process_memory(pid, addr as u32, buf as u32, n as u32, false, set)
+    other_process_memory(pid, addr, buf as usize, n as u32, false, set)
 }
 
 unsafe extern "C" {
     #[link_name = "RS2API.436"]
-    fn Rs2W32ProcessMemory(pid: u32, addr: u32, buf: u32, cb: u32, write: u32, done: *mut u32) -> u32;
+    fn Rs2W32ProcessMemory(pid: u32, addr: usize, buf: usize, cb: u32, write: u32, done: *mut u32) -> u32;
     #[link_name = "RS2API.437"]
     fn Rs2W32QueryMemEx(pid: u32, addr: u32, cb: *mut u32, flags: *mut u32) -> u32;
 }
 
 /// Read or write another process's memory, debugged or not (RS2API
 /// 436): as far as its pages go.
-fn other_process_memory(pid: u32, addr: u32, buf: u32, n: u32, write: bool, set: impl Fn(u32)) -> i32 {
+fn other_process_memory(pid: u32, addr: usize, buf: usize, n: u32, write: bool, set: impl Fn(u32)) -> i32 {
     let mut got = 0u32;
     match unsafe { Rs2W32ProcessMemory(pid, addr, buf, n, write as u32, &mut got) } {
         0 => {
@@ -1349,7 +1349,7 @@ pub unsafe extern "stdcall" fn WriteProcessMemory(h: u32, addr: usize, buf: *con
         set(n as u32);
         return TRUE;
     }
-    other_process_memory(pid, addr as u32, buf as u32, n as u32, true, set)
+    other_process_memory(pid, addr, buf as usize, n as u32, true, set)
 }
 
 #[unsafe(no_mangle)]
@@ -1363,12 +1363,12 @@ pub extern "stdcall" fn FlushInstructionCache(_h: u32, _addr: usize, _n: usize) 
 pub fn pe_image(pid: u32, base: u32) -> bool {
     let mut mz = [0u8; 0x40];
     let mut got = 0;
-    if unsafe { Rs2W32ProcessMemory(pid, base, mz.as_mut_ptr() as u32, 0x40, 0, &mut got) } != 0 || &mz[..2] != b"MZ" {
+    if unsafe { Rs2W32ProcessMemory(pid, base as usize, mz.as_mut_ptr() as usize, 0x40, 0, &mut got) } != 0 || &mz[..2] != b"MZ" {
         return false;
     }
     let at = u32::from_le_bytes(mz[0x3c..0x40].try_into().unwrap());
     let mut pe = [0u8; 4];
-    let rc = unsafe { Rs2W32ProcessMemory(pid, base.wrapping_add(at), pe.as_mut_ptr() as u32, 4, 0, &mut got) };
+    let rc = unsafe { Rs2W32ProcessMemory(pid, base.wrapping_add(at) as usize, pe.as_mut_ptr() as usize, 4, 0, &mut got) };
     rc == 0 && pe == *b"PE\0\0"
 }
 
@@ -1383,11 +1383,12 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: usize, info: *mut cr
     if (len as usize) < core::mem::size_of::<crate::mem::MemoryBasicInformation>() {
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
-    let query = |a: u32| {
+    let query = |a: usize| {
+        let a = u32::try_from(a).ok()?;
         let (mut size, mut flags) = (u32::MAX, 0u32);
         (unsafe { Rs2W32QueryMemEx(pid, a, &mut size, &mut flags) } == 0).then_some((size, flags))
     };
-    if !crate::mem::describe(addr as u32, unsafe { &mut *info }, &query, &|base| pe_image(pid, base)) {
+    if !crate::mem::describe(addr, unsafe { &mut *info }, &query, &|base| u32::try_from(base).is_ok_and(|b| pe_image(pid, b))) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     (core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32) as usize

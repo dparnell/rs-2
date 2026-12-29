@@ -67,7 +67,7 @@ impl Drop for Mapping {
 }
 
 struct View {
-    addr: u32,
+    addr: usize,
     map: Arc<Mapping>,
     offset: u32,
     len: u32,
@@ -200,7 +200,7 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
             Ok(None) => return 0,
             Err(e) => return fail(e, 0),
         };
-        VIEWS.with(|v| v.push(View { addr, map: m, offset: 0, len, write: false }));
+        VIEWS.with(|v| v.push(View { addr: addr as usize, map: m, offset: 0, len, write: false }));
         return addr as usize;
     }
     let len = if n == 0 { m.size - off_lo } else { (n.min((m.size - off_lo) as usize)) as u32 };
@@ -208,7 +208,7 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     // is a copy.)
     let write = access & FILE_MAP_WRITE != 0;
     let addr = match m.hf {
-        None => m.shared + off_lo,
+        None => (m.shared + off_lo) as usize,
         Some(hf) => {
             let mut p: *mut u8 = core::ptr::null_mut();
             let size = len.next_multiple_of(0x1000);
@@ -224,14 +224,14 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
                 os2::DosRead(hf, p, len, &mut got);
                 os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
             }
-            p as u32
+            p as usize
         }
     };
     if crate::file::file_trace() {
         crate::trace(alloc::format!("w32: MapViewOfFile {h:#x} {off_lo:#x}+{len:#x} of {:#x} file {} -> {addr:#x}", m.size, m.hf.is_some()).as_bytes());
     }
     VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write }));
-    addr as usize
+    addr
 }
 
 #[unsafe(no_mangle)]
@@ -240,13 +240,13 @@ pub unsafe extern "stdcall" fn MapViewOfFile(h: u32, access: u32, off_hi: u32, o
 }
 
 /// Write a file view's bytes [from, from + n) back.
-fn write_back(v: &View, from: u32, n: u32) {
+fn write_back(v: &View, from: usize, n: usize) {
     let Some(hf) = v.map.hf else { return };
     if !v.write {
         return;
     }
     let start = from.max(v.addr);
-    let end = from.saturating_add(n).min(v.addr + v.len);
+    let end = from.saturating_add(n).min(v.addr + v.len as usize);
     if end <= start {
         return;
     }
@@ -255,8 +255,8 @@ fn write_back(v: &View, from: u32, n: u32) {
     let mut done = 0u32;
     unsafe {
         os2::DosSetFilePtr(hf, 0, 1, &mut cur);
-        os2::DosSetFilePtr(hf, (v.offset + start - v.addr) as i32, 0, &mut x);
-        os2::DosWrite(hf, start as *const u8, end - start, &mut done);
+        os2::DosSetFilePtr(hf, (v.offset as usize + start - v.addr) as i32, 0, &mut x);
+        os2::DosWrite(hf, start as *const u8, (end - start) as u32, &mut done);
         os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
     }
 }
@@ -265,15 +265,15 @@ fn write_back(v: &View, from: u32, n: u32) {
 /// files.
 pub(crate) fn write_all_back() {
     for v in VIEWS.with(core::mem::take) {
-        write_back(&v, v.addr, v.len);
+        write_back(&v, v.addr, v.len as usize);
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FlushViewOfFile(addr: usize, n: usize) -> i32 {
     let found = VIEWS.with(|vs| {
-        let v = vs.iter().find(|v| addr >= v.addr as usize && addr < (v.addr + v.len.max(1)) as usize)?;
-        write_back(v, addr as u32, if n == 0 { v.len } else { n as u32 });
+        let v = vs.iter().find(|v| addr >= v.addr && addr < v.addr + v.len.max(1) as usize)?;
+        write_back(v, addr, if n == 0 { v.len as usize } else { n });
         Some(())
     });
     if found.is_some() { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) }
@@ -282,7 +282,7 @@ pub extern "stdcall" fn FlushViewOfFile(addr: usize, n: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
     let v = VIEWS.with(|vs| {
-        let i = vs.iter().position(|v| addr >= v.addr as usize && addr < (v.addr + v.len.max(1)) as usize)?;
+        let i = vs.iter().position(|v| addr >= v.addr && addr < v.addr + v.len.max(1) as usize)?;
         Some(vs.remove(i))
     });
     let Some(v) = v else { return fail(err::INVALID_ADDRESS, FALSE) };
@@ -290,7 +290,7 @@ pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
         crate::trace(alloc::format!("w32: UnmapViewOfFile {addr:#x}").as_bytes());
     }
     if v.map.hf.is_some() {
-        write_back(&v, v.addr, v.len);
+        write_back(&v, v.addr, v.len as usize);
         unsafe { os2::DosFreeMem(v.addr as *mut u8) };
     }
     TRUE

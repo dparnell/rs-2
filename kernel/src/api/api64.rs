@@ -73,7 +73,7 @@ const VIO_KBD: &[(u8, u16)] = &[
 const RS2API: u8 = 8;
 
 /// The RS2API entries 64-bit code may call (rs2libc, docs/STD64.md) and
-/// their pointer arguments that must be below 4 GB. The buffers of the
+/// their pointer arguments for `high_args`. The buffers of the
 /// socket transfers may be anywhere.
 const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (200, 0b10),       // Rs2NetQueryIface(index, info, cb)
@@ -107,7 +107,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (433, 0b1),        // Rs2W32Modules(pBuf, cMax)
     (434, 0b1),        // Rs2W32AllocAt(addr, cb, fl)
     (435, 0b1),        // Rs2W32DebugRaise(pRecord)
-    (436, 0b10_0110),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
+    (436, 0b10_0000),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
     (437, 0b1110),     // Rs2W32QueryMemEx(pid, addr, pcb, pFlag)
     (438, 0b110),      // Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)
     (439, 0b1_1010),   // Rs2W32PeekPipe(hf, pBuf, cb, pcbRead, pcbAvail)
@@ -361,37 +361,29 @@ fn ptr_args(ordinal: u16) -> u16 {
     PTR_ARGS.iter().find(|p| p.0 == ordinal).map_or(0, |p| p.1)
 }
 
+/// The pointer arguments above 4 GB of a call whose code does not take them
+/// itself (`Ctx::high_args`).
+pub fn high_args(c: &Ctx, module: u8, ordinal: u16) -> u16 {
+    let mask = match module {
+        0 if HIGH_OK.contains(&ordinal) => 0,
+        0 => ptr_args(ordinal),
+        RS2API => RS2API_PTR_ARGS.iter().find(|p| p.0 == ordinal).map_or(0, |p| p.1),
+        // The 16-bit calls: only what they take for a pointer (`Ctx::ptr`)
+        // or a handle is looked at.
+        _ if VIO_KBD.contains(&(module, ordinal)) => 0xff,
+        _ => 0,
+    };
+    (0..16).filter(|&i| mask >> i & 1 != 0 && c.arg64(i) > u32::MAX as u64).fold(0, |m, i| m | 1 << i)
+}
+
 /// Arguments that would need a 64-bit structure the 32-bit code does not
-/// know (extended attribute lists hold pointers), and pointers above 4 GB
-/// to calls not written for them: refused.
+/// know (extended attribute lists hold pointers): refused.
 pub fn refused(c: &Ctx, module: u8, ordinal: u16) -> Option<u32> {
-    if module == RS2API {
-        let mask = RS2API_PTR_ARGS.iter().find(|p| p.0 == ordinal).map_or(0, |p| p.1);
-        const EFAULT: u32 = 14;
-        return (0..16).any(|i| mask & (1 << i) != 0 && c.arg64(i) > u32::MAX as u64).then_some(EFAULT);
-    }
     if module != 0 {
         return None;
     }
     if WIN64_ONLY.contains(&ordinal) && c.process.w64.load(core::sync::atomic::Ordering::Relaxed) == 0 {
         return Some(err::INVALID_FUNCTION);
-    }
-    if !HIGH_OK.contains(&ordinal) {
-        let mask = ptr_args(ordinal);
-        if let Some(i) = (0..16).find(|&i| mask & (1 << i) != 0 && c.arg64(i) > u32::MAX as u64) {
-            let mut w = HIGH_WARNED.lock();
-            if !w.contains(&ordinal) {
-                w.push(ordinal);
-                crate::println!(
-                    "[API DOSCALLS.{ordinal} {} does not take memory above 4 GB yet (argument {}: {:#x}); called by {}]",
-                    super::names::display(module, ordinal),
-                    i + 1,
-                    c.arg64(i),
-                    c.process.exe().name
-                );
-            }
-            return Some(err::INVALID_ADDRESS);
-        }
     }
     let bad = match ordinal {
         // DosOpen / DosOpenL: peaop2.
@@ -413,8 +405,6 @@ pub fn refused(c: &Ctx, module: u8, ordinal: u16) -> Option<u32> {
 /// DLLs that call 32-bit ones (the 64-bit PMWIN).
 pub const LOAD_MODULE32: u16 = 2040;
 
-/// DosLoadModule from 64-bit code: a 64-bit DLL of that name, else a
-/// 32-bit one (whose procedures 64-bit code calls through thunks).
 /// DosQueryModuleHandle: the process's own 64-bit DLL of that name before a
 /// 32-bit one, loaded for a call in compatibility mode or by another
 /// program (the Win32 DLLs have both). A Windows program gets no other.
@@ -442,8 +432,14 @@ fn dos_query_module_handle64(c: &mut Ctx) -> u32 {
     super::doscalls::handler(0, 319).map_or(err::MOD_NOT_FOUND, |f| f(c))
 }
 
+/// DosLoadModule from 64-bit code: a 64-bit DLL of that name, else a
+/// 32-bit one (whose procedures 64-bit code calls through thunks).
 fn dos_load_module64(c: &mut Ctx) -> u32 {
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
+    if c.arg64(3) > u32::MAX as u64 {
+        // (Written after the DLL's initialisation, by its address alone.)
+        return err::INVALID_ADDRESS;
+    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     let loading = crate::loader::lock();
@@ -494,6 +490,10 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
         return err::INVALID_FUNCTION;
     }
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
+    if c.arg64(3) > u32::MAX as u64 {
+        // (Written after the DLL's initialisation, by its address alone.)
+        return err::INVALID_ADDRESS;
+    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     if let Err(e) = c.process.host64() {
@@ -622,7 +622,6 @@ fn dos_get_info_blocks64(c: &mut Ctx) -> u32 {
     0
 }
 
-static HIGH_WARNED: crate::sync::SpinLock<alloc::vec::Vec<u16>> = crate::sync::SpinLock::new(alloc::vec::Vec::new());
 
 /// DosAllocMem(ppb, cb, fl) from 64-bit code: with OBJ_ANY in the 64-bit
 /// arena above 4 GB (vm64.rs), else in the private arena below 512 MB, as

@@ -295,7 +295,7 @@ struct Timer {
     generation: u32,
 }
 
-static TIMERS: Global<Vec<(u32, Timer)>> = Global::new(Vec::new());
+static TIMERS: Global<Vec<(usize, Timer)>> = Global::new(Vec::new());
 static NAMES: Global<Vec<(Vec<u8>, Arc<Waitable>)>> = Global::new(Vec::new());
 
 fn timer_of(h: u32) -> Option<Arc<Waitable>> {
@@ -316,7 +316,7 @@ fn new_timer(manual: bool, name: &[u8]) -> u32 {
     if !name.is_empty() {
         NAMES.with(|n| n.push((name.to_vec(), ev.clone())));
     }
-    TIMERS.with(|t| t.push((Arc::as_ptr(&ev) as u32, Timer { ev: ev.clone(), generation: 0 })));
+    TIMERS.with(|t| t.push((Arc::as_ptr(&ev) as usize, Timer { ev: ev.clone(), generation: 0 })));
     crate::set_error(0);
     handles::add(Obj::Wait(ev))
 }
@@ -362,7 +362,7 @@ fn current(ev: &Arc<Waitable>, generation: u32) -> bool {
     TIMERS.with(|t| t.iter().any(|(_, x)| Arc::ptr_eq(&x.ev, ev) && x.generation == generation))
 }
 
-extern "stdcall" fn timer_thread(p: u32) -> u32 {
+extern "stdcall" fn timer_thread(p: usize) -> u32 {
     let r = unsafe { Box::from_raw(p as *mut Run) };
     let mut wait = r.first;
     loop {
@@ -412,7 +412,7 @@ pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period:
     });
     let run = Box::into_raw(Box::new(Run { ev, generation, first, period: period.max(0) as u32 }));
     let mut tid = 0;
-    let th = crate::sync::CreateThread(0, 0, (timer_thread as *const () as u32) as usize, (run as u32) as usize, 0, &mut tid);
+    let th = crate::sync::CreateThread(0, 0, timer_thread as *const () as usize, run as usize, 0, &mut tid);
     if th == 0 {
         drop(unsafe { Box::from_raw(run) });
         return FALSE;

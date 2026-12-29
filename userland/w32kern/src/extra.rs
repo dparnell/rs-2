@@ -647,19 +647,19 @@ fn next_volume(left: &mut u32) -> Option<Vec<u8>> {
     Some(volume_name(b'A' + i as u8))
 }
 
-fn first_volume(put: impl FnOnce(&[u8]) -> bool) -> u32 {
+fn first_volume(put: impl FnOnce(&[u8]) -> bool) -> usize {
     // The diskette drives only if they are all there is.
     let all = GetLogicalDrives();
     let mut left = if all & !3 != 0 { all & !3 } else { all };
-    let Some(v) = next_volume(&mut left) else { return fail(18, u32::MAX) };
+    let Some(v) = next_volume(&mut left) else { return fail(18, usize::MAX) };
     if !put(&v) {
-        return fail(206, u32::MAX);
+        return fail(206, usize::MAX);
     }
-    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(left)) as u32
+    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(left)) as usize
 }
 
-fn another_volume(h: u32, put: impl FnOnce(&[u8]) -> bool) -> i32 {
-    if h == 0 || h == u32::MAX {
+fn another_volume(h: usize, put: impl FnOnce(&[u8]) -> bool) -> i32 {
+    if h == 0 || h == usize::MAX {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     match next_volume(unsafe { &mut *(h as *mut u32) }) {
@@ -692,27 +692,27 @@ fn put_w(buf: *mut u16, size: u32) -> impl FnOnce(&[u8]) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FindFirstVolumeA(buf: *mut u8, size: u32) -> usize {
-    crate::handle(first_volume(put_a(buf, size)))
+    first_volume(put_a(buf, size))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FindFirstVolumeW(buf: *mut u16, size: u32) -> usize {
-    crate::handle(first_volume(put_w(buf, size)))
+    first_volume(put_w(buf, size))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindNextVolumeA(h: u32, buf: *mut u8, size: u32) -> i32 {
+pub extern "stdcall" fn FindNextVolumeA(h: usize, buf: *mut u8, size: u32) -> i32 {
     another_volume(h, put_a(buf, size))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindNextVolumeW(h: u32, buf: *mut u16, size: u32) -> i32 {
+pub extern "stdcall" fn FindNextVolumeW(h: usize, buf: *mut u16, size: u32) -> i32 {
     another_volume(h, put_w(buf, size))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FindVolumeClose(h: u32) -> i32 {
-    if h == 0 || h == u32::MAX {
+pub extern "stdcall" fn FindVolumeClose(h: usize) -> i32 {
+    if h == 0 || h == usize::MAX {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     drop(unsafe { alloc::boxed::Box::from_raw(h as *mut u32) });

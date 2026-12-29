@@ -416,7 +416,7 @@ pub extern "stdcall" fn SetUnhandledExceptionFilter(f: usize) -> usize {
 pub extern "stdcall" fn UnhandledExceptionFilter(ep: usize) -> i32 {
     const EXECUTE_HANDLER: i32 = 1;
     let f = unsafe { crate::Rs2W32QueryUnhandledFilter() };
-    if f != 0 && f != (UnhandledExceptionFilter as *const () as u32) as usize {
+    if f != 0 && f != UnhandledExceptionFilter as *const () as usize {
         let r = crate::call(f, ep, 0, 0, 0) as i32;
         if r != 0 {
             return r;

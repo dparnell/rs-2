@@ -36,14 +36,14 @@ impl Name {
     }
 
     pub unsafe fn a(p: *const u8) -> Name {
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Name::Id(p as u16);
         }
         Name::from_wide(&to_wide(unsafe { cstr(p) }))
     }
 
     pub unsafe fn w(p: *const u16) -> Name {
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Name::Id(p as u16);
         }
         Name::from_wide(unsafe { wstr(p) })

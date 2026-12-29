@@ -1014,7 +1014,7 @@ core::arch::global_asm!(
     "sub rsp, 40",
     ".seh_stackalloc 40",
     ".seh_endprologue",
-    "mov ecx, edi",
+    "mov rcx, rdi",
     "call rs2_w32_thread_main",
     "ud2",
     ".seh_endproc",
@@ -1022,10 +1022,13 @@ core::arch::global_asm!(
 
 unsafe extern "C" {
     fn rs2_w32_thread_entry(param: u32);
+    /// (Its parameter as wide as a pointer.)
+    #[link_name = "DOSCALLS.311"]
+    fn DosCreateThreadPtr(ptid: *mut u32, pfn: os2::ThreadFn, param: usize, flags: u32, cb_stack: u32) -> u32;
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rs2_w32_thread_main(param: u32) -> ! {
+extern "C" fn rs2_w32_thread_main(param: usize) -> ! {
     let s = unsafe { Box::from_raw(param as *mut Start) };
     unsafe { crate::Rs2W32ThreadAttach() };
     let code = crate::call(s.func, s.param, 0, 0, 0);
@@ -1069,7 +1072,7 @@ pub extern "stdcall" fn CreateThread(_sa: usize, stack: usize, func: usize, para
     let entry: os2::ThreadFn = unsafe { core::mem::transmute(rs2_w32_thread_entry as *const ()) };
     // The new thread may look itself up before the list has it.
     let rc = THREADS.with(|ts| {
-        let rc = unsafe { os2::DosCreateThread(&mut t, entry, start as u32, os2flags, size as u32) };
+        let rc = unsafe { DosCreateThreadPtr(&mut t, entry, start as usize, os2flags, size as u32) };
         if rc == 0 {
             obj.update(|k| {
                 if let Kind::Thread { tid, .. } = k {

@@ -896,7 +896,7 @@ pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
 fn stub_proc(h: u32, name: *const u8) -> u32 {
     let hm = w32stub();
     let mut pfn = 0usize;
-    if hm == 0 || (name as u32) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
+    if hm == 0 || (name as usize) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
@@ -910,7 +910,7 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
 /// W32STUB's stub "DLL.name", or 0 (PROC_NOT_FOUND).
 fn stub_named(dll: &[u8], name: *const u8) -> u32 {
     let hm = w32stub();
-    if hm == 0 || (name as u32) < 0x10000 {
+    if hm == 0 || (name as usize) < 0x10000 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let mut full = dll.to_vec();
@@ -1280,7 +1280,7 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usiz
         return fail(err::INVALID_HANDLE, 0);
     }
     let mut pfn = 0usize;
-    let rc = if (name as u32) < 0x10000 {
+    let rc = if (name as usize) < 0x10000 {
         unsafe { os2::DosQueryProcAddr(hmte, name as u32, core::ptr::null(), &mut pfn) }
     } else {
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }

@@ -616,7 +616,7 @@ pub fn stack_grew(p: &Process, t: &Thread, page: u32) {
 /// process's memory, a page at a time through a kernel buffer (its space
 /// and the caller's are never locked together).
 pub fn process_memory(c: &mut Ctx) -> u32 {
-    let (pid, addr, buf, cb, write, pdone) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4) != 0, c.arg(5));
+    let (pid, addr, buf, cb, write, pdone) = (c.arg(0), c.arg64(1), c.uptr(2), c.arg(3), c.arg(4) != 0, c.arg(5));
     let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
         return super::err::INVALID_PROCID;
     };
@@ -624,23 +624,27 @@ pub fn process_memory(c: &mut Ctx) -> u32 {
     let mut page = [0u8; vm::PAGE as usize];
     let mut ok = true;
     while done < cb {
-        let at = addr.wrapping_add(done);
-        let n = (vm::PAGE - (at & (vm::PAGE - 1))).min(cb - done) as usize;
+        let at = addr.wrapping_add(done as u64);
+        let n = (vm::PAGE - (at as u32 & (vm::PAGE - 1))).min(cb - done) as usize;
         let chunk = &mut page[..n];
         if write {
-            if !c.read(buf.wrapping_add(done), chunk) {
+            if !c.uread(buf.wrapping_add(done as u64), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
-            if !p.space.lock().debug_write(at, chunk) {
+            // (A page above 4 GB: as its protection allows.)
+            let mut sp = p.space.lock();
+            let put = if at > u32::MAX as u64 { sp.write_bytes64(at, chunk) } else { sp.debug_write(at as u32, chunk) };
+            drop(sp);
+            if !put {
                 ok = false;
                 break;
             }
         } else {
-            if !p.space.lock().read_bytes(at, chunk) {
+            if !p.space.lock().read_bytes64(at, chunk) {
                 ok = false;
                 break;
             }
-            if !c.write(buf.wrapping_add(done), chunk) {
+            if !c.uwrite(buf.wrapping_add(done as u64), chunk) {
                 return super::err::INVALID_ADDRESS;
             }
         }

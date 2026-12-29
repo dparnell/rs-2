@@ -104,9 +104,9 @@ fn key(name: &[u16], create: bool) -> Option<u32> {
     let r = unsafe {
         if create {
             let mut disp = 0u32;
-            crate::reg::RegCreateKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, (&mut k as *mut u32 as u32) as usize, (&mut disp as *mut u32 as u32) as usize)
+            crate::reg::RegCreateKeyExW(HKLM, path.as_ptr() as usize, 0, 0, 0, KEY_ALL_ACCESS, 0, &mut k as *mut u32 as usize, &mut disp as *mut u32 as usize)
         } else {
-            crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut k as *mut u32 as u32) as usize)
+            crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut k as *mut u32 as usize)
         }
     };
     (r == 0).then_some(k)
@@ -120,11 +120,11 @@ fn get(k: u32, name: &str) -> Option<(u32, Vec<u8>)> {
     let n = wz(name);
     let mut ty = 0u32;
     let mut size = 0u32;
-    if unsafe { crate::reg::RegQueryValueExW(k, (n.as_ptr() as u32) as usize, 0, (&mut ty as *mut u32 as u32) as usize, 0, (&mut size as *mut u32 as u32) as usize) } != 0 {
+    if unsafe { crate::reg::RegQueryValueExW(k, n.as_ptr() as usize, 0, &mut ty as *mut u32 as usize, 0, &mut size as *mut u32 as usize) } != 0 {
         return None;
     }
     let mut v = alloc::vec![0u8; size as usize];
-    if unsafe { crate::reg::RegQueryValueExW(k, (n.as_ptr() as u32) as usize, 0, (&mut ty as *mut u32 as u32) as usize, (v.as_mut_ptr() as u32) as usize, (&mut size as *mut u32 as u32) as usize) } != 0 {
+    if unsafe { crate::reg::RegQueryValueExW(k, n.as_ptr() as usize, 0, &mut ty as *mut u32 as usize, v.as_mut_ptr() as usize, &mut size as *mut u32 as usize) } != 0 {
         return None;
     }
     v.truncate(size as usize);
@@ -147,7 +147,7 @@ fn get_str(k: u32, name: &str) -> Vec<u16> {
 
 fn set(k: u32, name: &str, ty: u32, data: &[u8]) {
     let n = wz(name);
-    unsafe { crate::reg::RegSetValueExW(k, (n.as_ptr() as u32) as usize, 0, ty, (data.as_ptr() as u32) as usize, data.len() as u32) };
+    unsafe { crate::reg::RegSetValueExW(k, n.as_ptr() as usize, 0, ty, data.as_ptr() as usize, data.len() as u32) };
 }
 
 fn set_dword(k: u32, name: &str, v: u32) {
@@ -487,7 +487,7 @@ pub extern "stdcall" fn DeleteService(h: u32) -> i32 {
     let mut path: Vec<u16> = "System\\CurrentControlSet\\Services\\".encode_utf16().collect();
     path.extend_from_slice(&name);
     path.push(0);
-    if unsafe { crate::reg::RegDeleteKeyW(HKLM, (path.as_ptr() as u32) as usize) } != 0 {
+    if unsafe { crate::reg::RegDeleteKeyW(HKLM, path.as_ptr() as usize) } != 0 {
         return fail(ERROR_SERVICE_DOES_NOT_EXIST, FALSE);
     }
     crate::set_error(0);
@@ -561,7 +561,7 @@ fn start(h: u32) -> i32 {
         si[0] = 68;
         let mut pi = [0u32; 4];
         unsafe { SetEnvironmentVariableW(var.as_ptr(), val.as_ptr()) };
-        let ok = unsafe { CreateProcessW(0, (cmd.as_mut_ptr() as u32) as usize, 0, 0, 0, 0, 0, 0, (si.as_ptr() as u32) as usize, (pi.as_mut_ptr() as u32) as usize) };
+        let ok = unsafe { CreateProcessW(0, cmd.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, si.as_ptr() as usize, pi.as_mut_ptr() as usize) };
         unsafe { SetEnvironmentVariableW(var.as_ptr(), core::ptr::null()) };
         if ok == 0 {
             set_dword(k, "Rs2State", STOPPED);
@@ -621,12 +621,12 @@ unsafe fn enum_status(manager: u32, ty: u32, state: u32, buf: *mut u8, size: u32
     let mut found: Vec<(Vec<u16>, Vec<u16>, [u32; 7])> = Vec::new();
     let path = wz("System\\CurrentControlSet\\Services");
     let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut root as *mut u32 as u32) as usize) } == 0 {
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as usize) } == 0 {
         let mut i = 0;
         loop {
             let mut n = [0u16; 260];
             let mut len = 260u32;
-            if unsafe { crate::reg::RegEnumKeyExW(root, i, (n.as_mut_ptr() as u32) as usize, (&mut len as *mut u32 as u32) as usize, 0, 0, 0, 0) } != 0 {
+            if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
                 break;
             }
             i += 1;
@@ -773,7 +773,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
     }
     let path = wz("System\\CurrentControlSet\\Services");
     let mut root = 0u32;
-    if unsafe { crate::reg::RegOpenKeyExW(HKLM, (path.as_ptr() as u32) as usize, 0, KEY_ALL_ACCESS, (&mut root as *mut u32 as u32) as usize) } != 0 {
+    if unsafe { crate::reg::RegOpenKeyExW(HKLM, path.as_ptr() as usize, 0, KEY_ALL_ACCESS, &mut root as *mut u32 as usize) } != 0 {
         return Err(ERROR_SERVICE_DOES_NOT_EXIST);
     }
     let mut i = 0;
@@ -781,7 +781,7 @@ fn lookup_name(manager: u32, what: &[u16], by_display: bool) -> Result<Vec<u16>,
     loop {
         let mut n = [0u16; 260];
         let mut len = 260u32;
-        if unsafe { crate::reg::RegEnumKeyExW(root, i, (n.as_mut_ptr() as u32) as usize, (&mut len as *mut u32 as u32) as usize, 0, 0, 0, 0) } != 0 {
+        if unsafe { crate::reg::RegEnumKeyExW(root, i, n.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0, 0, 0, 0) } != 0 {
             break;
         }
         i += 1;
@@ -887,7 +887,7 @@ fn dispatcher(entry_name: Vec<u16>, main: u32) -> i32 {
     let Some(k) = key(&name, false) else { return fail(ERROR_SERVICE_DOES_NOT_EXIST, FALSE) };
     set_dword(k, "Rs2Pid", unsafe { GetCurrentProcessId() });
     let mut id = 0u32;
-    if unsafe { CreateThread(0, 0, (service_thread as *const () as u32) as usize, 0, 0, &mut id) } == 0 {
+    if unsafe { CreateThread(0, 0, service_thread as *const () as usize, 0, 0, &mut id) } == 0 {
         close(k);
         return FALSE;
     }
