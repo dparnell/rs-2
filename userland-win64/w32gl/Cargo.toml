@@ -1,0 +1,16 @@
+[package]
+name = "w32gl"
+description = "The 64-bit W32GL.DLL: OPENGL32 and GLU32 for 64-bit Win32 programs, jumps into OGL64.DLL (docs/GPU.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+gpi = { path = "../../crates/gpi" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

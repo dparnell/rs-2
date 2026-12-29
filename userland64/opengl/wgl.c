@@ -80,8 +80,9 @@ static EGLDisplay dpy = EGL_NO_DISPLAY;
 static struct visualconfig *visuals;
 static EGLConfig *configs;
 static int nformats;
-/* W32USER's Rs2W32DcWindow (32-bit, stdcall): a DC's PM window. */
-static uint32_t dcwindow, current_object, palette_entries, stock_palette;
+/* W32USER's Rs2W32DcWindow (stdcall, or 64-bit): a DC's PM window. */
+static uintptr_t dcwindow, current_object, palette_entries;
+static uint32_t stock_palette;
 
 static struct wcontext {
     EGLContext ctx;
@@ -145,17 +146,36 @@ static struct current *cur(void)
 
 /* W32GL's table of W32USER's functions: Rs2W32DcWindow,
  * GetCurrentObject, GetPaletteEntries, GetStockObject. */
+static void user_functions(const uintptr_t *t)
+{
+    dcwindow = t[0];
+    current_object = t[1];
+    palette_entries = t[2];
+    uint64_t a = 15; /* DEFAULT_PALETTE */
+    stock_palette = t[3] ? ogl_callback(t[3], &a, 1) : 0;
+}
+
 uint32_t ogl_w32_init(uint32_t table)
 {
     const uint32_t *t = P(table);
     if (t) {
-        dcwindow = t[0];
-        current_object = t[1];
-        palette_entries = t[2];
-        uint32_t a = 15; /* DEFAULT_PALETTE */
-        stock_palette = t[3] ? ogl_call32(t[3], &a, 1) : 0;
+        uintptr_t f[4] = {t[0], t[1], t[2], t[3]};
+        user_functions(f);
     }
     return 1;
+}
+
+/* The 64-bit W32GL.DLL starts with this (System V): the same table, of
+ * 64-bit functions; its entries (dispatch64.c) and how many. */
+extern void *const ogl_entries_w64[];
+extern const unsigned ogl_nentries_w64;
+
+__attribute__((visibility("default"))) void *const *ogl_w64_start(const uintptr_t *user, uint32_t *n)
+{
+    ogl_w64 = 1;
+    user_functions(user);
+    *n = ogl_nentries_w64;
+    return ogl_entries_w64;
 }
 
 static int init(void)
@@ -168,7 +188,8 @@ static int init(void)
 
 static uint32_t hwnd_of(uint32_t hdc)
 {
-    return hdc && dcwindow ? ogl_call32(dcwindow, &hdc, 1) : 0;
+    uint64_t a = hdc;
+    return hdc && dcwindow ? ogl_callback(dcwindow, &a, 1) : 0;
 }
 
 /* Before showing window hwnd through DC hdc: a color index context's
@@ -179,11 +200,11 @@ static void present(uint32_t hdc, uint32_t hwnd)
 {
     uint32_t pal[256], n = 0;
     if (ogl_ci_is(eglGetCurrentContext()) && current_object && palette_entries) {
-        uint32_t a[4] = {hdc, 5 /* OBJ_PAL */};
-        uint32_t hpal = ogl_call32(current_object, a, 2);
-        uint32_t b[4] = {hpal, 0, 256, ogl_ptr32(pal, "a palette")};
+        uint64_t a[2] = {hdc, 5 /* OBJ_PAL */};
+        uint32_t hpal = ogl_callback(current_object, a, 2);
+        uint64_t b[4] = {hpal, 0, 256, ogl_ptr(pal, "a palette")};
         if (hpal && (hpal & 0xffff) != (stock_palette & 0xffff) && b[3])
-            n = ogl_call32(palette_entries, b, 4);
+            n = ogl_callback(palette_entries, b, 4);
         for (uint32_t i = 0; i < n && i < 256; i++)
             pal[i] = (pal[i] & 0xff) << 16 | (pal[i] & 0xff00) | (pal[i] >> 16 & 0xff);
     }
@@ -282,7 +303,7 @@ static void describe(int f, struct pfd *p)
     p->cStencilBits = v->stencilSize;
 }
 
-uint32_t ogl_wglDescribePixelFormat(uint32_t hdc, uint32_t f, uint32_t n, uint32_t ppfd)
+uint32_t ogl_wglDescribePixelFormat(uint32_t hdc, uint32_t f, uint32_t n, uintptr_t ppfd)
 {
     (void)hdc;
     if (!init())
@@ -295,7 +316,7 @@ uint32_t ogl_wglDescribePixelFormat(uint32_t hdc, uint32_t f, uint32_t n, uint32
     return nformats;
 }
 
-uint32_t ogl_wglChoosePixelFormat(uint32_t hdc, uint32_t ppfd)
+uint32_t ogl_wglChoosePixelFormat(uint32_t hdc, uintptr_t ppfd)
 {
     (void)hdc;
     if (!init() || !ppfd)
@@ -336,7 +357,7 @@ uint32_t ogl_wglGetPixelFormat(uint32_t hdc)
     return window_format(hdc);
 }
 
-uint32_t ogl_wglSetPixelFormat(uint32_t hdc, uint32_t f, uint32_t ppfd)
+uint32_t ogl_wglSetPixelFormat(uint32_t hdc, uint32_t f, uintptr_t ppfd)
 {
     (void)ppfd;
     uint32_t hwnd = hwnd_of(hdc);
@@ -398,7 +419,7 @@ uint32_t ogl_wglCreateLayerContext(uint32_t hdc, uint32_t layer)
     return layer ? 0 : create(hdc, 0, 0);
 }
 
-uint32_t ogl_wglCreateContextAttribsARB(uint32_t hdc, uint32_t share, uint32_t pattribs)
+uint32_t ogl_wglCreateContextAttribsARB(uint32_t hdc, uint32_t share, uintptr_t pattribs)
 {
     EGLint e[16];
     int n = 0;
@@ -531,13 +552,14 @@ uint32_t ogl_wglSwapLayerBuffers(uint32_t hdc, uint32_t planes)
     return (planes & 1) ? ogl_wglSwapBuffers(hdc) : 0;
 }
 
-uint32_t ogl_wglSwapMultipleBuffers(uint32_t n, uint32_t list)
+uint32_t ogl_wglSwapMultipleBuffers(uint32_t n, uintptr_t list)
 {
-    /* WGLSWAP: an HDC and the planes. */
+    /* WGLSWAP: an HDC (64 bits for a 64-bit program) and the planes. */
     const uint32_t *w = P(list);
+    int k = ogl_w64 ? 2 : 1;
     uint32_t done = 0;
     for (uint32_t i = 0; w && i < n; i++)
-        if (ogl_wglSwapLayerBuffers(w[2 * i], w[2 * i + 1]))
+        if (ogl_wglSwapLayerBuffers(w[2 * k * i], w[2 * k * i + k]))
             done |= 1u << i;
     return done;
 }
@@ -583,19 +605,19 @@ uint32_t ogl_wglCopyContext(uint32_t a, uint32_t b, uint32_t mask)
     return 0;
 }
 
-uint32_t ogl_wglDescribeLayerPlane(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uint32_t p)
+uint32_t ogl_wglDescribeLayerPlane(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uintptr_t p)
 {
     (void)hdc, (void)f, (void)layer, (void)n, (void)p;
     return 0;
 }
 
-uint32_t ogl_wglSetLayerPaletteEntries(uint32_t hdc, uint32_t layer, uint32_t start, uint32_t n, uint32_t p)
+uint32_t ogl_wglSetLayerPaletteEntries(uint32_t hdc, uint32_t layer, uint32_t start, uint32_t n, uintptr_t p)
 {
     (void)hdc, (void)layer, (void)start, (void)n, (void)p;
     return 0;
 }
 
-uint32_t ogl_wglGetLayerPaletteEntries(uint32_t hdc, uint32_t layer, uint32_t start, uint32_t n, uint32_t p)
+uint32_t ogl_wglGetLayerPaletteEntries(uint32_t hdc, uint32_t layer, uint32_t start, uint32_t n, uintptr_t p)
 {
     (void)hdc, (void)layer, (void)start, (void)n, (void)p;
     return 0;
@@ -674,8 +696,8 @@ static int attribute(int f, int32_t name, int32_t *value)
     return 1;
 }
 
-uint32_t ogl_wglGetPixelFormatAttribivARB(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uint32_t names,
-                                          uint32_t values)
+uint32_t ogl_wglGetPixelFormatAttribivARB(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uintptr_t names,
+                                          uintptr_t values)
 {
     (void)hdc;
     if (!init() || layer || (f < 1 && !(n == 1 && ((int32_t *)P(names))[0] == WGL_NUMBER_PIXEL_FORMATS_ARB)))
@@ -693,11 +715,11 @@ uint32_t ogl_wglGetPixelFormatAttribivARB(uint32_t hdc, uint32_t f, uint32_t lay
     return 1;
 }
 
-uint32_t ogl_wglGetPixelFormatAttribfvARB(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uint32_t names,
-                                          uint32_t values)
+uint32_t ogl_wglGetPixelFormatAttribfvARB(uint32_t hdc, uint32_t f, uint32_t layer, uint32_t n, uintptr_t names,
+                                          uintptr_t values)
 {
     int32_t tmp[64];
-    if (n > 64 || !ogl_wglGetPixelFormatAttribivARB(hdc, f, layer, n, names, ogl_ptr32(tmp, "")))
+    if (n > 64 || !ogl_wglGetPixelFormatAttribivARB(hdc, f, layer, n, names, (uintptr_t)tmp))
         return 0;
     float *out = P(values);
     for (uint32_t i = 0; i < n; i++)
@@ -712,8 +734,8 @@ static int at_least(int32_t name)
            name == WGL_SAMPLES_ARB || name == WGL_SAMPLE_BUFFERS_ARB;
 }
 
-uint32_t ogl_wglChoosePixelFormatARB(uint32_t hdc, uint32_t iattr, uint32_t fattr, uint32_t max, uint32_t formats,
-                                     uint32_t pcount)
+uint32_t ogl_wglChoosePixelFormatARB(uint32_t hdc, uintptr_t iattr, uintptr_t fattr, uint32_t max, uintptr_t formats,
+                                     uintptr_t pcount)
 {
     (void)hdc;
     if (!init())
@@ -795,19 +817,19 @@ uint32_t ogl_w32_has(uint32_t pname)
     return ogl_proc(name) != 0;
 }
 
-/* GL_KHR_debug's callback into the program (APIENTRY: stdcall). */
-static uint32_t debug_fn, debug_user;
+/* GL_KHR_debug's callback into the program (APIENTRY). */
+static uintptr_t debug_fn, debug_user;
 
 static void debug_thunk(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
                         const GLchar *message, const void *user)
 {
     (void)user;
-    uint32_t a[7] = {source, type, id, severity, (uint32_t)length, R(message), debug_user};
+    uint64_t a[7] = {source, type, id, severity, (uint32_t)length, ogl_ptr(message, __func__), debug_user};
     if (debug_fn)
-        ogl_call32(debug_fn, a, 7);
+        ogl_callback(debug_fn, a, 7);
 }
 
-void ogl_glDebugMessageCallback(uint32_t fn, uint32_t user)
+void ogl_glDebugMessageCallback(uintptr_t fn, uintptr_t user)
 {
     static PFNGLDEBUGMESSAGECALLBACKPROC f;
     if (!f && !(f = (PFNGLDEBUGMESSAGECALLBACKPROC)ogl_proc("glDebugMessageCallback")))
@@ -817,7 +839,7 @@ void ogl_glDebugMessageCallback(uint32_t fn, uint32_t user)
     f(fn ? debug_thunk : 0, 0);
 }
 
-void ogl_glDebugMessageCallbackARB(uint32_t fn, uint32_t user)
+void ogl_glDebugMessageCallbackARB(uintptr_t fn, uintptr_t user)
 {
     ogl_glDebugMessageCallback(fn, user);
 }

@@ -115,6 +115,44 @@ __asm__(
     "    pop rbx\n"
     "    pop rbp\n"
     "    ret\n"
+    "\n"
+    /* ogl_switch(top, f, a, &sp): f(a) on the stack from `top`; the
+     * program's stack is in use down to *sp. */
+    "ogl_switch:\n"
+    "    push rbp\n"
+    "    mov rbp, rsp\n"
+    "    mov [rcx], rsp\n"
+    "    mov rsp, rdi\n"
+    "    mov rdi, rdx\n"
+    "    call rsi\n"
+    "    mov rsp, rbp\n"
+    "    pop rbp\n"
+    "    ret\n"
+    "\n"
+    /* ogl_call64(sp, f, args, n): f(args...) in Windows' x64 convention,
+     * its frame below sp (0: here). n is at least 4. */
+    "ogl_call64:\n"
+    "    push rbp\n"
+    "    mov rbp, rsp\n"
+    "    test rdi, rdi\n"
+    "    cmovz rdi, rsp\n"
+    "    lea rax, [rcx * 8]\n"
+    "    sub rdi, rax\n"
+    "    and rdi, -16\n"
+    "    mov rsp, rdi\n"
+    "    mov rax, rsi\n"
+    "    mov rsi, rdx\n"
+    "    mov r10, rdx\n"
+    "    cld\n"
+    "    rep movsq\n"
+    "    mov rcx, [r10]\n"
+    "    mov rdx, [r10 + 8]\n"
+    "    mov r8, [r10 + 16]\n"
+    "    mov r9, [r10 + 24]\n"
+    "    call rax\n"
+    "    mov rsp, rbp\n"
+    "    pop rbp\n"
+    "    ret\n"
     ".att_syntax prefix\n");
 
 extern uint64_t (*const ogl_entries[])(const uint32_t *);
@@ -159,6 +197,79 @@ uint64_t ogl_stack(uint64_t rsp)
     if (rsp >= (uint64_t)(uintptr_t)lo && rsp < (uint64_t)(uintptr_t)lo + STACK64)
         return 0;
     return (uint64_t)(uintptr_t)lo + STACK64 - 64;
+}
+
+/* 64-bit Win32 programs (the 64-bit W32GL.DLL): each entry of
+ * dispatch64.c has its arguments passed on with ogl_w64_run, on a stack
+ * of 8 MB of the thread's own (a Win32 program's has 1 MB, usually).
+ * ogl_callback goes back to the program's stack, below what it uses: a
+ * function of the program's runs where Windows' exception handling
+ * expects its frames. It may call GL again, which goes on below what the
+ * thread's own stack has in use. If it leaves with longjmp or an
+ * exception instead of returning, its callback record is behind the
+ * program's stack at the next call and is dropped then. */
+int ogl_w64;
+
+struct callback {
+    /* The program's stack pointer and this one's at the callback. */
+    uint64_t program, own;
+    struct callback *next;
+};
+struct w64_stack {
+    uint64_t lo, hi;
+    /* The program's stack pointer at the call being done. */
+    uint64_t program;
+    struct callback *in;
+};
+static __thread struct w64_stack w64_stack;
+
+void ogl_switch(uint64_t top, void (*f)(void *), void *a, uint64_t *sp) __asm__("ogl_switch");
+uint64_t ogl_call64(uint64_t sp, uintptr_t f, const uint64_t *args, uint64_t n) __asm__("ogl_call64");
+
+void ogl_w64_run(void (*f)(void *), void *a)
+{
+    struct w64_stack *s = &w64_stack;
+    uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    if (!s->lo) {
+        PVOID m = 0;
+        if (DosAllocMem(&m, STACK64, PAG_COMMIT | PAG_READ | PAG_WRITE)) {
+            f(a);
+            return;
+        }
+        s->lo = (uint64_t)(uintptr_t)m;
+        s->hi = s->lo + STACK64;
+    }
+    if (sp >= s->lo && sp < s->hi) {
+        f(a);
+        return;
+    }
+    while (s->in && s->in->program <= sp)
+        s->in = s->in->next;
+    ogl_switch(s->in ? s->in->own : s->hi - 64, f, a, &s->program);
+}
+
+uint64_t ogl_callback(uintptr_t f, const uint64_t *args, uint32_t n)
+{
+    if (!ogl_w64) {
+        uint32_t d[8];
+        for (uint32_t i = 0; i < n && i < 8; i++)
+            d[i] = (uint32_t)args[i];
+        return ogl_call32((uint32_t)f, d, n);
+    }
+    uint64_t v[8] = {0};
+    for (uint32_t i = 0; i < n && i < 8; i++)
+        v[i] = args[i];
+    struct w64_stack *s = &w64_stack;
+    uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    if (sp < s->lo || sp >= s->hi)
+        return ogl_call64(0, f, v, 8);
+    /* (512: this function's frame and ogl_call64's.) */
+    struct callback c = {s->program, (sp - 512) & -16ull, s->in};
+    s->in = &c;
+    uint64_t r = ogl_call64(c.program, f, v, 8);
+    s->in = c.next;
+    s->program = c.program;
+    return r;
 }
 
 int ogl_tracing;

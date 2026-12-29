@@ -64,6 +64,11 @@ static PFNGLBINDPROGRAMARBPROC bind_program;
 static PFNGLPROGRAMSTRINGARBPROC program_string;
 static PFNGLPROGRAMLOCALPARAMETER4FARBPROC local4f;
 
+/* A pointer among the arguments: its high half beside them (0 for 32-bit
+ * programs), as no call here has more than one. */
+static __thread uint32_t high;
+#define P(x) ((void *)((uintptr_t)high << 32 | (uint32_t)(x)))
+
 typedef uint64_t (*hook)(struct ci *, const uint32_t *);
 static hook hooks[4096];
 
@@ -718,4 +723,14 @@ int ogl_ci_call(uint32_t ordinal, const uint32_t *args, uint64_t *r)
         setup(c);
     *r = hooks[ordinal](c, args);
     return 1;
+}
+
+int ogl_ci_call64(uint32_t ordinal, const uint32_t *args, uint32_t h, uint64_t *r)
+{
+    if (ordinal >= sizeof hooks / sizeof hooks[0] || !hooks[ordinal])
+        return 0;
+    high = h;
+    int done = ogl_ci_call(ordinal, args, r);
+    high = 0;
+    return done;
 }

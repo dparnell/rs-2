@@ -7,7 +7,7 @@
 #
 # Needs target/mesa64 (userland64/mesa/build.sh) first. GLU's source comes
 # from archive.mesa3d.org into work/opengl; tools/scripts/gen_opengl.py
-# reads its glu.h when it regenerates dispatch.c.
+# reads its glu.h when it regenerates dispatch.c and dispatch64.c.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -43,7 +43,7 @@ for s in $srcs; do
     fi
     objs="$objs $o"
 done
-for s in ogl64.c dispatch.c pgl.c wgl.c glucb.c ci.c; do
+for s in ogl64.c dispatch.c dispatch64.c pgl.c wgl.c glucb.c ci.c; do
     o=$obj/$s.o
     cc64 -c -O2 -Wall -I "$mesa/include" -I "$glu/include" "$here/$s" -o "$o"
     objs="$objs $o"

@@ -156,6 +156,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP64.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
     x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/AVX64.EXE" "$dir/avx.c"
     x86_64-w64-mingw32-gcc -O1 -static -o "$dir/bin/DBG64.EXE" "$dir/dbg64.c"
+    x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GL64.EXE" "$dir/gl32.c" -lopengl32 -lglu32 -lwinspool
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/VAR64.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # HLINK64: HLINK32 for x64.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/HLINK64.EXE" "$dir/hlink32.c" -lole32 -luuid
