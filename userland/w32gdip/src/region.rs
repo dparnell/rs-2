@@ -112,7 +112,7 @@ pub extern "stdcall" fn GdipGetRegionBounds(r: *mut Region, g: *mut Graphics, o:
 pub const INFINITE: R = R { x: -4194304.0, y: -4194304.0, w: 8388608.0, h: 8388608.0 };
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetRegionHRgn(r: *mut Region, g: *mut Graphics, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetRegionHRgn(r: *mut Region, g: *mut Graphics, o: *mut usize) -> Status {
     let r = get!(r);
     if matches!(r, Region::Infinite) {
         return put(o, 0);
@@ -121,7 +121,7 @@ pub extern "stdcall" fn GdipGetRegionHRgn(r: *mut Region, g: *mut Graphics, o: *
         Some(g) => g.device(),
         None => gdip::geom::IDENTITY,
     };
-    put(o, win::make_rgn(&area::rects(&r.pixels(&m))))
+    put(o, handle(win::make_rgn(&area::rects(&r.pixels(&m)))))
 }
 
 #[unsafe(no_mangle)]

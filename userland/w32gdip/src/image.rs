@@ -383,7 +383,7 @@ impl Image {
     }
 
     /// As a file.
-    fn save(&self, id: &Guid, params: *const u32) -> Result<Vec<u8>, Status> {
+    fn save(&self, id: &Guid, params: *const u8) -> Result<Vec<u8>, Status> {
         let c = CODECS.iter().find(|c| codec_id(c.id) == *id).ok_or(NO_FILE)?;
         if let What::Meta(m) = &self.what
             && c.kind.is_none()
@@ -401,14 +401,14 @@ impl Image {
         let mut f = b.frame().ok_or(NO_MEMORY)?;
         f.dpi = self.dpi;
         // EncoderParameters: how many, then each's GUID, count, type,
-        // value.
+        // value (a pointer).
         let mut quality = 75;
         if !params.is_null() {
-            let n = unsafe { params.read_unaligned() }.min(32);
+            let n = unsafe { (params as *const u32).read_unaligned() }.min(32);
             for i in 0..n as usize {
-                let p = unsafe { params.add(1 + i * 7) };
+                let p = unsafe { params.add(PTR + i * at(28, 32)) };
                 let g = unsafe { (p as *const Guid).read_unaligned() };
-                let v = unsafe { p.add(6).read_unaligned() } as *const u32;
+                let v = unsafe { (p.add(24) as *const *const u32).read_unaligned() };
                 if g == QUALITY && !v.is_null() {
                     quality = unsafe { v.read_unaligned() }.min(100) as u8;
                 }
@@ -549,7 +549,7 @@ pub extern "stdcall" fn GdipLoadImageFromFileICM(name: *const u16, o: *mut *mut 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipLoadImageFromStream(s: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipLoadImageFromStream(s: usize, o: *mut *mut Image) -> Status {
     if s == 0 || o.is_null() {
         return INVALID;
     }
@@ -557,7 +557,7 @@ pub extern "stdcall" fn GdipLoadImageFromStream(s: u32, o: *mut *mut Image) -> S
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipLoadImageFromStreamICM(s: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipLoadImageFromStreamICM(s: usize, o: *mut *mut Image) -> Status {
     GdipLoadImageFromStream(s, o)
 }
 
@@ -587,12 +587,12 @@ pub extern "stdcall" fn GdipCreateBitmapFromFileICM(name: *const u16, o: *mut *m
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateBitmapFromStream(s: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipCreateBitmapFromStream(s: usize, o: *mut *mut Image) -> Status {
     only_bitmap(GdipLoadImageFromStream(s, o), o)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateBitmapFromStreamICM(s: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipCreateBitmapFromStreamICM(s: usize, o: *mut *mut Image) -> Status {
     GdipCreateBitmapFromStream(s, o)
 }
 
@@ -606,7 +606,7 @@ pub extern "stdcall" fn GdipCreateBitmapFromGraphics(w: i32, h: i32, g: *mut gra
 /// A GDI bitmap's colours, rows from the top.
 fn hbitmap(h: u32) -> Option<Bitmap> {
     let mut bm = [0u32; 21];
-    if unsafe { GetObjectW(h, 24, bm.as_mut_ptr() as _) } == 0 {
+    if unsafe { GetObjectW(h, at(24, 32) as i32, bm.as_mut_ptr() as _) } == 0 {
         return None;
     }
     let (w, hh, bpp) = (bm[1] as i32, bm[2] as i32, bm[4] >> 16);
@@ -639,11 +639,12 @@ pub extern "stdcall" fn GdipCreateBitmapFromHBITMAP(h: u32, _pal: u32, o: *mut *
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GdipCreateBitmapFromHICON(h: u32, o: *mut *mut Image) -> Status {
-    let mut ii = [0u32; 5];
+    let mut ii = IconInfo::default();
     if unsafe { GetIconInfo(h, &mut ii) } == 0 {
         return INVALID;
     }
-    let (mask, color) = (hbitmap(ii[3]), if ii[4] != 0 { hbitmap(ii[4]) } else { None });
+    let ii = [ii.mask as u32, ii.color as u32];
+    let (mask, color) = (hbitmap(ii[0]), if ii[1] != 0 { hbitmap(ii[1]) } else { None });
     // (32-bit icons have their opacity in the colours' top bytes.)
     let mut alpha = None;
     if let Some(c) = &color {
@@ -651,7 +652,7 @@ pub extern "stdcall" fn GdipCreateBitmapFromHICON(h: u32, o: *mut *mut Image) ->
         let mut bmi = bmi32(c.w, c.h);
         unsafe {
             let dc = GetDC(0);
-            GetDIBits(dc, ii[4], 0, c.h as u32, v.as_mut_ptr() as _, bmi.as_mut_ptr() as _, 0);
+            GetDIBits(dc, ii[1], 0, c.h as u32, v.as_mut_ptr() as _, bmi.as_mut_ptr() as _, 0);
             ReleaseDC(0, dc);
         }
         if v.iter().any(|c| c >> 24 != 0) {
@@ -659,9 +660,9 @@ pub extern "stdcall" fn GdipCreateBitmapFromHICON(h: u32, o: *mut *mut Image) ->
         }
     }
     unsafe {
-        DeleteObject(ii[3]);
-        if ii[4] != 0 {
-            DeleteObject(ii[4]);
+        DeleteObject(ii[0]);
+        if ii[1] != 0 {
+            DeleteObject(ii[1]);
         }
     }
     let Some(m) = mask else { return INVALID };
@@ -708,7 +709,7 @@ pub extern "stdcall" fn GdipCreateBitmapFromGdiDib(bmi: *const u8, bits: *const 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateBitmapFromResource(h: u32, name: u32, o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipCreateBitmapFromResource(h: usize, name: usize, o: *mut *mut Image) -> Status {
     let b = unsafe { LoadBitmapW(h, name) };
     if b == 0 {
         return INVALID;
@@ -719,7 +720,7 @@ pub extern "stdcall" fn GdipCreateBitmapFromResource(h: u32, name: u32, o: *mut 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateHBITMAPFromBitmap(i: *mut Image, o: *mut u32, back: u32) -> Status {
+pub extern "stdcall" fn GdipCreateHBITMAPFromBitmap(i: *mut Image, o: *mut usize, back: u32) -> Status {
     let Some(b) = get!(i).bitmap() else { return INVALID };
     let Some((h, bits)) = section(b.w, b.h) else { return WIN32 };
     let mut r = alloc::vec![0u32; b.w as usize];
@@ -731,11 +732,11 @@ pub extern "stdcall" fn GdipCreateHBITMAPFromBitmap(i: *mut Image, o: *mut u32, 
         unsafe { core::ptr::copy_nonoverlapping(r.as_ptr(), bits.add((y * b.w) as usize), r.len()) };
     }
     unsafe { GdiFlush() };
-    put(o, h)
+    put(o, handle(h))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateHICONFromBitmap(i: *mut Image, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipCreateHICONFromBitmap(i: *mut Image, o: *mut usize) -> Status {
     let Some(b) = get!(i).bitmap() else { return INVALID };
     let Some((color, bits)) = section(b.w, b.h) else { return WIN32 };
     let n = (b.w as usize).div_ceil(16) * 2;
@@ -752,21 +753,21 @@ pub extern "stdcall" fn GdipCreateHICONFromBitmap(i: *mut Image, o: *mut u32) ->
     }
     let h = unsafe {
         let m = CreateBitmap(b.w, b.h, 1, 1, mask.as_ptr());
-        let h = CreateIconIndirect(&[1, 0, 0, m, color]);
+        let h = CreateIconIndirect(&IconInfo { icon: 1, x: 0, y: 0, mask: handle(m), color: handle(color) });
         DeleteObject(m);
         DeleteObject(color);
         h
     };
-    if h == 0 { WIN32 } else { put(o, h) }
+    if h == 0 { WIN32 } else { put(o, handle(h)) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipCreateBitmapFromDirectDrawSurface(_s: u32, _o: *mut *mut Image) -> Status {
+pub extern "stdcall" fn GdipCreateBitmapFromDirectDrawSurface(_s: usize, _o: *mut *mut Image) -> Status {
     NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipSaveImageToFile(i: *mut Image, name: *const u16, id: *const Guid, params: *const u32) -> Status {
+pub extern "stdcall" fn GdipSaveImageToFile(i: *mut Image, name: *const u16, id: *const Guid, params: *const u8) -> Status {
     let (i, n) = (get!(i), text(name, -1));
     if id.is_null() || n.is_empty() {
         return INVALID;
@@ -779,7 +780,7 @@ pub extern "stdcall" fn GdipSaveImageToFile(i: *mut Image, name: *const u16, id:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipSaveImageToStream(i: *mut Image, s: u32, id: *const Guid, params: *const u32) -> Status {
+pub extern "stdcall" fn GdipSaveImageToStream(i: *mut Image, s: usize, id: *const Guid, params: *const u8) -> Status {
     let i = get!(i);
     if id.is_null() || s == 0 {
         return INVALID;
@@ -792,13 +793,13 @@ pub extern "stdcall" fn GdipSaveImageToStream(i: *mut Image, s: u32, id: *const 
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipSaveAdd(i: *mut Image, _p: *const u32) -> Status {
+pub extern "stdcall" fn GdipSaveAdd(i: *mut Image, _p: *const u8) -> Status {
     let _ = get!(i);
     NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipSaveAddImage(i: *mut Image, _n: *mut Image, _p: *const u32) -> Status {
+pub extern "stdcall" fn GdipSaveAddImage(i: *mut Image, _n: *mut Image, _p: *const u8) -> Status {
     let _ = get!(i);
     NOT_IMPLEMENTED
 }
@@ -839,7 +840,7 @@ pub extern "stdcall" fn GdipImageForceValidation(i: *mut Image) -> Status {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipImageSetAbort(i: *mut Image, _a: u32) -> Status {
+pub extern "stdcall" fn GdipImageSetAbort(i: *mut Image, _a: usize) -> Status {
     let _ = get!(i);
     OK
 }
@@ -1020,7 +1021,7 @@ pub extern "stdcall" fn GdipSetImagePalette(i: *mut Image, p: *const u32) -> Sta
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetImageThumbnail(i: *mut Image, w: u32, h: u32, o: *mut *mut Image, _abort: u32, _data: u32) -> Status {
+pub extern "stdcall" fn GdipGetImageThumbnail(i: *mut Image, w: u32, h: u32, o: *mut *mut Image, _abort: usize, _data: usize) -> Status {
     let i = get!(i);
     let (w, h) = if w == 0 || h == 0 { (120, 120) } else { (w, h) };
     let (sw, sh) = i.size();
@@ -1103,7 +1104,7 @@ pub struct BitmapData {
     stride: i32,
     pf: u32,
     bits: *mut u8,
-    reserved: u32,
+    reserved: usize,
 }
 
 #[unsafe(no_mangle)]
@@ -1257,30 +1258,39 @@ pub extern "stdcall" fn GdipGetPropertyIdList(i: *mut Image, n: u32, o: *mut u32
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GdipGetPropertyItemSize(i: *mut Image, id: u32, n: *mut u32) -> Status {
     match get!(i).props.iter().find(|p| p.id == id) {
-        Some(p) => put(n, 16 + p.v.len() as u32),
+        Some(p) => put(n, (ITEM + p.v.len()) as u32),
         None => NO_PROPERTY,
     }
 }
 
+/// PropertyItem as programs have it.
+#[repr(C)]
+pub struct Item {
+    id: u32,
+    n: u32,
+    /// (16 bits and two unused.)
+    ty: u32,
+    v: *mut u8,
+}
+
+const ITEM: usize = size_of::<Item>();
+
 /// PropertyItem at `o`, its value at `v`.
-fn write_item(p: &Property, o: *mut u32, v: *mut u8) {
+fn write_item(p: &Property, o: *mut Item, v: *mut u8) {
     unsafe {
-        o.write_unaligned(p.id);
-        o.add(1).write_unaligned(p.v.len() as u32);
-        o.add(2).write_unaligned(p.ty as u32);
-        o.add(3).write_unaligned(v as u32);
+        o.write_unaligned(Item { id: p.id, n: p.v.len() as u32, ty: p.ty as u32, v });
         core::ptr::copy_nonoverlapping(p.v.as_ptr(), v, p.v.len());
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetPropertyItem(i: *mut Image, id: u32, size: u32, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetPropertyItem(i: *mut Image, id: u32, size: u32, o: *mut Item) -> Status {
     let i = get!(i);
     let Some(p) = i.props.iter().find(|p| p.id == id) else { return NO_PROPERTY };
-    if o.is_null() || (size as usize) < 16 + p.v.len() {
+    if o.is_null() || (size as usize) < ITEM + p.v.len() {
         return INVALID;
     }
-    write_item(p, o, unsafe { o.add(4) } as *mut u8);
+    write_item(p, o, unsafe { o.add(1) } as *mut u8);
     OK
 }
 
@@ -1288,18 +1298,18 @@ pub extern "stdcall" fn GdipGetPropertyItem(i: *mut Image, id: u32, size: u32, o
 pub extern "stdcall" fn GdipGetPropertySize(i: *mut Image, size: *mut u32, n: *mut u32) -> Status {
     let i = get!(i);
     put(n, i.props.len() as u32);
-    put(size, i.props.iter().map(|p| 16 + p.v.len() as u32).sum())
+    put(size, i.props.iter().map(|p| (ITEM + p.v.len()) as u32).sum())
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetAllPropertyItems(i: *mut Image, size: u32, n: u32, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetAllPropertyItems(i: *mut Image, size: u32, n: u32, o: *mut Item) -> Status {
     let i = get!(i);
-    if o.is_null() || n as usize != i.props.len() || size < i.props.iter().map(|p| 16 + p.v.len() as u32).sum() {
+    if o.is_null() || n as usize != i.props.len() || size < i.props.iter().map(|p| (ITEM + p.v.len()) as u32).sum() {
         return INVALID;
     }
-    let mut v = unsafe { o.add(4 * i.props.len()) } as *mut u8;
+    let mut v = unsafe { o.add(i.props.len()) } as *mut u8;
     for (k, p) in i.props.iter().enumerate() {
-        write_item(p, unsafe { o.add(4 * k) }, v);
+        write_item(p, unsafe { o.add(k) }, v);
         v = unsafe { v.add(p.v.len()) };
     }
     OK
@@ -1314,14 +1324,14 @@ pub extern "stdcall" fn GdipRemovePropertyItem(i: *mut Image, id: u32) -> Status
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipSetPropertyItem(i: *mut Image, p: *const u32) -> Status {
+pub extern "stdcall" fn GdipSetPropertyItem(i: *mut Image, p: *const Item) -> Status {
     let i = get!(i);
     if p.is_null() {
         return INVALID;
     }
-    let f = |k: usize| unsafe { p.add(k).read_unaligned() };
-    let Some(v) = many(f(3) as *const u8, f(1) as i32) else { return INVALID };
-    let n = Property { id: f(0), ty: f(2) as u16, v: v.to_vec() };
+    let p = unsafe { p.read_unaligned() };
+    let Some(v) = many(p.v as *const u8, p.n as i32) else { return INVALID };
+    let n = Property { id: p.id, ty: p.ty as u16, v: v.to_vec() };
     match i.props.iter_mut().find(|p| p.id == n.id) {
         Some(p) => *p = n,
         None => i.props.push(n),
@@ -1330,39 +1340,43 @@ pub extern "stdcall" fn GdipSetPropertyItem(i: *mut Image, p: *const u32) -> Sta
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipFindFirstImageItem(_i: *mut Image, _d: u32) -> Status {
+pub extern "stdcall" fn GdipFindFirstImageItem(_i: *mut Image, _d: usize) -> Status {
     NO_PROPERTY
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipFindNextImageItem(_i: *mut Image, _d: u32) -> Status {
+pub extern "stdcall" fn GdipFindNextImageItem(_i: *mut Image, _d: usize) -> Status {
     NO_PROPERTY
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetImageItemData(_i: *mut Image, _d: u32) -> Status {
+pub extern "stdcall" fn GdipGetImageItemData(_i: *mut Image, _d: usize) -> Status {
     NO_PROPERTY
 }
 
 // ---- The codecs ----
 
+/// ImageCodecInfo's size: two GUIDs, five pointers, four numbers, two
+/// pointers.
+const INFO: usize = at(76, 104);
+
 /// ImageCodecInfo of those that do (reading, or writing), their texts
 /// after them.
-fn infos(writing: bool, o: *mut u32, size: u32, count: Option<u32>) -> (u32, u32) {
+fn infos(writing: bool, o: *mut u8, size: u32, count: Option<u32>) -> (u32, u32) {
     let list: Vec<&Codec> = CODECS.iter().filter(|c| !writing || c.writes).collect();
     let n = list.len() as u32;
-    let mut at = n * 76;
+    let mut at = n * INFO as u32;
     if count.is_some_and(|c| c != n) {
         return (n, 0);
     }
     let room = !o.is_null();
-    let put = |at: &mut u32, b: &[u8]| -> u32 {
+    let put = |at: &mut u32, b: &[u8]| -> usize {
         let p = *at;
         *at += b.len() as u32;
         if room && *at <= size {
-            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (o as *mut u8).add(p as usize), b.len()) };
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), o.add(p as usize), b.len()) };
         }
-        o as u32 + p
+        o as usize + p as usize
     };
     for (i, c) in list.iter().enumerate() {
         let w = |s: &str| -> Vec<u8> { s.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect() };
@@ -1381,9 +1395,11 @@ fn infos(writing: bool, o: *mut u32, size: u32, count: Option<u32>) -> (u32, u32
         let mut e = Vec::new();
         e.extend(codec_id(c.id));
         e.extend(format_id(c.format));
-        names.iter().chain(&[flags, 1, 1, c.sig.len() as u32, sig, mask]).for_each(|v| e.extend(v.to_le_bytes()));
-        if room && (i as u32 + 1) * 76 <= size {
-            unsafe { core::ptr::copy_nonoverlapping(e.as_ptr(), (o as *mut u8).add(i * 76), 76) };
+        names.iter().for_each(|v| e.extend(v.to_le_bytes()));
+        [flags, 1, 1, c.sig.len() as u32].iter().for_each(|v| e.extend(v.to_le_bytes()));
+        [sig, mask].iter().for_each(|v| e.extend(v.to_le_bytes()));
+        if room && (i + 1) * INFO <= size as usize {
+            unsafe { core::ptr::copy_nonoverlapping(e.as_ptr(), o.add(i * INFO), INFO) };
         }
     }
     (n, at)
@@ -1404,20 +1420,29 @@ pub extern "stdcall" fn GdipGetImageEncodersSize(n: *mut u32, size: *mut u32) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetImageDecoders(n: u32, size: u32, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetImageDecoders(n: u32, size: u32, o: *mut u8) -> Status {
     if o.is_null() || infos(false, o, size, Some(n)).1 == 0 { INVALID } else { OK }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipGetImageEncoders(n: u32, size: u32, o: *mut u32) -> Status {
+pub extern "stdcall" fn GdipGetImageEncoders(n: u32, size: u32, o: *mut u8) -> Status {
     if o.is_null() || infos(true, o, size, Some(n)).1 == 0 { INVALID } else { OK }
 }
 
 // ---- Effects: made, but they change nothing ----
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GdipCreateEffect(a: u32, b: u32, c: u32, d: u32, o: *mut *mut Vec<u8>) -> Status {
     trace(format_args!("effect {a:08x} {b:08x} {c:08x} {d:08x}"));
+    give(o, Vec::new())
+}
+
+/// A GUID by value is a pointer to one here.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(export_name = "GdipCreateEffect")]
+extern "C" fn create_effect(g: *const Guid, o: *mut *mut Vec<u8>) -> Status {
+    trace(format_args!("effect {:02x?}", unsafe { g.read_unaligned() }));
     give(o, Vec::new())
 }
 
@@ -1449,12 +1474,12 @@ pub extern "stdcall" fn GdipGetEffectParameters(e: *mut Vec<u8>, n: *mut u32, p:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipBitmapApplyEffect(i: *mut Image, _e: u32, _r: *mut RectI, _aux: i32, _pa: u32, _pn: u32) -> Status {
+pub extern "stdcall" fn GdipBitmapApplyEffect(i: *mut Image, _e: usize, _r: *mut RectI, _aux: i32, _pa: usize, _pn: usize) -> Status {
     let _ = get!(i);
     NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipBitmapCreateApplyEffect(_i: u32, _n: i32, _e: u32, _r: u32, _ro: u32, _o: u32, _aux: i32, _pa: u32, _pn: u32) -> Status {
+pub extern "stdcall" fn GdipBitmapCreateApplyEffect(_i: usize, _n: i32, _e: usize, _r: usize, _ro: usize, _o: usize, _aux: i32, _pa: usize, _pn: usize) -> Status {
     NOT_IMPLEMENTED
 }

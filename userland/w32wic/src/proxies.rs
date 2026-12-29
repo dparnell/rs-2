@@ -1,9 +1,24 @@
 //! The interfaces' methods as functions: each jumps to its place in the
-//! object's vtable with the arguments as they are.
+//! object's vtable with the arguments as they are. For x64 the exports are
+//! made here too (exports.extra is the 32-bit DLL's).
 
 macro_rules! proxies {
     ($($slot:literal $name:literal),* $(,)?) => {
-        $(core::arch::global_asm!(
+        $(
+        #[cfg(target_arch = "x86_64")]
+        core::arch::global_asm!(
+            concat!(".globl __wicp_", $name),
+            concat!(".def __wicp_", $name, "; .scl 2; .type 32; .endef"),
+            concat!("__wicp_", $name, ":"),
+            "mov rax, [rcx]",
+            "jmp qword ptr [rax+8*{n}]",
+            ".section .drectve,\"yni\"",
+            concat!(".ascii \" -export:", $name, "=__wicp_", $name, "\""),
+            ".text",
+            n = const $slot,
+        );
+        #[cfg(target_arch = "x86")]
+        core::arch::global_asm!(
             concat!(".globl __wicp_", $name),
             concat!("__wicp_", $name, ":"),
             "mov eax, [esp+4]",

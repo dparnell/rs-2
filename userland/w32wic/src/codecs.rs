@@ -117,7 +117,7 @@ pub enum What {
 
 type Info = Obj<What>;
 
-pub fn new_info(w: What) -> u32 {
+pub fn new_info(w: What) -> usize {
     match w {
         What::Decoder(_) => make(&DECODER_INFO_VTBL, w),
         What::Encoder(_) => make(&ENCODER_INFO_VTBL, w),
@@ -143,7 +143,7 @@ pub fn find(g: &Guid) -> Option<What> {
 }
 
 /// Every component of these types (WICComponentType).
-pub fn all(types: u32) -> Vec<u32> {
+pub fn all(types: u32) -> Vec<usize> {
     let mut v = Vec::new();
     for c in &CODECS {
         if types & 1 != 0 {
@@ -162,14 +162,14 @@ pub fn all(types: u32) -> Vec<u32> {
     v
 }
 
-unsafe extern "C" fn i_qi(this: &Info, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn i_qi(this: &Info, iid: *const Guid, o: *mut usize) -> u32 {
     let has: &[Guid] = match this.v {
         What::Decoder(_) => &[IID_INFO, IID_CODEC_INFO, IID_DECODER_INFO],
         What::Encoder(_) => &[IID_INFO, IID_CODEC_INFO, IID_ENCODER_INFO],
         What::Converter => &[IID_INFO, IID_CONVERTER_INFO],
         What::Format(_) => &[IID_INFO, IID_FORMAT_INFO, IID_FORMAT_INFO2],
     };
-    query_self(this as *const Info as u32, iid, o, has, "IWICComponentInfo")
+    query_self(this as *const Info as usize, iid, o, has, "IWICComponentInfo")
 }
 
 unsafe extern "C" fn i_type(this: &Info, o: *mut u32) -> u32 {
@@ -196,20 +196,20 @@ unsafe extern "C" fn i_clsid(this: &Info, o: *mut Guid) -> u32 {
 }
 
 /// Signed.
-unsafe extern "C" fn i_signed(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn i_signed(_this: usize, o: *mut u32) -> u32 {
     put(o, 1);
     S_OK
 }
 
-unsafe extern "C" fn i_author(_this: u32, n: u32, p: *mut u16, got: *mut u32) -> u32 {
+unsafe extern "C" fn i_author(_this: usize, n: u32, p: *mut u16, got: *mut u32) -> u32 {
     put_str("rs2", n, p, got)
 }
 
-unsafe extern "C" fn i_vendor(_this: u32, o: *mut Guid) -> u32 {
+unsafe extern "C" fn i_vendor(_this: usize, o: *mut Guid) -> u32 {
     put_guid(o, &VENDOR)
 }
 
-unsafe extern "C" fn i_version(_this: u32, n: u32, p: *mut u16, got: *mut u32) -> u32 {
+unsafe extern "C" fn i_version(_this: usize, n: u32, p: *mut u16, got: *mut u32) -> u32 {
     put_str("1.0.0.0", n, p, got)
 }
 
@@ -264,7 +264,7 @@ fn codec_formats(k: Kind) -> &'static [Pf] {
     }
 }
 
-unsafe extern "C" fn k_none(_this: u32, n: u32, p: *mut u16, got: *mut u32) -> u32 {
+unsafe extern "C" fn k_none(_this: usize, n: u32, p: *mut u16, got: *mut u32) -> u32 {
     put_str("", n, p, got)
 }
 
@@ -281,7 +281,7 @@ unsafe extern "C" fn k_animation(this: &Info, o: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn k_no(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn k_no(_this: usize, o: *mut u32) -> u32 {
     put(o, 0);
     S_OK
 }
@@ -311,10 +311,11 @@ unsafe extern "C" fn k_matches(this: &Info, s: *const u16, o: *mut u32) -> u32 {
 }
 
 /// WICBitmapPattern: position (8 bytes), length, bytes, mask, from the
-/// end; the bytes follow the array.
+/// end (32 or 40 bytes); the bytes follow the array.
 unsafe extern "C" fn d_patterns(this: &Info, size: u32, p: *mut u8, n: *mut u32, need: *mut u32) -> u32 {
     let s = kind_of(this).start;
-    let total = 32 + 2 * s.len() as u32;
+    let head = crate::at(32, 40);
+    let total = (head + 2 * s.len()) as u32;
     put(n, 1);
     put(need, total);
     if p.is_null() {
@@ -324,18 +325,18 @@ unsafe extern "C" fn d_patterns(this: &Info, size: u32, p: *mut u8, n: *mut u32,
         return SMALL_BUFFER;
     }
     unsafe {
-        core::ptr::write_bytes(p, 0, 32);
-        let w = |i: usize, v: u32| (p.add(i) as *mut u32).write_unaligned(v);
-        w(8, s.len() as u32);
-        w(12, p as u32 + 32);
-        w(16, p as u32 + 32 + s.len() as u32);
-        core::ptr::copy_nonoverlapping(s.as_ptr(), p.add(32), s.len());
-        core::ptr::write_bytes(p.add(32 + s.len()), 0xff, s.len());
+        core::ptr::write_bytes(p, 0, head);
+        let w = |i: usize, v: usize| (p.add(i) as *mut usize).write_unaligned(v);
+        (p.add(8) as *mut u32).write_unaligned(s.len() as u32);
+        w(crate::at(12, 16), p as usize + head);
+        w(crate::at(16, 24), p as usize + head + s.len());
+        core::ptr::copy_nonoverlapping(s.as_ptr(), p.add(head), s.len());
+        core::ptr::write_bytes(p.add(head + s.len()), 0xff, s.len());
     }
     S_OK
 }
 
-unsafe extern "C" fn d_matches(this: &Info, stm: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn d_matches(this: &Info, stm: usize, o: *mut u32) -> u32 {
     if stm == 0 {
         return E_INVALIDARG;
     }
@@ -346,7 +347,7 @@ unsafe extern "C" fn d_matches(this: &Info, stm: u32, o: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn i_create(this: &Info, o: *mut u32) -> u32 {
+unsafe extern "C" fn i_create(this: &Info, o: *mut usize) -> u32 {
     out(
         o,
         Ok(match this.v {
@@ -365,7 +366,7 @@ unsafe extern "C" fn f_guid(this: &Info, o: *mut Guid) -> u32 {
     put_guid(o, &pf_of(this).guid())
 }
 
-unsafe extern "C" fn f_context(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn f_context(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     UNSUPPORTED
 }
@@ -413,12 +414,12 @@ pub struct Decoder {
     frames: Vec<Ref>,
 }
 
-pub fn new_decoder(kind: Option<Kind>) -> u32 {
+pub fn new_decoder(kind: Option<Kind>) -> usize {
     make(&DECODER_VTBL, Decoder { kind, frames: Vec::new() })
 }
 
 /// A decoder for a file's contents.
-pub fn decoder_for(b: &[u8]) -> Result<u32, u32> {
+pub fn decoder_for(b: &[u8]) -> Result<usize, u32> {
     let (kind, v) = codec::decode(b).map_err(|e| {
         trace(format_args!("decode: {} bytes, {:02x?}: {e:?}", b.len(), &b[..b.len().min(12)]));
         match e {
@@ -435,37 +436,37 @@ pub fn decoder_for(b: &[u8]) -> Result<u32, u32> {
     Ok(make(&DECODER_VTBL, Decoder { kind: Some(kind), frames }))
 }
 
-pub fn decoder_by_container(g: &Guid) -> Result<u32, u32> {
+pub fn decoder_by_container(g: &Guid) -> Result<usize, u32> {
     CODECS.iter().find(|c| c.container == *g).map(|c| new_decoder(Some(c.kind))).ok_or(NO_COMPONENT)
 }
 
-pub fn encoder_by_container(g: &Guid) -> Result<u32, u32> {
+pub fn encoder_by_container(g: &Guid) -> Result<usize, u32> {
     CODECS.iter().find(|c| c.container == *g && c.encoder.is_some()).map(|c| new_encoder(c.kind)).ok_or(NO_COMPONENT)
 }
 
 type Dec = Obj<Decoder>;
 
-unsafe extern "C" fn e_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_DECODER], "IWICBitmapDecoder")
 }
 
 /// Every frame, with all of it.
-unsafe extern "C" fn e_capability(this: &Dec, stm: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_capability(this: &Dec, stm: usize, o: *mut u32) -> u32 {
     if stm == 0 {
         return E_INVALIDARG;
     }
     let mut at = 0u64;
-    call(stm, 5, &[0, 0, 1, addr(&mut at)]);
+    seek(stm, 0, 1, &mut at);
     let mut b = [0u8; 16];
     let mut got = 0u32;
     call(stm, 3, &[addr(&mut b), 16, addr(&mut got)]);
-    call(stm, 5, &[at as u32, (at >> 32) as u32, 0, 0]);
+    seek(stm, at as i64, 0, core::ptr::null_mut());
     let k = codec::identify(&b);
     put(o, if k.is_some() && (this.v.kind.is_none() || this.v.kind == k) { 1 | 2 | 4 } else { 0 });
     S_OK
 }
 
-unsafe extern "C" fn e_init(this: &mut Dec, stm: u32, _cache: u32) -> u32 {
+unsafe extern "C" fn e_init(this: &mut Dec, stm: usize, _cache: u32) -> u32 {
     if stm == 0 {
         return E_INVALIDARG;
     }
@@ -488,29 +489,29 @@ unsafe extern "C" fn e_container(this: &Dec, o: *mut Guid) -> u32 {
     this.v.kind.map_or(NOT_INITIALIZED, |k| put_guid(o, &codec_of(k).container))
 }
 
-unsafe extern "C" fn e_info(this: &Dec, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_info(this: &Dec, o: *mut usize) -> u32 {
     out(o, this.v.kind.map(|k| new_info(What::Decoder(k))).ok_or(NOT_INITIALIZED))
 }
 
 /// The palette of the file: a GIF's; the others' are their frames'.
-unsafe extern "C" fn e_palette(this: &Dec, p: u32) -> u32 {
+unsafe extern "C" fn e_palette(this: &Dec, p: usize) -> u32 {
     match this.v.frames.first() {
         Some(f) if this.v.kind == Some(Kind::Gif) => call(f.get(), 6, &[p]),
         _ => NO_PALETTE,
     }
 }
 
-unsafe extern "C" fn e_none(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_none(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     UNSUPPORTED
 }
 
-unsafe extern "C" fn e_contexts(_this: u32, _n: u32, _c: u32, got: *mut u32) -> u32 {
+unsafe extern "C" fn e_contexts(_this: usize, _n: u32, _c: usize, got: *mut u32) -> u32 {
     put(got, 0);
     UNSUPPORTED
 }
 
-unsafe extern "C" fn e_thumbnail(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_thumbnail(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     NO_THUMBNAIL
 }
@@ -523,7 +524,7 @@ unsafe extern "C" fn e_count(this: &Dec, o: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn e_frame(this: &Dec, i: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn e_frame(this: &Dec, i: u32, o: *mut usize) -> u32 {
     out(o, this.v.frames.get(i as usize).map(|f| f.clone().give()).ok_or(FRAME_MISSING))
 }
 
@@ -540,15 +541,15 @@ pub struct Encoder {
 
 type Enc = Obj<Encoder>;
 
-pub fn new_encoder(kind: Kind) -> u32 {
+pub fn new_encoder(kind: Kind) -> usize {
     make(&ENCODER_VTBL, Encoder { kind, stm: None, pal: Vec::new(), written: 0, done: false })
 }
 
-unsafe extern "C" fn n_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn n_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_ENCODER], "IWICBitmapEncoder")
 }
 
-unsafe extern "C" fn n_init(this: &mut Enc, stm: u32, _cache: u32) -> u32 {
+unsafe extern "C" fn n_init(this: &mut Enc, stm: usize, _cache: u32) -> u32 {
     if this.v.stm.is_some() {
         return WRONG_STATE;
     }
@@ -560,15 +561,15 @@ unsafe extern "C" fn n_container(this: &Enc, o: *mut Guid) -> u32 {
     put_guid(o, &codec_of(this.v.kind).container)
 }
 
-unsafe extern "C" fn n_info(this: &Enc, o: *mut u32) -> u32 {
+unsafe extern "C" fn n_info(this: &Enc, o: *mut usize) -> u32 {
     out(o, Ok(new_info(What::Encoder(this.v.kind))))
 }
 
-unsafe extern "C" fn n_contexts(_this: u32, _n: u32, _c: u32) -> u32 {
+unsafe extern "C" fn n_contexts(_this: usize, _n: u32, _c: usize) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn n_palette(this: &mut Enc, p: u32) -> u32 {
+unsafe extern "C" fn n_palette(this: &mut Enc, p: usize) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -576,11 +577,11 @@ unsafe extern "C" fn n_palette(this: &mut Enc, p: u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn n_picture(_this: u32, _s: u32) -> u32 {
+unsafe extern "C" fn n_picture(_this: usize, _s: usize) -> u32 {
     UNSUPPORTED
 }
 
-unsafe extern "C" fn n_frame(this: &mut Enc, o: *mut u32, bag: *mut u32) -> u32 {
+unsafe extern "C" fn n_frame(this: &mut Enc, o: *mut usize, bag: *mut usize) -> u32 {
     if !bag.is_null() {
         put(bag, 0);
     }
@@ -594,7 +595,7 @@ unsafe extern "C" fn n_frame(this: &mut Enc, o: *mut u32, bag: *mut u32) -> u32 
     if !bag.is_null() {
         put(bag, new_bag());
     }
-    let me = Ref::of(this as *mut Enc as u32);
+    let me = Ref::of(this as *mut Enc as usize);
     let f = FrameEncode { of: me, f: Frame { w: 0, h: 0, pf: format::DONT_CARE, stride: 0, data: Vec::new(), pal: this.v.pal.clone(), dpi: (96.0, 96.0) }, next: 0, quality: 90 };
     out(o, Ok(make(&FRAME_ENCODE_VTBL, f)))
 }
@@ -637,11 +638,11 @@ impl FrameEncode {
     }
 }
 
-unsafe extern "C" fn w_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn w_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_FRAME_ENCODE], "IWICBitmapFrameEncode")
 }
 
-unsafe extern "C" fn w_init(this: &mut Fen, bag: u32) -> u32 {
+unsafe extern "C" fn w_init(this: &mut Fen, bag: usize) -> u32 {
     if is_of(bag, &BAG_VTBL) {
         this.v.quality = unsafe { (*(bag as *const Obj<Bag>)).v.quality };
     }
@@ -673,7 +674,7 @@ unsafe extern "C" fn w_format(this: &mut Fen, g: *mut Guid) -> u32 {
     put_guid(g, &this.v.f.pf.guid())
 }
 
-unsafe extern "C" fn w_palette(this: &mut Fen, p: u32) -> u32 {
+unsafe extern "C" fn w_palette(this: &mut Fen, p: usize) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -698,7 +699,7 @@ unsafe extern "C" fn w_pixels(this: &mut Fen, n: u32, stride: u32, size: u32, p:
     S_OK
 }
 
-unsafe extern "C" fn w_source(this: &mut Fen, s: u32, r: *const source::Rect) -> u32 {
+unsafe extern "C" fn w_source(this: &mut Fen, s: usize, r: *const source::Rect) -> u32 {
     if s == 0 {
         return E_INVALIDARG;
     }
@@ -708,7 +709,7 @@ unsafe extern "C" fn w_source(this: &mut Fen, s: u32, r: *const source::Rect) ->
             source::frame_of(s)?
         } else {
             let c = Ref::take(make(&source::CLIPPER_VTBL, source::Body::Empty)).ok_or(E_OUTOFMEMORY)?;
-            let e = call(c.get(), 8, &[s, r as u32]);
+            let e = call(c.get(), 8, &[s, r as usize]);
             if failed(e) {
                 return Err(e);
             }
@@ -759,24 +760,29 @@ pub struct Bag {
     quality: u8,
 }
 
-pub fn new_bag() -> u32 {
+pub fn new_bag() -> usize {
     make(&BAG_VTBL, Bag { quality: 90 })
 }
 
 const QUALITY: &str = "ImageQuality";
 
-unsafe extern "C" fn b_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn b_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_PROPERTY_BAG2], "IPropertyBag2")
 }
 
-fn is_quality(name: u32) -> bool {
+fn is_quality(name: usize) -> bool {
     name != 0 && QUALITY.encode_utf16().chain([0]).enumerate().all(|(i, c)| unsafe { (name as *const u16).add(i).read_unaligned() } == c)
 }
 
-unsafe extern "C" fn b_read(this: &Obj<Bag>, n: u32, pb: *const u32, _log: u32, v: *mut u32, e: *mut u32) -> u32 {
+/// PROPBAG2's size and where the name is in it, and a VARIANT's size.
+const PROPBAG2: usize = crate::at(32, 40);
+const NAME: usize = crate::at(12, 16);
+const VARIANT: usize = crate::at(16, 24);
+
+unsafe extern "C" fn b_read(this: &Obj<Bag>, n: u32, pb: *const u8, _log: usize, v: *mut u8, e: *mut u32) -> u32 {
     for i in 0..n as usize {
-        let known = is_quality(unsafe { pb.add(i * 8 + 3).read_unaligned() });
-        let v = unsafe { v.add(i * 4) };
+        let known = is_quality(unsafe { (pb.add(i * PROPBAG2 + NAME) as *const usize).read_unaligned() });
+        let v = unsafe { v.add(i * VARIANT) } as *mut u32;
         put(v, if known { 4 } else { 0 });
         put(unsafe { v.add(2) }, (this.v.quality as f32 / 100.0).to_bits());
         put(unsafe { e.add(i) }, if known { S_OK } else { E_INVALIDARG });
@@ -784,41 +790,41 @@ unsafe extern "C" fn b_read(this: &Obj<Bag>, n: u32, pb: *const u32, _log: u32, 
     S_OK
 }
 
-/// Write: PROPBAG2 is 32 bytes, with the name at 12.
-unsafe extern "C" fn b_write(this: &mut Obj<Bag>, n: u32, pb: *const u32, v: *const u32) -> u32 {
+unsafe extern "C" fn b_write(this: &mut Obj<Bag>, n: u32, pb: *const u8, v: *const u8) -> u32 {
     for i in 0..n as usize {
-        let name = unsafe { pb.add(i * 8 + 3).read_unaligned() };
-        let vt = unsafe { v.add(i * 4).read_unaligned() } as u16;
+        let name = unsafe { (pb.add(i * PROPBAG2 + NAME) as *const usize).read_unaligned() };
+        let v = unsafe { v.add(i * VARIANT) };
+        let vt = unsafe { (v as *const u16).read_unaligned() };
         if is_quality(name) && vt == 4 {
-            let q = f32::from_bits(unsafe { v.add(i * 4 + 2).read_unaligned() });
+            let q = f32::from_bits(unsafe { (v.add(8) as *const u32).read_unaligned() });
             this.v.quality = (q.clamp(0.0, 1.0) * 100.0) as u8;
         }
     }
     S_OK
 }
 
-unsafe extern "C" fn b_count(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn b_count(_this: usize, o: *mut u32) -> u32 {
     put(o, 1);
     S_OK
 }
 
-unsafe extern "C" fn b_info(_this: u32, _at: u32, _n: u32, _p: u32, got: *mut u32) -> u32 {
+unsafe extern "C" fn b_info(_this: usize, _at: u32, _n: u32, _p: usize, got: *mut u32) -> u32 {
     put(got, 0);
     S_OK
 }
 
-unsafe extern "C" fn b_load(_this: u32, _n: u32, _h: u32, _o: u32, _l: u32) -> u32 {
+unsafe extern "C" fn b_load(_this: usize, _n: usize, _h: u32, _o: usize, _l: usize) -> u32 {
     E_NOTIMPL
 }
 
-pub fn decoder_of_stream(stm: u32) -> Result<u32, u32> {
+pub fn decoder_of_stream(stm: usize) -> Result<usize, u32> {
     if stm == 0 {
         return Err(E_INVALIDARG);
     }
     decoder_for(&read_all(stm)?)
 }
 
-pub fn decoder_of_file(name: *const u16) -> Result<u32, u32> {
+pub fn decoder_of_file(name: *const u16) -> Result<usize, u32> {
     decoder_for(&stream::read_file(name)?)
 }
 

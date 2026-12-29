@@ -35,14 +35,14 @@ pub struct Rect {
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.UnmapViewOfFile"]
-    fn UnmapViewOfFile(p: u32) -> i32;
+    fn UnmapViewOfFile(p: usize) -> i32;
 }
 
 /// Pixels in memory: this object's or a file mapping's view.
 pub struct Pixels {
     pub f: Frame,
     /// The view, and where the pixels are in it.
-    pub view: Option<(u32, *mut u8)>,
+    pub view: Option<(usize, *mut u8)>,
 }
 
 impl Pixels {
@@ -78,13 +78,13 @@ pub type Source = Obj<Body>;
 
 // ---- What any source says ----
 
-pub fn size_of(s: u32) -> Result<(u32, u32), u32> {
+pub fn size_of(s: usize) -> Result<(u32, u32), u32> {
     let (mut w, mut h) = (0u32, 0u32);
     let r = call(s, 3, &[addr(&mut w), addr(&mut h)]);
     if failed(r) { Err(r) } else { Ok((w, h)) }
 }
 
-pub fn format_of(s: u32) -> Result<Pf, u32> {
+pub fn format_of(s: usize) -> Result<Pf, u32> {
     let mut g = [0u8; 16];
     let r = call(s, 4, &[addr(&mut g)]);
     if failed(r) {
@@ -96,29 +96,29 @@ pub fn format_of(s: u32) -> Result<Pf, u32> {
     })
 }
 
-pub fn dpi_of(s: u32) -> (f64, f64) {
+pub fn dpi_of(s: usize) -> (f64, f64) {
     let (mut x, mut y) = (96.0f64, 96.0f64);
     call(s, 5, &[addr(&mut x), addr(&mut y)]);
     (x, y)
 }
 
 /// A source's palette; empty when it has none.
-pub fn palette_of(s: u32) -> Vec<u32> {
+pub fn palette_of(s: usize) -> Vec<u32> {
     let Some(p) = Ref::take(palette::new(Vec::new())) else { return Vec::new() };
     call(s, 6, &[p.get()]);
     palette::colours(p.get())
 }
 
 /// Pixels of a source: `r` of it.
-fn pixels_of(s: u32, r: Rect, pf: Pf) -> Result<Frame, u32> {
+fn pixels_of(s: usize, r: Rect, pf: Pf) -> Result<Frame, u32> {
     let mut f = Frame::new(r.w as u32, r.h as u32, pf).ok_or(E_OUTOFMEMORY)?;
     let mut r = r;
-    let e = call(s, 7, &[addr(&mut r), f.stride as u32, f.data.len() as u32, f.data.as_mut_ptr() as u32]);
+    let e = call(s, 7, &[addr(&mut r), f.stride, f.data.len(), f.data.as_mut_ptr() as usize]);
     if failed(e) { Err(e) } else { Ok(f) }
 }
 
 /// All of a source, in memory.
-pub fn frame_of(s: u32) -> Result<Frame, u32> {
+pub fn frame_of(s: usize) -> Result<Frame, u32> {
     let (w, h) = size_of(s)?;
     let pf = format_of(s)?;
     let mut f = pixels_of(s, Rect { x: 0, y: 0, w: w as i32, h: h as i32 }, pf)?;
@@ -189,7 +189,7 @@ impl Body {
             }
             Body::Clip { src, r: c } => {
                 let mut t = Rect { x: r.x + c.x, y: r.y + c.y, ..r };
-                let e = call(src.get(), 7, &[addr(&mut t), stride as u32, d.len() as u32, d.as_mut_ptr() as u32]);
+                let e = call(src.get(), 7, &[addr(&mut t), stride, d.len(), d.as_mut_ptr() as usize]);
                 if failed(e) {
                     return Err(e);
                 }
@@ -252,7 +252,7 @@ unsafe extern "C" fn get_dpi(this: &Source, x: *mut f64, y: *mut f64) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn copy_palette(this: &Source, p: u32) -> u32 {
+unsafe extern "C" fn copy_palette(this: &Source, p: usize) -> u32 {
     if p == 0 {
         return E_INVALIDARG;
     }
@@ -266,7 +266,7 @@ unsafe extern "C" fn copy_palette(this: &Source, p: u32) -> u32 {
         return NO_PALETTE;
     }
     // InitializeCustom
-    call(p, 4, &[c.as_ptr() as u32, c.len() as u32])
+    call(p, 4, &[c.as_ptr() as usize, c.len()])
 }
 
 /// A rectangle given (null: all), if it is inside the picture.
@@ -307,7 +307,7 @@ unsafe extern "C" fn copy_pixels(this: &Source, r: *const Rect, stride: u32, siz
 
 macro_rules! qi {
     ($($f:ident $what:literal $($iid:ident),+;)*) => {
-        $(unsafe extern "C" fn $f(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+        $(unsafe extern "C" fn $f(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
             query_self(this, iid, o, &[IID_SOURCE, $($iid),+], $what)
         })*
     };
@@ -331,11 +331,11 @@ pub struct Lock {
     h: u32,
     pf: Pf,
     stride: u32,
-    p: u32,
+    p: usize,
 }
 
-unsafe extern "C" fn lock(this: &mut Source, r: *const Rect, _flags: u32, o: *mut u32) -> u32 {
-    let me = this as *mut Source as u32;
+unsafe extern "C" fn lock(this: &mut Source, r: *const Rect, _flags: u32, o: *mut usize) -> u32 {
+    let me = this as *mut Source as usize;
     let Body::Pixels(p) = &mut this.v else { return NOT_INITIALIZED };
     let Some(r) = rect_in(r, (p.f.w, p.f.h)) else { return out(o, Err(E_INVALIDARG)) };
     let bits = r.x as usize * p.f.pf.bpp() as usize;
@@ -343,12 +343,12 @@ unsafe extern "C" fn lock(this: &mut Source, r: *const Rect, _flags: u32, o: *mu
         return out(o, Err(E_INVALIDARG));
     }
     let (pf, stride) = (p.f.pf, p.f.stride);
-    let at = p.base() as u32 + (r.y as usize * stride + bits / 8) as u32;
+    let at = p.base() as usize + r.y as usize * stride + bits / 8;
     let Some(of) = Ref::of(me) else { return E_INVALIDARG };
     out(o, Ok(make(&LOCK_VTBL, Lock { _of: of, w: r.w as u32, h: r.h as u32, pf, stride: stride as u32, p: at })))
 }
 
-unsafe extern "C" fn set_palette(this: &mut Source, p: u32) -> u32 {
+unsafe extern "C" fn set_palette(this: &mut Source, p: usize) -> u32 {
     let Body::Pixels(b) = &mut this.v else { return NOT_INITIALIZED };
     if p == 0 {
         return E_INVALIDARG;
@@ -365,7 +365,7 @@ unsafe extern "C" fn set_dpi(this: &mut Source, x: f64, y: f64) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn lock_qi(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn lock_qi(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     query_self(this, iid, o, &[IID_LOCK], "IWICBitmapLock")
 }
 
@@ -380,7 +380,7 @@ unsafe extern "C" fn lock_stride(this: &Obj<Lock>, s: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn lock_data(this: &Obj<Lock>, n: *mut u32, p: *mut u32) -> u32 {
+unsafe extern "C" fn lock_data(this: &Obj<Lock>, n: *mut u32, p: *mut usize) -> u32 {
     let l = &this.v;
     put(n, if l.h == 0 { 0 } else { l.stride * (l.h - 1) + (l.w * l.pf.bpp()).div_ceil(8) });
     put(p, l.p);
@@ -393,17 +393,17 @@ unsafe extern "C" fn lock_format(this: &Obj<Lock>, g: *mut Guid) -> u32 {
 
 // ---- IWICBitmapFrameDecode ----
 
-unsafe extern "C" fn no_metadata(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn no_metadata(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     UNSUPPORTED
 }
 
-unsafe extern "C" fn no_contexts(_this: u32, _n: u32, _c: u32, got: *mut u32) -> u32 {
+unsafe extern "C" fn no_contexts(_this: usize, _n: u32, _c: usize, got: *mut u32) -> u32 {
     put(got, 0);
     S_OK
 }
 
-unsafe extern "C" fn no_thumbnail(_this: u32, o: *mut u32) -> u32 {
+unsafe extern "C" fn no_thumbnail(_this: usize, o: *mut usize) -> u32 {
     put(o, 0);
     NO_THUMBNAIL
 }
@@ -411,7 +411,7 @@ unsafe extern "C" fn no_thumbnail(_this: u32, o: *mut u32) -> u32 {
 // ---- The others' Initialize ----
 
 /// Initialize once, with a source.
-fn set(this: &mut Source, src: u32, b: impl FnOnce(Ref) -> Result<Body, u32>) -> u32 {
+fn set(this: &mut Source, src: usize, b: impl FnOnce(Ref) -> Result<Body, u32>) -> u32 {
     if !matches!(this.v, Body::Empty) {
         return WRONG_STATE;
     }
@@ -428,7 +428,7 @@ fn set(this: &mut Source, src: u32, b: impl FnOnce(Ref) -> Result<Body, u32>) ->
     }
 }
 
-unsafe extern "C" fn convert(this: &mut Source, src: u32, g: *const Guid, _dither: u32, p: u32, _alpha: f64, kind: u32) -> u32 {
+unsafe extern "C" fn convert(this: &mut Source, src: usize, g: *const Guid, _dither: u32, p: usize, _alpha: f64, kind: u32) -> u32 {
     if g.is_null() {
         return E_INVALIDARG;
     }
@@ -459,7 +459,7 @@ unsafe extern "C" fn convert(this: &mut Source, src: u32, g: *const Guid, _dithe
     })
 }
 
-unsafe extern "C" fn can_convert(_this: u32, s: *const Guid, d: *const Guid, o: *mut u32) -> u32 {
+unsafe extern "C" fn can_convert(_this: usize, s: *const Guid, d: *const Guid, o: *mut u32) -> u32 {
     if s.is_null() || d.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
@@ -468,27 +468,27 @@ unsafe extern "C" fn can_convert(_this: u32, s: *const Guid, d: *const Guid, o: 
     S_OK
 }
 
-unsafe extern "C" fn scale(this: &mut Source, src: u32, w: u32, h: u32, mode: u32) -> u32 {
+unsafe extern "C" fn scale(this: &mut Source, src: usize, w: u32, h: u32, mode: u32) -> u32 {
     if w == 0 || h == 0 || mode > ops::FANT {
         return E_INVALIDARG;
     }
     set(this, src, |src| Ok(Body::Scale { src, w, h, mode }))
 }
 
-unsafe extern "C" fn clip(this: &mut Source, src: u32, r: *const Rect) -> u32 {
+unsafe extern "C" fn clip(this: &mut Source, src: usize, r: *const Rect) -> u32 {
     set(this, src, |src| {
         let r = rect_in(r, size_of(src.get())?).ok_or(E_INVALIDARG)?;
         Ok(Body::Clip { src, r })
     })
 }
 
-unsafe extern "C" fn turn(this: &mut Source, src: u32, how: u32) -> u32 {
+unsafe extern "C" fn turn(this: &mut Source, src: usize, how: u32) -> u32 {
     set(this, src, |src| Ok(Body::Turn { src, how }))
 }
 
 /// A colour transform: only the pixel format changes, as if both
 /// contexts were the same.
-unsafe extern "C" fn transform(this: &mut Source, src: u32, _from: u32, _to: u32, g: *const Guid) -> u32 {
+unsafe extern "C" fn transform(this: &mut Source, src: usize, _from: usize, _to: usize, g: *const Guid) -> u32 {
     unsafe { convert(this, src, g, 0, 0, 0.0, 0) }
 }
 
@@ -543,10 +543,10 @@ source_vtbl!(TRANSFORM_VTBL 9 __wic_transform_qi __wic_transform);
 
 static LOCK_VTBL: Vtbl<7> = Vtbl([__wic_lock_qi, __wic_addref, __wic_lock_unref, __wic_lock_size, __wic_lock_stride, __wic_lock_data, __wic_lock_format]);
 
-pub fn new_bitmap(f: Frame, view: Option<(u32, *mut u8)>) -> u32 {
+pub fn new_bitmap(f: Frame, view: Option<(usize, *mut u8)>) -> usize {
     make(&BITMAP_VTBL, Body::Pixels(Pixels { f, view }))
 }
 
-pub fn new_frame(f: Frame) -> u32 {
+pub fn new_frame(f: Frame) -> usize {
     make(&FRAME_VTBL, Body::Pixels(Pixels { f, view: None }))
 }

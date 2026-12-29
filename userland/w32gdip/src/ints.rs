@@ -255,7 +255,7 @@ pub extern "stdcall" fn GdipDrawImagePointsI(g: *mut Graphics, i: *mut Image, p:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipDrawImagePointsRectI(g: *mut Graphics, i: *mut Image, p: *const PointI, n: i32, sx: i32, sy: i32, sw: i32, sh: i32, u: u32, a: *mut Attrs, cb: u32, data: u32) -> Status {
+pub extern "stdcall" fn GdipDrawImagePointsRectI(g: *mut Graphics, i: *mut Image, p: *const PointI, n: i32, sx: i32, sy: i32, sw: i32, sh: i32, u: u32, a: *mut Attrs, cb: usize, data: usize) -> Status {
     let Some(p) = points(p, n) else { return INVALID };
     graphics::GdipDrawImagePointsRect(g, i, p.as_ptr(), n, sx as f32, sy as f32, sw as f32, sh as f32, u, a, cb, data)
 }
@@ -266,7 +266,7 @@ pub extern "stdcall" fn GdipDrawImageRectI(g: *mut Graphics, i: *mut Image, x: i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GdipDrawImageRectRectI(g: *mut Graphics, i: *mut Image, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, u: u32, a: *mut Attrs, cb: u32, data: u32) -> Status {
+pub extern "stdcall" fn GdipDrawImageRectRectI(g: *mut Graphics, i: *mut Image, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, u: u32, a: *mut Attrs, cb: usize, data: usize) -> Status {
     graphics::GdipDrawImageRectRect(g, i, x as f32, y as f32, w as f32, h as f32, sx as f32, sy as f32, sw as f32, sh as f32, u, a, cb, data)
 }
 
