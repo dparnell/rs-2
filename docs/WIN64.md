@@ -1,6 +1,7 @@
 # Win64
 
-Stage 0 is done ("What stage 0 showed"); the rest is a plan. It is for running 64-bit Windows
+Stages 0 and 1 are done ("What stage 0 showed", "What stage 1 showed"):
+64-bit console programs run. The rest is a plan. It is for running 64-bit Windows
 programs (PE32+, x86-64) as rs2 processes, as [WIN32.md](WIN32.md) does
 for 32-bit ones and with the same rule: only rs2's own code ships, and
 Windows programs are tested locally.
@@ -229,7 +230,7 @@ cargo xtask run --headless --timeout 30 --init "RS2\HELLO64W.EXE"
   450), and the PEB and TEBs in `task/process.rs`.
 - The unwinder is a crate of its own with host tests, `crates/winunwind`.
 - The DLLs in `userland-win64/` are small ones for this program only.
-  Stage 1 replaces them with the 64-bit builds of `userland/w32*`. A
+  Stage 1 replaced them with the 64-bit builds of `userland/w32*`. A
   function that is not implemented says so in the serial log and fails.
 - **The dispatcher needs a machine frame.** An unwind starts in the
   handler and has to cross from the dispatcher into the interrupted code.
@@ -242,6 +243,54 @@ Not done in stage 0: a second thread in a Win64 process (its TEB is made,
 but there is no CreateThread to try it with), vectored handlers, nested
 exceptions and collided unwinds, programs without relocations, and
 Visual C++ programs.
+
+### What stage 1 showed
+
+`C:\RS2\DLL64` has W32NTDLL, W32KERN, W32CRT, W32ADV and W32STUB, built
+from the 32-bit sources, and **parts** of W32USER and W32OLE: the
+functions console programs import from USER32 and OLEAUT32 (character
+functions, wsprintf, LoadString; BSTRs, simple VARIANTs, CoTaskMem). A
+part has a small `lib.rs` of its own in `userland-win64/` that takes in
+shared files of `userland/`.
+
+| Check | Result |
+|-------|--------|
+| W32TST64 (W32TEST) | 198 checks, 0 failures |
+| MTEST64, MTESTM64 | 47 checks each, 0 failures |
+| MCPP64 (MinGW C++) | 7 checks, 0 failures |
+| MSCXX64 (Visual C++'s exceptions, compiled by clang) | 22 checks, 0 failures |
+| All of these and HELLO64W with `w64high` | the same |
+| 7-Zip 25.01 x64, `7z.exe`, with and without `w64high` | works, below |
+| 32-bit W32TEST, MTEST, MTESTM, MCPP, POOL32, ADV32, SHLW32, GUI32 | 0 failures |
+
+7-Zip makes, tests, lists, updates and extracts .7z archives, reads and
+writes .zip, .tar, .gz, .bz2 and .xz, splits volumes, encrypts (a wrong
+password is refused), hashes, and runs its benchmark; exit codes are
+right and extracted files have the originals' SHA-256. Long names need a
+disk that has them for OS/2 programs (HPFS, JFS...). On FAT a search
+lists long names but opening one fails, for 32-bit programs too.
+
+- **`w64high`** on the kernel's command line (`xtask run --cmdline
+  w64high`) puts what a Win64 program and its DLLs allocate above 4 GB:
+  heaps, VirtualAlloc, views of files. **Images and stacks stay below**:
+  the loader's addresses are 32 bits wide. So programs without
+  relocations do not load yet.
+- Kernel calls take pointers above 4 GB in every argument now
+  ([API64.md](API64.md)), from every 64-bit program.
+- REGISTRY.DLL is 32-bit and called in compatibility mode: W32ADV copies
+  buffers above 4 GB for it (`reg/registry.rs`).
+- A 64-bit system DLL that does not exist yet is W32STUB for the loader,
+  and a missing function a stub that logs its name and fails.
+
+Left out:
+
+- W32ADV's services, CRYPT32 and WinTrust.
+- `__CxxFrameHandler4` (Visual C++ 2019 and later use it by default) and
+  arrays and records in VARIANTs.
+- Debugging 64-bit programs (stage 4), and duplicating handles into
+  another 64-bit process is untested.
+- USER32's MessageBox writes to standard error until there is a W32USER.
+- No program compiled by Microsoft's own compiler except 7-Zip was tried.
 
 ## Risks
 

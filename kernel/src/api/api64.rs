@@ -16,10 +16,11 @@
 //! Memory above 4 GB (the 64-bit arena, vm64.rs): DosAllocMem with
 //! OBJ_ANY allocates there, and DosFreeMem, DosSetMem and DosQueryMem work
 //! there. Calls listed in `HIGH_OK` take pointers above 4 GB in all their
-//! pointer arguments (their code uses `Ctx::uptr`); any other call given
-//! one (`PTR_ARGS` says which arguments are pointers) fails with
-//! ERROR_INVALID_ADDRESS before it runs, so a 32-bit implementation never
-//! sees a truncated pointer.
+//! pointer arguments (their code uses `Ctx::uptr`). For any other call given
+//! one (`PTR_ARGS` says which arguments are pointers) the argument is an
+//! address in a window that `Ctx::read` and `Ctx::write` take back to the
+//! pointer (`Ctx::high_args`), so a 32-bit implementation never sees a
+//! truncated one.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;

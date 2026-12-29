@@ -261,7 +261,6 @@ fn main(s: &Startup) -> u32 {
 }
 
 const GB: usize = 1 << 30;
-const ERROR_INVALID_ADDRESS: u32 = 487;
 
 /// DosQueryMem: (size, flags) of the run of pages at `p`, up to `max`.
 fn query(p: *mut u8, max: u32) -> (u32, u32, u32) {
@@ -353,10 +352,15 @@ fn high_memory(failed: &mut u32) {
     let same = unsafe { core::slice::from_raw_parts(src, 1 << 20) == core::slice::from_raw_parts(dst, 1 << 20) };
     check("DosWrite/DosRead 1 MB above 4 GB", ok && n == 1 << 20 && m == 1 << 20 && same, failed);
 
-    // A call not written for memory above 4 GB refuses it (no truncation).
-    let mut cb = 64u32;
-    let rc = unsafe { DosQueryCurrentDir(0, buf, &mut cb) };
-    check("other calls refuse buffers above 4 GB", rc == ERROR_INVALID_ADDRESS, failed);
+    // A call whose code knows only 32-bit addresses gives the same there
+    // as below 4 GB (no truncation).
+    let (mut low, mut cb, mut cb2) = ([0xffu8; 64], 64u32, 64u32);
+    let rc = unsafe {
+        buf.write_bytes(0xff, 65);
+        (DosQueryCurrentDir(0, low.as_mut_ptr(), &mut cb), DosQueryCurrentDir(0, buf, &mut cb2))
+    };
+    let same = unsafe { core::slice::from_raw_parts(buf, 64) == low && *buf.add(64) == 0xff };
+    check("other calls take buffers above 4 GB", rc == (0, 0) && cb == cb2 && same && low.contains(&0), failed);
 
     // Decommit, then free.
     let rc = unsafe { DosSetMem(p.cast(), GB as u32, PAG_DECOMMIT) };

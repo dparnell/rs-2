@@ -247,13 +247,15 @@ written for it take pointers above 4 GB in every pointer argument:
 DosRead, DosWrite (buffer and count), DosGetInfoBlocks, DosAllocMem,
 DosFreeMem, DosSetMem, DosQueryMem (`HIGH_OK` in api64.rs). Any other
 call given a pointer above 4 GB (api64.rs's `PTR_ARGS` lists which
-arguments of each call are pointers) fails with ERROR_INVALID_ADDRESS
-before it runs, logged once ("does not take memory above 4 GB yet"), so
-32-bit code never sees a truncated pointer; `Ctx::ptr` gives such a
-pointer as the invalid 0xFFFFFFFF. A 64-bit thread's stack may be above
+arguments of each call are pointers) sees a stand-in instead: an address
+in 4 MB per argument from 4032 MB on, where programs have no memory, which
+`Ctx::read` and `Ctx::write` take back to the pointer
+(`Ctx::high_args`). So 32-bit code never sees a truncated pointer; what
+is longer than 4 MB fails with ERROR_INVALID_ADDRESS, and an argument
+`PTR_ARGS` does not name is the invalid 0xFFFFFFFF to `Ctx::ptr`. A 64-bit thread's stack may be above
 4 GB too (arguments beyond the sixth and the return address are read
 with 64-bit addresses), and code above 4 GB executing `int 0x99` is not
-taken for the gate. More calls move to `uptr` as programs need them.
+taken for the gate. A call moves to `uptr` when it needs longer buffers.
 
 ## Building 64-bit programs
 

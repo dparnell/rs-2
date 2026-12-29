@@ -256,11 +256,12 @@ pub struct Ctx<'a> {
     pub trace: bool,
 }
 
-/// Where argument n's memory appears for `Ctx::high_args`: 16 MB each.
-/// (Were there also memory at such an address, a call would have to have a
-/// pointer to it and one above 4 GB to get the wrong one.)
-const HIGH_ARGS: u32 = 0xf000_0000;
-const HIGH_ARG_SIZE: u32 = 0x100_0000;
+/// Where argument n's memory appears for `Ctx::high_args`: 4 MB each, above
+/// the highest VIRTUALADDRESSLIMIT, where programs have no memory. (A
+/// longer buffer fails as an invalid address.)
+const HIGH_ARGS: u32 = vm::LIMIT_MAX_MB << 20;
+const HIGH_ARG_SIZE: u32 = 0x40_0000;
+const _: () = assert!(HIGH_ARGS as u64 + 16 * HIGH_ARG_SIZE as u64 == 1 << 32);
 
 pub type Handler = fn(&mut Ctx) -> u32;
 
