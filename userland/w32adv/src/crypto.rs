@@ -152,7 +152,7 @@ impl Prov {
     }
 }
 
-unsafe fn prov<'a>(h: u32) -> Option<&'a mut Prov> {
+unsafe fn prov<'a>(h: usize) -> Option<&'a mut Prov> {
     if h < 0x10000 { None } else { Some(unsafe { &mut *(h as *mut Prov) }) }
 }
 
@@ -215,7 +215,7 @@ pub unsafe extern "stdcall" fn CryptAcquireContextW(out: *mut usize, container: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptReleaseContext(h: usize, _flags: u32) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     if p.refs.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1 {
         drop(unsafe { Box::from_raw(h as *mut Prov) });
     }
@@ -224,7 +224,7 @@ pub unsafe extern "stdcall" fn CryptReleaseContext(h: usize, _flags: u32) -> i32
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptContextAddRef(h: usize, _res: usize, _flags: u32) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     p.refs.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
     TRUE
 }
@@ -267,7 +267,7 @@ const ALGS: [(u32, u32, u32, u32, &[u8]); 14] = [
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptGetProvParam(h: usize, param: u32, data: *mut u8, len: *mut u32, flags: u32) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     let text = |s: &[u8]| {
         let mut v = s.to_vec();
         v.push(0);
@@ -525,7 +525,7 @@ fn hash_block(alg: u32) -> usize {
 
 #[derive(Clone)]
 struct HashObj {
-    prov: u32,
+    prov: usize,
     alg: u32,
     hash: Hash,
     value: Option<Vec<u8>>,
@@ -560,7 +560,7 @@ impl HashObj {
     }
 }
 
-unsafe fn hash<'a>(h: u32) -> Option<&'a mut HashObj> {
+unsafe fn hash<'a>(h: usize) -> Option<&'a mut HashObj> {
     if h < 0x10000 { None } else { Some(unsafe { &mut *(h as *mut HashObj) }) }
 }
 
@@ -570,11 +570,11 @@ pub unsafe extern "stdcall" fn CryptCreateHash(prov: usize, alg: u32, hkey: usiz
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     let o = if alg == CALG_HMAC {
-        let Some(Key::Sym(k)) = (unsafe { key(hkey as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
-        HashObj { prov: prov as u32, alg, hash: Hash::Given, value: None, hmac: Some((k.bytes.clone(), 0)) }
+        let Some(Key::Sym(k)) = (unsafe { key(hkey) }) else { return fail(NTE_BAD_KEY, FALSE) };
+        HashObj { prov, alg, hash: Hash::Given, value: None, hmac: Some((k.bytes.clone(), 0)) }
     } else {
         let Some(hash) = Hash::new(alg) else { return fail(NTE_BAD_ALGID, FALSE) };
-        HashObj { prov: prov as u32, alg, hash, value: None, hmac: None }
+        HashObj { prov, alg, hash, value: None, hmac: None }
     };
     unsafe { *out = Box::into_raw(Box::new(o)) as usize };
     TRUE
@@ -582,14 +582,14 @@ pub unsafe extern "stdcall" fn CryptCreateHash(prov: usize, alg: u32, hkey: usiz
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptDuplicateHash(h: usize, _res: usize, _flags: u32, out: *mut usize) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
     unsafe { *out = Box::into_raw(Box::new(o.clone())) as usize };
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptHashData(h: usize, data: *const u8, len: u32, _flags: u32) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
     if o.value.is_some() || matches!(o.hash, Hash::Given) {
         return fail(NTE_BAD_HASH_STATE, FALSE);
     }
@@ -601,14 +601,14 @@ pub unsafe extern "stdcall" fn CryptHashData(h: usize, data: *const u8, len: u32
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptHashSessionKey(h: usize, hkey: usize, _flags: u32) -> i32 {
-    let (Some(o), Some(Key::Sym(k))) = (unsafe { (hash(h as u32), key(hkey as u32)) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let (Some(o), Some(Key::Sym(k))) = (unsafe { (hash(h), key(hkey)) }) else { return fail(NTE_BAD_KEY, FALSE) };
     o.hash.update(&k.bytes);
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptGetHashParam(h: usize, param: u32, data: *mut u8, len: *mut u32, _flags: u32) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
     let bytes = match param {
         // HP_ALGID, HP_HASHSIZE, HP_HASHVAL
         1 => o.alg.to_le_bytes().to_vec(),
@@ -622,7 +622,7 @@ pub unsafe extern "stdcall" fn CryptGetHashParam(h: usize, param: u32, data: *mu
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptSetHashParam(h: usize, param: u32, data: *const u8, _flags: u32) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
     match param {
         // HP_HASHVAL
         2 => o.value = Some(unsafe { core::slice::from_raw_parts(data, hash_size(o.inner()) as usize) }.to_vec()),
@@ -674,7 +674,7 @@ struct Sym {
     stream: Option<Rc4>,
 }
 
-unsafe fn key<'a>(h: u32) -> Option<&'a mut Key> {
+unsafe fn key<'a>(h: usize) -> Option<&'a mut Key> {
     if h < 0x10000 { None } else { Some(unsafe { &mut *(h as *mut Key) }) }
 }
 
@@ -800,7 +800,7 @@ fn salt(k: &mut Sym, flags: u32) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptGenKey(h: usize, alg: u32, flags: u32, out: *mut usize) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     let pair = match alg {
         1 | CALG_RSA_KEYX => Some(0),
         2 | CALG_RSA_SIGN => Some(1),
@@ -828,8 +828,8 @@ pub unsafe extern "stdcall" fn CryptGenKey(h: usize, alg: u32, flags: u32, out: 
 /// AES of a longer one made of the (not SHA-2) hash.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptDeriveKey(h: usize, alg: u32, hhash: usize, flags: u32, out: *mut usize) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
-    let Some(o) = (unsafe { hash(hhash as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(o) = (unsafe { hash(hhash) }) else { return fail(NTE_BAD_HASH, FALSE) };
     let Some(n) = key_length(p, alg, flags) else { return fail(NTE_BAD_ALGID, FALSE) };
     let mut v = o.value();
     let sha2 = matches!(o.inner(), CALG_SHA_256 | CALG_SHA_384 | CALG_SHA_512);
@@ -854,7 +854,7 @@ pub unsafe extern "stdcall" fn CryptDeriveKey(h: usize, alg: u32, hhash: usize, 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptDuplicateKey(h: usize, _res: usize, _flags: u32, out: *mut usize) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     unsafe { put_key(out, k.clone()) }
 }
 
@@ -869,7 +869,7 @@ pub unsafe extern "stdcall" fn CryptDestroyKey(h: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptGetUserKey(h: usize, spec: u32, out: *mut usize) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     let i = if matches!(spec, 2 | CALG_RSA_SIGN) { 1 } else { 0 };
     match &p.keys[i] {
         Some(k) => unsafe { put_key(out, Key::Rsa([CALG_RSA_KEYX, CALG_RSA_SIGN][i], k.clone())) },
@@ -882,7 +882,7 @@ const PLAINTEXTKEYBLOB: u8 = 8;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptImportKey(h: usize, data: *const u8, len: u32, hwith: usize, flags: u32, out: *mut usize) -> i32 {
-    let Some(p) = (unsafe { prov(h as u32) }) else { return fail(NTE_BAD_UID, FALSE) };
+    let Some(p) = (unsafe { prov(h) }) else { return fail(NTE_BAD_UID, FALSE) };
     if data.is_null() || len < 12 {
         return fail(NTE_BAD_DATA, FALSE);
     }
@@ -902,7 +902,7 @@ pub unsafe extern "stdcall" fn CryptImportKey(h: usize, data: *const u8, len: u3
             unsafe { put_key(out, Key::Sym(k)) }
         }
         SIMPLEBLOB => {
-            let with = match unsafe { key(hwith as u32) } {
+            let with = match unsafe { key(hwith) } {
                 Some(Key::Rsa(_, k)) => Some(k.clone()),
                 _ => p.keys[0].clone(),
             };
@@ -918,7 +918,7 @@ pub unsafe extern "stdcall" fn CryptImportKey(h: usize, data: *const u8, len: u3
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptExportKey(h: usize, hwith: usize, ty: u32, flags: u32, data: *mut u8, len: *mut u32) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     let blob = match (k, ty as u8) {
         (Key::Rsa(alg, k), t @ (rsa::PUBLICKEYBLOB | rsa::PRIVATEKEYBLOB)) => match k.to_blob(*alg, t == rsa::PRIVATEKEYBLOB) {
             Some(b) => b,
@@ -932,7 +932,7 @@ pub unsafe extern "stdcall" fn CryptExportKey(h: usize, hwith: usize, ty: u32, f
             v
         }
         (Key::Sym(k), SIMPLEBLOB) => {
-            let Some(Key::Rsa(_, with)) = (unsafe { key(hwith as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+            let Some(Key::Rsa(_, with)) = (unsafe { key(hwith) }) else { return fail(NTE_BAD_KEY, FALSE) };
             let c = if flags & 0x40 != 0 { with.encrypt_oaep(&k.bytes, &mut |b| random(b)) } else { with.encrypt(&k.bytes, &mut |b| random(b)) };
             let Some(c) = c else { return fail(NTE_BAD_LEN, FALSE) };
             let mut v = vec![SIMPLEBLOB, 2, 0, 0];
@@ -948,7 +948,7 @@ pub unsafe extern "stdcall" fn CryptExportKey(h: usize, hwith: usize, ty: u32, f
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptGetKeyParam(h: usize, param: u32, data: *mut u8, len: *mut u32, _flags: u32) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     let num = |n: u32| n.to_le_bytes().to_vec();
     let v = match (&*k, param) {
         // KP_ALGID
@@ -973,7 +973,7 @@ pub unsafe extern "stdcall" fn CryptGetKeyParam(h: usize, param: u32, data: *mut
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptSetKeyParam(h: usize, param: u32, data: *const u8, _flags: u32) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     let Key::Sym(s) = k else { return if param == 6 { TRUE } else { fail(NTE_BAD_TYPE, FALSE) } };
     if data.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
@@ -999,7 +999,7 @@ pub unsafe extern "stdcall" fn CryptSetKeyParam(h: usize, param: u32, data: *con
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptEncrypt(h: usize, hhash: usize, last: i32, flags: u32, data: *mut u8, len: *mut u32, room: u32) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     if len.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -1017,7 +1017,7 @@ pub unsafe extern "stdcall" fn CryptEncrypt(h: usize, hhash: usize, last: i32, f
         return fail(err::MORE_DATA, FALSE);
     }
     let mut d = unsafe { core::slice::from_raw_parts(data, n) }.to_vec();
-    if let Some(o) = unsafe { hash(hhash as u32) } {
+    if let Some(o) = unsafe { hash(hhash) } {
         o.hash.update(&d);
     }
     match k {
@@ -1041,7 +1041,7 @@ pub unsafe extern "stdcall" fn CryptEncrypt(h: usize, hhash: usize, last: i32, f
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptDecrypt(h: usize, hhash: usize, last: i32, flags: u32, data: *mut u8, len: *mut u32) -> i32 {
-    let Some(k) = (unsafe { key(h as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(k) = (unsafe { key(h) }) else { return fail(NTE_BAD_KEY, FALSE) };
     if len.is_null() || data.is_null() {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
@@ -1058,7 +1058,7 @@ pub unsafe extern "stdcall" fn CryptDecrypt(h: usize, hhash: usize, last: i32, f
             }
         }
     }
-    if let Some(o) = unsafe { hash(hhash as u32) } {
+    if let Some(o) = unsafe { hash(hhash) } {
         o.hash.update(&d);
     }
     unsafe {
@@ -1086,7 +1086,7 @@ fn oid(alg: u32, flags: u32) -> &'static [u8] {
     }
 }
 
-unsafe fn sign(hhash: u32, hprov: u32, spec: u32, flags: u32, sig: *mut u8, len: *mut u32) -> i32 {
+unsafe fn sign(hhash: usize, hprov: usize, spec: u32, flags: u32, sig: *mut u8, len: *mut u32) -> i32 {
     let Some(o) = (unsafe { hash(hhash) }) else { return fail(NTE_BAD_HASH, FALSE) };
     let Some(p) = (unsafe { prov(hprov) }) else { return fail(NTE_BAD_UID, FALSE) };
     let Some(k) = &p.keys[(spec == 2) as usize] else { return fail(NTE_NO_KEY, FALSE) };
@@ -1102,8 +1102,8 @@ unsafe fn sign(hhash: u32, hprov: u32, spec: u32, flags: u32, sig: *mut u8, len:
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptSignHashA(h: usize, spec: u32, _desc: usize, flags: u32, sig: *mut u8, len: *mut u32) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
-    unsafe { sign(h as u32, o.prov, spec, flags, sig, len) }
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    unsafe { sign(h, o.prov, spec, flags, sig, len) }
 }
 
 #[unsafe(no_mangle)]
@@ -1113,8 +1113,8 @@ pub unsafe extern "stdcall" fn CryptSignHashW(h: usize, spec: u32, desc: usize, 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptVerifySignatureA(h: usize, sig: *const u8, len: u32, hkey: usize, _desc: usize, flags: u32) -> i32 {
-    let Some(o) = (unsafe { hash(h as u32) }) else { return fail(NTE_BAD_HASH, FALSE) };
-    let Some(Key::Rsa(_, k)) = (unsafe { key(hkey as u32) }) else { return fail(NTE_BAD_KEY, FALSE) };
+    let Some(o) = (unsafe { hash(h) }) else { return fail(NTE_BAD_HASH, FALSE) };
+    let Some(Key::Rsa(_, k)) = (unsafe { key(hkey) }) else { return fail(NTE_BAD_KEY, FALSE) };
     let sig = unsafe { core::slice::from_raw_parts(sig, len as usize) };
     if k.verify(oid(o.inner(), flags), &o.value(), sig) { TRUE } else { fail(NTE_BAD_SIGNATURE, FALSE) }
 }

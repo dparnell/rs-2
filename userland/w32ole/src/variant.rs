@@ -280,7 +280,7 @@ pub enum Val {
     Dec(i128, u8),
     Bool(bool),
     Str(Vec<u16>),
-    Object(u32),
+    Object(usize),
 }
 
 pub fn read(v: &Variant) -> Result<Val, u32> {
@@ -310,7 +310,7 @@ pub fn read(v: &Variant) -> Result<Val, u32> {
         }
         VT_BOOL => Val::Bool(x as u16 != 0),
         VT_BSTR => Val::Str(unsafe { bstr::chars(v.ptr() as *const u16) }.to_vec()),
-        VT_DISPATCH | VT_UNKNOWN => Val::Object(v.ptr() as u32),
+        VT_DISPATCH | VT_UNKNOWN => Val::Object(v.ptr() as usize),
         _ => return Err(DISP_E_BADVARTYPE),
     })
 }
