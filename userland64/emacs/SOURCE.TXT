@@ -1,0 +1,11 @@
+GNU Emacs 31.1, changed for rs2. It is free software under the GNU General
+Public License, version 3 or later: see COPYING.
+
+Its source is
+
+  https://ftp.gnu.org/gnu/emacs/emacs-31.1.tar.xz
+
+with the changes in userland64/emacs/rs2.patch of rs2's sources, which are on
+the disc this came from (SOURCE.ZIP); userland64/emacs/build.sh there builds
+it. The rs2 port is not a part of GNU Emacs: do not send reports about it to
+the Emacs developers.

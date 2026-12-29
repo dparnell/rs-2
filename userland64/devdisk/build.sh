@@ -1,6 +1,6 @@
 #!/bin/sh
 # The developer disk (docs/DEVDISK.md): a CD image with the compilers that
-# run on rs2 (userland64/{llvm,rustc,cargo,flang,go,python,lua,zig,fpc}/build.sh
+# run on rs2 (userland64/{llvm,rustc,cargo,flang,go,python,lua,zig,fpc,emacs}/build.sh
 # have to have run; their results in target/ are enough), samples, documentation, rs2's sources with
 # their dependencies, and the installers.
 #
@@ -16,8 +16,8 @@ iso=${1:-$root/work/rs2-dev.iso}
 t=$root/target/devdisk
 for f in llvm64/CLANG.EXE llvm64/LLD.EXE llvm64/LLVM-AR.EXE llvm64/clang/version rustc64/RUSTC.EXE rustc64/RSLLVM.DLL rustc64/LICENSE-MIT \
     cargo64/CARGO.EXE cargo64/RSCARGO.DLL go64/go/bin/go.exe flang64/bin/FLANG.EXE python64/bin/PYTHON.EXE lua64/bin/LUA.EXE \
-    zig64/zig.exe fpc/bin/os2/fpc.exe; do
-    [ -f "target/$f" ] || { echo "build.sh: no target/$f: run userland64/{llvm,rustc,cargo,flang,go,python,lua,zig,fpc}/build.sh first" >&2; exit 1; }
+    zig64/zig.exe fpc/bin/os2/fpc.exe emacs64/bin/emacs.exe; do
+    [ -f "target/$f" ] || { echo "build.sh: no target/$f: run userland64/{llvm,rustc,cargo,flang,go,python,lua,zig,fpc,emacs}/build.sh first" >&2; exit 1; }
 done
 rm -rf "$t"
 mkdir -p "$t/sdk" "$t/source/src" "$t/disk"
@@ -39,6 +39,7 @@ cp -R target/python64 "$t/sdk/python"
 cp -R target/lua64 "$t/sdk/lua"
 cp -R target/zig64 "$t/sdk/zig"
 cp -R target/fpc "$t/sdk/fpc"
+cp -R target/emacs64 "$t/sdk/emacs"
 # The OS/2 API for Rust programs.
 c=$t/sdk/sdk/crates
 mkdir -p "$c"
@@ -53,7 +54,7 @@ cp userland64/js/*.JS userland64/c/samples/jsembed.c "$t/sdk/samples/js/"
 mkdir -p "$t/sdk/samples/rust/pmhello/src"
 grep -v 'use rs2libc as _;' userland-std/pmstd64/src/main.rs > "$t/sdk/samples/rust/pmhello/src/main.rs"
 mkdir -p "$t/sdk/docs" "$t/sdk/licenses/llvm" "$t/sdk/licenses/rust" "$t/sdk/licenses/go"
-for f in DEVDISK API64 JAVASCRIPT LIBC64 CXX64 STD64 GO PYTHON LUA ZIG FORTRAN PASCAL SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
+for f in DEVDISK API64 JAVASCRIPT LIBC64 CXX64 STD64 GO PYTHON LUA ZIG FORTRAN PASCAL EMACS SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
 cp target/llvm64/LICENSE.TXT "$t/sdk/licenses/llvm/"
 cp target/rustc64/COPYRIGHT target/rustc64/LICENSE-* "$t/sdk/licenses/rust/"
 cp target/go64/go/LICENSE "$t/sdk/licenses/go/"
@@ -65,6 +66,8 @@ done
 mkdir -p "$t/sdk/licenses/fpc"
 for f in COPYING COPYING.v2 COPYING.v3 copying.fpc copying.emx copying.rsx; do cp "target/fpc/doc/fpc/$f" "$t/sdk/licenses/fpc/"; done
 cp userland64/fpc/SOURCE.TXT "$t/sdk/licenses/fpc/"
+mkdir -p "$t/sdk/licenses/emacs"
+cp target/emacs64/COPYING target/emacs64/SOURCE.TXT "$t/sdk/licenses/emacs/"
 echo "rs2 $commit, $(rustc -V), $(head -1 target/go64/go/VERSION)" > "$t/sdk/VERSION.TXT"
 
 # rs2's sources, with what the build would download.

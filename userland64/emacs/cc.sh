@@ -22,4 +22,37 @@ if [ -n "$link" ] && [ -n "$DEPS_LIB" ]; then
         n=$((n - 1))
     done
 fi
+if [ -n "$link" ]; then
+    # Sources in a link are compiled first, as rs2cc has the headers' options
+    # only then.
+    srcs=
+    for a in "$@"; do case $a in *.c) srcs=1 ;; esac; done
+    if [ -n "$srcs" ]; then
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        opts=
+        for a in "$@"; do
+            case $a in
+            -I* | -D* | -O* | -g* | -f* | -w | -W[a-km-z]*) opts="$opts '$a'" ;;
+            esac
+        done
+        n=$#
+        i=0
+        while [ $n -gt 0 ]; do
+            a=$1
+            shift
+            case $a in
+            *.c)
+                i=$((i + 1))
+                eval "\"\$here/../mesa/rs2cc\" c $opts -c \"\$a\" -o \"\$tmp/$i.o\"" || exit 1
+                a=$tmp/$i.o
+                ;;
+            esac
+            set -- "$@" "$a"
+            n=$((n - 1))
+        done
+        "$here/../mesa/rs2cc" c "$@"
+        exit
+    fi
+fi
 exec "$here/../mesa/rs2cc" c "$@"
