@@ -232,7 +232,7 @@ jobs:
         if: matrix.part == 'emacs' && steps.built.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y libncurses-dev
-          userland64/emacs/build.sh
+          tools/scripts/ci-errors.sh userland64/emacs/build.sh
 
       - name: Build Lua, unpack Free Pascal
         if: matrix.part == 'small' && steps.built.outputs.cache-hit != 'true'
