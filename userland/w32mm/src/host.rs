@@ -33,6 +33,7 @@ type Host = extern "C" fn(what: u32, f: u32, a: u32, b: u32, c: u32, d: u32, e: 
 
 static HOST: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MmSetHost(f: u32) {
     HOST.store(f, Ordering::Release);
@@ -56,27 +57,27 @@ pub fn host16(what: u32, f: u32, a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 
 /// program's own value.
 #[derive(Clone, Copy, Default)]
 pub struct Callback {
-    pub f: u32,
+    pub f: usize,
     pub flags: u32,
-    pub inst: u32,
+    pub inst: usize,
 }
 
 impl Callback {
-    pub fn new(f: u32, inst: u32, flags: u32) -> Callback {
+    pub fn new(f: usize, inst: usize, flags: u32) -> Callback {
         Callback { f, inst, flags: flags & (CALLBACK_TYPEMASK | CALL16) }
     }
 
     /// Whether an open with this callback can be: a window that is one.
     pub fn valid(&self) -> bool {
         match self.flags & CALLBACK_TYPEMASK {
-            CALLBACK_WINDOW => unsafe { IsWindow(self.f) != 0 },
+            CALLBACK_WINDOW => unsafe { IsWindow(self.f as u32) != 0 },
             CALLBACK_FUNCTION => self.f != 0,
             _ => true,
         }
     }
 
     /// `p1` is a message's lParam.
-    pub fn tell(&self, handle: u32, msg: u32, p1: u32, p2: u32) {
+    pub fn tell(&self, handle: u32, msg: u32, p1: usize, p2: usize) {
         let kind = self.flags & CALLBACK_TYPEMASK;
         if self.flags & CALL16 != 0 {
             let what = match kind {
@@ -86,26 +87,26 @@ impl Callback {
                 _ => return,
             };
             if what == HOST_CALL {
-                host16(what, self.f, handle, msg, self.inst, p1, p2);
+                host16(what, self.f as u32, handle, msg, self.inst as u32, p1 as u32, p2 as u32);
             } else {
-                host16(what, self.f, msg, handle, p1, 0, 0);
+                host16(what, self.f as u32, msg, handle, p1 as u32, 0, 0);
             }
             return;
         }
         unsafe {
             match kind {
                 CALLBACK_WINDOW => {
-                    PostMessageA(self.f, msg, handle, p1);
+                    PostMessageA(self.f as u32, msg, crate::handle(handle), p1);
                 }
                 CALLBACK_THREAD => {
-                    PostThreadMessageA(self.f, msg, handle, p1);
+                    PostThreadMessageA(self.f as u32, msg, crate::handle(handle), p1);
                 }
                 CALLBACK_FUNCTION if self.f != 0 => {
-                    let f: extern "stdcall" fn(u32, u32, u32, u32, u32) = core::mem::transmute(self.f as usize);
-                    f(handle, msg, self.inst, p1, p2);
+                    let f: extern "stdcall" fn(usize, u32, usize, usize, usize) = core::mem::transmute(self.f);
+                    f(crate::handle(handle), msg, self.inst, p1, p2);
                 }
                 CALLBACK_EVENT => {
-                    SetEvent(self.f);
+                    SetEvent(self.f as u32);
                 }
                 _ => {}
             }

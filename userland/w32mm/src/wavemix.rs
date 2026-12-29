@@ -190,7 +190,8 @@ impl Channel {
     }
 }
 
-extern "stdcall" fn run(h: u32) -> u32 {
+extern "stdcall" fn run(h: usize) -> u32 {
+    let h = h as u32;
     urgent();
     let mut done = Vec::new();
     loop {
@@ -226,7 +227,7 @@ pub extern "C" fn Rs2MixInit() -> u32 {
     let h = new_handle();
     let s = Session { id: h, active: false, wake: Event::new(), channels: Default::default(), waves: Vec::new(), waiting: Vec::new() };
     SESSIONS.with(|v| v.push(Box::new(s)));
-    if !spawn(run, h) {
+    if !spawn(run, h as usize) {
         SESSIONS.with(|v| v.retain(|s| s.id != h));
         return 0;
     }
@@ -277,7 +278,7 @@ fn add(h: u32, token: u32, d: &[u8]) -> bool {
 /// WaveMixOpenWave of a file.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MixOpenFile(h: u32, token: u32, name: u32) -> u32 {
-    let n = text_a(name);
+    let n = text_a(name as usize);
     let ok = read_file(&n).is_some_and(|d| add(h, token, &d));
     trace!("WaveMixOpenWave {n:?} -> {ok}");
     ok as u32
@@ -286,10 +287,10 @@ pub extern "C" fn Rs2MixOpenFile(h: u32, token: u32, name: u32) -> u32 {
 /// WaveMixOpenWave of a resource's or the program's memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2MixOpenMemory(h: u32, token: u32, p: u32, n: u32) -> u32 {
-    if p == 0 || n < 12 || bytes(p, 4) != b"RIFF" {
+    if p == 0 || n < 12 || bytes(p as usize, 4) != b"RIFF" {
         return 0;
     }
-    add(h, token, bytes(p, n.min(rd(p, 4).saturating_add(8)))) as u32
+    add(h, token, bytes(p as usize, n.min(rd(p as usize, 4).saturating_add(8)))) as u32
 }
 
 /// WaveMixFreeWave: not while a channel plays it.

@@ -239,7 +239,7 @@ pub fn pause(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioOpenInput.
 pub fn open_input(c: &mut Ctx) -> u32 {
-    let (rate, channels, bits, ph) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+    let (rate, channels, bits, ph) = (c.arg(0), c.arg(1), c.arg(2), c.uptr(3));
     if !audio::has_input() {
         return err::NOT_SUPPORTED;
     }
@@ -252,7 +252,7 @@ pub fn open_input(c: &mut Ctx) -> u32 {
         Err(true) => return ERROR_BUSY,
         Err(false) => return err::NOT_SUPPORTED,
     };
-    if !c.write_u32(ph, h) {
+    if !c.uwrite_u32(ph, h) {
         MIXER.lock().close(h, pid);
         return err::INVALID_PARAMETER;
     }
@@ -261,7 +261,7 @@ pub fn open_input(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioRead.
 pub fn read(c: &mut Ctx) -> u32 {
-    let (h, buf, cb, ms, pn) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+    let (h, buf, cb, ms, pn) = (c.arg(0), c.uptr(1), c.arg(2), c.arg(3), c.uptr(4));
     let pid = c.process.pid;
     let (generation, want) = match MIXER.lock().capture(h, pid) {
         Some(cap) => (cap.generation, (cb as usize).min(cap.rate as usize * cap.frame_bytes()).max(cap.frame_bytes())),
@@ -282,7 +282,7 @@ pub fn read(c: &mut Ctx) -> u32 {
         Some(cap) => cap.take(cb as usize),
         None => return err::INVALID_HANDLE,
     };
-    if !c.write(buf, &data) || !c.write_u32(pn, data.len() as u32) {
+    if !c.uwrite(buf, &data) || !c.uwrite_u32(pn, data.len() as u32) {
         return err::INVALID_PARAMETER;
     }
     0
@@ -303,7 +303,7 @@ pub fn query_level(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioSetInput.
 pub fn set_input(c: &mut Ctx) -> u32 {
-    let (source, p) = (c.arg(0), c.arg(1));
+    let (source, p) = (c.arg(0), c.uptr(1));
     if !audio::has_input() {
         return err::NOT_SUPPORTED;
     }
@@ -311,7 +311,7 @@ pub fn set_input(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     let taken = MIXER.lock().set_source(source);
-    if p != 0 && !c.write_u32(p, taken) {
+    if p != 0 && !c.uwrite_u32(p, taken) {
         return err::INVALID_PARAMETER;
     }
     0

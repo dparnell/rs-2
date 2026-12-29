@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::host::*;
 use crate::sys::*;
 use crate::waveout::new_handle;
-use crate::{err, midi_out, waveout};
+use crate::{at, err, handle, midi_out, waveout};
 
 const MIXERR_INVALLINE: u32 = 1024;
 const MIXERR_INVALCONTROL: u32 = 1025;
@@ -131,7 +131,7 @@ pub extern "stdcall" fn mixerGetNumDevs() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerOpen(ph: *mut u32, _id: u32, cb: u32, inst: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerOpen(ph: *mut usize, _id: u32, cb: usize, inst: usize, fl: u32) -> u32 {
     if mixerGetNumDevs() == 0 {
         return err::BADDEVICEID;
     }
@@ -141,7 +141,7 @@ pub extern "stdcall" fn mixerOpen(ph: *mut u32, _id: u32, cb: u32, inst: u32, fl
     }
     let h = new_handle();
     STATE.with(|s| s.open.push((h, cb)));
-    unsafe { ph.write_unaligned(h) };
+    unsafe { ph.write_unaligned(handle(h)) };
     0
 }
 
@@ -169,12 +169,12 @@ pub extern "stdcall" fn mixerGetID(_h: u32, p: *mut u32, _fl: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerMessage(_h: u32, _m: u32, _a: u32, _b: u32) -> u32 {
+pub extern "stdcall" fn mixerMessage(_h: u32, _m: u32, _a: usize, _b: usize) -> u32 {
     err::NOTSUPPORTED
 }
 
 /// MIXERCAPS.
-fn caps(p: u32, cb: u32, wide: bool) -> u32 {
+fn caps(p: usize, cb: u32, wide: bool) -> u32 {
     if mixerGetNumDevs() == 0 {
         return err::BADDEVICEID;
     }
@@ -182,29 +182,33 @@ fn caps(p: u32, cb: u32, wide: bool) -> u32 {
         return err::INVALPARAM;
     }
     let mut c = [0u8; 80];
-    let b = c.as_mut_ptr() as u32;
+    let b = c.as_mut_ptr() as usize;
     let n = if wide { 72 } else { 40 };
     wr16(b, 0, 1);
     wr16(b, 2, 0x68);
     wr(b, 4, 0x500);
     give(b + 8, 32, "rs2 Mixer", wide);
     wr(b, n + 4, 1);
-    put(p, cb.min(n + 8), &c);
+    put(p, cb.min(n as u32 + 8), &c);
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetDevCapsA(_id: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn mixerGetDevCapsA(_id: usize, p: usize, cb: u32) -> u32 {
     caps(p, cb, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetDevCapsW(_id: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn mixerGetDevCapsW(_id: usize, p: usize, cb: u32) -> u32 {
     caps(p, cb, true)
 }
 
-/// MIXERLINE: the short name (16) at 40, the name (64), then the target.
-fn line_info(p: u32, fl: u32, wide: bool) -> u32 {
+/// Where MIXERLINE goes on after dwUser, which is 8 bytes in Win64.
+const LINE: usize = at(24, 28);
+
+/// MIXERLINE: the short name (16) at 40 (44), the name (64), then the
+/// target.
+fn line_info(p: usize, fl: u32, wide: bool) -> u32 {
     if mixerGetNumDevs() == 0 {
         return err::NODRIVER;
     }
@@ -215,10 +219,10 @@ fn line_info(p: u32, fl: u32, wide: bool) -> u32 {
         0 if rd(p, 4) == 0 => 0,
         1 if rd(p, 4) == 0 && rd(p, 8) < 2 => 1 + rd(p, 8) as usize,
         k @ 2..=4 => {
-            let target = 40 + if wide { 160 } else { 80 };
+            let target = LINE + 16 + if wide { 160 } else { 80 };
             let f = |l: &Line| match k {
                 2 => l.id == rd(p, 12),
-                3 => l.typ == rd(p, 24),
+                3 => l.typ == rd(p, LINE),
                 _ => l.target != 0 && l.target == rd(p, target),
             };
             match LINES.iter().position(f) {
@@ -235,16 +239,16 @@ fn line_info(p: u32, fl: u32, wide: bool) -> u32 {
     wr(p, 12, x.id);
     // MIXERLINE_LINEF_ACTIVE, _SOURCE.
     wr(p, 16, 1 | if l > 0 { 0x8000_0000 } else { 0 });
-    wr(p, 20, 0);
-    wr(p, 24, x.typ);
+    wrp(p, 20, 0);
+    wr(p, LINE, x.typ);
     // Channels, connections, controls.
-    wr(p, 28, 2);
-    wr(p, 32, if l == 0 { LINES.len() as u32 - 1 } else { 0 });
-    wr(p, 36, 2);
+    wr(p, LINE + 4, 2);
+    wr(p, LINE + 8, if l == 0 { LINES.len() as u32 - 1 } else { 0 });
+    wr(p, LINE + 12, 2);
     let c = if wide { 2 } else { 1 };
-    give(p + 40, 16, x.short, wide);
-    give(p + 40 + 16 * c, 64, x.name, wide);
-    let t = p + 40 + 80 * c;
+    give(p + LINE + 16, 16, x.short, wide);
+    give(p + LINE + 16 + 16 * c, 64, x.name, wide);
+    let t = p + LINE + 16 + 80 * c;
     wr(t, 0, x.target);
     wr(t, 4, 0);
     wr16(t, 8, 1);
@@ -255,20 +259,20 @@ fn line_info(p: u32, fl: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetLineInfoA(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetLineInfoA(_h: u32, p: usize, fl: u32) -> u32 {
     line_info(p, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetLineInfoW(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetLineInfoW(_h: u32, p: usize, fl: u32) -> u32 {
     line_info(p, fl, true)
 }
 
 /// MIXERCONTROL (148 bytes, W 228) for control `id`.
-fn put_control(p: u32, id: u32, wide: bool) {
+fn put_control(p: usize, id: u32, wide: bool) {
     let mute = id & 1 != 0;
     let c = if wide { 2 } else { 1 };
-    wr(p, 0, 68 + 80 * c);
+    wr(p, 0, 68 + 80 * c as u32);
     wr(p, 4, id);
     wr(p, 8, if mute { CT_MUTE } else { CT_VOLUME });
     // MIXERCONTROL_CONTROLF_UNIFORM: one switch for both sides.
@@ -286,11 +290,11 @@ fn put_control(p: u32, id: u32, wide: bool) {
 
 /// MIXERLINECONTROLS: line 4, control or type 8, number 12, size of one
 /// 16, where to 20.
-fn line_controls(p: u32, fl: u32, wide: bool) -> u32 {
+fn line_controls(p: usize, fl: u32, wide: bool) -> u32 {
     if mixerGetNumDevs() == 0 {
         return err::NODRIVER;
     }
-    if p == 0 || rd(p, 20) == 0 {
+    if p == 0 || rdp(p, 20) == 0 {
         return err::INVALPARAM;
     }
     let line = LINES.iter().position(|l| l.id == rd(p, 4));
@@ -298,12 +302,12 @@ fn line_controls(p: u32, fl: u32, wide: bool) -> u32 {
     if size < if wide { 228 } else { 148 } {
         return err::INVALPARAM;
     }
-    let to = rd(p, 20);
+    let to = rdp(p, 20);
     match fl & 0xf {
         0 => {
             let Some(l) = line else { return MIXERR_INVALLINE };
             for i in 0..rd(p, 12).min(2) {
-                put_control(to + i * size, 2 * l as u32 + i, wide);
+                put_control(to + (i * size) as usize, 2 * l as u32 + i, wide);
             }
         }
         1 => {
@@ -326,18 +330,18 @@ fn line_controls(p: u32, fl: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetLineControlsA(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetLineControlsA(_h: u32, p: usize, fl: u32) -> u32 {
     line_controls(p, fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetLineControlsW(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetLineControlsW(_h: u32, p: usize, fl: u32) -> u32 {
     line_controls(p, fl, true)
 }
 
-/// MIXERCONTROLDETAILS: control 4, channels 8, items 12, size 16, where
-/// 20.
-fn details(p: u32, set: bool) -> u32 {
+/// MIXERCONTROLDETAILS: control 4, channels 8, items 12 (or a window: 8
+/// bytes in Win64), size 16 (20), where 20 (24).
+fn details(p: usize, set: bool) -> u32 {
     if mixerGetNumDevs() == 0 {
         return err::NODRIVER;
     }
@@ -346,13 +350,13 @@ fn details(p: u32, set: bool) -> u32 {
     }
     let id = rd(p, 4);
     let Some(l) = control_line(id) else { return MIXERR_INVALCONTROL };
-    let (n, to) = (rd(p, 8), rd(p, 20));
-    if to == 0 || rd(p, 16) < 4 || n > 2 {
+    let (n, to) = (rd(p, 8), rdp(p, at(20, 24)));
+    if to == 0 || rd(p, at(16, 20)) < 4 || n > 2 {
         return err::INVALPARAM;
     }
     let two = n == 2;
     match (id & 1 != 0, set) {
-        (true, false) => (0..n.max(1)).for_each(|i| wr(to, 4 * i, is_muted(l) as u32)),
+        (true, false) => (0..n.max(1)).for_each(|i| wr(to, 4 * i as usize, is_muted(l) as u32)),
         (true, true) => set_mute(l, rd(to, 0) != 0),
         (false, false) => {
             let v = volume(l);
@@ -372,25 +376,25 @@ fn details(p: u32, set: bool) -> u32 {
     if set {
         let v: Vec<_> = STATE.with(|s| s.open.clone());
         for (h, cb) in v {
-            cb.tell(h, MM_MIXM_CONTROL_CHANGE, id, 0);
+            cb.tell(h, MM_MIXM_CONTROL_CHANGE, id as usize, 0);
         }
     }
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetControlDetailsA(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetControlDetailsA(_h: u32, p: usize, fl: u32) -> u32 {
     // MIXER_GETCONTROLDETAILSF_LISTTEXT: no control has a list.
     if fl & 0xf != 0 { err::NOTSUPPORTED } else { details(p, false) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerGetControlDetailsW(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerGetControlDetailsW(_h: u32, p: usize, fl: u32) -> u32 {
     if fl & 0xf != 0 { err::NOTSUPPORTED } else { details(p, false) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn mixerSetControlDetails(_h: u32, p: u32, fl: u32) -> u32 {
+pub extern "stdcall" fn mixerSetControlDetails(_h: u32, p: usize, fl: u32) -> u32 {
     if fl & 0xf != 0 { err::NOTSUPPORTED } else { details(p, true) }
 }
 

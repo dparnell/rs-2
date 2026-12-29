@@ -496,6 +496,7 @@ static void midi(void)
     Sleep(1000);
     checkv("MOM_DONE", 1, stream_done);
     checkv("MOM_POSITIONCB", 1, stream_pos);
+    checkv("its dwOffset", 24, h.dwOffset);
     t.wType = TIME_TICKS;
     checkv("midiStreamPosition", 0, midiStreamPosition(s, &t, sizeof t));
     check("ticks", t.wType == TIME_TICKS && t.u.ticks >= 480);
@@ -561,6 +562,8 @@ static void mci(void)
     MCI_STATUS_PARMS st;
     MCI_PLAY_PARMS pl;
     MCI_SET_PARMS set;
+    MCI_INFO_PARMSA in;
+    MCI_SYSINFO_PARMSA sys;
     HWND w = window();
     char b[128];
 
@@ -604,7 +607,19 @@ static void mci(void)
     memset(&o, 0, sizeof o);
     o.lpstrDeviceType = "sequencer";
     o.lpstrElementName = "C:\\MM32.MID";
-    checkv("MCI_OPEN of a MIDI file", 0, mciSendCommandA(0, MCI_OPEN, MCI_OPEN_TYPE | MCI_OPEN_ELEMENT, (DWORD_PTR)&o));
+    o.lpstrAlias = "tune";
+    checkv("MCI_OPEN of a MIDI file", 0, mciSendCommandA(0, MCI_OPEN, MCI_OPEN_TYPE | MCI_OPEN_ELEMENT | MCI_OPEN_ALIAS, (DWORD_PTR)&o));
+    checkv("its alias", o.wDeviceID, mciGetDeviceIDA("tune"));
+    in.lpstrReturn = b;
+    in.dwRetSize = sizeof b;
+    checkv("MCI_INFO", 0, mciSendCommandA(o.wDeviceID, MCI_INFO, MCI_INFO_FILE, (DWORD_PTR)&in));
+    check("its file", !strcmp(b, "C:\\MM32.MID"));
+    memset(&sys, 0, sizeof sys);
+    sys.lpstrReturn = b;
+    sys.dwRetSize = sizeof b;
+    sys.dwNumber = 1;
+    checkv("MCI_SYSINFO", 0, mciSendCommandA(0, MCI_SYSINFO, MCI_SYSINFO_NAME, (DWORD_PTR)&sys));
+    check("the first device", !strcmp(b, "waveaudio"));
     set.dwTimeFormat = MCI_FORMAT_MILLISECONDS;
     checkv("MCI_SET", 0, mciSendCommandA(o.wDeviceID, MCI_SET, MCI_SET_TIME_FORMAT, (DWORD_PTR)&set));
     st.dwItem = MCI_STATUS_LENGTH;
@@ -657,6 +672,7 @@ static void others(void)
     l.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
     checkv("the speakers' line", 0, mixerGetLineInfoA((HMIXEROBJ)m, &l, MIXER_GETLINEINFOF_COMPONENTTYPE));
     check("it has sources", l.cConnections >= 2 && l.cControls >= 2);
+    check("its name, its target", !strcmp(l.szName, "Volume Control") && *l.Target.szPname);
     lc.cbStruct = sizeof lc;
     lc.dwLineID = l.dwLineID;
     lc.dwControlType = MIXERCONTROL_CONTROLTYPE_VOLUME;

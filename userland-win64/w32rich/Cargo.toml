@@ -1,0 +1,16 @@
+[package]
+name = "w32rich"
+description = "The 64-bit W32RICH.DLL: userland/w32rich for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32rich/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

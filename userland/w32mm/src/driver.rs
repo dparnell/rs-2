@@ -11,7 +11,7 @@ pub extern "stdcall" fn mmsystemGetVersion() -> u32 {
 macro_rules! none {
     ($($n:ident($($a:ident),*);)*) => { $(
         #[unsafe(no_mangle)]
-        pub extern "stdcall" fn $n($($a: u32),*) -> u32 { $(let _ = $a;)* 0 }
+        pub extern "stdcall" fn $n($($a: usize),*) -> usize { $(let _ = $a;)* 0 }
     )* };
 }
 
@@ -25,14 +25,14 @@ none! {
 
 /// DefDriverProc: 1 for the messages a driver need not know.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DefDriverProc(_id: u32, _h: u32, m: u32, _p1: u32, _p2: u32) -> u32 {
+pub extern "stdcall" fn DefDriverProc(_id: usize, _h: u32, m: u32, _p1: usize, _p2: usize) -> usize {
     // DRV_LOAD, ENABLE, OPEN, CLOSE, DISABLE, FREE; INSTALL, REMOVE.
-    matches!(m, 1..=6 | 9 | 10) as u32
+    matches!(m, 1..=6 | 9 | 10) as usize
 }
 
 /// DriverCallback(callback, flags, device, message, user, p1, p2).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DriverCallback(f: u32, fl: u32, h: u32, m: u32, user: u32, p1: u32, p2: u32) -> u32 {
+pub extern "stdcall" fn DriverCallback(f: usize, fl: u32, h: u32, m: u32, user: usize, p1: usize, p2: usize) -> u32 {
     use crate::host::*;
     // DCB_*: the types without their shift.
     Callback::new(f, user, (fl & 7) << 16).tell(h, m, p1, p2);

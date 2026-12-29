@@ -126,6 +126,7 @@ fi
 # The x64 builds of W32TEST, MTEST, MTESTM, MCPP, SHLW32, LIB32 and
 # GUI32: W32TST64, MTEST64, MTESTM64, MCPP64, SHLW64, LIB64, GUI64;
 # ADV64, CLIP64, VAR64 and HLINK64: ADV32, CLIP32, VAR32 and HLINK32.
+# ADV64, CLIP64, VAR64 and MM64: ADV32, CLIP32, VAR32 and MM32.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
     # (W32TEST has __try, which GCC does not know.)
@@ -159,6 +160,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     # MSI64: MSI32; MSIEX64: MSIEXEC for x64 packages.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSI64.EXE" "$dir/msi32.c" -lmsi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSIEX64.EXE" "$dir/msiexec.c" -lmsi
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MM64.EXE" "$dir/mm32.c" -lwinmm -lgdi32
     # GUI64: GUI32 for x64.
     (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32

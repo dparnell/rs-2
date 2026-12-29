@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::format::{self, Format};
 use crate::host::*;
 use crate::sys::*;
-use crate::{err, trace};
+use crate::{at, err, trace};
 
 pub const WAVE_MAPPER: u32 = u32::MAX;
 const WAVE_FORMAT_QUERY: u32 = 1;
@@ -21,12 +21,13 @@ pub const WOM_OPEN: u32 = 0x3bb;
 pub const WOM_CLOSE: u32 = 0x3bc;
 pub const WOM_DONE: u32 = 0x3bd;
 
-// WAVEHDR (32 bytes, the same for 16-bit programs).
-pub const HDR_DATA: u32 = 0;
-pub const HDR_LEN: u32 = 4;
-pub const HDR_RECORDED: u32 = 8;
-pub const HDR_FLAGS: u32 = 16;
-const HDR_LOOPS: u32 = 20;
+// WAVEHDR (32 bytes, the same for 16-bit programs; 48 in Win64).
+pub const HDR_DATA: usize = 0;
+pub const HDR_LEN: usize = at(4, 8);
+pub const HDR_RECORDED: usize = at(8, 12);
+pub const HDR_FLAGS: usize = at(16, 24);
+const HDR_LOOPS: usize = at(20, 28);
+pub const HDR_SIZE: u32 = at(32, 48) as u32;
 pub const WHDR_DONE: u32 = 1;
 pub const WHDR_PREPARED: u32 = 2;
 const WHDR_BEGINLOOP: u32 = 4;
@@ -42,9 +43,9 @@ const PIECE_MS: u32 = 40;
 /// A buffer of the program's.
 struct Buffer {
     /// Its header, and the address of it the program is told.
-    hdr: u32,
-    token: u32,
-    data: u32,
+    hdr: usize,
+    token: usize,
+    data: usize,
     len: u32,
     flags: u32,
     loops: u32,
@@ -138,7 +139,7 @@ impl Out {
             n -= n % block;
         }
         if n != 0 {
-            let mut d = f.convert(bytes(b.data + self.off, n));
+            let mut d = f.convert(bytes(b.data + self.off as usize, n));
             let v = (self.volume & 0xffff, self.volume >> 16);
             if v.0 != v.1 {
                 format::balance(&f.dev, v, d.to_mut());
@@ -175,7 +176,7 @@ impl Out {
     }
 
     /// Take off the buffers that have been heard.
-    fn heard(&mut self, done: &mut Vec<(u32, u32)>) {
+    fn heard(&mut self, done: &mut Vec<(usize, usize)>) {
         // Those of a loop under way play again.
         while self.at > 0 && self.looping != Some(0) && self.bufs[0].end.is_some_and(|e| e <= self.played) {
             let b = self.bufs.pop_front().unwrap();
@@ -189,11 +190,12 @@ impl Out {
 }
 
 /// Mark a header as the program's again.
-pub fn give_back(hdr: u32) {
+pub fn give_back(hdr: usize) {
     wr(hdr, HDR_FLAGS, rd(hdr, HDR_FLAGS) & !WHDR_INQUEUE | WHDR_DONE);
 }
 
-extern "stdcall" fn run(h: u32) -> u32 {
+extern "stdcall" fn run(h: usize) -> u32 {
+    let h = h as u32;
     urgent();
     let me = unsafe { GetCurrentThreadId() };
     let mut done = Vec::new();
@@ -241,7 +243,7 @@ fn device(id: u32) -> bool {
 }
 
 /// WAVEOUTCAPS (A: 52 bytes, W: 84) or WAVEINCAPS (48, 80).
-pub fn wave_caps(id: u32, p: u32, cb: u32, wide: bool, out: bool) -> u32 {
+pub fn wave_caps(id: u32, p: usize, cb: u32, wide: bool, out: bool) -> u32 {
     let name = match (id == WAVE_MAPPER, out) {
         (true, true) => "Microsoft Sound Mapper",
         (true, false) => "Microsoft Sound Mapper",
@@ -249,7 +251,7 @@ pub fn wave_caps(id: u32, p: u32, cb: u32, wide: bool, out: bool) -> u32 {
         (_, false) => "rs2 Audio Input",
     };
     let mut c = [0u8; 84];
-    let b = c.as_mut_ptr() as u32;
+    let b = c.as_mut_ptr() as usize;
     let n = if wide { 72 } else { 40 };
     // MM_MICROSOFT, version 5.0.
     wr16(b, 0, 1);
@@ -266,11 +268,11 @@ pub fn wave_caps(id: u32, p: u32, cb: u32, wide: bool, out: bool) -> u32 {
     } else {
         n + 8
     };
-    put(p, cb.min(size), &c);
+    put(p, cb.min(size as u32), &c);
     0
 }
 
-fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
+fn caps(id: u32, p: usize, cb: u32, wide: bool) -> u32 {
     if !device(id) {
         return err::BADDEVICEID;
     }
@@ -281,17 +283,17 @@ fn caps(id: u32, p: u32, cb: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutGetDevCapsA(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, false)
+pub extern "stdcall" fn waveOutGetDevCapsA(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutGetDevCapsW(id: u32, p: u32, cb: u32) -> u32 {
-    caps(id, p, cb, true)
+pub extern "stdcall" fn waveOutGetDevCapsW(id: usize, p: usize, cb: u32) -> u32 {
+    caps(id as u32, p, cb, true)
 }
 
 /// Open the device; `cb16` marks a 16-bit program's callback.
-pub fn open(ph: *mut u32, id: u32, fmt: u32, cb: Callback, flags: u32) -> u32 {
+pub fn open(ph: *mut usize, id: u32, fmt: usize, cb: Callback, flags: u32) -> u32 {
     if waveOutGetNumDevs() == 0 || id != 0 && id != WAVE_MAPPER {
         return if waveOutGetNumDevs() == 0 && id == WAVE_MAPPER { err::NODRIVER } else { err::BADDEVICEID };
     }
@@ -336,20 +338,20 @@ pub fn open(ph: *mut u32, id: u32, fmt: u32, cb: Callback, flags: u32) -> u32 {
     });
     o.set_volume(VOLUME.load(Ordering::Relaxed));
     OUTS.with(|v| v.push(o));
-    if !spawn(run, h) {
+    if !spawn(run, h as usize) {
         OUTS.with(|v| v.retain(|o| o.id != h));
         unsafe { Rs2AudioClose(stream) };
         return err::NOMEM;
     }
     trace!("waveOutOpen {:?} -> {h:x}", f.app);
-    unsafe { ph.write_unaligned(h) };
+    unsafe { ph.write_unaligned(crate::handle(h)) };
     cb.tell(h, WOM_OPEN, 0, 0);
     0
 }
 
 /// waveOutOpen(handle, device, format, callback, instance, flags).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn waveOutOpen(ph: *mut u32, id: u32, fmt: u32, cb: u32, inst: u32, flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn waveOutOpen(ph: *mut usize, id: u32, fmt: usize, cb: usize, inst: usize, flags: u32) -> u32 {
     open(ph, id, fmt, Callback::new(cb, inst, flags & !CALL16), flags)
 }
 
@@ -384,11 +386,11 @@ pub extern "stdcall" fn waveOutClose(h: u32) -> u32 {
 }
 
 /// waveOut- and waveInPrepareHeader.
-pub fn prepare(known: bool, p: u32, cb: u32) -> u32 {
+pub fn prepare(known: bool, p: usize, cb: u32) -> u32 {
     if !known {
         return err::INVALHANDLE;
     }
-    if p == 0 || cb < 32 {
+    if p == 0 || cb < HDR_SIZE {
         return err::INVALPARAM;
     }
     let f = rd(p, HDR_FLAGS);
@@ -399,11 +401,11 @@ pub fn prepare(known: bool, p: u32, cb: u32) -> u32 {
     0
 }
 
-pub fn unprepare(known: bool, p: u32, cb: u32) -> u32 {
+pub fn unprepare(known: bool, p: usize, cb: u32) -> u32 {
     if !known {
         return err::INVALHANDLE;
     }
-    if p == 0 || cb < 32 {
+    if p == 0 || cb < HDR_SIZE {
         return err::INVALPARAM;
     }
     let f = rd(p, HDR_FLAGS);
@@ -415,18 +417,18 @@ pub fn unprepare(known: bool, p: u32, cb: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutPrepareHeader(h: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveOutPrepareHeader(h: u32, p: usize, cb: u32) -> u32 {
     prepare(with(h, |_| ()).is_some(), p, cb)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutUnprepareHeader(h: u32, p: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveOutUnprepareHeader(h: u32, p: usize, cb: u32) -> u32 {
     unprepare(with(h, |_| ()).is_some(), p, cb)
 }
 
 /// Queue a buffer: its header at `p`, which the program knows as `token`,
 /// the data at `data`.
-pub fn write(h: u32, p: u32, token: u32, data: u32) -> u32 {
+pub fn write(h: u32, p: usize, token: usize, data: usize) -> u32 {
     let r = with(h, |o| {
         let f = rd(p, HDR_FLAGS);
         if f & WHDR_PREPARED == 0 {
@@ -445,11 +447,11 @@ pub fn write(h: u32, p: u32, token: u32, data: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutWrite(h: u32, p: u32, cb: u32) -> u32 {
-    if p == 0 || cb < 32 {
+pub extern "stdcall" fn waveOutWrite(h: u32, p: usize, cb: u32) -> u32 {
+    if p == 0 || cb < HDR_SIZE {
         return err::INVALPARAM;
     }
-    write(h, p, p, rd(p, HDR_DATA))
+    write(h, p, p, rdp(p, HDR_DATA))
 }
 
 fn pause(h: u32, on: bool) -> u32 {
@@ -503,7 +505,7 @@ pub extern "stdcall" fn waveOutBreakLoop(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutGetPosition(h: u32, t: u32, cb: u32) -> u32 {
+pub extern "stdcall" fn waveOutGetPosition(h: u32, t: usize, cb: u32) -> u32 {
     if t == 0 || cb < 8 {
         return err::INVALPARAM;
     }
@@ -579,7 +581,7 @@ pub extern "stdcall" fn waveOutGetID(h: u32, p: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutMessage(_h: u32, _m: u32, _a: u32, _b: u32) -> u32 {
+pub extern "stdcall" fn waveOutMessage(_h: u32, _m: u32, _a: usize, _b: usize) -> u32 {
     err::NOTSUPPORTED
 }
 
@@ -615,7 +617,7 @@ fn error_text(e: u32) -> Option<&'static str> {
     })
 }
 
-pub fn put_error_text(e: u32, p: u32, cc: u32, wide: bool) -> u32 {
+pub fn put_error_text(e: u32, p: usize, cc: u32, wide: bool) -> u32 {
     if p == 0 || cc == 0 {
         return err::INVALPARAM;
     }
@@ -625,11 +627,11 @@ pub fn put_error_text(e: u32, p: u32, cc: u32, wide: bool) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutGetErrorTextA(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn waveOutGetErrorTextA(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn waveOutGetErrorTextW(e: u32, p: u32, cc: u32) -> u32 {
+pub extern "stdcall" fn waveOutGetErrorTextW(e: u32, p: usize, cc: u32) -> u32 {
     put_error_text(e, p, cc, true)
 }

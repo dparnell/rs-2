@@ -1,0 +1,20 @@
+[package]
+name = "w32mm"
+description = "The 64-bit W32MM.DLL: userland/w32mm for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32mm/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+mmfmt = { path = "../../crates/mmfmt" }
+midi = { path = "../../crates/midi" }
+winmci = { path = "../../crates/winmci" }
+libm = "0.2"
+
+[build-dependencies]
+w64build = { path = "../w64build" }
