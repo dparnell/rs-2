@@ -549,8 +549,8 @@ fn name_ptr(v: &[u8]) -> *const u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEventA(_sa: usize, manual: i32, initial: i32, name: *const u8) -> usize {
-    crate::handle(named(
+pub extern "stdcall" fn CreateEventA(sa: usize, manual: i32, initial: i32, name: *const u8) -> usize {
+    let h = crate::handle(named(
         name,
         crate::shared::EVENT,
         |e| {
@@ -558,7 +558,8 @@ pub extern "stdcall" fn CreateEventA(_sa: usize, manual: i32, initial: i32, name
             e.state = (initial != 0) as i32;
         },
         || Waitable::new(Kind::Event { manual: manual != 0, signaled: initial != 0 }),
-    ))
+    ));
+    handles::with_sa(h, sa)
 }
 
 #[unsafe(no_mangle)]
@@ -623,7 +624,7 @@ pub extern "stdcall" fn PulseEvent(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateMutexA(_sa: usize, owned: i32, name: *const u8) -> usize {
+pub extern "stdcall" fn CreateMutexA(sa: usize, owned: i32, name: *const u8) -> usize {
     let me = tid();
     let pid = crate::shared::pid();
     let h = named(
@@ -638,7 +639,7 @@ pub extern "stdcall" fn CreateMutexA(_sa: usize, owned: i32, name: *const u8) ->
         },
         || Waitable::new(Kind::Mutex { owner: if owned != 0 { me } else { 0 }, count: (owned != 0) as u32 }),
     );
-    crate::handle(h)
+    handles::with_sa(crate::handle(h), sa)
 }
 
 #[unsafe(no_mangle)]
@@ -695,11 +696,11 @@ pub extern "stdcall" fn ReleaseMutex(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateSemaphoreA(_sa: usize, initial: i32, max: i32, name: *const u8) -> usize {
+pub extern "stdcall" fn CreateSemaphoreA(sa: usize, initial: i32, max: i32, name: *const u8) -> usize {
     if max <= 0 || initial < 0 || initial > max {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    crate::handle(named(
+    let h = crate::handle(named(
         name,
         crate::shared::SEMAPHORE,
         |e| {
@@ -707,7 +708,8 @@ pub extern "stdcall" fn CreateSemaphoreA(_sa: usize, initial: i32, max: i32, nam
             e.max = max;
         },
         || Waitable::new(Kind::Semaphore { count: initial, max }),
-    ))
+    ));
+    handles::with_sa(h, sa)
 }
 
 #[unsafe(no_mangle)]

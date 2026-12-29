@@ -76,6 +76,8 @@ impl Chan {
 struct Inner {
     state: u32,
     generation: u32,
+    /// The process that opened the client end.
+    client: u32,
     to_client: Chan,
     to_server: Chan,
     /// Event semaphores attached with DosSetNPipeSem: (handle, key) for the
@@ -137,6 +139,11 @@ fn instances(name: &str) -> Vec<Arc<Instance>> {
     PIPES.lock().iter().filter(|i| i.name == name).cloned().collect()
 }
 
+/// The process that calls.
+fn caller() -> u32 {
+    crate::task::sched::current_opt().and_then(|t| t.process()).map_or(0, |p| p.pid)
+}
+
 /// DosCreateNPipe: a new instance, listening for a client.
 pub fn create(name: String, open_mode: u32, pipe_mode: u32, out_size: u32, in_size: u32, wait_ms: u32) -> Result<Arc<End>, u32> {
     if open_mode & 3 > NP_ACCESS_DUPLEX {
@@ -165,7 +172,7 @@ pub fn create(name: String, open_mode: u32, pipe_mode: u32, out_size: u32, in_si
         d.retain(|(n, _)| *n != name);
         d.push((name.clone(), if wait_ms == 0 { 50 } else { wait_ms }));
     }
-    let owner = crate::task::sched::current_opt().and_then(|t| t.process()).map_or(0, |p| p.pid);
+    let owner = caller();
     let inst = Arc::new(Instance {
         name,
         owner,
@@ -176,6 +183,7 @@ pub fn create(name: String, open_mode: u32, pipe_mode: u32, out_size: u32, in_si
         inner: SpinLock::new(Inner {
             state: NP_STATE_LISTENING,
             generation: 0,
+            client: 0,
             to_client: Chan::default(),
             to_server: Chan::default(),
             sem: [None, None],
@@ -204,6 +212,7 @@ pub fn open(name: &str) -> Result<Arc<End>, u32> {
         }
         g.state = NP_STATE_CONNECTED;
         g.generation = g.generation.wrapping_add(1);
+        g.client = caller();
         let generation = g.generation;
         drop(g);
         inst.notify();
@@ -521,6 +530,15 @@ impl End {
             NP_STATE_CLOSING => err::BROKEN_PIPE,
             _ => ERROR_PIPE_NOT_CONNECTED,
         }
+    }
+
+    /// The process at the server's or the client's end; None: no client.
+    pub fn peer(&self, server: bool) -> Option<u32> {
+        if server {
+            return Some(self.inst.owner);
+        }
+        let g = self.inst.inner.lock();
+        (g.state == NP_STATE_CONNECTED || g.state == NP_STATE_CLOSING).then_some(g.client)
     }
 
     /// DosDisConnectNPipe (server): drop the client and discard data.

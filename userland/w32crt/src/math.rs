@@ -713,3 +713,88 @@ pub extern "C" fn __fpecode() -> *mut i32 {
 pub extern "C" fn _matherr(_e: usize) -> i32 {
     0
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nextafter(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    if x == y {
+        return y;
+    }
+    if x == 0.0 {
+        return f64::from_bits(1).copysign(y);
+    }
+    // Away from 0 when both go the same way.
+    f64::from_bits(if (y > x) == (x > 0.0) { x.to_bits() + 1 } else { x.to_bits() - 1 })
+}
+
+/// x * y + z: the product and the sum with what their rounding lost.
+#[unsafe(no_mangle)]
+pub extern "C" fn fma(x: f64, y: f64, z: f64) -> f64 {
+    let p = x * y;
+    let whole = p + z;
+    // Too large or small to be split, or not finite.
+    if !whole.is_finite() || x.abs() > 1e150 || y.abs() > 1e150 || (p.abs() < 1e-250 && p != 0.0) {
+        return whole;
+    }
+    let split = |a: f64| {
+        let c = 134_217_729.0 * a;
+        let hi = c - (c - a);
+        (hi, a - hi)
+    };
+    let ((a, b), (c, d)) = (split(x), split(y));
+    let low = ((a * c - p) + a * d + b * c) + b * d;
+    let t = whole - p;
+    let lost = (p - (whole - t)) + (z - t);
+    whole + (lost + low)
+}
+
+const TWO_OVER_SQRT_PI: f64 = 1.128_379_167_095_512_6;
+
+/// erf below 1.5 by its series, erfc from there on by its continued
+/// fraction.
+fn erf_series(x: f64) -> f64 {
+    let (mut term, mut sum, mut n) = (x, x, 0.0);
+    while term.abs() > sum.abs() * 1e-17 && n < 100.0 {
+        n += 1.0;
+        term *= 2.0 * x * x / (2.0 * n + 1.0);
+        sum += term;
+    }
+    TWO_OVER_SQRT_PI * exp_f(-x * x) * sum
+}
+
+fn erfc_fraction(x: f64) -> f64 {
+    if x > 27.3 {
+        return 0.0;
+    }
+    let mut f = x;
+    for k in (1..=150).rev() {
+        f = x + k as f64 / 2.0 / f;
+    }
+    TWO_OVER_SQRT_PI / 2.0 * exp_f(-x * x) / f
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn erf(x: f64) -> f64 {
+    if x.is_nan() {
+        x
+    } else if x.abs() < 1.5 {
+        erf_series(x)
+    } else {
+        (1.0 - erfc_fraction(x.abs())).copysign(x)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn erfc(x: f64) -> f64 {
+    if x.is_nan() {
+        x
+    } else if x.abs() < 1.5 {
+        1.0 - erf_series(x)
+    } else if x < 0.0 {
+        2.0 - erfc_fraction(-x)
+    } else {
+        erfc_fraction(x)
+    }
+}

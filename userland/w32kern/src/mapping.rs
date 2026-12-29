@@ -55,6 +55,19 @@ fn let_go(a: u32) -> bool {
     })
 }
 
+impl Mapping {
+    /// Its shared memory and size, if it is of that.
+    pub fn memory(&self) -> Option<(u32, u32)> {
+        (self.shared != 0).then_some((self.shared, self.size))
+    }
+}
+
+/// The parent's mapping of shared memory.
+pub fn inherited(a: u32, size: u32) -> Option<Mapping> {
+    let p = a as *mut u8;
+    (unsafe { os2::DosGetSharedMem(p, os2::PAG_READ | os2::PAG_WRITE) } == 0).then(|| shared_mapping(p, size))
+}
+
 impl Drop for Mapping {
     fn drop(&mut self) {
         if let Some(hf) = self.hf {
@@ -104,7 +117,11 @@ fn file_size(hf: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: usize, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> usize {
+pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, sa: usize, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> usize {
+    handles::with_sa(unsafe { create(h, prot, size_hi, size_lo, name) }, sa)
+}
+
+unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> usize {
     if size_hi != 0 {
         return fail(err::NOT_ENOUGH_MEMORY, 0);
     }

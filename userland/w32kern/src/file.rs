@@ -219,6 +219,13 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     let existed = action == 1 || action == 3;
     set_error(if existed && (disposition == OPEN_ALWAYS || disposition == CREATE_ALWAYS) { err::ALREADY_EXISTS } else { 0 });
     let h = handles::add(Obj::File { hf });
+    if inherit {
+        handles::set_inherit(h, true);
+    }
+    // FILE_FLAG_OVERLAPPED
+    if flags & 0x4000_0000 != 0 && GetFileType(crate::handle(h) as u32) == 3 {
+        crate::overlapped::register(hf);
+    }
     if file_trace() {
         crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) -> {h:#x}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
     }
@@ -234,13 +241,20 @@ pub unsafe extern "stdcall" fn CreateFileW(name: *const u16, access: u32, share:
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: usize) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    if crate::overlapped::is(hf) {
+        return crate::overlapped::read(hf, buf, n, read, ov);
+    }
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
     let at = unsafe { at_offset(hf, ov as u32) };
     let mut got = 0u32;
-    let rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
+    let mut rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     drop(at);
+    // A named pipe whose other end is closed.
+    if rc == 0 && got == 0 && n != 0 && GetFileType(h) == 3 && crate::overlapped::broken(hf) {
+        rc = 109;
+    }
     if !read.is_null() {
         unsafe { *read = got };
     }
@@ -260,6 +274,9 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: usize) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    if crate::overlapped::is(hf) {
+        return crate::overlapped::write(hf, buf, n, written, ov);
+    }
     let at = unsafe { at_offset(hf, ov as u32) };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
@@ -275,7 +292,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
 /// Offset and OffsetHigh (this word of 32 bits), and hEvent (this word as
 /// wide as a pointer).
 const OV_OFFSET: usize = 2 * size_of::<usize>() / 4;
-const OV_EVENT: usize = 2 + 8 / size_of::<usize>();
+pub const OV_EVENT: usize = 2 + 8 / size_of::<usize>();
 
 /// ReadFileEx and WriteFileEx: the transfer is done now, the completion
 /// routine called in the thread's next alertable wait. Their OVERLAPPED's
@@ -341,45 +358,35 @@ static POSITIONED: crate::Lock = crate::Lock::new();
 
 /// The OVERLAPPED's result (Internal: the status, InternalHigh: the bytes)
 /// and its event (+16) signalled, as for an I/O that completed at once.
-unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
+pub unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
     if ov == 0 {
         return;
     }
     let p = ov as *mut usize;
     unsafe {
-        p.write(match rc {
-            0 => 0,
-            err::HANDLE_EOF => 0xC000_0011,
-            _ => 0xC000_0001,
-        });
-        p.add(1).write(n as usize);
+        // (Once the status is there the OVERLAPPED may go.)
         let ev = p.add(OV_EVENT).read() as u32;
+        let pending = p.read() == 0x103;
+        p.add(1).write(n as usize);
+        p.write_volatile(crate::overlapped::status_of(rc));
         if ev & !1 != 0 {
             crate::sync::SetEvent(ev & !1);
         }
         // (One that fails at once has no packet.)
-        if rc == 0 {
-            crate::pool::transferred(hf, ov as usize, ev as usize, n);
+        if rc == 0 || pending {
+            crate::pool::transferred(hf, ov as usize, ev as usize, n, win_error(rc));
         }
     }
 }
 
-/// GetOverlappedResult(h, ov, pcb, wait): the transfer (always done).
+/// GetOverlappedResult(h, ov, pcb, wait): the transfer (done, unless it
+/// is a pipe's, overlapped.rs).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: usize, n: *mut u32, _wait: i32) -> i32 {
+pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: usize, n: *mut u32, wait: i32) -> i32 {
     if ov == 0 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
-    let p = ov as *const usize;
-    unsafe {
-        if !n.is_null() {
-            *n = p.add(1).read() as u32;
-        }
-        if p.read() != 0 {
-            return fail(err::GEN_FAILURE, FALSE);
-        }
-    }
-    TRUE
+    crate::overlapped::result(ov, n, wait != 0)
 }
 
 #[unsafe(no_mangle)]
@@ -542,6 +549,25 @@ pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
+/// A file's index, from its path below the root (as the kernel's
+/// Rs2W32FileId makes it).
+pub fn path_id(p: &[u8]) -> u64 {
+    p.iter().fold(0xcbf2_9ce4_8422_2325, |x, c| (x ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The full path of a handle's file or directory.
+pub fn handle_path(h: u32) -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        #[link_name = "RS2API.452"]
+        fn Rs2W32FilePath(hf: u32, buf: *mut u8, cb: u32) -> u32;
+    }
+    if let Some(Obj::Dir(p)) = handles::get(h) {
+        return Some(p.to_vec());
+    }
+    let mut b = [0u8; 520];
+    (unsafe { Rs2W32FilePath(handles::file(h)?, b.as_mut_ptr(), b.len() as u32) } == 0).then(|| unsafe { cstr(b.as_ptr()) }.to_vec())
+}
+
 /// BY_HANDLE_FILE_INFORMATION.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32) -> i32 {
@@ -554,11 +580,7 @@ pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32
     // handles are of one file (WPF does with each font it opens).
     let mut id = [0u32; 3];
     if let Some(Obj::Dir(p)) = handles::get(h) {
-        // (As the kernel makes it.)
-        let mut x = 0xcbf2_9ce4_8422_2325u64;
-        for c in p.get(3..).unwrap_or(&[]).iter() {
-            x = (x ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3);
-        }
+        let x = path_id(p.get(3..).unwrap_or(&[]));
         id = [p.first().map_or(0, |c| (c.to_ascii_uppercase() as u32).wrapping_sub(65)), x as u32, (x >> 32) as u32];
     } else if let Some(hf) = handles::file(h) {
         unsafe { Rs2W32FileId(hf, id.as_mut_ptr()) };
@@ -1344,7 +1366,10 @@ struct FileLockL {
 }
 
 fn range(lo: u32, hi: u32, len_lo: u32, len_hi: u32) -> FileLockL {
-    FileLockL { offset: ((hi as u64) << 32 | lo as u64) as i64, range: ((len_hi as u64) << 32 | len_lo as u64) as i64 }
+    let offset = ((hi as u64) << 32 | lo as u64).min(i64::MAX as u64);
+    let range = (len_hi as u64) << 32 | len_lo as u64;
+    // (All of a file is 0xffffffffffffffff bytes for many programs.)
+    FileLockL { offset: offset as i64, range: range.min(i64::MAX as u64 - offset) as i64 }
 }
 
 /// Lock (or unlock) a range: exclusive or shared, waiting (`ms`) or not.

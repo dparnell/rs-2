@@ -173,11 +173,6 @@ pub extern "stdcall" fn ReadDirectoryChangesW(_h: u32, _buf: usize, _n: u32, _su
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CancelIo(_h: u32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn BackupRead(_h: u32, _buf: usize, _n: u32, _read: *mut u32, _abort: i32, _sec: i32, _ctx: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
@@ -195,15 +190,15 @@ pub extern "stdcall" fn DeviceIoControl(_h: u32, _code: u32, _inb: usize, _inn: 
 // ---- Pipes ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, _sa: usize, size: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, sa: usize, size: u32) -> i32 {
     let (mut r, mut w) = (0u32, 0u32);
     let rc = unsafe { os2::DosCreatePipe(&mut r, &mut w, if size == 0 { 4096 } else { size }) };
     if rc != 0 {
         return fail(crate::win_error(rc), FALSE);
     }
     unsafe {
-        *read = crate::handle(handles::add(Obj::File { hf: r }));
-        *write = crate::handle(handles::add(Obj::File { hf: w }));
+        *read = handles::with_sa(crate::handle(handles::add(Obj::File { hf: r })), sa);
+        *write = handles::with_sa(crate::handle(handles::add(Obj::File { hf: w })), sa);
     }
     TRUE
 }

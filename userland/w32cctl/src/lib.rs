@@ -41,6 +41,7 @@ mod status;
 mod subclass;
 mod stdimages;
 mod tab;
+mod taskdlg;
 mod toolbar;
 mod tooltip;
 mod trackbar;

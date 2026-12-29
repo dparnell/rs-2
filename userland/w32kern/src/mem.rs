@@ -322,7 +322,10 @@ const HEAP_ZERO_MEMORY: u32 = 0x08;
 const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x10;
 const HEAP_CREATE_ENABLE_EXECUTE: u32 = 0x4_0000;
 const HDR: usize = 16;
-const HEAP_MAGIC: u32 = 0x5048_3257; // "W2HP"
+/// A block's header: this and its heap's index, its place in the heap's
+/// list, its size and what was allocated (HeapReAlloc shrinks a block in
+/// place).
+const HEAP_MAGIC: u32 = 0x5048_0000; // "HP"
 
 /// A heap: its blocks (for HeapDestroy). Heap handles are 1-based
 /// indexes with a tag, the process heap is the first.
@@ -354,10 +357,8 @@ fn heap_alloc(i: usize, n: usize, zero: bool) -> usize {
         return 0;
     }
     unsafe {
-        (p as *mut u32).write(HEAP_MAGIC);
-        (p as *mut u32).add(1).write(i as u32);
+        (p as *mut u32).write(HEAP_MAGIC | i as u32);
         (p as *mut u32).add(2).write(n as u32);
-        // What was allocated: HeapReAlloc shrinks a block in place.
         (p as *mut u32).add(3).write(n as u32);
     }
     let user = p as usize + HDR;
@@ -368,6 +369,7 @@ fn heap_alloc(i: usize, n: usize, zero: bool) -> usize {
     }
     HEAPS.with(|hs| {
         if let Some(Some(b)) = hs.get_mut(i) {
+            unsafe { (p as *mut u32).add(1).write(b.len() as u32) };
             b.push(user);
         }
     });
@@ -380,7 +382,7 @@ fn block(p: usize) -> Option<(usize, usize)> {
         return None;
     }
     let h = (p - HDR) as *const u32;
-    unsafe { (h.read() == HEAP_MAGIC).then(|| (h.add(1).read() as usize, h.add(2).read() as usize)) }
+    unsafe { (h.read() & 0xffff_0000 == HEAP_MAGIC).then(|| (h.read() as usize & 0xffff, h.add(2).read() as usize)) }
 }
 
 /// The bytes allocated for a block (its size, or more after a shrinking
@@ -392,13 +394,23 @@ fn capacity(p: usize) -> usize {
 fn heap_free(p: usize) -> bool {
     let Some((i, _)) = block(p) else { return false };
     let n = capacity(p);
-    HEAPS.with(|hs| {
-        if let Some(Some(b)) = hs.get_mut(i) {
-            if let Some(k) = b.iter().rposition(|&x| x == p) {
-                b.swap_remove(k);
-            }
+    // Its place in the list is in its header, and the last block takes it.
+    // (Programs have hundreds of thousands of blocks: Sublime Text.)
+    let mine = HEAPS.with(|hs| {
+        let Some(Some(b)) = hs.get_mut(i) else { return false };
+        let k = unsafe { ((p - HDR) as *const u32).add(1).read() } as usize;
+        if b.get(k) != Some(&p) {
+            return false;
         }
+        b.swap_remove(k);
+        if let Some(&moved) = b.get(k) {
+            unsafe { ((moved - HDR) as *mut u32).add(1).write(k as u32) };
+        }
+        true
     });
+    if !mine {
+        return false;
+    }
     unsafe {
         ((p - HDR) as *mut u32).write(0);
         alloc::alloc::dealloc((p - HDR) as *mut u8, layout(n));

@@ -1,7 +1,9 @@
 //! The program heap. Small blocks (up to [`SMALL`] bytes) come from a
 //! free list for each size, filled a few KB at a time, and go back to it,
-//! so taking and freeing one is quick however many there are; others from
-//! an address-ordered free list over memory obtained with DosAllocMem.
+//! so taking and freeing one is quick however many there are; middling ones
+//! (up to [`MIDDLE`]) likewise, with eight sizes from each power of two to
+//! the next; others from an address-ordered free list over memory obtained
+//! with DosAllocMem.
 //! Large requests get their own memory object.
 
 use core::alloc::{GlobalAlloc, Layout};
@@ -14,7 +16,9 @@ const CHUNK: usize = 1 << 20;
 const LARGE: usize = 256 * 1024;
 const MIN: usize = 16;
 const SMALL: usize = 1024;
-const BINS: usize = SMALL / MIN;
+const MIDDLE: usize = 32 * 1024;
+/// Up to 1024 by MIN; 8 each up to 2, 4, 8, 16 and 32 KB.
+const BINS: usize = SMALL / MIN + 5 * 8;
 /// What a bin takes from the general list at once, at least.
 const FILL: usize = 4096;
 
@@ -26,7 +30,7 @@ struct Free {
 
 struct Heap {
     head: *mut Free,
-    /// Free blocks of MIN, 2 * MIN... bytes, linked by their first word.
+    /// Free blocks of a size each (`class`), linked by their first word.
     bins: [*mut *mut u8; BINS],
 }
 
@@ -67,15 +71,28 @@ fn round(size: usize) -> usize {
     size.max(MIN).next_multiple_of(MIN)
 }
 
+/// The bin for blocks of `n` bytes (a multiple of MIN, up to MIDDLE), and
+/// the size of its blocks.
+fn class(n: usize) -> (usize, usize) {
+    if n <= SMALL {
+        return (n / MIN - 1, n);
+    }
+    // 2^k < n <= 2^(k+1), in steps of an eighth of 2^k.
+    let k = (n - 1).ilog2() as usize;
+    let step = 1usize << (k - 3);
+    let i = (n - (1 << k)).div_ceil(step);
+    (SMALL / MIN + (k - 10) * 8 + i - 1, (1 << k) + i * step)
+}
+
 impl Heap {
     unsafe fn take(&mut self, size: usize, align: usize) -> *mut u8 {
         let n = round(size);
-        if n > SMALL || align > MIN {
+        if n > MIDDLE || align > MIN {
             return unsafe { self.alloc(n, align) };
         }
-        let bin = n / MIN - 1;
+        let (bin, n) = class(n);
         if self.bins[bin].is_null() {
-            let count = (FILL / n).max(4);
+            let count = if n <= SMALL { (FILL / n).max(4) } else { (2 * FILL / n).max(1) };
             let p = unsafe { self.alloc(n * count, MIN) };
             if p.is_null() {
                 return p;
@@ -93,12 +110,13 @@ impl Heap {
 
     unsafe fn give(&mut self, p: *mut u8, size: usize, align: usize) {
         let n = round(size);
-        if n > SMALL || align > MIN {
+        if n > MIDDLE || align > MIN {
             return unsafe { self.insert(p as usize, n) };
         }
         let b = p as *mut *mut u8;
-        unsafe { *b = self.bins[n / MIN - 1] as *mut u8 };
-        self.bins[n / MIN - 1] = b;
+        let bin = class(n).0;
+        unsafe { *b = self.bins[bin] as *mut u8 };
+        self.bins[bin] = b;
     }
 
     unsafe fn insert(&mut self, addr: usize, size: usize) {

@@ -514,6 +514,8 @@ static void peb(void)
     check(*(HANDLE *)(p + 0x10 + 3 * w) == GetStdHandle(STD_OUTPUT_HANDLE), "... the standard output");
     check(!lstrcmpW(*(WCHAR **)(p + 0x10 + 13 * w), GetCommandLineW()), "... the command line");
     check(*(WORD *)(p + 0x10 + 12 * w) == 2 * lstrlenW(GetCommandLineW()), "... its length");
+    CRITICAL_SECTION *lock = *(CRITICAL_SECTION **)(peb + (w == 8 ? 0x110 : 0xa0));
+    check(lock && lock->OwningThread == 0, "PEB: LoaderLock, which nobody holds");
 }
 
 int main(int argc, char **argv)

@@ -29,9 +29,15 @@ struct Proc {
     /// The show state the starter asked for (SW_*), 0 for none:
     /// STARTUPINFO's wShowWindow with STARTF_USESHOWWINDOW.
     show: u32,
+    /// What the parent said of the handles inherited (handles::VAR).
+    handles: Vec<u8>,
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
+pub fn given_handles() -> Vec<u8> {
+    P.with(|x| core::mem::take(&mut x.handles))
+}
+
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new() });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -90,6 +96,7 @@ pub fn init() {
         let e = env.remove(i);
         e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
     });
+    let given = env.iter().position(|e| key_of(e) == handles::VAR).map(|i| env.remove(i));
     // CONFIG.SYS's TZ is in OS/2's form, which Microsoft's C runtimes read
     // as nonsense ("AEST-10..." as UTC). Windows sets none: they ask
     // GetTimeZoneInformation then. OS/2 programs started from here get it.
@@ -117,6 +124,7 @@ pub fn init() {
         x.env = env;
         x.tz = tz;
         x.pid = pib.pid;
+        x.handles = given.map_or(Vec::new(), |e| e[handles::VAR.len() + 1..].to_vec());
     });
 }
 
@@ -149,6 +157,14 @@ pub fn parameters() {
         string(image + 2 * W, &x.cmdline_w);
     });
     unsafe { ((peb + 4 * W) as *mut usize).write(p) };
+    // LoaderLock: a critical section nobody is in. (Crash reporters,
+    // Sublime Text's, look there whether the thread that ends is loading
+    // a DLL.)
+    static LOADER_LOCK: crate::Global<[usize; 6]> = crate::Global::new([0; 6]);
+    LOADER_LOCK.with(|l| unsafe {
+        crate::sync::InitializeCriticalSection(l.as_mut_ptr().cast());
+        ((peb + if W == 8 { 0x110 } else { 0xa0 }) as *mut usize).write(l.as_ptr() as usize);
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -606,6 +622,15 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, v);
     }
+    let mut slots = Vec::new();
+    if inherit != 0 {
+        let (var, s) = handles::for_child();
+        slots = s;
+        if !var.is_empty() {
+            let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+            env_b.splice(at..at, [handles::VAR, b"=", &var, b"\0"].concat());
+        }
+    }
     // STARTF_USESTDHANDLES: the child's standard handles, through the
     // parent's 0, 1 and 2 for the moment of the start.
     let mut saved: [Option<u32>; 3] = [None; 3];
@@ -678,6 +703,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         return fail(win_error(rc), FALSE);
     }
     let pid = res.code_terminate;
+    for s in slots {
+        crate::shared::hold(s, pid);
+    }
     if debug && !crate::debug::supported(pid) {
         unsafe { Rs2W32KillProcess(pid, 1) };
         return fail(err::NOT_SUPPORTED, FALSE);
@@ -785,7 +813,15 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenProcess(_access: u32, _inherit: i32, pid: u32) -> usize {
+pub extern "stdcall" fn OpenProcess(_access: u32, inherit: i32, pid: u32) -> usize {
+    let h = open(pid);
+    if inherit != 0 {
+        handles::set_inherit(h as u32, true);
+    }
+    h
+}
+
+fn open(pid: u32) -> usize {
     if pid == GetCurrentProcessId() {
         return crate::handle(handles::add(Obj::Wait(current_process_object())));
     }
