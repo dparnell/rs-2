@@ -42,9 +42,9 @@ programs unmodified, natively, on 64-bit PCs.
 - 64-bit native programs, Presentation Manager ones included, in C, C++
   and Rust; see [docs/API64.md](docs/API64.md).
 - Windows programs without Windows: 16-bit Windows 3.x programs (NE) and
-  32-bit Windows programs (PE) run natively as OS/2 processes on rs2's
-  own Windows DLLs, written in Rust: Delphi 1.0 and 7, Office 2000 and
-  Visual Studio 2010 among them. The first 64-bit ones (PE32+) run too:
+  32-bit and 64-bit Windows programs (PE, PE32+) run natively as OS/2
+  processes on rs2's own Windows DLLs, written in Rust: Delphi 1.0 and 7,
+  Office 2000 and Visual Studio 2010 among them, and in 64 bits so far
   7-Zip and PuTTY ([docs/WIN64.md](docs/WIN64.md)). See
   [Tested programs](#tested-programs) and
   [Windows programs](#windows-programs).
@@ -175,16 +175,28 @@ Every program, with notes:
 Every program, with notes: [docs/WIN32.md](docs/WIN32.md#office-2000).
 Which Windows functions are there: [Windows programs](#windows-programs).
 
+### Win64 programs
+
+| Program | State | What was tested |
+|---------|-------|-----------------|
+| 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
+| PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
+
+These two are the only 64-bit programs of others tried so far; the rest is
+checked with rs2's own test programs. Notes:
+[docs/WIN64.md](docs/WIN64.md#what-stage-2-showed).
+
 ## Building
 
 ### Requirements
 
-- **Rust**, stable, through [rustup](https://rustup.rs), with four
-  extra targets: the UEFI loader, the kernel, and the 32-bit and 64-bit
-  OS/2 programs and DLLs:
+- **Rust**, stable, through [rustup](https://rustup.rs), with five
+  extra targets: the UEFI loader, the kernel, the 32-bit and 64-bit
+  OS/2 programs and DLLs, and the DLLs for 64-bit Windows programs (without
+  the last one the build goes on, and rs2 cannot run those programs):
 
   ```bash
-  rustup target add x86_64-unknown-uefi x86_64-unknown-none i686-unknown-linux-gnu x86_64-unknown-linux-gnu
+  rustup target add x86_64-unknown-uefi x86_64-unknown-none i686-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-gnullvm
   ```
 
   and the `llvm-tools` component (its `llvm-ar` archives the C code
@@ -347,8 +359,8 @@ other's way.
 
 rs2 runs Windows programs the way Wine does on Unix: as ordinary OS/2
 processes whose Windows DLLs are rs2's own, on top of its Presentation
-Manager, with no Microsoft or IBM files. Both kinds share one window
-manager (W32USER), so Windows 3.x and Win32 windows behave alike.
+Manager, with no Microsoft or IBM files. All kinds share one window
+manager (W32USER), so Windows 3.x, Win32 and Win64 windows behave alike.
 
 **Win16 (Windows 3.x NE programs)**, [docs/WIN16.md](docs/WIN16.md):
 KERNEL, USER, GDI and COMMDLG as WIN16.DLL; windows, painting, menus,
@@ -387,9 +399,30 @@ and its help (F1, Help Topics) on rs2's WinHelp, and its database
 components: ClientDataSet (MIDAS), the BDE (Paradox tables, SQL
 queries) and InterBase Express on a Firebird 1.5 server running on rs2.
 OpenGL programs (OPENGL32, WGL) draw through Mesa
-([docs/GPU.md](docs/GPU.md)). Not yet: DirectX, multimedia (WINMM beyond
-its timers), the rest of the long tail. The test programs W32TEST,
+([docs/GPU.md](docs/GPU.md)), and sound plays (WINMM). Not yet: DirectX,
+the rest of the long tail. The test programs W32TEST,
 GUI32, ADV32, MTEST and W16TEST check it on every change.
+
+**Win64 (PE32+ programs for x64)**, [docs/WIN64.md](docs/WIN64.md): the
+Win32 DLLs above, built from the same sources for 64-bit programs
+(`C:\RS2\DLL64`), so nearly all of the table holds for them too:
+
+- console and GUI programs, C++ exceptions and SEH (MinGW's and Visual
+  C++'s), OLE between 32- and 64-bit programs, MSI packages for x64
+  (`MSIEX64.EXE`), ODBC, sound;
+- the registry's 64-bit view, with the 32-bit one as `Wow6432Node`;
+- OpenGL (OPENGL32, GLU32, WGL) through Mesa;
+- AVX, for 32-bit programs too;
+- the debug API, for 64-bit debuggers and programs.
+
+Not yet, or not tried:
+
+- programs that cannot be moved from their address above 4 GB (without
+  relocations) do not load, and a program's memory stays below 4 GB;
+- a debugger cannot debug a program of the other width;
+- no DirectX, AVX-512, 64-bit .NET or Windows 8 and later interfaces;
+- only the test package was installed as an x64 MSI, no real installer; no
+  real 64-bit OpenGL program or debugger was tried.
 
 ## Using the desktop
 
@@ -512,7 +545,8 @@ line, or NETWORK= in CONFIG.SYS, change that); `cargo xtask run --net` or
 | `boot/` | UEFI loader |
 | `boot-bios/` | BIOS loader (MBR code, real-mode stage, the rest in Rust) |
 | `crates/` | shared libraries: executable formats, FAT, exFAT, HPFS, JFS, NTFS, ext2/3/4, 9P and FUSE clients, installer unpacking, boot hand-off |
-| `userland/` | OS/2 programs in Rust (CMD, utilities, installer, tests) |
+| `userland/` | OS/2 programs in Rust (CMD, utilities, installer, tests), and the Windows DLLs |
+| `userland-win64/` | the Windows DLLs' builds for 64-bit programs |
 | `tools/` | `elf2lx`, `lxdump`, Ghidra scripts, analysis scripts |
 | `xtask/` | build tool: images, ISO, QEMU |
 | `dist/` | files of the distributed system (CONFIG.SYS, README) |
