@@ -1,0 +1,15 @@
+[package]
+name = "w32ole"
+description = "The part of W32OLE.DLL 64-bit console programs need (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

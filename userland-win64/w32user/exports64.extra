@@ -1,0 +1,3 @@
+; wsprintf: the address of its arguments to wvsprintf.
+wsprintfA=va wvsprintfA 2
+wsprintfW=va wvsprintfW 2

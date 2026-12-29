@@ -22,6 +22,7 @@
 //! sees a truncated pointer.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use super::{err, Ctx, Handler};
 use crate::arch::gdt::{TIB_SEL, USER_CS64, USER_DS};
@@ -219,6 +220,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         306 => return Some(dos_query_mem64),
         311 => return Some(dos_create_thread64),
         318 => return Some(dos_load_module64),
+        319 => return Some(dos_query_module_handle64),
         354 => return Some(super::exceptions64::dos_set_exception_handler),
         355 => return Some(super::exceptions64::dos_unset_exception_handler),
         356 => return Some(super::exceptions64::dos_raise_exception),
@@ -413,6 +415,33 @@ pub const LOAD_MODULE32: u16 = 2040;
 
 /// DosLoadModule from 64-bit code: a 64-bit DLL of that name, else a
 /// 32-bit one (whose procedures 64-bit code calls through thunks).
+/// DosQueryModuleHandle: the process's own 64-bit DLL of that name before a
+/// 32-bit one, loaded for a call in compatibility mode or by another
+/// program (the Win32 DLLs have both). A Windows program gets no other.
+fn dos_query_module_handle64(c: &mut Ctx) -> u32 {
+    use crate::loader::Module;
+    let (pname, phmod) = (c.arg(0), c.arg(1));
+    let Some(name) = c.read_str(pname, 260) else { return err::INVALID_PARAMETER };
+    let by_path = name.contains(['\\', '/', ':']);
+    let want = if by_path { name.replace('/', "\\") } else { crate::loader::module_name(&name) };
+    let mut todo: Vec<Arc<Module>> = alloc::vec![c.process.exe()];
+    todo.extend(c.process.loaded.lock().iter().map(|(m, _)| m.clone()));
+    let mut seen = alloc::collections::BTreeSet::new();
+    while let Some(m) = todo.pop() {
+        if !m.format.is64() || !seen.insert(m.hmte) {
+            continue;
+        }
+        if want.eq_ignore_ascii_case(if by_path { &m.path } else { &m.name }) {
+            return if c.write_u32(phmod, m.hmte as u32) { 0 } else { err::INVALID_ADDRESS };
+        }
+        todo.extend(m.deps());
+    }
+    if c.process.w64.load(core::sync::atomic::Ordering::Relaxed) != 0 {
+        return err::MOD_NOT_FOUND;
+    }
+    super::doscalls::handler(0, 319).map_or(err::MOD_NOT_FOUND, |f| f(c))
+}
+
 fn dos_load_module64(c: &mut Ctx) -> u32 {
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };

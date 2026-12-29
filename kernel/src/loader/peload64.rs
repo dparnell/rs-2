@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use os2_exe::pe;
 
-use super::peload::{forwarder, s, NTDLL};
+use super::peload::{self, forwarder, s, NTDLL};
 use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
 use crate::vm::{self, pag, AddressSpace, SegKind, TILE};
 
@@ -40,6 +40,11 @@ pub fn is_pe64(data: &[u8]) -> bool {
 fn load_name(path: &str, dll: &str) -> String {
     let mapped = super::win32_import(dll);
     if !mapped.eq_ignore_ascii_case(&super::module_name(dll)) {
+        // A system DLL there is no 64-bit code for yet: all its functions
+        // are polite stubs.
+        if mapped.starts_with("W32") && !crate::fs::exists(&alloc::format!("C:\\RS2\\DLL64\\{mapped}.DLL")) {
+            return String::from(super::STUB_DLL);
+        }
         return mapped;
     }
     let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
@@ -142,10 +147,33 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
     let mut missing = 0;
     for (mi, imp) in imports_pe.iter().enumerate() {
         for (slot, by) in &imp.entries {
-            let t = match by {
+            let dll = s(imp.dll);
+            let stubbed = load_names[mi].eq_ignore_ascii_case(super::STUB_DLL);
+            // The function's name: OLEAUT32's are mostly imported by
+            // number, which the 64-bit W32OLE's exports do not have.
+            let name = match by {
+                pe::ImportBy::Name { name, .. } => Some(s(name)),
+                pe::ImportBy::Ordinal(o) => peload::oleaut32_name(&dll, *o as u32).map(String::from),
+            };
+            let mut t = match by {
+                _ if stubbed => Err(err::PROC_NOT_FOUND),
+                pe::ImportBy::Ordinal(_) if name.is_some() => imports.target(mi as u16 + 1, ImportBy::Name(name.as_deref().unwrap_or(""))),
                 pe::ImportBy::Ordinal(o) => imports.target(mi as u16 + 1, ImportBy::Ordinal(*o as u32)),
                 pe::ImportBy::Name { name, .. } => imports.target(mi as u16 + 1, ImportBy::Name(&s(name))),
             };
+            if let (Err(_), Some(name)) = (&t, &name) {
+                // As peload.rs: NTDLL's C functions are W32CRT's, and what
+                // a system DLL lacks is a polite stub.
+                if super::module_name(&dll) == "NTDLL" {
+                    t = peload::crt(&mut imports, name, |n| super::load_for64(n, None));
+                }
+                if t.is_err() && super::win32_system(&dll) {
+                    t = peload::stub(&mut imports, &dll, name, |n| super::load_for64(n, None));
+                    if t.is_ok() && !stubbed {
+                        crate::trace!("loader: {path}: import {dll}.{name} is a stub");
+                    }
+                }
+            }
             match t {
                 Ok(t) => {
                     if let Some(b) = img.get_mut(*slot as usize..*slot as usize + 8) {

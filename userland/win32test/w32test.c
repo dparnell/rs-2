@@ -18,11 +18,14 @@
 #define _except __except
 #define _finally __finally
 #define DLLADD "W32DllAdd"
+extern IMAGE_DOS_HEADER __ImageBase;
+#define IMAGE_BASE ((HMODULE)&__ImageBase)
 #define OUTLINE __attribute__((noinline))
 #else
 #define PROGRAM "W32TEST"
 #define DLLNAME "W32DLL.DLL"
 #define DLLADD "_W32DllAdd@8"
+#define IMAGE_BASE ((HMODULE)0x400000)
 #define OUTLINE
 #endif
 
@@ -76,7 +79,7 @@ static void t_basic(void)
     check(GetCurrentProcessId() != 0, "GetCurrentProcessId");
     check(GetCurrentThreadId() != 0, "GetCurrentThreadId");
     check(GetCommandLineA() != NULL && strstr(_strupr(strcpy(cmdline, GetCommandLineA())), PROGRAM) != NULL, "GetCommandLineA has the program");
-    check(GetModuleHandleA(NULL) == (HMODULE)0x400000, "GetModuleHandle(NULL) is the image base");
+    check(GetModuleHandleA(NULL) == IMAGE_BASE, "GetModuleHandle(NULL) is the image base");
     check(GetModuleHandleA("KERNEL32.DLL") != NULL, "GetModuleHandle(KERNEL32)");
     check(GetProcAddress(GetModuleHandleA("KERNEL32"), "GetTickCount") == (FARPROC)GetTickCount, "GetProcAddress(GetTickCount)");
     check(GetProcAddress(GetModuleHandleA("KERNEL32"), "NoSuchFunction") == NULL, "GetProcAddress of a missing name");
@@ -370,7 +373,8 @@ OUTLINE static void write_null(void)
 
 OUTLINE static int divide(void)
 {
-    return 10 / zero;
+    volatile int r = 10 / zero;
+    return r;
 }
 
 static LONG fixer(EXCEPTION_POINTERS *ep)

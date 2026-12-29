@@ -135,3 +135,11 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
         -lmingw32 -lgcc -lmingwex -lmsvcrt-os -lkernel32
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
 fi
+
+# MSCXX64: Visual C++'s exceptions for x64 (clang's MSVC target).
+lld=$(ls "$(rustc --print sysroot 2>/dev/null)"/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1)
+if [ -n "$lld" ] && command -v clang >/dev/null 2>&1 && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    clang --target=x86_64-pc-windows-msvc -O1 -std=c++17 -fexceptions -fcxx-exceptions -fms-extensions -mno-stack-arg-probe -c "$dir/mscxx64.cpp" -o "$dir/obj/mscxx64.obj"
+    lib() { x86_64-w64-mingw32-gcc -print-file-name="$1"; }
+    "$lld" -flavor link /nologo /entry:start /subsystem:console /dynamicbase /out:"$dir/bin/MSCXX64.EXE" "$dir/obj/mscxx64.obj" "$(lib libmsvcrt-os.a)" "$(lib libkernel32.a)"
+fi

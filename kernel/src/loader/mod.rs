@@ -1132,7 +1132,9 @@ impl Pending {
             v
         };
         for i in importers {
-            let found = REGISTRY.lock().modules.iter().find(|x| x.name.eq_ignore_ascii_case(&i)).cloned();
+            // (The Win32 DLLs have a 32- and a 64-bit build of one name.)
+            let kin = |x: &&Arc<Module>| x.name.eq_ignore_ascii_case(&i) && x.format.is64() == m.format.is64();
+            let found = REGISTRY.lock().modules.iter().find(kin).cloned();
             if let Some(x) = found {
                 let mut c = x.cyclic.lock();
                 if !c.iter().any(|y| Arc::ptr_eq(y, m)) {

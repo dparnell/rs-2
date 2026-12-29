@@ -132,9 +132,19 @@ fn asm(out: &mut String, lines: &[String]) {
 /// The build script of `userland-win64/NAME`, whose sources are
 /// `userland/NAME/src`.
 pub fn run(name: &str) {
+    build(name, "userland");
+}
+
+/// The same for a DLL whose own sources are in `userland-win64/NAME`: a
+/// part of the 32-bit one, some of whose files it takes in by `#[path]`.
+pub fn run_part(name: &str) {
+    build(name, "userland-win64");
+}
+
+fn build(name: &str, dir: &str) {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf();
-    let krate = root.join("userland").join(name);
+    let krate = root.join(dir).join(name);
     let mut names = BTreeSet::new();
     scan(&krate.join("src"), &mut names);
     scan(&root.join("userland/os2/src"), &mut names);

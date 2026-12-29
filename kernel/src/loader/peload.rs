@@ -268,7 +268,7 @@ pub fn load(
             continue;
         }
         if super::load_global(&module).and_then(|m| m.resolve_name(name, 0)).is_err() {
-            if let Ok(t) = stub(&mut imports, dll, name) {
+            if let Ok(t) = stub(&mut imports, dll, name, super::load_global) {
                 crate::trace!("loader: {path}: {f}, forwarded to, is a stub");
                 exports[ord - 1] = Export::At(t);
             }
@@ -291,7 +291,7 @@ pub fn load(
             if let (Err(_), pe::ImportBy::Ordinal(o)) = (&t, by) {
                 let dll = s(imp.dll);
                 if let Some(name) = oleaut32_name(&dll, *o as u32) {
-                    t = stub(&mut imports, &dll, name);
+                    t = stub(&mut imports, &dll, name, super::load_global);
                     if t.is_ok() {
                         crate::trace!("loader: {path}: import {dll}.#{o} ({name}) is a stub");
                     }
@@ -301,14 +301,14 @@ pub fn load(
             // are W32CRT's.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 if super::module_name(&s(imp.dll)) == "NTDLL" {
-                    t = crt(&mut imports, &s(name));
+                    t = crt(&mut imports, &s(name), super::load_global);
                 }
             }
             // A function a system DLL lacks: W32STUB's polite stub.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 let dll = s(imp.dll);
                 if super::win32_system(&dll) {
-                    t = stub(&mut imports, &dll, &s(name));
+                    t = stub(&mut imports, &dll, &s(name), super::load_global);
                     // (Every import of a DLL rs2 lacks is a stub: only
                     // those of the DLLs it has are worth a line.)
                     if t.is_ok() && !load_names[mi].eq_ignore_ascii_case(super::STUB_DLL) {
@@ -453,7 +453,7 @@ fn place_above(
 /// W32STUB's stub for function `name` of system DLL `dll`, loading
 /// W32STUB if it is not among the imports yet.
 /// OLEAUT32's functions by ordinal (those programs import by number).
-fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
+pub(super) fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
     let base = dll.rsplit(['\\', '/']).next().unwrap_or(dll);
     let base = base.split('.').next().unwrap_or(base);
     if !base.eq_ignore_ascii_case("OLEAUT32") {
@@ -500,23 +500,26 @@ fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
     })
 }
 
-fn stub(imports: &mut Imports, dll: &str, name: &str) -> Result<Target, u32> {
+pub(super) fn stub(imports: &mut Imports, dll: &str, name: &str, load: Load) -> Result<Target, u32> {
     let i = match imports.index(super::STUB_DLL) {
         Some(i) => i,
         None => {
-            imports.push(super::load_global(super::STUB_DLL)?);
+            imports.push(load(super::STUB_DLL)?);
             imports.index(super::STUB_DLL).ok_or(err::PROC_NOT_FOUND)?
         }
     };
     imports.target(i, ImportBy::Name(&alloc::format!("{}.{name}", super::module_name(dll))))
 }
 
+/// How W32STUB or W32CRT is loaded: the 32- or the 64-bit one.
+pub(super) type Load = fn(&str) -> Result<Arc<Module>, u32>;
+
 /// `name` in W32CRT, loaded as one more import if it is not one.
-fn crt(imports: &mut Imports, name: &str) -> Result<Target, u32> {
+pub(super) fn crt(imports: &mut Imports, name: &str, load: Load) -> Result<Target, u32> {
     let i = match imports.index("W32CRT") {
         Some(i) => i,
         None => {
-            imports.push(super::load_global("W32CRT")?);
+            imports.push(load("W32CRT")?);
             imports.index("W32CRT").ok_or(err::PROC_NOT_FOUND)?
         }
     };
