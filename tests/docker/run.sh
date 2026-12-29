@@ -7,16 +7,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 v=$1; t=${2:-150}; d=work/run-pg$v; port=$((55400 + v))
 mkdir -p $d
-disk() { # OUTPUT MANIFEST SIZE [OPTION]: a data disk with just these files
-  mkdir "$d/lock" 2>/dev/null
-  while ! mkdir work/disk.lock 2>/dev/null; do sleep 0.2; done
-  [ -e work/disk.txt ] && mv work/disk.txt work/disk.txt.aside
-  printf '%b' "$2" > work/disk.txt
-  cargo xtask disk --size "$3" -o "$PWD/$1" $4 > /dev/null 2>&1
-  rm work/disk.txt
-  [ -e work/disk.txt.aside ] && mv work/disk.txt.aside work/disk.txt
-  rmdir work/disk.lock "$d/lock"
-}
+. tests/docker/disk.sh
 [ -e $d/dk.img ] || disk $d/dk.img "" 900 --hpfs
 disk $d/cmd.img "tests/docker/PG.CMD -> PG.CMD\n" 16
 : > $d/serial.log

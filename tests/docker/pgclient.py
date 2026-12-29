@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """A small PostgreSQL client for tests (protocol 3, SCRAM-SHA-256, no TLS):
 pgclient.py PORT PASSWORD [CLIENTS]: waits for the server, then checks
-queries from outside, one after the other and from CLIENTS at once."""
+queries from outside, one after the other and from CLIENTS at once.
+
+pgclient.py PORT PASSWORD crash FILE: checks that every row FILE has is
+there (and nothing else that cannot be), then adds rows from four clients
+until the server goes away, writing down in FILE what it confirmed."""
 import base64, hashlib, hmac, os, socket, struct, sys, threading, time
 
 
@@ -79,8 +83,47 @@ class Pg:
                 return rows
 
 
+def after_crash(c, port, pw, name):
+    c.q("create table if not exists k(who int, i int, t text, primary key(who, i))")
+    known = [tuple(map(int, l.split())) for l in open(name)] if os.path.exists(name) else []
+    have = {(int(a), int(b)) for a, b in c.q("select who, i from k where t = repeat(md5(i::text), 20)")}
+    total = int(c.q("select count(*) from k")[0][0])
+    lost = [k for k in known if k not in have]
+    # One more than confirmed may be there for each client.
+    more = len(have) - len(set(known))
+    print(f"confirmed before: {len(known)}, there: {len(have)} of {total}, lost: {len(lost)}", flush=True)
+    if lost or total != len(have) or more > 4:
+        print("FAILED", lost[:5], flush=True)
+        sys.exit(1)
+    lock, out = threading.Lock(), open(name, "a")
+
+    def work(k):
+        p = Pg(port, pw)
+        i = int(p.q(f"select coalesce(max(i), 0) from k where who = {k}")[0][0])
+        with lock:
+            for j in range(1, i + 1):
+                if (k, j) not in known:
+                    out.write(f"{k} {j}\n")
+        try:
+            while True:
+                i += 1
+                p.q(f"insert into k values ({k}, {i}, repeat(md5('{i}'), 20))")
+                with lock:
+                    out.write(f"{k} {i}\n")
+                    out.flush()
+        except (OSError, ConnectionError):
+            pass
+
+    ts = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    [t.start() for t in ts]
+    print("adding", flush=True)
+    [t.join() for t in ts]
+
+
 def main():
-    port, pw, n = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 6
+    port, pw = int(sys.argv[1]), sys.argv[2]
+    crash = sys.argv[3:4] == ["crash"]
+    n = 6 if crash or len(sys.argv) < 4 else int(sys.argv[3])
     end = time.time() + 150
     while True:
         try:
@@ -90,6 +133,8 @@ def main():
             if time.time() > end:
                 sys.exit(f"no connection: {e}")
             time.sleep(1)
+    if crash:
+        return after_crash(c, port, pw, sys.argv[4])
     print("outside:", c.q("select version()")[0][0])
     try:
         Pg(port, "wrong")

@@ -20,6 +20,7 @@ use super::file::{Fd, Files, Kind, OpenFile, Pipe, O_RDWR, O_WRONLY};
 use super::frame::Frame;
 use super::signal::{self, Info};
 use super::tty::Tty;
+use super::volume::{self, VOLUMES};
 use super::vfs::{self, Cred, Dirs, FileSys, Held, Node, View};
 use super::{exec, new_proc, new_task, sched, wait_on, Container, NewProc, Notify, Port, Proc, Res, Spec, CONTAINERS};
 use crate::api::{err, Ctx};
@@ -157,8 +158,6 @@ struct Image {
 static IMAGES: SpinLock<BTreeMap<u32, Arc<Image>>> = SpinLock::new(BTreeMap::new());
 /// Programs started with "exec", by container and their own number.
 static EXECS: SpinLock<BTreeMap<(u32, u32), Arc<Exec>>> = SpinLock::new(BTreeMap::new());
-/// Volumes by name.
-static VOLUMES: SpinLock<BTreeMap<String, Arc<FileSys>>> = SpinLock::new(BTreeMap::new());
 
 fn new_id() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -183,8 +182,8 @@ struct Config {
     image_name: String,
     ports: Vec<Port>,
     stop_signal: i32,
-    /// (volume, path, read-only)
-    volumes: Vec<(String, Vec<u8>, bool)>,
+    /// (volume, path, read-only, its file)
+    volumes: Vec<(String, Vec<u8>, bool, String)>,
 }
 
 impl Config {
@@ -218,7 +217,7 @@ impl Config {
                     if p.first() != Some(&b'/') || p.len() < 2 {
                         return Err(EINVAL);
                     }
-                    c.volumes.push((text(n), p.to_vec(), f.next() == Some(b"ro")));
+                    c.volumes.push((text(n), p.to_vec(), f.next() == Some(b"ro"), text(f.next().unwrap_or(b""))));
                 }
                 _ => return Err(EINVAL),
             }
@@ -247,14 +246,17 @@ fn create(b: &[u8]) -> Res<u32> {
     let own = image.fs.fs.lock().snapshot();
     let root = FileSys::new(own, "overlay");
     let mut volumes = Vec::new();
-    for (name, path, ro) in k.volumes {
+    for (name, path, ro, file) in k.volumes {
         let known = VOLUMES.lock().get(&name).cloned().filter(|_| !name.is_empty());
         let v = match known {
             Some(v) => v,
             None => {
                 // A new volume starts with what the image has there.
-                let v = FileSys::new(Fs::new(), "tmpfs");
-                copy_tree(&root, &path, &v)?;
+                let (v, fresh) = if file.is_empty() || name.is_empty() { (FileSys::new(Fs::new(), "tmpfs"), true) } else { volume::open(&name, &file)? };
+                if fresh {
+                    copy_tree(&root, &path, &v)?;
+                    v.sync(None)?;
+                }
                 if !name.is_empty() {
                     VOLUMES.lock().insert(name, v.clone());
                 }
@@ -340,6 +342,7 @@ fn copy_tree(from: &Arc<FileSys>, path: &[u8], to: &Arc<FileSys>) -> Res<()> {
                         break;
                     }
                     to.fs.lock().write(f, o, &b[..n], s.mtime)?;
+                    to.ease();
                     o += n as u64;
                 }
             }
@@ -659,6 +662,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 k.iter().filter_map(|k| g.remove(k)).collect()
             };
             drop(x);
+            volume::trim();
             Ok(Vec::new())
         }
         14 => start_exec(b).map(word),
@@ -737,6 +741,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
         }
         // A volume goes, if no container has it.
         21 => {
+            volume::trim();
             let mut g = VOLUMES.lock();
             let n = text(b);
             match g.get(&n) {

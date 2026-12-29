@@ -33,6 +33,29 @@ pub fn blob(digest: &str) -> Res<PathBuf> {
     Ok(root().join("BLOBS").join(format!("{}.{}", &h[..8], &h[8..11])))
 }
 
+/// A volume's file: its name if that can be one, else a sum of it.
+pub fn volume(name: &str) -> PathBuf {
+    let plain = name.len() <= 8 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    // (NUL, CON, COM1... are devices.)
+    let device = matches!(name, "nul" | "con" | "prn" | "aux" | "clock" | "kbd$" | "screen$") || name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt"));
+    let stem = if plain && !device { name.to_ascii_uppercase() } else { format!("${}", &sha256(name.as_bytes())[7..14]) };
+    root().join("VOLUMES").join(stem + ".VOL")
+}
+
+/// The volumes on the disk: name and bytes.
+pub fn volumes() -> Vec<(String, u64)> {
+    let Ok(d) = fs::read_dir(root().join("VOLUMES")) else { return Vec::new() };
+    d.filter_map(|e| {
+        let p = e.ok()?.path();
+        let mut h = [0u8; 512];
+        fs::File::open(&p).ok()?.read_exact(&mut h).ok()?;
+        let n = u16::from_le_bytes([h[40], h[41]]) as usize;
+        (p.extension()?.eq_ignore_ascii_case("VOL") && h.starts_with(b"rs2 Linux volume")).then_some(())?;
+        Some((String::from_utf8_lossy(h.get(42..42 + n)?).into_owned(), p.metadata().ok()?.len()))
+    })
+    .collect()
+}
+
 pub fn sha256(d: &[u8]) -> String {
     hex(digest::digest(&digest::SHA256, d).as_ref())
 }

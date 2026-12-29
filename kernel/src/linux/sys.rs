@@ -273,7 +273,25 @@ impl Call<'_> {
                 let r = p.mm.lock().remap(a[0], a[1], a[2], a[3] & 1 != 0, (a[3] & 2 != 0).then_some(a[4]));
                 r.map(|v| v as i64)
             }
-            26 | 149 | 150 | 151 | 152 | 325 => Ok(0),
+            26 => {
+                // msync: files that are mapped in the range.
+                let mut at = a[0] & !4095;
+                let mut last = None;
+                while at < a[0].saturating_add(a[1]) {
+                    let h = {
+                        let mm = p.mm.lock();
+                        let Some((_, v)) = mm.find(at) else { return Err(ENOMEM) };
+                        at = v.end;
+                        if let (true, Backing::File(h, _)) = (v.shared, &v.backing) { Some(h.clone()) } else { None }
+                    };
+                    if let Some(h) = h.filter(|h| last.as_ref().is_none_or(|l: &Held| !l.is(h))) {
+                        h.fs.sync(Some(h.ino))?;
+                        last = Some(h);
+                    }
+                }
+                Ok(0)
+            }
+            149 | 150 | 151 | 152 | 325 => Ok(0),
             27 => {
                 let n = a[1].div_ceil(4096).min(1 << 20) as usize;
                 p.put(a[2], &alloc::vec![1u8; n]).map(|_| 0)
@@ -378,11 +396,17 @@ impl Call<'_> {
             }
             72 => self.fcntl(a[0], i(1), a[2]),
             73 => self.flock(a[0], i(1)),
-            74 | 75 | 277 => {
-                self.file(a[0])?;
+            74 | 75 | 277 | 306 => {
+                let f = self.file(a[0])?;
+                if let Node::Mem(h) = f.node() {
+                    h.fs.sync((n != 306).then_some(h.ino))?;
+                }
                 Ok(0)
             }
-            162 | 306 => Ok(0),
+            162 => {
+                super::volume::sync_all();
+                Ok(0)
+            }
             76 => {
                 let n = self.node_at(AT_FDCWD, a[0], 0)?;
                 let v = self.view();
@@ -802,7 +826,16 @@ impl Call<'_> {
             288 => self.accept(a[0], a[1], a[2], u(3)),
             293 => self.pipe(a[0], u(1)),
             295 | 327 => self.vector(a[0], a[1], a[2], (n == 295 || a[3] as i64 != -1).then_some(a[3]), false),
-            296 | 328 => self.vector(a[0], a[1], a[2], (n == 296 || a[3] as i64 != -1).then_some(a[3]), true),
+            296 | 328 => {
+                let r = self.vector(a[0], a[1], a[2], (n == 296 || a[3] as i64 != -1).then_some(a[3]), true)?;
+                // RWF_DSYNC, RWF_SYNC.
+                if n == 328 && a[5] & 6 != 0 {
+                    if let Node::Mem(h) = self.file(a[0])?.node() {
+                        h.fs.sync(Some(h.ino))?;
+                    }
+                }
+                Ok(r)
+            }
             299 | 307 => self.mmsg(n == 307, a[0], a[1], u(2), u(3)),
             309 => {
                 let c = crate::smp::this().index() as u32;
@@ -924,6 +957,15 @@ impl Call<'_> {
                         signal::send_task(self.t, Info::user(signal::SIGPIPE, self.p, 0));
                     }
                     return Err(e);
+                }
+            }
+            if let Kind::File(h) = &f.kind {
+                if h.fs.store.is_some() {
+                    h.fs.ease();
+                    // O_DSYNC (and O_SYNC, which has its bit).
+                    if done >= data.len() && f.flags() & 0x1000 != 0 {
+                        h.fs.sync(Some(h.ino))?;
+                    }
                 }
             }
             if done >= data.len() || matches!(f.kind, Kind::Event { .. }) {
@@ -1577,6 +1619,7 @@ impl Call<'_> {
         let kind = match n {
             Node::Mem(h) => match h.fs.kind {
                 "overlay" => 0x794c_7630u64,
+                "volume" => 0xef53,
                 "sysfs" => 0x6265_6572,
                 _ => 0x0102_1994,
             },

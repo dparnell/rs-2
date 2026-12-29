@@ -158,12 +158,22 @@ fn command(args: &[String]) -> Res<i32> {
         "cp" => copy(rest),
         "volume" => match rest.first().map(String::as_str) {
             Some("ls") => {
-                print!("{}", kernel::text(22, &[]).map_err(|e| e.to_string())?);
+                let mut l = store::volumes();
+                l.sort();
+                l.iter().for_each(|(n, size)| println!("{n:<32} {:>8} KB", size.div_ceil(1024)));
                 Ok(0)
             }
             Some("rm") => {
                 for n in &rest[1..] {
-                    call(21, n.as_bytes(), 0).map_err(|e| format!("{n}: {}", if e.0 == 2 { "no such volume".into() } else { e.to_string() }))?;
+                    match call(21, n.as_bytes(), 0) {
+                        Ok(_) | Err(Errno(2)) => {}
+                        Err(e) => return Err(format!("{n}: {e}")),
+                    }
+                    if !store::volumes().iter().any(|v| v.0 == *n) {
+                        return Err(format!("no such volume: {n}"));
+                    }
+                    let p = store::volume(n);
+                    std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
                 }
                 Ok(0)
             }
@@ -534,7 +544,10 @@ fn run(args: &[String], go: bool) -> Res<i32> {
         if n.is_empty() || !p.starts_with('/') || n.contains(['/', '\\']) {
             return Err(format!("-v {v}: NAME:/DIRECTORY[:ro] (a volume; directories of OS/2 cannot be used)"));
         }
-        r.add(13, format!("{n}\0{p}\0{how}").as_bytes());
+        let file = store::volume(n);
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        r.add(13, format!("{n}\0{p}\0{how}\0{}", file.display().to_string().replace('/', "\\")).as_bytes());
         taken.push(p.trim_end_matches('/').to_string());
     }
     // The image's own volumes, unnamed.

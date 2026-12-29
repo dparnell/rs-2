@@ -243,6 +243,7 @@ pub fn dos_shutdown(c: &mut Ctx) -> u32 {
     if r == 0 {
         // DHCP leases go back to their servers.
         crate::net::shutdown();
+        crate::linux::volume::sync_all();
         crate::swap::closing();
         // Mark journaled volumes clean.
         for d in 0..26 {

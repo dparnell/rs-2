@@ -23,12 +23,20 @@ pub struct FileSys {
     pub lock_note: Notify,
     /// "overlay", "tmpfs": what /proc/mounts and statfs say.
     pub kind: &'static str,
+    /// Its file, for a volume that has one.
+    pub store: Option<super::volume::Store>,
 }
 
 impl FileSys {
     pub fn new(fs: Fs<Frame>, kind: &'static str) -> Arc<FileSys> {
+        Self::make(fs, kind, None)
+    }
+    pub fn stored(fs: Fs<Frame>, kind: &'static str, store: super::volume::Store) -> Arc<FileSys> {
+        Self::make(fs, kind, Some(store))
+    }
+    fn make(fs: Fs<Frame>, kind: &'static str, store: Option<super::volume::Store>) -> Arc<FileSys> {
         static NEXT: AtomicU64 = AtomicU64::new(32);
-        Arc::new(FileSys { id: NEXT.fetch_add(1, Ordering::Relaxed), fs: SpinLock::new(fs), locks: SpinLock::new(Vec::new()), lock_note: Notify::new(), kind })
+        Arc::new(FileSys { id: NEXT.fetch_add(1, Ordering::Relaxed), fs: SpinLock::new(fs), locks: SpinLock::new(Vec::new()), lock_note: Notify::new(), kind, store })
     }
 }
 

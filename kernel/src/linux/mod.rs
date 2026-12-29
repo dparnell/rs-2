@@ -22,6 +22,7 @@ mod sys;
 mod timer;
 mod tty;
 mod vfs;
+pub mod volume;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -607,6 +608,7 @@ pub fn process_ended(os: &Arc<Process>) {
     }
     let alive = c.all().iter().any(|q| !q.dead());
     if !alive {
+        volume::sync_all();
         let first = c.proc(1).map_or(status, |q| if let State::Zombie(s) = *q.state.lock() { s } else { 0 });
         c.stopped_at.store(real_ns(), Ordering::Relaxed);
         let procs = core::mem::take(&mut *c.procs.lock());

@@ -99,6 +99,9 @@ impl linux_support::fs::Page for Frame {
     fn copy(&self) -> Option<Self> {
         self.copied()
     }
+    fn sole(&self) -> bool {
+        count(self.0).load(Ordering::Acquire) == 2
+    }
     fn read(&self, off: usize, out: &mut [u8]) {
         assert!(off + out.len() <= 4096);
         unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(self.0).add(off), out.as_mut_ptr(), out.len()) };
