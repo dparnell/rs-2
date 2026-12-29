@@ -335,6 +335,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 449) => super::win64::cont,
         (8, 450) => super::win64::unhandled,
         (8, 451) => super::win64::is_win64,
+        (8, 452) => super::win32::file_path,
+        (8, 453) => super::win32::pipe_pid,
         (8, 460) => super::win64::reserve,
         (8, 461) => super::win64::query_mem,
         (8, 462) => super::win32::no_access,

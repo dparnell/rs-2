@@ -173,11 +173,6 @@ pub extern "stdcall" fn ReadDirectoryChangesW(_h: u32, _buf: usize, _n: u32, _su
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CancelIo(_h: u32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn BackupRead(_h: u32, _buf: usize, _n: u32, _read: *mut u32, _abort: i32, _sec: i32, _ctx: usize) -> i32 {
     fail(err::NOT_SUPPORTED, FALSE)
 }
@@ -195,15 +190,15 @@ pub extern "stdcall" fn DeviceIoControl(_h: u32, _code: u32, _inb: usize, _inn: 
 // ---- Pipes ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, _sa: usize, size: u32) -> i32 {
+pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, sa: usize, size: u32) -> i32 {
     let (mut r, mut w) = (0u32, 0u32);
     let rc = unsafe { os2::DosCreatePipe(&mut r, &mut w, if size == 0 { 4096 } else { size }) };
     if rc != 0 {
         return fail(crate::win_error(rc), FALSE);
     }
     unsafe {
-        *read = crate::handle(handles::add(Obj::File { hf: r }));
-        *write = crate::handle(handles::add(Obj::File { hf: w }));
+        *read = handles::with_sa(crate::handle(handles::add(Obj::File { hf: r })), sa);
+        *write = handles::with_sa(crate::handle(handles::add(Obj::File { hf: w })), sa);
     }
     TRUE
 }
@@ -211,12 +206,6 @@ pub unsafe extern "stdcall" fn CreatePipe(read: *mut usize, write: *mut usize, _
 unsafe extern "C" {
     #[link_name = "RS2API.439"]
     fn Rs2W32PeekPipe(hf: u32, buf: *mut u8, cb: u32, read: *mut u32, avail: *mut u32) -> u32;
-}
-
-/// Whether a pipe's other end is closed and nothing is left in it.
-pub fn pipe_broken(hf: u32) -> bool {
-    let (mut got, mut total) = (0u32, 0u32);
-    unsafe { Rs2W32PeekPipe(hf, core::ptr::null_mut(), 0, &mut got, &mut total) == 109 }
 }
 
 /// PeekNamedPipe: how much a pipe, anonymous or named, holds, and a copy

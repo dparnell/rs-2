@@ -102,7 +102,8 @@ and is of use, but something tested is missing or wrong.
 | OS/2 Toolkit 4.5: ALP, LINK386, NMAKE, the PM, SOM and socket samples | works | A few samples only partly |
 | bash, coreutils, git, wget, Python 2.7, RPM and yum (kLIBC ports) | works | Installing packages from the network inside rs2 |
 | WarpIN 1.0.19, ANPM 1.1.2 | works | Installing packages from their windows |
-| Qt 5.15 Designer, Dooble | fails | Qt stops on its second thread; Dooble's libraries do not resolve |
+| Qt 5.15 Designer, Assistant, Linguist | works | Designing a form, previewing, saving and reopening it; the main windows of Assistant and Linguist |
+| Dooble 2022.10.15 (Qt 5 WebEngine browser) | works | An HTTPS page; no fonts for some non-Latin scripts |
 
 | | |
 |---|---|

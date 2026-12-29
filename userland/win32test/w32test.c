@@ -888,6 +888,7 @@ static void t_newer(void)
     DWORD old, tid, code = 0, i, n;
     LONG zero = 0;
     char buf[8];
+    OVERLAPPED ov;
     char *p = VirtualAlloc(NULL, 0x3000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 
     veh(1, on_fault);
@@ -929,6 +930,21 @@ static void t_newer(void)
     check(ReadFile(server, buf, sizeof buf, &n, NULL) && n == 3, "what is left is read");
     check(!ReadFile(server, buf, sizeof buf, &n, NULL) && GetLastError() == ERROR_BROKEN_PIPE, "then ERROR_BROKEN_PIPE");
     CloseHandle(server);
+    /* The same with overlapped I/O: a read waits, ends with its event; one
+       that fails at once leaves the event reset. */
+    memset(&ov, 0, sizeof ov);
+    ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    server = CreateNamedPipeA("\\\\.\\pipe\\w32test", PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 512, 512, 0, NULL);
+    client = CreateFileA("\\\\.\\pipe\\w32test", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check(!ReadFile(server, buf, sizeof buf, NULL, &ov) && GetLastError() == ERROR_IO_PENDING, "overlapped read: pending");
+    check(WriteFile(client, "abc", 3, &n, NULL) && WaitForSingleObject(ov.hEvent, 5000) == WAIT_OBJECT_0
+          && GetOverlappedResult(server, &ov, &n, FALSE) && n == 3, "... ends when something is written");
+    CloseHandle(client);
+    check(!ReadFile(server, buf, sizeof buf, NULL, &ov) && GetLastError() == ERROR_BROKEN_PIPE, "... fails at the end of the pipe");
+    check(WaitForSingleObject(ov.hEvent, 0) == WAIT_TIMEOUT, "... with its event not signalled");
+    check(!GetOverlappedResult(server, &ov, &n, FALSE) && GetLastError() == ERROR_BROKEN_PIPE, "GetOverlappedResult: ERROR_BROKEN_PIPE");
+    CloseHandle(server);
+    CloseHandle(ov.hEvent);
     wait_on = (void *)GetProcAddress(k, "WaitOnAddress");
     wake_all = (void *)GetProcAddress(k, "WakeByAddressAll");
     check(wait_on && wake_all, "WaitOnAddress is there");

@@ -171,3 +171,45 @@ pub extern "C" fn __vcrt_InitializeCriticalSectionEx(cs: usize, _spin: u32, _fla
 pub unsafe extern "C" fn wmemcpy_s(d: *mut u16, size: usize, s: *const u16, n: usize) -> i32 {
     unsafe { crate::vc10::memcpy_s(d.cast(), size * 2, s.cast(), n * 2) }
 }
+
+// ---- The UCRT's variables, as functions that give their addresses ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __timezone() -> *mut i32 {
+    crate::time::__p__timezone()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __daylight() -> *mut i32 {
+    crate::time::__p__daylight()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __tzname() -> *mut [*mut u8; 2] {
+    crate::time::__p__tzname()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __sys_errlist() -> usize {
+    &raw const crate::sys::_sys_errlist as usize
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __sys_nerr() -> *mut i32 {
+    &raw mut crate::sys::_sys_nerr
+}
+
+/// FLT_ROUNDS: to nearest.
+#[unsafe(no_mangle)]
+pub extern "C" fn __fpe_flt_rounds() -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wcsxfrm(d: *mut u16, s: *const u16, n: usize) -> usize {
+    let src = unsafe { crate::wstr(s) };
+    if src.len() < n {
+        unsafe { core::ptr::copy_nonoverlapping(s, d, src.len() + 1) };
+    }
+    src.len()
+}

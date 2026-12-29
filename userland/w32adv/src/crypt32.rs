@@ -1881,3 +1881,27 @@ unsafe fn verify_trust(action: *const [u32; 4], data: *const u32) -> u32 {
         }
     }
 }
+
+/// CertAddStoreToCollection: the store's certificates now, not those it
+/// gets later.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CertAddStoreToCollection(all: usize, h: usize, _flags: u32, _priority: u32) -> i32 {
+    let v = match unsafe { store(h) } {
+        Some(s) => s.certs.clone(),
+        None => return TRUE,
+    };
+    let Some(a) = (unsafe { store(all) }) else { return fail(E_INVALIDARG, FALSE) };
+    a.certs.extend(v);
+    TRUE
+}
+
+/// No lists of withdrawn certificates.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CertEnumCRLsInStore(_h: usize, _prev: usize) -> usize {
+    fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CertFreeCRLContext(_crl: usize) -> i32 {
+    TRUE
+}

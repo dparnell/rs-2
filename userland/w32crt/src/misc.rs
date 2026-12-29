@@ -630,3 +630,54 @@ pub unsafe extern "C" fn _cgets(buf: *mut u8) -> *mut u8 {
 fn unused() {
     let _ = ENOENT;
 }
+
+// ---- Wide forms of _spawnv and _execv ----
+
+unsafe fn spawn_wide(mode: i32, path: *const u16, argv: *const *const u16, search: bool) -> isize {
+    let p = z(&crate::narrow(unsafe { wstr(path) }));
+    let mut args = Vec::new();
+    let mut a = argv;
+    while !a.is_null() && !unsafe { *a }.is_null() {
+        args.push(z(&crate::narrow(unsafe { wstr(*a) })));
+        a = unsafe { a.add(1) };
+    }
+    let mut ptrs: Vec<*const u8> = args.iter().map(|v| v.as_ptr()).collect();
+    ptrs.push(core::ptr::null());
+    spawn(mode, p.as_ptr(), ptrs.as_ptr(), search)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wspawnv(mode: i32, path: *const u16, argv: *const *const u16) -> isize {
+    unsafe { spawn_wide(mode, path, argv, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wspawnve(mode: i32, path: *const u16, argv: *const *const u16, _env: usize) -> isize {
+    unsafe { spawn_wide(mode, path, argv, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wexecv(path: *const u16, argv: *const *const u16) -> isize {
+    unsafe { spawn_wide(2, path, argv, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wexecve(path: *const u16, argv: *const *const u16, _env: usize) -> isize {
+    unsafe { spawn_wide(2, path, argv, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wputenv_s(name: *const u16, value: *const u16) -> i32 {
+    let (n, v) = unsafe { (z(&crate::narrow(wstr(name))), z(&crate::narrow(wstr(value)))) };
+    unsafe { _putenv_s(n.as_ptr(), v.as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _getwche() -> u32 {
+    key(true) as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _ungetwch(c: u32) -> u32 {
+    _ungetch(c as i32) as u32
+}

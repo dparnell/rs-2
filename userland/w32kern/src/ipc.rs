@@ -56,7 +56,7 @@ unsafe fn overlapped_done(ov: *mut u32) {
 // ---- Named pipes ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, _sa: usize) -> usize {
+pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32, pipe_mode: u32, max: u32, out_size: u32, in_size: u32, timeout: u32, sa: usize) -> usize {
     let Some(n) = (!name.is_null()).then(|| pipe_name(unsafe { cstr(name) })).flatten() else {
         return fail(err::INVALID_NAME, crate::handle(INVALID_HANDLE_VALUE));
     };
@@ -85,8 +85,13 @@ pub unsafe extern "stdcall" fn CreateNamedPipeA(name: *const u8, open_mode: u32,
     if rc != 0 {
         return fail(crate::win_error(rc), crate::handle(INVALID_HANDLE_VALUE));
     }
+    let h = handles::with_sa(crate::handle(handles::add(Obj::File { hf })), sa);
+    // FILE_FLAG_OVERLAPPED
+    if open_mode & 0x4000_0000 != 0 {
+        crate::overlapped::register(hf);
+    }
     crate::set_error(0);
-    crate::handle(handles::add(Obj::File { hf }))
+    h
 }
 
 #[unsafe(no_mangle)]
@@ -100,6 +105,9 @@ pub unsafe extern "stdcall" fn CreateNamedPipeW(name: *const u16, open_mode: u32
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ConnectNamedPipe(h: u32, ov: *mut u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    if crate::overlapped::is(hf) {
+        return crate::overlapped::connect(hf, ov as usize);
+    }
     let rc = unsafe { os2::DosConnectNPipe(hf) };
     unsafe { overlapped_done(ov) };
     match rc {
@@ -165,6 +173,12 @@ pub unsafe extern "stdcall" fn CallNamedPipeW(name: *const u16, inb: *const u8, 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn TransactNamedPipe(h: u32, inb: *const u8, cb_in: u32, out: *mut u8, cb_out: u32, read: *mut u32, ov: *mut u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    if crate::overlapped::is(hf) {
+        if crate::overlapped::write(hf, inb, cb_in, core::ptr::null_mut(), 0) == FALSE {
+            return FALSE;
+        }
+        return crate::overlapped::read(hf, out, cb_out, read, ov as usize);
+    }
     let mut got = 0;
     let rc = unsafe { os2::DosTransactNPipe(hf, inb, cb_in, out, cb_out, &mut got) };
     if !read.is_null() {
@@ -193,7 +207,7 @@ unsafe fn handle_state(h: u32, state: *mut u32, cur: *mut u32, max_coll: *mut u3
     }
     unsafe {
         if !state.is_null() {
-            *state = (st & 0x8000 != 0) as u32 | if st & 0x100 != 0 { 2 } else { 0 };
+            *state = (st & 0x8000 != 0 && !crate::overlapped::is(hf)) as u32 | if st & 0x100 != 0 { 2 } else { 0 };
         }
         if !cur.is_null() {
             *cur = pipe_info(hf).map_or(1, |i| i.3.max(1));
@@ -229,7 +243,7 @@ pub unsafe extern "stdcall" fn SetNamedPipeHandleState(h: u32, mode: *const u32,
         return TRUE;
     }
     let m = unsafe { *mode };
-    let st = (if m & 1 != 0 { 0x8000 } else { 0 }) | if m & 2 != 0 { 0x100 } else { 0 };
+    let st = (if m & 1 != 0 || crate::overlapped::is(hf) { 0x8000 } else { 0 }) | if m & 2 != 0 { 0x100 } else { 0 };
     match unsafe { os2::DosSetNPHState(hf, st) } {
         0 => TRUE,
         rc => fail(crate::win_error(rc), FALSE),

@@ -1399,7 +1399,7 @@ open-source browsers](BROWSER.md#os2-open-source-browsers).
 | WarpIN 1.0.19 | works | The wizard under PM; a WPI built by WIC installed under the Workplace Shell: files, CONFIG.SYS, objects, its database. |
 | ANPM 1.1.2 (VX-REXX) | works | Its window, package lists through yum, an install from its Install button ([PACKAGES.md](PACKAGES.md#anpm)), on rs2's RXSOCK.DLL. |
 | Firefox 45.9 ESR (bitwiseworks GA2) | works | Its window and UI, an HTTP page from the host with CSS and JavaScript, HTTPS to example.com. About 8 minutes to start under TCG. |
-| Qt 5.15 Designer, Assistant, Linguist, Widget Gallery | works | Main windows and dialogs ([BROWSER.md](BROWSER.md)). |
+| Qt 5.15 Designer, Assistant, Linguist, Widget Gallery | works | Designer: designing, previewing, saving and reopening a form; the others: main windows ([BROWSER.md](BROWSER.md)). |
 | QtWebEngine 5.15: Dooble, the `minimal` and `simplebrowser` examples | works | HTTPS to example.com, with Chromium's render and GPU processes; needs `pthread-0.2.6` (PTHR01.DLL with `pthread_sigmask`) and `libjpeg-turbo-2.0.3`. |
 
 ## Fixed while getting these to run

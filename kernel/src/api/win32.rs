@@ -31,6 +31,8 @@
 //! | 444 | `Rs2W32AllocMemEx(ULONG pid, ULONG addr, ULONG cb, ULONG fl, PULONG pBase)`: VirtualAllocEx with MEM_RESERVE in another process (PAG_ flags; `addr` 0 for anywhere); `cb` 0: the object at `addr` is freed |
 //! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
 //! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
+//! | 452 | `Rs2W32FilePath(HFILE hf, PSZ pBuf, ULONG cb)`: the full path of the file a handle is of, or a named pipe's name, for GetFinalPathNameByHandle |
+//! | 453 | `Rs2W32PipePid(HFILE hf, ULONG fServer, PULONG pPid)`: the process at the server's or the client's end of a named pipe |
 //! | 447 | `Rs2W32PostSem(ULONG pid, HEV hev)`: post an event semaphore of another Win32 process (W32KERN's DuplicateHandle wakes the waiters of an object it has made a shared one) |
 //! | 462 | `Rs2W32NoAccess(PVOID addr, SIZE_T cb)`: every access of the program's to these committed pages is an access violation (PAGE_NOACCESS), until DosSetMem gives them an access again |
 
@@ -500,6 +502,33 @@ pub fn file_id(c: &mut Ctx) -> u32 {
     }
     let ok = c.write_u32(p, f.path.drive as u32) && c.write_u32(p.wrapping_add(4), id as u32) && c.write_u32(p.wrapping_add(8), (id >> 32) as u32);
     if ok { 0 } else { super::err::INVALID_ADDRESS }
+}
+
+/// Rs2W32PipePid(hf, fServer, pPid): the process at an end of a named
+/// pipe (GetNamedPipeServerProcessId, GetNamedPipeClientProcessId).
+pub fn pipe_pid(c: &mut Ctx) -> u32 {
+    let h = c.process.handles.lock().get(c.arg(0) as usize).cloned().flatten();
+    let Some(crate::fs::Handle::NPipe(e)) = h else { return super::err::INVALID_HANDLE };
+    match e.peer(c.arg(1) != 0) {
+        Some(pid) if c.write_u32(c.arg(2), pid) => 0,
+        Some(_) => super::err::INVALID_ADDRESS,
+        // ERROR_PIPE_NOT_CONNECTED
+        None => 233,
+    }
+}
+
+/// Rs2W32FilePath(hf, pBuf, cb): the full path of the file a handle is
+/// of (GetFinalPathNameByHandle), or a named pipe's name (`\PIPE\...`),
+/// cut off at `cb` bytes.
+pub fn file_path(c: &mut Ctx) -> u32 {
+    let (hf, p, cb) = (c.arg(0), c.arg(1), c.arg(2));
+    let h = c.process.handles.lock().get(hf as usize).cloned().flatten();
+    let path = match h {
+        Some(crate::fs::Handle::File(f)) => f.path.display(),
+        Some(crate::fs::Handle::NPipe(e)) => e.inst.name.clone(),
+        _ => return super::err::INVALID_HANDLE,
+    };
+    if c.write_str_in(p, &path, cb) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
 /// Rs2W32SuspendThread(tid, fResume, pcPrev)

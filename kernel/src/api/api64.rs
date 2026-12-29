@@ -123,6 +123,8 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (448, 0b1),        // Rs2W64Init(pfnDispatcher) (api/win64.rs)
     (449, 0),          // Rs2W64Continue(pContext): any address
     (450, 0),          // Rs2W64Unhandled(pRecord, pContext): any address
+    (452, 0b10),       // Rs2W32FilePath(hf, pBuf, cb)
+    (453, 0b100),      // Rs2W32PipePid(hf, fServer, pPid)
     (460, 0),          // Rs2W64Reserve(ppv, addr, cb, fl): any address
     (461, 0),          // Rs2W64QueryMem(addr, pInfo): any address
     (462, 0),          // Rs2W32NoAccess(addr, cb): any address

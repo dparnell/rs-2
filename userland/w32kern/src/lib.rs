@@ -65,12 +65,14 @@ mod text;
 mod time;
 mod toolhelp;
 mod version;
+mod vista;
 mod waitaddr;
 #[cfg(target_arch = "x86")]
 mod thunks;
 #[path = "../../w32ntdll/src/pe.rs"]
 mod pe;
 mod xstate;
+mod overlapped;
 
 #[cfg(target_arch = "x86_64")]
 include!(concat!(env!("OUT_DIR"), "/w64.rs"));
@@ -82,6 +84,7 @@ pub extern "C" fn _start(_hmod: u32, flag: u32) -> u32 {
         os2::heap::HOOK.store(busy as fn(i32) as usize, Ordering::Relaxed);
         process::init();
         handles::init();
+        handles::inherited(&process::given_handles());
         console::init();
         process::parameters();
     }
