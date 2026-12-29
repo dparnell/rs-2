@@ -451,7 +451,28 @@ fn launch(c: &Arc<Container>, spec: &Spec, io: &Stdio, stdin: Option<Arc<OpenFil
 
 fn start(id: u32) -> Res<()> {
     let c = container(id)?;
-    let Some(stdin) = FIRST.lock().remove(&id) else { return Err(EBUSY) };
+    let first = FIRST.lock().remove(&id);
+    let stdin = match first {
+        Some(s) => s,
+        // Once more: with its files as it left them.
+        None => {
+            if c.running() || !c.procs.lock().is_empty() {
+                return Err(EBUSY);
+            }
+            let (r, w) = if c.spec.stdin && !c.spec.tty {
+                let p = Pipe::new(None);
+                (Some(p.end(true, false, 0)), Some(p.end(false, true, 0)))
+            } else {
+                (None, None)
+            };
+            let old = core::mem::replace(&mut *c.io.stdin.lock(), w);
+            drop(old);
+            c.unix.lock().clear();
+            c.next_pid.store(1, Ordering::Relaxed);
+            *c.ended.lock() = None;
+            r
+        }
+    };
     let r = launch(&c, &c.spec, &c.io, stdin, None);
     if let Err(e) = r {
         c.ended.lock().get_or_insert(if e == ENOENT { 127 << 8 } else { 126 << 8 });
