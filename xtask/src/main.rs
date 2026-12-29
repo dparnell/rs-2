@@ -2214,7 +2214,9 @@ fn build_win64() -> Option<image::FileList> {
         return None;
     }
     let dll = |n: &str| (dir.join("target").join(TARGET).join("release").join(format!("{n}.dll")), format!("RS2\\DLL64\\{}.DLL", n.to_uppercase()));
-    Some(["w32ntdll", "w32kern", "w32crt", "w32adv", "w32stub", "w32user", "w32cctl", "w32shell", "w32shlw", "w32sock", "w32ole"].map(dll).into())
+    // The workspace's members but the build helper.
+    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    Some(toml.split('"').filter(|n| n.starts_with("w32")).map(dll).collect())
 }
 
 /// 4OS2 (JP Software's command processor, open source since 2002) as

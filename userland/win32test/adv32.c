@@ -587,6 +587,7 @@ static void file_locks(void)
  * __finally block's __try inside an __except block's __try; the filter
  * takes the access violation, the __finally runs, the __except block
  * returns 1. */
+#ifndef _WIN64
 void *eh3;
 int seh_finally_ran;
 int msvc_seh(void);
@@ -641,6 +642,7 @@ __asm__(
     ".long 0, 0, _seh_finally\n"
     ".text\n"
     ".att_syntax\n");
+#endif
 
 /* A thread created suspended runs only when resumed. */
 static volatile LONG susp_ran;
@@ -670,6 +672,7 @@ static void msvcrt_more(void)
     double (*ftol_in)(void);
     char t[32] = "AB_XXXXXX";
     char *(*mktemp_)(char *);
+#ifndef _WIN64
     eh3 = crt ? (void *)GetProcAddress(crt, "_except_handler3") : NULL;
     check("MSVCRT _except_handler3", eh3 != NULL);
     if (eh3) {
@@ -679,6 +682,7 @@ static void msvcrt_more(void)
     }
     check("MSVCRT _ftol, _adjust_fdiv, _sys_errlist", crt && GetProcAddress(crt, "_ftol") && GetProcAddress(crt, "_adjust_fdiv")
         && GetProcAddress(crt, "_sys_errlist") && GetProcAddress(crt, "_sys_nerr"));
+#endif
     mktemp_ = crt ? (void *)GetProcAddress(crt, "_mktemp") : NULL;
     check("_mktemp", mktemp_ && mktemp_(t) == t && t[3] == 'a' && strchr(t, 'X') == NULL);
     (void)ftol_in;
@@ -1926,6 +1930,13 @@ static void kernel_more(void)
 
 /* KERNEL32's image in a debuggee, as a debugger reads it: the address
  * of an export found through its export table. */
+/* (The 64-bit build does not run the tests of the debugger's side.) */
+#ifdef _WIN64
+#define EIP Rip
+#else
+#define EIP Eip
+#endif
+
 static DWORD remote_export(HANDLE process, DWORD base, const char *want)
 {
     IMAGE_DOS_HEADER dos;
@@ -2031,7 +2042,7 @@ static void debugging_threads(void)
             for (i = 0; i < nthreads; i++) {
                 CONTEXT ctx;
                 ctx.ContextFlags = CONTEXT_FULL;
-                if ((DWORD)(UINT_PTR)threads[i][0] == ev.dwThreadId && GetThreadContext(threads[i][1], &ctx) && ctx.Eip)
+                if ((DWORD)(UINT_PTR)threads[i][0] == ev.dwThreadId && GetThreadContext(threads[i][1], &ctx) && ctx.EIP)
                     ctx_ok++;
             }
         } else if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
@@ -2102,7 +2113,7 @@ static void debugging(void)
                 if (breaks == 2) {
                     ctx.ContextFlags = CONTEXT_CONTROL;
                     eip_ok = GetThreadContext(thread, &ctx)
-                             && ctx.Eip == (DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
+                             && ctx.EIP == (DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
                 }
             } else {
                 status = DBG_EXCEPTION_NOT_HANDLED;
@@ -2120,7 +2131,7 @@ static void debugging(void)
             /* Its thread is there for the debugger still (Delphi clears
              * its data breakpoints so). */
             ctx.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
-            exit_ctx = GetThreadContext(thread, &ctx) && ctx.Eip != 0;
+            exit_ctx = GetThreadContext(thread, &ctx) && ctx.EIP != 0;
             ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
             ctx.Dr7 = 0;
             exit_ctx = exit_ctx && SetThreadContext(thread, &ctx);
@@ -2243,7 +2254,7 @@ static void hw_breakpoints(void)
                         writes++;
                     if (ctx.Dr6 & 2) {
                         execs++;
-                        eip_ok = eip_ok && ctx.Eip == (DWORD)(UINT_PTR)&hw_target;
+                        eip_ok = eip_ok && ctx.EIP == (DWORD)(UINT_PTR)&hw_target;
                     }
                     /* The debugger clears DR6, as on Windows. */
                     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
@@ -3571,7 +3582,7 @@ static int xwndchild(const char *ppid, const char *phwnd)
     }
     {
         COPYDATASTRUCT cd;
-        HWND raw = (HWND)strtoul(phwnd, NULL, 16);
+        HWND raw = (HWND)(UINT_PTR)strtoul(phwnd, NULL, 16);
         cd.dwData = 0x1234;
         cd.cbData = 6;
         cd.lpData = "hello";
@@ -6405,6 +6416,7 @@ static void oracle_needs(void)
  * that pops too few or too many arguments moves it). */
 static __attribute__((noinline)) void run(void (*f)(void), const char *name)
 {
+#ifndef _WIN64
     static char *before, *after;
 
     __asm__ volatile("movl %%esp, %0" : "=m"(before));
@@ -6416,8 +6428,29 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
         checkv("the stack after these checks", 0, after - before);
         __asm__ volatile("movl %0, %%esp" : : "m"(before));
     }
+#else
+    (void)name;
+    f();
+#endif
 }
 #define RUN(f) run(f, #f)
+
+/* The tests; `ADV32 only NAME...` runs some of them. */
+#ifndef _WIN64
+#define DEBUGGERS(X) \
+    X(debugging); X(debugging_threads); X(hw_breakpoints); X(attaching);
+#else
+#define DEBUGGERS(X)
+#endif
+#define TESTS(X) \
+    X(registry); X(old_files); X(cabinets); X(installers); X(security); X(crypto); X(ole); \
+    X(urlmon); X(sqlstr_functions); X(mstask_imports); X(com_out_of_process); X(stubs); \
+    X(controls); X(richedit); X(key_state_flatsb); X(shell); X(kernel_more); \
+    DEBUGGERS(X) \
+    X(named_objects); X(file_locks); X(msvcrt_more); X(suspended_thread); X(stack_overflow); \
+    X(module_scope); X(cross_process_windows); X(activate_app); X(beyond_code_page); \
+    X(ext_clip); X(queue_status); X(polygon_fill); X(icon_sizes); X(services); X(logon); \
+    X(msxml); X(msxml_late); X(msxml_xslt); X(msxml_errors); X(msxml_valid); X(oracle_needs);
 
 int main(int argc, char **argv)
 {
@@ -6436,11 +6469,7 @@ int main(int argc, char **argv)
         int i;
 #define ONLY(f) if (strcmp(argv[i], #f) == 0) RUN(f)
         for (i = 2; i < argc; i++) {
-            ONLY(debugging);
-            ONLY(debugging_threads);
-            ONLY(hw_breakpoints);
-            ONLY(attaching);
-            ONLY(suspended_thread);
+            TESTS(ONLY)
         }
         snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
         say(b);
@@ -6466,48 +6495,7 @@ int main(int argc, char **argv)
         oracle_needs();
         return failures;
     }
-    RUN(registry);
-    RUN(old_files);
-    RUN(cabinets);
-    RUN(installers);
-    RUN(security);
-    RUN(crypto);
-    RUN(ole);
-    RUN(urlmon);
-    RUN(sqlstr_functions);
-    RUN(mstask_imports);
-    RUN(com_out_of_process);
-    RUN(stubs);
-    RUN(controls);
-    RUN(richedit);
-    RUN(key_state_flatsb);
-    RUN(shell);
-    RUN(kernel_more);
-    RUN(debugging);
-    RUN(debugging_threads);
-    RUN(hw_breakpoints);
-    RUN(attaching);
-    RUN(named_objects);
-    RUN(file_locks);
-    RUN(msvcrt_more);
-    RUN(suspended_thread);
-    RUN(stack_overflow);
-    RUN(module_scope);
-    RUN(cross_process_windows);
-    RUN(activate_app);
-    RUN(beyond_code_page);
-    RUN(ext_clip);
-    RUN(queue_status);
-    RUN(polygon_fill);
-    RUN(icon_sizes);
-    RUN(services);
-    RUN(logon);
-    RUN(msxml);
-    RUN(msxml_late);
-    RUN(msxml_xslt);
-    RUN(msxml_errors);
-    RUN(msxml_valid);
-    RUN(oracle_needs);
+    TESTS(RUN)
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;
