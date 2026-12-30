@@ -64,6 +64,14 @@ DLLS = [
     ("NDDEAPI", "nddeapi"),
     ("BCRYPT", "bcrypt"), ("DWMAPI", "dwmapi"), ("PROPSYS", "propsys"),
     ("NCRYPT", "ncrypt"), ("WINSCARD", "winscard"), ("DBGENG", "dbgeng"),
+    # What every Windows 10 has, so that programs (Chromium) call it without
+    # asking: devices, media, events, Direct3D 11 (no adapter), DNS.
+    ("SHCORE", "shcore"), ("CFGMGR32", "cfgmgr32"), ("DNSAPI", "dnsapi"),
+    ("DXGI", "dxgi"), ("D3D11", "d3d11"), ("HID", "hid"), ("MF", "mf"),
+    ("MFPLAT", "mfplat"), ("MFREADWRITE", "mfreadwrite"), ("MMDEVAPI", "mmdevapi"),
+    ("NDFAPI", "ndfapi"), ("TBS", "tbs"), ("UIAUTOMATIONCORE", "uiautomationcore"),
+    ("WEVTAPI", "wevtapi"), ("WINUSB", "winusb"), ("DHCPCSVC", "dhcpcsvc"),
+    ("BTHPROPS", "bthprops"), ("ESENT", "esent"),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,
@@ -150,7 +158,7 @@ def header_types(wanted):
             elif any(w in hmacros for w in words):
                 types[name] = "HRESULT"
             elif words:
-                for w in ("LSTATUS", "NET_API_STATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
+                for w in ("CONFIGRET", "DNS_STATUS", "JET_ERR", "LSTATUS", "NET_API_STATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
                     if w in words:
                         types[name] = w
                         break
@@ -174,6 +182,13 @@ def fail_value(dll, name, ty):
     # NETAPI32's NET_API_STATUS: 0 is NERR_Success (Machine Debug
     # Manager's MDM.EXE reads what NetWkstaUserGetInfo returned).
     if ty == "NET_API_STATUS":
+        return ERROR_CALL_NOT_IMPLEMENTED
+    # Their 0 is success too: CR_FAILURE, JET_errInternalError.
+    if ty == "CONFIGRET":
+        return 0x13
+    if ty == "JET_ERR" or dll == "ESENT":
+        return 0xFFFFFF8E
+    if ty == "DNS_STATUS" or (dll in ("DNSAPI", "DHCPCSVC", "BTHPROPS") and ty in ("DWORD", "LONG")):
         return ERROR_CALL_NOT_IMPLEMENTED
     if dll in ("WSOCK32", "WS2_32"):
         if name == "WSAStartup":

@@ -223,6 +223,8 @@ pub extern "stdcall" fn GetProcessId(h: u32) -> u32 {
     }
     let pid = crate::handles::waitable(h).and_then(|o| {
         o.read(|k| match k {
+            // (0: this process, current_process_object.)
+            crate::sync::Kind::Process { pid: 0, .. } => Some(GetCurrentProcessId()),
             crate::sync::Kind::Process { pid, .. } => Some(*pid),
             _ => None,
         })
@@ -1000,8 +1002,14 @@ fn module_path(hmte: u32) -> Option<Vec<u8>> {
 /// "FOO" of "C:\X\FOO.DLL" or "foo.dll", upper case.
 pub(crate) fn base_name(p: &[u8]) -> Vec<u8> {
     let b = p.rsplit(|&c| c == b'\\' || c == b'/' || c == b':').next().unwrap_or(p);
-    let b = b.split(|&c| c == b'.').next().unwrap_or(b);
-    b.to_ascii_uppercase()
+    let b = b.split(|&c| c == b'.').next().unwrap_or(b).to_ascii_uppercase();
+    // API sets that stand for one DLL (the kernel's loader: api_set_host).
+    for (set, dll) in [(&b"API-MS-WIN-POWER-"[..], &b"POWRPROF"[..]), (b"API-MS-WIN-SHCORE-", b"SHCORE"), (b"API-MS-WIN-DOWNLEVEL-SHELL32-", b"SHELL32"), (b"API-MS-WIN-DOWNLEVEL-SHLWAPI-", b"SHLWAPI"), (b"API-MS-WIN-DOWNLEVEL-ADVAPI32-", b"ADVAPI32"), (b"API-MS-WIN-DOWNLEVEL-OLE32-", b"OLE32")] {
+        if b.starts_with(set) {
+            return dll.to_vec();
+        }
+    }
+    b
 }
 
 /// The rs2 DLL a Windows system DLL is (as the kernel's PE loader maps
@@ -1043,7 +1051,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"SHCORE" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" | b"VCRUNTIME140" | b"VCRUNTIME140_1" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
@@ -1178,7 +1186,7 @@ fn delayed_stub(name: *const u8) -> u32 {
             while rd(t) != 0 {
                 if rd(t) == at - base - 2 && (!long || rd(t + 4) == 0) {
                     let dll = unsafe { cstr((base + rd(d + 4)) as *const u8) }.to_ascii_uppercase();
-                    let dll = dll.strip_suffix(b".DLL").unwrap_or(&dll);
+                    let dll = &base_name(&dll)[..];
                     let dll: &[u8] = if dll.starts_with(b"API-MS-WIN-CORE-") { b"KERNEL32" } else { dll };
                     return stub_named(dll, name);
                 }

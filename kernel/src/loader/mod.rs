@@ -1292,6 +1292,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("COMDLG32", "W32USER"),
     ("USP10", "W32USER"),
     ("MSCTF", "W32USER"),
+    // The monitors' scaling.
+    ("SHCORE", "W32USER"),
     // The C runtimes: Windows' own MSVCRT.DLL, Visual C++'s and the UCRT.
     ("MSVCRT", "W32CRT"),
     // Visual C++ 6's C++ library: the few calls programs import (cxx.rs).
@@ -1418,6 +1420,23 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DDRAW", STUB_DLL),
     ("DSOUND", STUB_DLL),
     ("DINPUT", STUB_DLL),
+    ("CFGMGR32", STUB_DLL),
+    ("DNSAPI", STUB_DLL),
+    ("DXGI", STUB_DLL),
+    ("D3D11", STUB_DLL),
+    ("HID", STUB_DLL),
+    ("MF", STUB_DLL),
+    ("MFPLAT", STUB_DLL),
+    ("MFREADWRITE", STUB_DLL),
+    ("MMDEVAPI", STUB_DLL),
+    ("NDFAPI", STUB_DLL),
+    ("TBS", STUB_DLL),
+    ("UIAUTOMATIONCORE", STUB_DLL),
+    ("WEVTAPI", STUB_DLL),
+    ("WINUSB", STUB_DLL),
+    ("DHCPCSVC", STUB_DLL),
+    ("BTHPROPS", STUB_DLL),
+    ("ESENT", STUB_DLL),
 ];
 
 /// W32STUB, the Win32 layer's polite stubs: "DLL.Function" for every
@@ -1437,10 +1456,24 @@ pub fn prefer_installed(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The DLL an API set stands for, where that is one DLL (W32KERN's
+/// base_name has the same).
+fn api_set_host(m: String) -> String {
+    const SETS: &[(&str, &str)] = &[
+        ("API-MS-WIN-POWER-", "POWRPROF"),
+        ("API-MS-WIN-SHCORE-", "SHCORE"),
+        ("API-MS-WIN-DOWNLEVEL-SHELL32-", "SHELL32"),
+        ("API-MS-WIN-DOWNLEVEL-SHLWAPI-", "SHLWAPI"),
+        ("API-MS-WIN-DOWNLEVEL-ADVAPI32-", "ADVAPI32"),
+        ("API-MS-WIN-DOWNLEVEL-OLE32-", "OLE32"),
+    ];
+    SETS.iter().find(|(s, _)| m.starts_with(s)).map_or(m, |(_, d)| String::from(*d))
+}
+
 /// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
 /// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
-    let m = module_name(name);
+    let m = api_set_host(module_name(name));
     m.starts_with("API-MS-WIN-CRT-") || m.starts_with("API-MS-WIN-CORE-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
 }
 
@@ -1449,7 +1482,7 @@ pub fn win32_system(name: &str) -> bool {
 /// W32CRT, KERNEL32's, `api-ms-win-core-*`, W32KERN), else the module
 /// name.
 pub fn win32_import(name: &str) -> String {
-    let m = module_name(name);
+    let m = api_set_host(module_name(name));
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
     }

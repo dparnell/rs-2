@@ -810,6 +810,44 @@ pub extern "stdcall" fn GetDpiForWindow(h: u32) -> u32 {
     if wnd::wnd(hw(h)).is_none() { 0 } else { system_dpi() }
 }
 
+// SHCORE's: every monitor has the system's DPI.
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetDpiForMonitor(_m: u32, _kind: u32, x: *mut u32, y: *mut u32) -> u32 {
+    if x.is_null() || y.is_null() {
+        return 0x8007_0057;
+    }
+    unsafe {
+        *x = system_dpi();
+        *y = *x;
+    }
+    0
+}
+
+/// DEVICE_SCALE_FACTOR: per cent.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetScaleFactorForMonitor(_m: u32, f: *mut u32) -> u32 {
+    unsafe { *f = system_dpi() * 100 / 96 };
+    0
+}
+
+/// PROCESS_DPI_UNAWARE 0, _SYSTEM_DPI_AWARE 1, _PER_MONITOR_DPI_AWARE 2:
+/// DPI_AWARENESS_CONTEXT_* -1, -2, -3.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetProcessDpiAwareness(a: u32) -> u32 {
+    if a > 2 {
+        return 0x8007_0057;
+    }
+    *CONTEXT.get() = -(a as isize) - 1;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetProcessDpiAwareness(_p: u32, a: *mut u32) -> u32 {
+    unsafe { *a = GetAwarenessFromDpiAwarenessContext(*CONTEXT.get()).max(0) as u32 };
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetSystemDpiForProcess(_p: u32) -> u32 {
     system_dpi()
