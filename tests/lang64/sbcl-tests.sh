@@ -32,7 +32,7 @@ cp "$b/bin/sh.exe" "$b/tests/run-compiler.sh"
     echo 'void loop_forever() { while (1) ; }' > threads-foreign.c
     # (setitimer is SBCL's own here, not the C library's.)
     printf '#include <sys/time.h>\n#ifndef ITIMER_REAL\n#define ITIMER_REAL 0\nstruct itimerval { struct timeval it_interval, it_value; };\n#define setitimer(a, b, c) ((void)(b))\n#endif\n' > prebuilt/timer.h
-    for f in alien-struct-access alien-struct-by-value alien-128 callback fcb-threads stack-alignment-offset threads-foreign alloca signal-redirect; do
+    for f in alien-struct-access alien-struct-by-value alien-128 callback fcb-threads stack-alignment-offset threads-foreign alloca; do
         # (With inlining the alignment comes out differently in each.)
         o=-O1; [ $f != stack-alignment-offset ] || o=-O0
         sh "$cc" -shared -fPIC -fvisibility=default $o -w -include prebuilt/timer.h -I"$src/src/runtime" -o "prebuilt/$f.so" $f.c || echo "sbcl-tests.sh: no $f.so"

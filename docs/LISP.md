@@ -71,4 +71,16 @@ The port, all in `rs2.patch`:
 
 ## SBCL's own tests
 
-(Results: being collected.)
+`sbcl-tests.sh` runs its 8600 tests in five virtual machines. On 2026-12-30
+all passed but 46, which `tests/lang64/src/sbcl-known.txt` lists with the
+reasons:
+
+- 10 want a floating-point trap, which QEMU does not raise;
+- most of the others want what rs2 does not have: `fork`, symbolic links,
+  `mkfifo`, pseudo terminals, SIGSTOP, IPv6, `/dev/zero`, a user `root`,
+  deleting a file that is open, file times before 1980 or to the second;
+- 4 fail on other systems too, or are expected to fail and do not;
+- one of the allocation profiler (functions with `&rest`) was not looked
+  into.
+
+SBCL's 53 tests that are shell scripts need a Unix shell and are not run.

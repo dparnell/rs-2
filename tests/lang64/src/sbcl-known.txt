@@ -26,6 +26,9 @@ run-program.impure.lisp / (RUN-PROGRAM :PTY-STREAM)
 run-program.impure.lisp / (RUN-PROGRAM :STOP+CONTINUE)
 run-program.impure.lisp / (RUN-PROGRAM :STOP+CONTINUE :POSIX-KILL)
 
+# Signals are SBCL's own here: C code of others has no SIGURG to send.
+Unhandled Error signal-redirect.impure.lisp
+
 # No IPv6.
 sb-bsd-sockets/tests.lisp / :MAKE-INET6-ADDRESS.1
 sb-bsd-sockets/tests.lisp / :UNPARSE-INET6-ADDRESS
