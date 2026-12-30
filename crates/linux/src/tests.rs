@@ -523,6 +523,47 @@ fn on_disk() {
             }
         }
         assert!(picture(&mut f) == was, "seed {seed}: the snapshot changed the original");
+        // One that is found again after the machine has stopped.
+        let (mut own, mut g) = (Dsk::default(), f.snapshot());
+        g.keep_on_disk(true).unwrap();
+        let b = g.collect(None, 7000).unwrap();
+        for d in g.dump(500) {
+            log::frame(seed, own.log.len() as u64, &d, &mut own.log);
+        }
+        g.landed(b);
+        own.load(&mut g, Some(&dsk));
+        for round in 0..6 {
+            let mut held = Vec::new();
+            (0..10).for_each(|k| {
+                act(&mut g, &mut r, &mut held, &mut Vec::new(), 7001 + round * 10 + k);
+                own.load(&mut g, Some(&dsk));
+            });
+            held.into_iter().for_each(|i| g.release(i));
+            let before = own.clone();
+            let b = g.collect(None, 7100).unwrap();
+            own.put(seed, &b, || true);
+            g.landed(b);
+            let now = picture(&mut g);
+            let (mut h, at) = own.mount(seed);
+            assert!(at == own.log.len() && h.base_end() as usize <= dsk.blocks.len());
+            h.evict(1000, 100_000);
+            own.load(&mut h, Some(&dsk));
+            assert!(picture(&mut h) == now, "seed {seed}: the snapshot again");
+            // The last batch is lost: the one before is there.
+            if own.log.len() > before.log.len() {
+                own.log.truncate(own.log.len() - 1);
+                let (_, at) = own.mount(seed);
+                assert_eq!(at, before.log.len());
+            }
+            g = h;
+            if own.log.len() != at {
+                // (It goes on from what was found.)
+                own.log = before.log;
+                let (mut h, _) = own.mount(seed);
+                own.load(&mut h, Some(&dsk));
+                g = h;
+            }
+        }
     }
 }
 

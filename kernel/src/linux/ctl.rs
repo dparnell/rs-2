@@ -1,4 +1,4 @@
-//! What DOCKER.EXE asks of the kernel: Rs2Linux (RS2API 740).
+//! What CONTAINE.EXE asks of the kernel: Rs2Linux (RS2API 740).
 //!
 //! `Rs2Linux(op, pIn, cbIn, pOut, cbOut, pcbActual)`. Numbers are
 //! little-endian; a configuration is a row of records: a kind (byte), a
@@ -18,6 +18,7 @@ use linux_support::fs::{Who, ROOT};
 use linux_support::tar::Unpacker;
 
 use super::file::{Fd, Files, Kind, OpenFile, Pipe, O_RDWR, O_WRONLY};
+use super::saved::{self, Keep, Saved, SAVED};
 use super::signal::{self, Info};
 use super::tty::Tty;
 use super::volume::{self, VOLUMES};
@@ -92,6 +93,28 @@ impl Log {
     }
 }
 
+impl Log {
+    /// The number of the next record.
+    pub fn end(&self) -> u64 {
+        let s = self.st.lock();
+        s.first + s.records.len() as u64
+    }
+
+    /// Records from number `from` on, `room` bytes or a little more, and
+    /// the next number.
+    pub fn from(&self, from: u64, room: usize) -> (u64, Vec<(u8, Vec<u8>)>) {
+        let s = self.st.lock();
+        let from = from.max(s.first);
+        let mut left = room;
+        let l: Vec<_> = s.records.iter().skip((from - s.first) as usize).take_while(|r| {
+                let more = left > 0;
+                left = left.saturating_sub(r.1.len() + 8);
+                more
+            }).cloned().collect();
+        (from + l.len() as u64, l)
+    }
+}
+
 /// A program's connections to the outside.
 pub struct Stdio {
     pub log: Arc<Log>,
@@ -161,9 +184,20 @@ static IMAGES: SpinLock<BTreeMap<u32, Arc<Image>>> = SpinLock::new(BTreeMap::new
 /// Programs started with "exec", by container and their own number.
 static EXECS: SpinLock<BTreeMap<(u32, u32), Arc<Exec>>> = SpinLock::new(BTreeMap::new());
 
+static NEXT: AtomicU32 = AtomicU32::new(1);
+
 fn new_id() -> u32 {
-    static NEXT: AtomicU32 = AtomicU32::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Numbers below this one are taken.
+pub fn not_before(n: u32) {
+    NEXT.fetch_max(n, Ordering::Relaxed);
+}
+
+/// Whether a container has never been started.
+pub fn fresh(id: u32) -> bool {
+    FIRST.lock().contains_key(&id)
 }
 
 fn u32_at(b: &[u8], o: usize) -> Res<u32> {
@@ -186,8 +220,17 @@ struct Config {
     stop_signal: i32,
     /// (volume, path, read-only, its file)
     volumes: Vec<(String, Vec<u8>, bool, String)>,
-    /// The directory for files that go with the container.
+    /// The directory for files of a container that is not to stay.
     scratch: String,
+    /// The one for a container's that is.
+    lasting: String,
+    /// The image's name for the kernel, and its file.
+    image_file: (String, String),
+}
+
+/// Whether a configuration can be read.
+pub fn valid(b: &[u8]) -> bool {
+    Config::parse(b).is_ok_and(|k| !k.spec.args.is_empty())
 }
 
 impl Config {
@@ -224,6 +267,8 @@ impl Config {
                     c.volumes.push((text(n), p.to_vec(), f.next() == Some(b"ro"), text(f.next().unwrap_or(b""))));
                 }
                 14 => c.scratch = text(d),
+                15 => c.lasting = text(d),
+                16 => c.image_file = named(d)?,
                 _ => return Err(EINVAL),
             }
         }
@@ -231,8 +276,41 @@ impl Config {
     }
 }
 
+/// A container; one from before the last start is made ready.
 fn container(id: u32) -> Res<Arc<Container>> {
-    CONTAINERS.lock().get(&id).cloned().ok_or(ESRCH)
+    if let Some(c) = CONTAINERS.lock().get(&id) {
+        return Ok(c.clone());
+    }
+    let _g = volume::OPENING.lock();
+    if let Some(c) = CONTAINERS.lock().get(&id) {
+        return Ok(c.clone());
+    }
+    let s = SAVED.lock().get(&id).cloned().ok_or(ESRCH)?;
+    let c = reopen(id, &s)?;
+    let (mut all, mut old) = (CONTAINERS.lock(), SAVED.lock());
+    all.insert(id, c.clone());
+    old.remove(&id);
+    Ok(c)
+}
+
+/// The number and the files of the unpacked image `name`, if it is there.
+/// (OPENING is held.)
+fn image(name: String, file: &str) -> Res<Option<(u32, Arc<Image>)>> {
+    let known = IMAGES.lock().iter().find(|(_, i)| i.name == name).map(|(&n, i)| (n, i.clone()));
+    if let Some((n, i)) = known {
+        return Ok(i.done.load(Ordering::Acquire).then_some((n, i)));
+    }
+    let Some(fs) = volume::open(&name, file, true, None)? else { return Ok(None) };
+    let i = Arc::new(Image { name, fs, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(true), by: 0 });
+    let id = new_id();
+    IMAGES.lock().insert(id, i.clone());
+    Ok(Some((id, i)))
+}
+
+/// Whether a container from before the last start has the image or volume.
+fn wanted(f: impl Fn(&Config) -> bool) -> bool {
+    let l: Vec<Arc<Saved>> = SAVED.lock().values().cloned().collect();
+    l.iter().any(|s| Config::parse(&s.config).is_ok_and(|k| f(&k)))
 }
 
 fn create(b: &[u8]) -> Res<u32> {
@@ -240,77 +318,181 @@ fn create(b: &[u8]) -> Res<u32> {
     if k.spec.args.is_empty() {
         return Err(EINVAL);
     }
+    if !k.lasting.is_empty() {
+        saved::restore(&k.lasting)?;
+    }
     let image = IMAGES.lock().get(&k.image).cloned().filter(|i| i.done.load(Ordering::Acquire)).ok_or(ENOENT)?;
-    if !k.name.is_empty() && CONTAINERS.lock().values().any(|c| c.name == k.name) {
+    let opening = volume::OPENING.lock();
+    let id = new_id();
+    let auto = k.name.is_empty();
+    if auto {
+        k.name = format!("c{id}");
+    }
+    let name = k.name.clone();
+    if CONTAINERS.lock().values().any(|c| c.name == name) || wanted(|k| k.name == name) {
         return Err(EEXIST);
     }
-    let id = new_id();
+    // What is kept has the names that were chosen here.
+    let mut config = b.to_vec();
+    let mut add = |kind: u8, d: &[u8]| {
+        config.push(kind);
+        config.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        config.extend_from_slice(d);
+    };
+    if auto {
+        add(8, k.name.as_bytes());
+    }
     if k.hostname.is_empty() {
         k.hostname = format!("rs2-{id}").into_bytes();
+        add(7, &k.hostname);
     }
-    let opening = volume::OPENING.lock();
-    let root = volume::scratch(&k.scratch, Some(image.fs.clone()))?;
+    let dir = k.lasting.clone();
+    let mut made = Vec::new();
+    let r = (|| {
+        let root = if dir.is_empty() {
+            volume::scratch(&k.scratch, Some(image.fs.clone()))?
+        } else {
+            let (n, f) = saved::layer(&dir, id, None);
+            volume::create(&n, &f, false, Some(image.fs.clone()))?
+        };
+        made.push(root.clone());
+        let volumes = volumes(id, &k, &root, false, &mut made)?;
+        let mark = image.fs.store.as_ref().map_or(0, |s| s.mark);
+        let c = furnished(id, k, root, volumes, super::real_ns(), |created, _| {
+            if dir.is_empty() {
+                return Ok(None);
+            }
+            made.iter().try_for_each(|f| f.complete())?;
+            Keep::new(&dir, id, created, mark, &config).map(Some)
+        })?;
+        CONTAINERS.lock().insert(id, c);
+        Ok(id)
+    })();
+    if r.is_err() {
+        FIRST.lock().remove(&id);
+        doom(&made);
+    }
+    drop(made);
+    drop(opening);
+    volume::empty_trash();
+    r
+}
+
+/// The files of these go when nobody has them any more.
+fn doom(l: &[Arc<FileSys>]) {
+    l.iter().filter_map(|f| f.store.as_ref()).for_each(|s| s.doomed.store(true, Ordering::Relaxed));
+}
+
+/// A container from before the last start. (OPENING is held.)
+fn reopen(id: u32, s: &Saved) -> Res<Arc<Container>> {
+    if !super::frame::init() {
+        return Err(ENOMEM);
+    }
+    let k = Config::parse(&s.config)?;
+    let (key, file) = &k.image_file;
+    let (_, image) = image(key.clone(), file)?.ok_or(ESTALE)?;
+    if image.fs.store.as_ref().map_or(0, |x| x.mark) != s.mark {
+        return Err(ESTALE);
+    }
+    let (n, f) = saved::layer(&s.dir, id, None);
+    let root = volume::open(&n, &f, false, Some(image.fs.clone()))?.ok_or(ESTALE)?;
+    let volumes = volumes(id, &k, &root, true, &mut Vec::new())?;
+    let c = furnished(id, k, root, volumes, s.created, |_, log| Ok(Some(Keep::old(&s.dir, id, log))));
+    if s.ended.is_some() || c.is_err() {
+        // (Started again, it gets a new one.)
+        let first = FIRST.lock().remove(&id);
+        drop(first);
+    }
+    let c = c?;
+    *c.ended.lock() = s.ended;
+    Ok(c)
+}
+
+/// The volumes a configuration names, opened or made. (OPENING is held.)
+fn volumes(id: u32, k: &Config, root: &Arc<FileSys>, old: bool, made: &mut Vec<Arc<FileSys>>) -> Res<Vec<(Vec<u8>, Arc<FileSys>, bool)>> {
     let mut volumes = Vec::new();
-    for (name, path, ro, file) in k.volumes {
-        let known = VOLUMES.lock().get(&name).cloned().filter(|_| !name.is_empty());
+    for (i, (name, path, ro, file)) in k.volumes.iter().enumerate() {
+        let own = name.is_empty();
+        let known = VOLUMES.lock().get(name).cloned().filter(|_| !own);
+        let (n, f) = match own {
+            true if k.lasting.is_empty() => Default::default(),
+            true => saved::layer(&k.lasting, id, Some(i)),
+            false => (name.clone(), file.clone()),
+        };
         let v = match known {
             Some(v) => v,
             None => {
-                // A new volume starts with what the image has there.
-                let old = if name.is_empty() { None } else { volume::open(&name, &file, false)? };
-                let v = match old {
+                let there = if own && !old { None } else { volume::open(&n, &f, false, None)? };
+                let v = match there {
                     Some(v) => v,
+                    None if own && old => return Err(ESTALE),
                     None => {
-                        let v = if name.is_empty() { volume::scratch(&k.scratch, None)? } else { volume::create(&name, &file, false)? };
-                        copy_tree(&root, &path, &v)?;
-                        if !name.is_empty() {
+                        let v = if n.is_empty() { volume::scratch(&k.scratch, None)? } else { volume::create(&n, &f, false, None)? };
+                        if own {
+                            made.push(v.clone());
+                        }
+                        // A new volume starts with what the image has there.
+                        copy_tree(root, path, &v)?;
+                        if !own {
                             v.complete()?;
                         }
                         v
                     }
                 };
-                if !name.is_empty() {
-                    VOLUMES.lock().insert(name, v.clone());
+                if !own {
+                    VOLUMES.lock().insert(name.clone(), v.clone());
                 }
                 v
             }
         };
-        volumes.push((path, v, ro));
+        volumes.push((path.clone(), v, *ro));
     }
-    drop(opening);
+    Ok(volumes)
+}
+
+/// A container of its files. `keep` gets when it was made, and its log.
+fn furnished(id: u32, k: Config, root: Arc<FileSys>, volumes: Vec<(Vec<u8>, Arc<FileSys>, bool)>, created: i64, keep: impl FnOnce(i64, &Log) -> Res<Option<Keep>>) -> Res<Arc<Container>> {
     let (mounts, dev) = vfs::furnish(&root, &k.hostname, volumes)?;
-    let c = Arc::new_cyclic(|me| Container {
-        id,
-        name: if k.name.is_empty() { format!("c{id}") } else { k.name },
-        image: k.image_name,
-        hostname: SpinLock::new(k.hostname),
-        root: Node::Mem(Held::new(&root, ROOT)),
-        mounts: SpinLock::new(mounts),
-        dev,
-        procs: SpinLock::new(BTreeMap::new()),
-        next_pid: AtomicI32::new(1),
-        io: {
-            let (io, stdin) = Stdio::new(&k.spec, 0, me.clone());
-            FIRST.lock().insert(id, stdin);
-            io
-        },
-        spec: k.spec,
-        stop_signal: k.stop_signal,
-        ports: k.ports,
-        ended: SpinLock::new(None),
-        note: Notify::new(),
-        started: super::real_ns(),
-        stopped_at: AtomicI64::new(0),
-        unix: SpinLock::new(BTreeMap::new()),
-        fifos: SpinLock::new(BTreeMap::new()),
-        shm: SpinLock::new(Default::default()),
-        ptys: SpinLock::new(BTreeMap::new()),
+    let mut failed = None;
+    let c = Arc::new_cyclic(|me| {
+        let (io, stdin) = Stdio::new(&k.spec, 0, me.clone());
+        FIRST.lock().insert(id, stdin);
+        let keep = keep(created, &io.log).unwrap_or_else(|e| {
+            failed = Some(e);
+            None
+        });
+        Container {
+            id,
+            name: k.name,
+            image: k.image_name,
+            hostname: SpinLock::new(k.hostname),
+            root: Node::Mem(Held::new(&root, ROOT)),
+            mounts: SpinLock::new(mounts),
+            dev,
+            procs: SpinLock::new(BTreeMap::new()),
+            next_pid: AtomicI32::new(1),
+            io,
+            keep,
+            spec: k.spec,
+            stop_signal: k.stop_signal,
+            ports: k.ports,
+            ended: SpinLock::new(None),
+            note: Notify::new(),
+            started: created,
+            stopped_at: AtomicI64::new(0),
+            unix: SpinLock::new(BTreeMap::new()),
+            fifos: SpinLock::new(BTreeMap::new()),
+            shm: SpinLock::new(Default::default()),
+            ptys: SpinLock::new(BTreeMap::new()),
+        }
     });
+    if let Some(e) = failed {
+        return Err(e);
+    }
     if let Some(t) = &c.io.tty {
         t.enter(&c)?;
     }
-    CONTAINERS.lock().insert(id, c);
-    Ok(id)
+    Ok(c)
 }
 
 /// The reading ends of containers' standard input, until they are started.
@@ -494,12 +676,25 @@ fn start(id: u32) -> Res<()> {
         c.io.log.note.fire();
         return Err(e);
     }
+    // (That it ran is known after a power failure.)
+    let _ = saved::save(&c);
     Ok(())
 }
 
 fn start_exec(b: &[u8]) -> Res<u32> {
     let c = container(u32_at(b, 0)?)?;
-    let k = Config::parse(&b[4..])?;
+    let mut k = Config::parse(&b[4..])?;
+    // What is not said is as for the container's first program.
+    let key = |e: &[u8]| e.split(|&b| b == b'=').next().unwrap_or(b"").to_vec();
+    let mut env: Vec<Vec<u8>> = c.spec.env.iter().filter(|e| !k.spec.env.iter().any(|x| key(x) == key(e))).cloned().collect();
+    env.append(&mut k.spec.env);
+    k.spec.env = env;
+    if k.spec.cwd.is_empty() {
+        k.spec.cwd = c.spec.cwd.clone();
+    }
+    if k.spec.user.is_empty() {
+        k.spec.user = c.spec.user.clone();
+    }
     if k.spec.args.is_empty() || c.proc(1).is_none_or(|p| p.dead()) {
         return Err(ESRCH);
     }
@@ -579,23 +774,35 @@ fn input(b: &[u8]) -> Res<Vec<u8>> {
 }
 
 fn list() -> Vec<u8> {
-    let l: Vec<Arc<Container>> = CONTAINERS.lock().values().cloned().collect();
-    let mut s = String::new();
-    for c in l {
-        let cmd: Vec<String> = c.spec.args.iter().map(|a| text(a)).collect();
-        let ports: Vec<String> = c.ports.iter().map(|p| format!("{}->{}/{}", p.outside, p.inside, if p.udp { "udp" } else { "tcp" })).collect();
-        let created = FIRST.lock().contains_key(&c.id);
-        let state = match *c.ended.lock() {
+    // (None is missing while it goes from one to the other.)
+    let (l, old) = {
+        let (a, b) = (CONTAINERS.lock(), SAVED.lock());
+        (a.values().cloned().collect::<Vec<_>>(), b.iter().map(|(&n, s)| (n, s.clone())).collect::<Vec<_>>())
+    };
+    let mut all = BTreeMap::new();
+    let mut line = |id: u32, name: &str, image: &str, args: &[Vec<u8>], ports: &[Port], ended: Option<i32>, created: bool, made: i64, procs: usize| {
+        let cmd: Vec<String> = args.iter().map(|a| text(a)).collect();
+        let ports: Vec<String> = ports.iter().map(|p| format!("{}->{}/{}", p.outside, p.inside, if p.udp { "udp" } else { "tcp" })).collect();
+        let state = match ended {
             Some(e) => format!("exited {}", if e & 0x7f != 0 { 128 + (e & 0x7f) } else { e >> 8 & 0xff }),
             None if created => "created".into(),
             None => "running".into(),
         };
-        s += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.name, c.image, state, c.started / 1_000_000_000, c.procs.lock().len(), ports.join(","), cmd.join(" "));
+        all.insert(id, format!("{id}\t{name}\t{image}\t{state}\t{}\t{procs}\t{}\t{}\n", made / 1_000_000_000, ports.join(","), cmd.join(" ")));
+    };
+    for c in l {
+        let (ended, procs) = (*c.ended.lock(), c.procs.lock().len());
+        line(c.id, &c.name, &c.image, &c.spec.args, &c.ports, ended, fresh(c.id), c.started, procs);
     }
-    s.into_bytes()
+    for (id, s) in old {
+        if let Ok(k) = Config::parse(&s.config) {
+            line(id, &k.name, &k.image_name, &k.spec.args, &k.ports, s.ended, true, s.created, 0);
+        }
+    }
+    all.into_values().collect::<String>().into_bytes()
 }
 
-/// Read or write a file of a container (docker cp).
+/// Read or write a file of a container (container cp).
 fn file(c: u32, path: &[u8]) -> Res<(Arc<Container>, View, Vec<u8>)> {
     let c = container(c)?;
     let v = View { c: c.clone(), cred: Cred::default(), root: c.root.clone(), proc: None };
@@ -644,6 +851,9 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             let (name, file) = named(b)?;
             let _g = volume::OPENING.lock();
             let known = IMAGES.lock().iter().find(|(_, i)| i.name == name).map(|(&n, i)| (n, i.clone()));
+            if known.is_none() && wanted(|k| k.image_file.0 == name) {
+                return Err(ESTALE);
+            }
             if let Some((n, i)) = known {
                 if i.busy() {
                     return Err(EBUSY);
@@ -652,7 +862,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 i.close();
             }
             let id = new_id();
-            let i = Image { fs: volume::create(&name, &file, true)?, name, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(false), by: caller() };
+            let i = Image { fs: volume::create(&name, &file, true, None)?, name, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(false), by: caller() };
             IMAGES.lock().insert(id, Arc::new(i));
             Ok(word(id))
         }
@@ -678,15 +888,8 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 return Err(ENOMEM);
             }
             let (name, file) = named(b)?;
-            let known = || IMAGES.lock().iter().find(|(_, i)| i.name == name && i.done.load(Ordering::Acquire)).map(|(&n, _)| n);
             let _g = volume::OPENING.lock();
-            if let Some(n) = known() {
-                return Ok(word(n));
-            }
-            let Some(fs) = volume::open(&name, &file, true)? else { return Ok(word(0)) };
-            let id = new_id();
-            IMAGES.lock().insert(id, Arc::new(Image { name, fs, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(true), by: 0 }));
-            Ok(word(id))
+            Ok(word(image(name, &file)?.map_or(0, |i| i.0)))
         }
         5 => {
             let i = IMAGES.lock().get(&u32_at(b, 0)?).cloned().ok_or(ENOENT)?;
@@ -696,6 +899,9 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
         }
         6 => {
             let _g = volume::OPENING.lock();
+            if wanted(|k| k.image_file.0.as_bytes() == b) {
+                return Err(EBUSY);
+            }
             let (n, i) = IMAGES.lock().iter().find(|(_, i)| i.name.as_bytes() == b).map(|(&n, i)| (n, i.clone())).ok_or(ENOENT)?;
             // (A container has pages of its image.)
             if volume::in_use(&i.fs) || i.busy() {
@@ -726,9 +932,33 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
         }
         13 => {
             let id = u32_at(b, 0)?;
+            {
+                // (One that nobody asked for need not be made ready.)
+                let _g = volume::OPENING.lock();
+                let s = SAVED.lock().get(&id).cloned();
+                if let Some(s) = s {
+                    saved::delete(&s.dir, id, true)?;
+                    SAVED.lock().remove(&id);
+                    return Ok(Vec::new());
+                }
+            }
             let c = container(id)?;
-            if c.running() && !FIRST.lock().contains_key(&id) {
+            if c.running() && !fresh(id) {
                 return Err(EBUSY);
+            }
+            if let Some(k) = &c.keep {
+                k.delete()?;
+                let mut l: Vec<Arc<FileSys>> = Vec::new();
+                let mut own = |n: &Node| {
+                    if let Node::Mem(h) = n {
+                        if h.fs.store.as_ref().is_some_and(|s| k.owns(s)) {
+                            l.push(h.fs.clone());
+                        }
+                    }
+                };
+                own(&c.root);
+                c.mounts.lock().iter().for_each(|m| own(&m.to));
+                doom(&l);
             }
             let gone = (CONTAINERS.lock().remove(&id), FIRST.lock().remove(&id));
             drop(gone);
@@ -819,6 +1049,9 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             volume::trim();
             let _g = volume::OPENING.lock();
             let n = text(b);
+            if wanted(|k| k.volumes.iter().any(|v| v.0 == n)) {
+                return Err(EBUSY);
+            }
             let v = VOLUMES.lock().get(&n).cloned().ok_or(ENOENT)?;
             VOLUMES.lock().remove(&n);
             if volume::in_use(&v) {
@@ -828,6 +1061,8 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             volume::close(v);
             Ok(Vec::new())
         }
+        // The containers in a directory, from before the last start.
+        23 => saved::restore(&text(b)).map(|_| Vec::new()),
         22 => Ok(VOLUMES.lock().keys().map(|n| format!("{n}\n")).collect::<String>().into_bytes()),
         _ => Err(ENOSYS),
     }

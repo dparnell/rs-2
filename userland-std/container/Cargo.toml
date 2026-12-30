@@ -1,6 +1,6 @@
 [package]
-name = "docker"
-description = "DOCKER.EXE: Linux containers on rs2 (docs/LINUX.md)"
+name = "container"
+description = "CONTAINE.EXE: Linux containers on rs2 (docs/LINUX.md)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

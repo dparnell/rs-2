@@ -7,9 +7,9 @@ cd "$(dirname "$0")/../.." || exit 1
 runs="1 2"; size=3000
 [ "$1" = full ] && runs=3 size=200
 fs=${FS---hpfs}; d=work/run-big$1$fs; mkdir -p $d
-. tests/docker/disk.sh
+. tests/container/disk.sh
 rm -f $d/dk.img; disk $d/dk.img "" $size $fs
-disk $d/cmd.img "tests/docker/BIG.CMD -> BIG.CMD\n" 16
+disk $d/cmd.img "tests/container/BIG.CMD -> BIG.CMD\n" 16
 for n in $runs; do
   : > $d/serial.log
   RS2_RUN_DIR=$d cargo xtask run --built --headless --timeout 240 --mem ${MEM:-512M} --virtio-net \

@@ -16,7 +16,7 @@
 
 use alloc::vec::Vec;
 
-use crate::disk::{BLOCKS, NONE};
+use crate::disk::{BASE, BLOCKS, NONE};
 use crate::errno::*;
 use crate::fs::*;
 
@@ -26,7 +26,7 @@ pub enum Rec<'a> {
     Leave { dir: Ino, name: &'a [u8], now: i64 },
     /// Pages that were written to blocks in a row, with a sum of each.
     Pages { ino: Ino, index: u64, block: u32, sums: &'a [u8] },
-    /// Pages in blocks in a row since before this log.
+    /// Pages in blocks in a row since before this log (or of the disk below).
     Run { ino: Ino, index: u64, block: u32, n: u32 },
     Attr { st: &'a Stat },
     Size { ino: Ino, size: u64, now: i64 },
@@ -184,7 +184,7 @@ impl<P: Page> Fs<P> {
                 2 => self.raw_enter(v(0), tail, v(1), now)?,
                 3 => self.raw_leave(v(0), tail, now)?,
                 4 => self.raw_pages(v(0), v(1), block(v(2))?, (tail.len() / 8) as u32, blocks)?,
-                9 => self.raw_pages(v(0), v(1), block(v(2))?, block(v(3))?, blocks)?,
+                9 => self.raw_pages(v(0), v(1), block(v(2) & !(BASE as u64))? | v(2) as u32 & BASE, block(v(3))?, blocks)?,
                 5 => {
                     let (uid, gid) = owner(v(2));
                     self.raw_attr(Stat { ino: v(0), mode: v(1) as u32, uid, gid, atime: v(3) as i64, mtime: v(4) as i64, ctime: v(5) as i64, ..Stat::default() })?;

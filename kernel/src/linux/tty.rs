@@ -1,4 +1,4 @@
-//! Terminals: a container's own (`docker run -t`) and pseudo-terminals.
+//! Terminals: a container's own (`container run -t`) and pseudo-terminals.
 
 use alloc::collections::VecDeque;
 use alloc::format;

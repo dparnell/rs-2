@@ -4,12 +4,12 @@
 # Each confirmed step must be there after the next start. Needs the registry
 # (see run.sh) with work/linux/alpine-latest.
 cd "$(dirname "$0")/../.." || exit 1
-. tests/docker/disk.sh
+. tests/container/disk.sh
 one() {
   local i=$1 d=work/run-ch$1 last=0 r x q p have ok
   mkdir -p $d; rm -f $d/dk.img
   disk $d/dk.img "" 400 --hpfs
-  disk $d/cmd.img "tests/docker/CHURN.CMD -> CHURN.CMD\n" 16
+  disk $d/cmd.img "tests/container/CHURN.CMD -> CHURN.CMD\n" 16
   for r in $(seq $2); do
     : > $d/serial.log
     RS2_RUN_DIR=$d cargo xtask run --built --headless --timeout 90 --mem 1G --virtio-net --virtio-disk $d/dk.img \

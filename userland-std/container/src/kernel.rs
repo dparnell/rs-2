@@ -24,8 +24,10 @@ impl std::fmt::Display for Errno {
             20 => "not a directory",
             21 => "is a directory",
             22 => "invalid argument",
+            28 => "no room left on the drive",
             30 => "read-only file system",
             71 => "damaged layer",
+            116 => "its image or its files are not there any more, or damaged",
             n if n < 0 => return write!(f, "OS/2 error {}", -n),
             n => return write!(f, "Linux error {n}"),
         };

@@ -8,15 +8,18 @@
 //! That one starts with 512 bytes that say what it is: [`TITLE`], at 32 a
 //! number of its own, at 40 the length of the name, at 42 the name, at 300
 //! a 1 once it has what it starts with (an image's layers, or what a new
-//! volume gets from the image); one without that is made again. Then come frames.
+//! volume gets from the image); one without that is made again; at 304 its
+//! mark, a number that stays the same until it is made again. Then come frames.
 //!
 //! fsync writes what has changed, pages to free blocks and a frame, and
 //! waits for the disk; a thread does so every second for what nobody waits
 //! for. A log that has grown well beyond what it says is written anew (as
 //! `.NEW`, which then takes its place).
 //!
-//! A container's own layer, on top of its image, and volumes without a
-//! name have no log: their files (in `SCRATCH`) go with them.
+//! A container's own layer is such a file system too, on top of its image:
+//! it starts with a list of what the image has. The layers and unnamed
+//! volumes of containers that are not to stay (`--rm`) have no log: their
+//! files (in `SCRATCH`) go with them.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -41,6 +44,7 @@ use crate::sync::{Mutex, SpinLock};
 const TITLE: &[u8; 20] = b"rs2 Linux volume 2\r\n";
 const HEAD: usize = 512;
 const COMPLETE: usize = 300;
+const MARK: usize = 304;
 const PAGE: usize = 4096;
 /// Blocks in each of the files.
 const PART: u32 = 1 << 18;
@@ -58,11 +62,11 @@ pub static OPENING: Mutex<()> = Mutex::new(());
 pub static VOLUMES: SpinLock<BTreeMap<String, Arc<FileSys>>> = SpinLock::new(BTreeMap::new());
 /// Every file system with a store.
 static ALL: SpinLock<Vec<Weak<FileSys>>> = SpinLock::new(Vec::new());
-/// Files to close, and (as many as that) to delete: the last user of a
-/// store may go where no disk can be waited for.
-static TRASH: SpinLock<Vec<(FullPath, u32, Vec<Arc<dyn FsFile>>)>> = SpinLock::new(Vec::new());
+/// Files to close, and (if so) to delete: the last user of a store may go
+/// where no disk can be waited for.
+static TRASH: SpinLock<Vec<(FullPath, bool, Vec<Arc<dyn FsFile>>)>> = SpinLock::new(Vec::new());
 
-fn errno(e: u32) -> Errno {
+pub fn errno(e: u32) -> Errno {
     match e {
         2 | 3 => ENOENT,
         5 | 19 => EROFS,
@@ -73,7 +77,7 @@ fn errno(e: u32) -> Errno {
     }
 }
 
-fn write_at(f: &Arc<dyn FsFile>, mut at: u64, mut d: &[u8]) -> Res<()> {
+pub fn write_at(f: &Arc<dyn FsFile>, mut at: u64, mut d: &[u8]) -> Res<()> {
     while !d.is_empty() {
         let n = f.write(at, &d[..d.len().min(1 << 20)]).map_err(errno)?;
         if n == 0 {
@@ -85,7 +89,7 @@ fn write_at(f: &Arc<dyn FsFile>, mut at: u64, mut d: &[u8]) -> Res<()> {
     Ok(())
 }
 
-fn read_at(f: &Arc<dyn FsFile>, at: u64, d: &mut [u8]) -> Res<usize> {
+pub fn read_at(f: &Arc<dyn FsFile>, at: u64, d: &mut [u8]) -> Res<usize> {
     let mut n = 0;
     while n < d.len() {
         match f.read(at + n as u64, &mut d[n..]).map_err(errno)? {
@@ -200,6 +204,10 @@ pub struct Store {
     blocks: Blocks,
     /// To be found again: it has a log.
     lasting: bool,
+    /// Its files go when nobody has it any more.
+    pub doomed: AtomicBool,
+    /// Which one it is, of those that had its name one after the other.
+    pub mark: u64,
     st: Mutex<Out>,
     /// (Said once, not every second.)
     failed: AtomicBool,
@@ -220,16 +228,47 @@ struct Out {
     end: u64,
     /// Blocks the files have (at most).
     high: u32,
-    /// The size at which to write the log anew.
+    /// The size at which to write the log anew. (0: there is none yet that
+    /// says what it was made from.)
     limit: u64,
+}
+
+impl Store {
+    fn new(name: &str, path: FullPath, blocks: Blocks, out: Out, base: Option<Arc<FileSys>>) -> Store {
+        Store {
+            name: name.into(),
+            path,
+            blocks,
+            lasting: false,
+            doomed: AtomicBool::new(false),
+            mark: 0,
+            st: Mutex::new(out),
+            failed: AtomicBool::new(false),
+            wrong: AtomicI32::new(0),
+            wrong_at: AtomicU64::new(0),
+            guests: AtomicU32::new(0),
+            shared: SpinLock::new(BTreeMap::new()),
+            base,
+        }
+    }
+
+    /// The file with its log.
+    pub fn file(&self) -> String {
+        self.path.display()
+    }
+
+    /// It is to be there after a restart.
+    fn stays(&self) -> bool {
+        self.lasting && !self.doomed.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
         let files = self.blocks.files.try_lock().map(|mut g| core::mem::take(&mut *g)).unwrap_or_default();
-        let n = if self.lasting { 0 } else { files.keys().next_back().map_or(0, |n| n + 1) };
         let log = self.st.try_lock().and_then(|mut o| o.file.take());
-        TRASH.lock().push((self.path.clone(), n, files.into_values().chain(log).collect()));
+        let gone = !self.lasting || self.doomed.load(Ordering::Relaxed);
+        TRASH.lock().push((self.path.clone(), gone, files.into_values().chain(log).collect()));
     }
 }
 
@@ -239,16 +278,17 @@ fn new_number() -> u64 {
     u64::from_le_bytes(b)
 }
 
-fn head(id: u64, name: &str) -> [u8; HEAD] {
+fn head(id: u64, mark: u64, name: &str) -> [u8; HEAD] {
     let mut h = [0; HEAD];
     h[..20].copy_from_slice(TITLE);
     h[32..40].copy_from_slice(&id.to_le_bytes());
     h[40..42].copy_from_slice(&(name.len() as u16).to_le_bytes());
     h[42..42 + name.len()].copy_from_slice(name.as_bytes());
+    h[MARK..MARK + 8].copy_from_slice(&mark.to_le_bytes());
     h
 }
 
-fn full_path(at: &str) -> Res<FullPath> {
+pub fn full_path(at: &str) -> Res<FullPath> {
     let empty: [String; 26] = Default::default();
     path::canonical(at, 2, &empty).map_err(errno)
 }
@@ -267,8 +307,9 @@ fn started(fs: Fs<Frame>, kind: &'static str, store: Store) -> Arc<FileSys> {
 }
 
 /// The volume or image `name`, kept in the file `at` and those beside it.
-/// None: it is not there, or was never finished.
-pub fn open(name: &str, at: &str, image: bool) -> Res<Option<Arc<FileSys>>> {
+/// None: it is not there, or was never finished. `base`: what it was made
+/// on top of.
+pub fn open(name: &str, at: &str, image: bool, base: Option<Arc<FileSys>>) -> Res<Option<Arc<FileSys>>> {
     let path = full_path(at)?;
     let blocks = Blocks::new(&path)?;
     let (rel, new) = (path.rel(), with_end(&path, "NEW"));
@@ -315,13 +356,21 @@ pub fn open(name: &str, at: &str, image: bool) -> Res<Option<Arc<FileSys>>> {
         crate::println!("linux: volume {name}: {} pages are missing", fs.disk_end() - count);
         return Err(EIO);
     }
+    let below = base.as_ref().map_or(0, |b| b.fs.lock().disk_end());
+    if fs.base_end() > below {
+        crate::println!("linux: volume {name}: is not on top of this image");
+        return Err(EIO);
+    }
+    let kind = if image || base.is_some() { "overlay" } else { "volume" };
+    let mark = u64::from_le_bytes(h[MARK..MARK + 8].try_into().unwrap());
     let out = Out { file: Some(file), id, end, high: count, limit: SMALL };
-    let store = Store { name: name.into(), path, blocks, lasting: true, st: Mutex::new(out), failed: AtomicBool::new(false), wrong: AtomicI32::new(0), wrong_at: AtomicU64::new(0), guests: AtomicU32::new(0), shared: SpinLock::new(BTreeMap::new()), base: None };
-    Ok(Some(started(fs, if image { "overlay" } else { "volume" }, store)))
+    let mut store = Store::new(name, path, blocks, out, base);
+    (store.lasting, store.mark) = (true, mark);
+    Ok(Some(started(fs, kind, store)))
 }
 
-/// A new, empty one in the place of whatever is there.
-pub fn create(name: &str, at: &str, image: bool) -> Res<Arc<FileSys>> {
+/// A new one in the place of whatever is there: empty, or on top of `base`.
+pub fn create(name: &str, at: &str, image: bool, base: Option<Arc<FileSys>>) -> Res<Arc<FileSys>> {
     if name.len() > 200 {
         return Err(ENAMETOOLONG);
     }
@@ -333,13 +382,18 @@ pub fn create(name: &str, at: &str, image: bool) -> Res<Arc<FileSys>> {
     }
     blocks.cut(0)?;
     let file = blocks.drive.create(&path.rel(), 0).map_err(errno)?;
-    let id = new_number();
-    write_at(&file, 0, &head(id, name))?;
-    let mut fs = Fs::<Frame>::new();
+    let (id, mark) = (new_number(), new_number());
+    write_at(&file, 0, &head(id, mark, name))?;
+    let mut fs = match &base {
+        Some(b) => b.fs.lock().snapshot(),
+        None => Fs::new(),
+    };
     fs.keep_on_disk(true)?;
-    let out = Out { file: Some(file), id, end: HEAD as u64, high: 0, limit: SMALL };
-    let store = Store { name: name.into(), path, blocks, lasting: true, st: Mutex::new(out), failed: AtomicBool::new(false), wrong: AtomicI32::new(0), wrong_at: AtomicU64::new(0), guests: AtomicU32::new(0), shared: SpinLock::new(BTreeMap::new()), base: None };
-    let f = started(fs, if image { "overlay" } else { "volume" }, store);
+    let kind = if image || base.is_some() { "overlay" } else { "volume" };
+    let out = Out { file: Some(file), id, end: HEAD as u64, high: 0, limit: if base.is_some() { 0 } else { SMALL } };
+    let mut store = Store::new(name, path, blocks, out, base);
+    (store.lasting, store.mark) = (true, mark);
+    let f = started(fs, kind, store);
     f.commit(f.store.as_ref().unwrap())?;
     Ok(f)
 }
@@ -370,7 +424,8 @@ pub fn scratch(dir: &str, base: Option<Arc<FileSys>>) -> Res<Arc<FileSys>> {
     };
     fs.keep_on_disk(false)?;
     let kind = if base.is_some() { "overlay" } else { "volume" };
-    let store = Store { name: String::new(), blocks: Blocks::new(&path)?, path, lasting: false, st: Mutex::new(Out::default()), failed: AtomicBool::new(false), wrong: AtomicI32::new(0), wrong_at: AtomicU64::new(0), guests: AtomicU32::new(0), shared: SpinLock::new(BTreeMap::new()), base };
+    let blocks = Blocks::new(&path)?;
+    let store = Store::new("", path, blocks, Out::default(), base);
     Ok(started(fs, kind, store))
 }
 
@@ -534,7 +589,7 @@ impl FileSys {
     /// file's). Nothing to do for one in memory, or one that goes anyway.
     pub fn sync(&self, only: Option<u64>) -> Res<()> {
         match &self.store {
-            Some(s) if s.lasting => self.put_out(s, only),
+            Some(s) if s.stays() => self.put_out(s, only),
             _ => Ok(()),
         }
     }
@@ -550,11 +605,18 @@ impl FileSys {
             (b, all)
         };
         if let Some(all) = all {
+            let first = o.limit == 0;
             o.limit = (all.iter().map(|d| d.len() as u64).sum::<u64>() * 3).max(SMALL);
             return match self.renew(s, &mut o, &b, all) {
                 Ok(()) => {
                     self.fs.lock().landed(b);
                     self.shrink(s, &mut o, 0)
+                }
+                Err(e) if first => {
+                    o.limit = 0;
+                    self.fs.lock().failed(b);
+                    let _ = self.shrink(s, &mut o, 0);
+                    Err(e)
                 }
                 Err(e) => {
                     crate::println!("linux: volume {}: the log cannot be written anew (error {e})", s.name);
@@ -624,7 +686,7 @@ impl FileSys {
         let mut end = HEAD as u64;
         let r = (|| {
             let f = drive.create(&new, 0).map_err(errno)?;
-            let mut h = head(id, &s.name);
+            let mut h = head(id, s.mark, &s.name);
             read_at(o.file.as_ref().ok_or(EIO)?, COMPLETE as u64, &mut h[COMPLETE..COMPLETE + 1])?;
             write_at(&f, 0, &h)?;
             for d in all {
@@ -753,13 +815,18 @@ impl Store {
     /// Until everything is on the disk.
     fn commit(&self, f: Option<&Arc<dyn FsFile>>) -> Res<()> {
         self.blocks.commit()?;
-        if let Some(f) = f {
-            f.commit().map_err(errno)?;
-        }
-        crate::fs::sync_volume(&self.path).map_err(errno)?;
-        crate::drivers::flush_disks();
-        Ok(())
+        settle(&self.path, f)
     }
+}
+
+/// Until a file is on the disk, and all else on its drive.
+pub fn settle(path: &FullPath, f: Option<&Arc<dyn FsFile>>) -> Res<()> {
+    if let Some(f) = f {
+        f.commit().map_err(errno)?;
+    }
+    crate::fs::sync_volume(path).map_err(errno)?;
+    crate::drivers::flush_disks();
+    Ok(())
 }
 
 fn new_frame(d: &[u8]) -> Res<Frame> {
@@ -872,7 +939,7 @@ fn make_room(n: u64) {
 /// sync(), a container's end, and the system's.
 pub fn sync_all() {
     for v in all() {
-        let Some(s) = v.store.as_ref().filter(|s| s.lasting) else { continue };
+        let Some(s) = v.store.as_ref().filter(|s| s.stays()) else { continue };
         let r = v.sync(None);
         if s.failed.swap(r.is_err(), Ordering::Relaxed) != r.is_err() {
             match r {
@@ -901,10 +968,12 @@ pub fn trim() {
 
 pub fn empty_trash() {
     let l = core::mem::take(&mut *TRASH.lock());
-    for (p, n, files) in l {
+    for (p, gone, files) in l {
         drop(files);
-        if let Ok(b) = Blocks::new(&p) {
-            (0..n).for_each(|k| drop(b.drive.delete(&b.name(k))));
+        if let (true, Ok(b)) = (gone, Blocks::new(&p)) {
+            let _ = b.drive.delete(&p.rel());
+            let _ = b.drive.delete(&with_end(&p, "NEW"));
+            let _ = b.cut(0);
         }
     }
 }
@@ -920,6 +989,7 @@ fn keeper() {
             }
         }
         sync_all();
+        super::saved::save_all();
         make_room(0);
         empty_trash();
     }

@@ -312,6 +312,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "container"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "ring",
+ "rs2libc",
+ "serde_json",
+ "url",
+ "vt100",
+ "webcore",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -456,19 +469,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "docker"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "ring",
- "rs2libc",
- "serde_json",
- "url",
- "vt100",
- "webcore",
 ]
 
 [[package]]

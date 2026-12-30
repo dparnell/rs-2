@@ -13,7 +13,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::disk::{AWAY, BASE, Disk, NONE};
+use crate::disk::{AWAY, BASE, BLOCKS, Disk, NONE};
 use crate::errno::*;
 use crate::log::{Rec, sum};
 
@@ -248,7 +248,9 @@ impl<P: Page> Fs<P> {
     // For Fs::replay. (Nothing is in memory then, and no block is free.)
 
     pub(crate) fn raw_pages(&mut self, ino: Ino, index: u64, block: u32, n: u32, blocks: u32) -> Result<(), Errno> {
-        if block.checked_add(n).is_none_or(|e| e > blocks) || index.checked_add(n as u64).is_none_or(|e| e > SIZE_MAX / PAGE) {
+        // (Of a disk below, the caller looks: Fs::base_end.)
+        let (at, blocks) = if block & BASE != 0 { (block & !BASE, BLOCKS) } else { (block, blocks) };
+        if at.checked_add(n).is_none_or(|e| e > blocks) || index.checked_add(n as u64).is_none_or(|e| e > SIZE_MAX / PAGE) {
             return Err(EPROTO);
         }
         let Data::File(p) = &mut self.get_mut(ino)?.data else { return Err(EPROTO) };

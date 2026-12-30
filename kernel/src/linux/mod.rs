@@ -16,6 +16,7 @@ mod futex;
 mod mm;
 mod poll;
 mod procfs;
+pub mod saved;
 mod signal;
 mod sock;
 mod sys;
@@ -179,6 +180,8 @@ pub struct Container {
     pub stop_signal: i32,
     pub ports: Vec<Port>,
     pub io: ctl::Stdio,
+    /// Its files, if it is to be there after a restart.
+    pub keep: Option<saved::Keep>,
     /// The first process's wait status, once all have ended.
     pub ended: SpinLock<Option<i32>>,
     pub note: Notify,
@@ -262,7 +265,7 @@ pub struct Proc {
     pub death_signal: AtomicI32,
     pub alarm: SpinLock<Option<Arc<timer::Timer>>>,
     pub timers: SpinLock<BTreeMap<i32, Arc<timer::Timer>>>,
-    /// Not started by the container's first process (`docker exec`): the
+    /// Not started by the container's first process (`container exec`): the
     /// status goes here.
     pub outside: Option<Arc<ctl::Exec>>,
 }

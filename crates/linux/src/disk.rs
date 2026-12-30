@@ -181,7 +181,8 @@ impl<P: Page> Batch<P> {
 impl<P: Page> Fs<P> {
     /// From here on its pages are on a disk of its own. For an empty file
     /// system, a replayed one ([`Fs::replay`], [`Fs::settled`]), or a
-    /// snapshot of one on a disk. `log`: it is to be found there again.
+    /// snapshot of one on a disk. `log`: it is to be found there again (a
+    /// snapshot's log starts with a [`Fs::dump`]).
     pub fn keep_on_disk(&mut self, log: bool) -> Result<(), Errno> {
         let mut used: Vec<u32> = self.slots().map(|s| s.2).filter(|&b| b & BASE == 0).collect();
         used.sort_unstable();
@@ -250,6 +251,11 @@ impl<P: Page> Fs<P> {
     /// The disk has nothing from this block on.
     pub fn disk_end(&self) -> u32 {
         self.disk.as_ref().map_or(0, |d| d.space.end())
+    }
+
+    /// It needs this many blocks of the disk below.
+    pub fn base_end(&self) -> u32 {
+        self.slots().map(|s| s.2).filter(|&b| b != NONE && b & BASE != 0).map(|b| (b & !BASE) + 1).max().unwrap_or(0)
     }
 
     /// Blocks before that one that are free, or soon will be.

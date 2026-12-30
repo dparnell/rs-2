@@ -86,7 +86,7 @@ impl Session {
 
     /// An anonymous token, from where the registry's answer says.
     fn log_in(&self, ask: &str) -> Res<String> {
-        let rest = ask.strip_prefix("Bearer ").or_else(|| ask.strip_prefix("bearer ")).ok_or("the registry wants a log-in, which DOCKER does not support")?;
+        let rest = ask.strip_prefix("Bearer ").or_else(|| ask.strip_prefix("bearer ")).ok_or("the registry wants a log-in, which CONTAINER does not support")?;
         let field = |n: &str| rest.split(&format!("{n}=\"")).nth(1).and_then(|s| s.split('"').next());
         let mut u = Url::parse(field("realm").ok_or("the registry's log-in address is missing")?).map_err(|e| e.to_string())?;
         if u.scheme() != "https" && !self.base.starts_with("http:") {
@@ -135,7 +135,7 @@ pub fn pull(name: &Name) -> Res<Image> {
     for l in manifest["layers"].as_array().ok_or("manifest: no layers")? {
         let kind = l["mediaType"].as_str().unwrap_or("");
         if !kind.ends_with("tar+gzip") && !kind.ends_with("tar.gzip") && !kind.ends_with(".tar") {
-            return Err(format!("a layer of type {kind}, which DOCKER does not know"));
+            return Err(format!("a layer of type {kind}, which CONTAINER does not know"));
         }
         layers.push((digest(l)?, l["size"].as_u64().unwrap_or(0)));
     }

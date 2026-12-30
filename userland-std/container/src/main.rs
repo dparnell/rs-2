@@ -1,4 +1,4 @@
-//! DOCKER: Linux containers on rs2 (docs/LINUX.md). The commands and options
+//! CONTAINER: Linux containers on rs2 (docs/LINUX.md). The commands and options
 //! are Docker's, as far as they are here; the kernel runs the programs.
 
 use std::io::{IsTerminal, Read, Write};
@@ -18,21 +18,24 @@ use registry::Name;
 use store::{Image, Res};
 
 const HELP: &str = "\
-DOCKER runs Linux programs from container images.
+CONTAINER runs Linux programs from container images.
 
-  docker run [options] IMAGE [command...]   make a container and start it
+  container run [options] IMAGE [command...]   make a container and start it
     -d            in the background         --name NAME     its name
     -i            with keyboard/input       -t              with a terminal
                   (-it: Ctrl+P Ctrl+Q leaves it running)
     -e NAME=VALUE environment variable      -p [IP:]OUT:IN  publish a port
     -v NAME:/DIR  a volume                  -w DIR, -u USER, -h HOSTNAME
     --rm          remove it when it ends    --entrypoint PROGRAM
-  docker exec [-d -i -t -e -w -u] CONTAINER command...
-  docker ps [-a]             containers     docker logs [-f] CONTAINER
-  docker stop|kill|rm [-f]|wait|top CONTAINER...
-  docker cp CONTAINER:/FILE FILE            and the other way round
-  docker pull IMAGE          fetch one      docker images, docker rmi IMAGE
-  docker volume ls|rm NAME
+  container start|stop|kill|wait|top CONTAINER...
+  container rm [-f] CONTAINER...
+  container exec [-d -i -t -e -w -u] CONTAINER command...
+  container ps [-a]                      containers running, or all there are
+  container logs [-f] CONTAINER          what it has written
+  container cp CONTAINER:/FILE FILE      and the other way round
+  container pull IMAGE                   fetch one
+  container images, container rmi IMAGE
+  container volume ls, container volume rm NAME
 ";
 
 fn main() {
@@ -42,7 +45,7 @@ fn main() {
     match r {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("docker: {e}");
+            eprintln!("container: {e}");
             std::process::exit(125);
         }
     }
@@ -53,6 +56,10 @@ fn command(args: &[String]) -> Res<i32> {
         print!("{HELP}");
         return Ok(0);
     };
+    // Tell the kernel where the containers from before the last start are.
+    if !matches!(cmd.as_str(), "help" | "--help" | "-?" | "trace") {
+        call(23, kept()?.as_bytes(), 0).map_err(|e| format!("{}: {e}", store::root().display()))?;
+    }
     match cmd.as_str() {
         "run" => run(rest, true),
         "create" => run(rest, false),
@@ -187,12 +194,12 @@ fn command(args: &[String]) -> Res<i32> {
                 }
                 Ok(0)
             }
-            _ => Err("docker volume ls, or docker volume rm NAME".into()),
+            _ => Err("container volume ls, or container volume rm NAME".into()),
         },
         // For finding out what a program asks for: 1 every system call, 2
         // those that are not there, 0 none (on the kernel's debug output).
         "trace" => {
-            let n: u32 = rest.first().and_then(|n| n.parse().ok()).ok_or("docker trace 0|1|2")?;
+            let n: u32 = rest.first().and_then(|n| n.parse().ok()).ok_or("container trace 0|1|2")?;
             call(16, &words(&[n], &[]), 0).map_err(|e| e.to_string())?;
             Ok(0)
         }
@@ -200,7 +207,7 @@ fn command(args: &[String]) -> Res<i32> {
             print!("{HELP}");
             Ok(0)
         }
-        c => Err(format!("unknown command {c}; docker help lists them")),
+        c => Err(format!("unknown command {c}; container help lists them")),
     }
 }
 
@@ -355,7 +362,7 @@ fn start(c: u32) -> Res<()> {
 fn forget(config: &str) -> Res<()> {
     match call(6, config.as_bytes(), 0) {
         Ok(_) | Err(Errno(2)) => Ok(()),
-        Err(Errno(16)) => Err("a container has this image; remove it first (docker rm)".into()),
+        Err(Errno(16)) => Err("a container has this image; remove it first (container rm)".into()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -371,11 +378,22 @@ fn tidy() {
     }
 }
 
+/// An image's name for the kernel, and its file.
+fn image_file(i: &Image) -> Res<String> {
+    Ok(format!("{}\0{}", i.config, store::for_kernel(&store::unpacked(&i.config)?)?))
+}
+
+/// The directory of containers that stay.
+fn kept() -> Res<String> {
+    let f = store::for_kernel(&store::root().join("CONTAIN").join("X"))?;
+    Ok(f.trim_end_matches("\\X").to_string())
+}
+
 /// The kernel's number of an image; it gets the layers if it does not have
 /// them yet.
 fn load(i: &Image) -> Res<u32> {
     let err = |e: Errno| e.to_string();
-    let file = format!("{}\0{}", i.config, store::for_kernel(&store::unpacked(&i.config)?)?);
+    let file = image_file(i)?;
     let id = loop {
         // (One that cannot be read is unpacked again.)
         let n = kernel::word(call(4, file.as_bytes(), 4)).unwrap_or(0);
@@ -383,7 +401,7 @@ fn load(i: &Image) -> Res<u32> {
             return Ok(n);
         }
         match kernel::word(call(1, file.as_bytes(), 4)) {
-            // Another DOCKER is unpacking it.
+            // Another CONTAINER is unpacking it.
             Err(Errno(16)) => std::thread::sleep(Duration::from_millis(200)),
             r => break r.map_err(|e| format!("{}: {e}", store::root().display()))?,
         }
@@ -586,6 +604,11 @@ fn run(args: &[String], go: bool) -> Res<i32> {
     }
     let scratch = store::for_kernel(&store::root().join("SCRATCH").join("X"))?;
     r.add(14, scratch.trim_end_matches("\\X").as_bytes());
+    // (One that goes when it ends is not to be there after a restart.)
+    if !o.rm {
+        r.add(15, kept()?.as_bytes());
+        r.add(16, image_file(&i)?.as_bytes());
+    }
     r.add(11, &load(&i)?.to_le_bytes());
     let id = kernel::word(call(7, &r.0, 4)).map_err(|e| if e.0 == 17 { format!("the name {} is in use", o.name) } else { e.to_string() })?;
     if !go {
@@ -641,18 +664,14 @@ fn attach(c: u32, x: u32, input: bool, tty: bool) -> Res<Option<i32>> {
 
 fn exec(args: &[String]) -> Res<i32> {
     let o = options(args)?;
-    let Some((c, cmd)) = o.rest.split_first().filter(|c| !c.1.is_empty()) else { return Err("docker exec CONTAINER command...".into()) };
+    let Some((c, cmd)) = o.rest.split_first().filter(|c| !c.1.is_empty()) else { return Err("container exec CONTAINER command...".into()) };
     let c = find(c)?;
     let mut r = Records::default();
     cmd.iter().for_each(|a| r.add(1, a.as_bytes()));
-    // The image's variables, as for the first program.
-    let image = store::images().into_iter().find(|i| i.name == c.image);
-    let doc = image.and_then(|i| store::config(&i).ok()).unwrap_or(Value::Null);
-    let key = |e: &str| e.split('=').next().unwrap_or("").to_string();
-    let env = strings(&doc["config"]["Env"]).into_iter().filter(|e| !o.env.iter().any(|x| key(x) == key(e)));
-    env.chain(o.env.iter().cloned()).for_each(|e| r.add(2, e.as_bytes()));
-    r.add(3, o.cwd.as_deref().or(doc["config"]["WorkingDir"].as_str()).unwrap_or("/").as_bytes());
-    r.add(4, o.user.as_deref().or(doc["config"]["User"].as_str()).unwrap_or("").as_bytes());
+    // (What is not given is as for the container's first program.)
+    o.env.iter().for_each(|e| r.add(2, e.as_bytes()));
+    r.add(3, o.cwd.as_deref().unwrap_or("").as_bytes());
+    r.add(4, o.user.as_deref().unwrap_or("").as_bytes());
     if o.tty {
         r.add(5, &[]);
     }
@@ -667,7 +686,7 @@ fn exec(args: &[String]) -> Res<i32> {
 }
 
 fn copy(args: &[String]) -> Res<i32> {
-    let [from, to] = args else { return Err("docker cp CONTAINER:/FILE FILE, or docker cp FILE CONTAINER:/FILE".into()) };
+    let [from, to] = args else { return Err("container cp CONTAINER:/FILE FILE, or container cp FILE CONTAINER:/FILE".into()) };
     // (A drive letter is no container.)
     let inside = |s: &str| s.split_once(":/").filter(|(c, _)| c.len() > 1 || c.parse::<u32>().is_ok()).map(|(c, p)| (c.to_string(), format!("/{p}")));
     let err = |n: &str, e: String| format!("{n}: {e}");

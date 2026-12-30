@@ -1,11 +1,12 @@
-//! Images on the disk: `\RS2\DOCKER` on the start drive, or where
-//! `SET DOCKER_ROOT=` says. `BLOBS` has layers and configurations by digest
+//! Images on the disk: `\RS2\LINUX` on the start drive, or where
+//! `SET CONTAINER_ROOT=` says. `BLOBS` has layers and configurations by digest
 //! (its first 11 digits as an 8.3 name, which FAT needs; the whole digest
 //! is checked whenever one is used), `IMAGES.TXT` a line
 //! for each image: its name, the configuration's digest and the layers',
 //! with tabs between them. `IMAGES` has the unpacked images, `VOLUMES` the
-//! volumes and `SCRATCH` what containers change, all three as the kernel
-//! keeps them (kernel/src/linux/volume.rs).
+//! volumes, `CONTAIN` the containers and `SCRATCH` what those change that do
+//! not stay (`--rm`), all as the kernel keeps them (kernel/src/linux/volume.rs
+//! and saved.rs).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -23,11 +24,11 @@ pub struct Image {
 }
 
 pub fn root() -> PathBuf {
-    if let Ok(r) = std::env::var("DOCKER_ROOT") {
+    if let Ok(r) = std::env::var("CONTAINER_ROOT") {
         return r.into();
     }
     let drive = std::env::current_exe().ok().and_then(|p| p.to_str().map(|s| s.chars().take(2).collect::<String>())).filter(|d| d.ends_with(':'));
-    PathBuf::from(format!("{}\\RS2\\DOCKER", drive.unwrap_or("C:".into())))
+    PathBuf::from(format!("{}\\RS2\\LINUX", drive.unwrap_or("C:".into())))
 }
 
 pub fn blob(digest: &str) -> Res<PathBuf> {
