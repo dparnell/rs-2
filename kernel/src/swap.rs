@@ -369,7 +369,7 @@ impl AddressSpace {
         }
         let before = self.high64.range(..=from).next_back();
         let after = self.high64.range(from..);
-        before.into_iter().chain(after).find(|(_, r)| r.end() > from).map(|(_, r)| (from.max(r.base), r.end()))
+        before.into_iter().chain(after).find(|(_, r)| r.end() > from && r.kind != crate::vm64::Kind64::Shared).map(|(_, r)| (from.max(r.base), r.end()))
     }
 
     /// Unmap up to `max` pages, from `from` on, that were not used since

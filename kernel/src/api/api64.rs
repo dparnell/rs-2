@@ -171,6 +171,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (735, 0),          // Rs2ChildSignal(on)
     (736, 0b10),       // Rs2PtyOpen(size, psid)
     (737, 0b1000),     // Rs2DupFileHandle(pidFrom, hf, pidTo, phfNew)
+    (738, 0),          // Rs2MapShared(ppv, addr, cb, prot)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -821,8 +822,32 @@ pub fn sync_file(c: &mut Ctx) -> u32 {
     crate::vmfile::sync(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
 }
 
+/// Rs2MapShared(ppv, addr, cb, prot), RS2API 738: another view, above 4 GB,
+/// of the `cb` bytes at `addr` of shared memory the process has, with the
+/// access `prot` (PAG_READ, WRITE, EXECUTE). It stays when the memory's own
+/// address is freed; Rs2UnmapFile ends it.
+pub fn map_shared(c: &mut Ctx) -> u32 {
+    let (addr, cb, prot) = (c.arg(1), c.arg(2), c.arg(3));
+    if !c.process.is64() || prot & !7 != 0 || prot & 7 == 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let r = c.space().view64(addr, cb, prot);
+    match r {
+        Ok(at) if c.uwrite(c.uptr(0), &at.to_le_bytes()) => 0,
+        Ok(at) => {
+            c.space().end_view64(at);
+            err::INVALID_ADDRESS
+        }
+        Err(e) => e.code(),
+    }
+}
+
 /// Rs2UnmapFile(pv, cb), RS2API 731: the view goes.
 pub fn unmap_file(c: &mut Ctx) -> u32 {
+    let at = c.arg64(0);
+    if c.space().end_view64(at) {
+        return 0;
+    }
     crate::vmfile::unmap(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
 }
 
