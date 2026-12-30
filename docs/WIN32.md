@@ -370,6 +370,27 @@ Not yet: mouse input, Ctrl+C and Ctrl+Break handlers
 (SetConsoleCtrlHandler is accepted and does nothing), the window title,
 several screen buffers.
 
+**Pseudo consoles** (`pseudocon.rs`: CreatePseudoConsole,
+ResizePseudoConsole, ClosePseudoConsole), for terminal programs. The
+console is one of the kernel's pseudo terminal sessions
+([NETWORK.md](NETWORK.md), "Pseudo terminals"), and CreateProcess starts
+a program in it when its attribute list has
+PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. One thread turns the screen's changes
+into VT sequences for the output pipe (`crates/vt100`, as TELNETD does; the
+lines that scrolled off are sent too), another turns what comes from the
+input pipe into keys. CREATE_SUSPENDED does not hold such a program, or any
+other. A console has 20 to 132 columns and 4 to 100 rows: in a wider
+terminal text wraps at 132, and one with more or fewer rows is drawn wrongly.
+CMD's prompt leaves out `$i`, OS/2's line of help over the top line.
+
+`PTY32.EXE` and `PTY64.EXE` (`pty32.c`) test it: the output of a program
+to its end, 300 lines through a screen of 25, keys, colours, sizes, exit
+codes, CMD, and closing a console with a program still running.
+`NTF32.EXE` and `NTF64.EXE` (`ntf32.c`) test the NTDLL calls that Zig's
+library makes itself (NtAllocateVirtualMemory, NtOpenFile,
+NtQueryInformationFile, RtlWaitOnAddress...) and C99's float functions in
+the UCRT.
+
 ### The C runtime (W32CRT)
 
 `userland/w32crt` → `\OS2\DLL\W32CRT.DLL` is the C runtime of every

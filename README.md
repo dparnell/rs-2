@@ -184,7 +184,7 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 | 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
 | Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). A file another program changes is loaded again and the side bar follows. Not tried: installing packages, build systems, printing. Python's `asyncio` does not load |
-| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping); needs 6 GB of memory. The terminal and the built-in browser do not work. Not tried: Git, Gradle, Maven, anything that needs an account |
+| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping), the terminal (with `cmd.exe` set as its shell); needs 6 GB of memory. The built-in browser does not work. Not tried: Git, Gradle, Maven, anything that needs an account |
 
 These, and SBCL ([docs/LISP.md](docs/LISP.md)), are the only 64-bit Windows
 programs of others tried so far; the rest is checked with rs2's own test

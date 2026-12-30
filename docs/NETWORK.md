@@ -594,9 +594,11 @@ does for a windowed session, without PM:
 |--------|------|
 | 18 | `Rs2PtyStart(PSZ pszProgram, PSZ pszArgs, PSZ pszEnv, ULONG ulSize, PULONG psid, PULONG ppid)`: start a program (found as DosStartSession finds it) in a new pseudo terminal session of LOWORD x HIWORD(ulSize) cells (0: 80x25), console handles, the caller's environment unless pszEnv |
 | 19 | `Rs2PtyWait(ULONG sid, PULONG pulChanges, ULONG ulTimeout)`: wait until the session's screen changed since *pulChanges (its `changes` count; every change of a pty screen wakes the waiters); ERROR_SMG_SESSION_NOT_FOUND once the session ended |
+| 736 | `Rs2PtyOpen(ULONG ulSize, PULONG psid)`: a pseudo terminal session with no program in it yet. It belongs to the calling process: it stays, with its last screen, when the programs in it end, and goes when it is ended (16) or its owner ends. DosExecPgm starts a program in it, as a child of the caller with an exit code: execution flag 0x200 with the session in the flags' high word (and 0x400: with the caller's standard handles instead of the session's console) |
+| 17 | `Rs2VioReadHistory`: the lines that scrolled off its screen (the last 5000) |
 | 12 | `Rs2VioReadScreen`: its cells, cursor, code page (as for windowed sessions) |
 | 14 | `Rs2VioKey`: a keystroke into its keyboard queue |
-| 16 | `Rs2VioControl(sid, 3, 0)`: end it (its processes are killed) |
+| 16 | `Rs2VioControl(sid, 3, 0)`: end it (its processes are killed); `(sid, 6, size)`: another size, 20 to 132 columns and 4 to 100 rows |
 
 TELNETD reads the screen after each change (20 ms to let a burst
 settle) and `crates/vt100`'s `server::Renderer` sends the differences:

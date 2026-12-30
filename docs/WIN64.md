@@ -606,8 +606,15 @@ with the Java 25 it comes with. It needs 6 GB of memory.
 Checked in QEMU: the start, opening a folder, the editor with syntax
 colours and code analysis, saving, a JDK added from disk, building a Java
 project and running it with its output in the Run window, debugging it (a
-breakpoint, the stack and variables, a step, resuming), leaving the IDE
-with Alt+F4.
+breakpoint, the stack and variables, a step, resuming), the terminal (a
+prompt, `dir` with a long listing, a Java program, Ctrl+C, another window
+size, `exit`), leaving the IDE with Alt+F4.
+
+**The terminal** needs one setting: Settings, Tools, Terminal, Shell path:
+`cmd.exe`. IntelliJ's own choice on Windows is always `powershell.exe`,
+which rs2 does not have, and the tab then stays empty. (The drop-down
+beside the tabs offers only shells it finds on the PATH inside
+`%SystemRoot%`, so not rs2's CMD.)
 
 What it needed of rs2, for other programs of this size:
 
@@ -619,7 +626,10 @@ What it needed of rs2, for other programs of this size:
   AF_UNIX sockets, the AFD driver's polls (Java's selectors, wepoll),
   overlapped sockets with AcceptEx ("Winsock" in [WIN32.md](WIN32.md));
 - Vista's file dialogs (IFileOpenDialog), QISearch;
-- a DLL's thread-local data in threads that were there before it.
+- a DLL's thread-local data in threads that were there before it;
+- pseudo consoles ("The console" in [WIN32.md](WIN32.md)) for the terminal,
+  and for its emulator (libghostty-vt, written in Zig) NTDLL's own memory
+  and file calls and C99's float functions.
 
 Running it in QEMU without hardware virtualization: use
 `-accel tcg,thread=single`. With one host thread for each processor QEMU
@@ -634,9 +644,6 @@ Known gaps:
 - The web browser inside the IDE (JCEF, Chromium) does not start; the IDE
   reports "IDE error occurred" once and goes on. Previews of Markdown and
   HTML need it.
-- The terminal's tab opens and stays empty: its helper (winpty) reads the
-  screen of a hidden console window, which needs CreateConsoleScreenBuffer
-  and its kin.
 - The background program for JetBrains accounts (jetbrainsd) starts but
   does not answer the IDE, which gives up after ten tries.
 - `air-ide` (JetBrains' AI features) wants SHCORE.DLL, which rs2 does not
