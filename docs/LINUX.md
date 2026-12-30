@@ -53,7 +53,7 @@ the way back to user mode go to `linux::` instead of the OS/2 code.
 
 ### Files
 
-Images, containers and volumes are on an OS/2 drive, in DOCKER's directory.
+Images, containers and volumes are on an OS/2 drive, in CONTAINER's directory.
 Memory has the pages in use, and what is known of the files: inodes, hard and
 symbolic links, owners, modes, which block each page is in (`crates/linux`,
 tested on the host; `kernel/src/linux/volume.rs`).
@@ -61,12 +61,12 @@ tested on the host; `kernel/src/linux/volume.rs`).
 - An image is a file system that the layers' tar files are unpacked into,
   once: after a restart it is there again. A container is a snapshot of it:
   the inodes are copied, the image's blocks (and its pages in memory) shared,
-  and what the container changes goes to files of its own in `SCRATCH`. This
-  takes the place of overlayfs.
+  and what the container changes goes to files of its own. This takes the
+  place of overlayfs.
 - `/proc`, `/dev`, `/sys` (nearly empty) and `/dev/shm` are made for each
   container, in memory, as is any tmpfs.
 - Volumes are file systems of their own, mounted where asked. One without a
-  name is in `SCRATCH` and lives as long as its container.
+  name lives as long as its container.
 
 ### On the disk
 
@@ -75,9 +75,10 @@ tested on the host; `kernel/src/linux/volume.rs`).
 | `BLOBS` | layers and configurations as they were downloaded |
 | `IMAGES` | unpacked images |
 | `VOLUMES` | volumes with a name (`-v pgdata:/directory`) |
-| `SCRATCH` | what containers have changed, and unnamed volumes; emptied after a restart |
+| `CONTAIN` | containers: `C12.*` are number 12's |
+| `SCRATCH` | what containers run with `--rm` have changed; emptied after a restart |
 
-An unpacked image or a volume is a row of files: `PGDATA.001`, `.002`... with
+An unpacked image, a volume or a container's own layer is a row of files: `PGDATA.001`, `.002`... with
 the pages (1 GB each: HPFS and FAT have no files over 4 GB) and `PGDATA.VOL`,
 a log of everything else (`crates/linux/src/log.rs`).
 
@@ -86,7 +87,8 @@ a log of everything else (`crates/linux/src/log.rs`).
   the old block be used again.
 - `fsync`, `fdatasync`, `sync`, `msync` and O_DSYNC do that and return when
   the disk has it. A thread does so every second for the rest; a container's
-  end and DosShutdown do too. In `SCRATCH` nothing is waited for.
+  end and DosShutdown do too. In `SCRATCH` nothing is waited for. A container's own
+  files are as safe as a volume's, but go with `container rm`.
 - The first use after a start reads the log. A last record that was not
   finished when the power failed, or whose pages did not arrive, is dropped:
   nobody was told it was written.
@@ -98,7 +100,23 @@ a log of everything else (`crates/linux/src/log.rs`).
 - On a full disk programs get "No space left on device"; deleting files in
   the container makes room again.
 
-Put the directory on HPFS or JFS and give it room (`SET DOCKER_ROOT=E:\DOCKER`):
+A container (`kernel/src/linux/saved.rs`) is there until `container rm`, also
+after a restart or a power failure:
+
+- `C12.CFG` has its settings, `C12.STA` whether it ran and how it ended,
+  `C12.LOG` (and `C12.OLD`) the last 4 MB or more of its output, `C12.VOL` and
+  `C12.001`... its own files, `C12V0.*` its first volume without a name. The
+  settings are written last and deleted first: what has none was not finished
+  and is deleted at the next start.
+- After a restart nothing runs. `container ps -a` lists the containers,
+  `container start` goes on with the files as they were. One that was running
+  when the power failed shows `exited 255`.
+- DosShutdown sends running containers their stop signal and waits up to 8
+  seconds before it kills them.
+- A container needs the unpacked image it was made from: `rmi`, and `volume
+  rm` for its volumes, are refused while it exists.
+
+Put the directory on HPFS or JFS and give it room (`SET CONTAINER_ROOT=E:\LINUX`):
 a PostgreSQL image takes about 110 MB packed and 300 MB unpacked. Volumes from
 before 2026-12-30's change (a single `.VOL` file) are not read; none were in a
 release.
@@ -110,34 +128,38 @@ A container uses rs2's own TCP/IP stack and addresses (Docker's
 port 8080. Unix domain sockets are inside the container. IPv6 is refused
 (EAFNOSUPPORT), which programs take as "not there".
 
-### The `DOCKER` command
+### The `CONTAINER` command
 
-`DOCKER.EXE` (`userland-std/docker`) is rs2's own program with the usual
-subcommands. It gets images from a registry over HTTPS, checks every digest,
-keeps the layers in `\RS2\DOCKER` (or `DOCKER_ROOT`), and has the kernel do the rest through
+`CONTAINE.EXE` (`userland-std/container`) is rs2's own program with Docker's
+subcommands and options. FAT drives have only 8.3 names, so the file's is
+short; rs2's CMD cuts a longer name to eight letters when it finds no such
+program, as DOS does, and `container` works. (From IBM's CMD.EXE, or for
+DosExecPgm, it is `CONTAINE`.) It gets images from a registry over HTTPS, checks every digest,
+keeps the layers in `\RS2\LINUX` (or `CONTAINER_ROOT`), and has the kernel do the rest through
 one call, `Rs2Linux` (RS2API 740). The real Docker daemon does not run: it
 needs cgroups, namespaces, overlayfs and netfilter from the kernel.
 
 ```
-docker run hello-world
-docker run -it alpine sh
-docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=secret ^
+container run hello-world
+container run -it alpine sh
+container run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=secret ^
            -v pgdata:/var/lib/postgresql postgres:18-alpine
-docker exec -it pg psql -U postgres
+container exec -it pg psql -U postgres
 ```
 
 (PostgreSQL 17 and older keep their data in `/var/lib/postgresql/data`: name
 that directory with `-v`.)
 
 `run`, `create`, `start`, `stop`, `kill`, `rm`, `exec`, `ps`, `logs`, `wait`,
-`top`, `cp`, `pull`, `images`, `rmi` and `volume ls/rm` exist. `-it` gives the
+`top`, `cp`, `pull`, `images`, `rmi` and `volume ls/rm` exist. A program started with `exec` has the container's variables, directory and
+user if none are given. `-it` gives the
 program this session as its terminal, with TELNET's emulation; Ctrl+P Ctrl+Q
-leaves it running. `docker trace 2` writes system calls rs2 does not have to
-the log, `docker trace 1` every call.
+leaves it running. `container trace 2` writes system calls rs2 does not have to
+the log, `container trace 1` every call.
 
 ## What works
 
-Tested in QEMU (`tests/docker`, 2026-12-30). Apart from `hello-world` the
+Tested in QEMU (`tests/container`, 2026-12-30). Apart from `hello-world` the
 images were Docker Hub's, from a registry on the host:
 
 - `hello-world`, pulled from Docker Hub inside the VM.
@@ -149,6 +171,10 @@ images were Docker Hub's, from a registry on the host:
 - Power failures: QEMU killed while rows are added; every confirmed row was
   there each time (`crash.sh`), also when the volume's log was being written
   anew (`churn.sh`).
+- Containers after two power failures and a shutdown: settings, files, output,
+  exit codes, unnamed volumes; on HPFS and FAT (`keep.sh`). PostgreSQL 18 in
+  a container's own files, started again after each power failure
+  (`OWN=own crash.sh`): no confirmed row was lost.
 - 800 MB on a volume and as much in a container's own files, on a machine
   with 512 MB; a disk that gets full (`big.sh`). PostgreSQL 17 runs with
   512 MB too. The drive was HPFS, for `big.sh` also FAT32; JFS is untested.
@@ -156,10 +182,9 @@ images were Docker Hub's, from a registry on the host:
 ## What is not there
 
 - Other images are untested; expect missing system calls.
-- Images are `linux/amd64` only. Containers are gone after a restart:
-  images and named volumes stay.
+- Images are `linux/amd64` only.
 - OS/2 directories as volumes (`-v C:\DATA:/data`), `docker build`,
-  networks, Compose, restart policies, the Docker API socket.
+  networks, Compose, restart policies (nothing starts by itself), the Docker API socket.
 - IPv6, `io_uring` (PostgreSQL 18 uses it only if told to), limits on
   memory and processor time.
 

@@ -192,7 +192,7 @@ checked with rs2's own test programs. Notes:
 
 ### Linux containers
 
-`DOCKER.EXE` runs images made for Docker (`linux/amd64`): rs2's kernel
+The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel
 answers Linux's system calls itself, without a virtual machine
 ([docs/LINUX.md](docs/LINUX.md)).
 

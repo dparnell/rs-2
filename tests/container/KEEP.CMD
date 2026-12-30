@@ -38,8 +38,10 @@ container start loop
 container exec loop sh -c "tail -n 1 /own; wc -l < /start"
 container rm a made broken
 DIR E:\LINUX\CONTAIN
-ECHO == shutdown
-F:\DOWN.CMD
+DETACH C:\OS2\QEMUGA.EXE
+ECHO == shut it down
+container exec loop sleep 100
+GOTO end
 :fourth
 container logs loop | find /C "bye"
 container rm loop term gone a
