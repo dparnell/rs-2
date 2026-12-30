@@ -301,3 +301,38 @@ pub unsafe extern "stdcall" fn NtQueryObject(h: u32, class: u32, buf: *mut u8, l
     }
     STATUS_SUCCESS
 }
+
+/// NtQuerySection: SectionBasicInformation (0) is the base (none), SEC_*
+/// and the size.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQuerySection(h: u32, class: u32, buf: *mut u8, len: usize, need: *mut usize) -> u32 {
+    const W: usize = size_of::<usize>();
+    static SLOT: AtomicUsize = AtomicUsize::new(0);
+    match class {
+        0 => {}
+        1 => return 0xc000_0049, // STATUS_SECTION_NOT_IMAGE
+        _ => return STATUS_INVALID_INFO_CLASS,
+    }
+    let all = 2 * W + 8;
+    if len < all {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let f = lookup(&SLOT, b"W32KERN\0", b"Rs2W32QuerySection\0");
+    if f == 0 {
+        return STATUS_PROCEDURE_NOT_FOUND;
+    }
+    let f: unsafe extern "stdcall" fn(u32, *mut [u32; 2]) -> i32 = unsafe { core::mem::transmute(f) };
+    let mut v = [0u32; 2];
+    unsafe {
+        if f(h, &mut v) == 0 {
+            return STATUS_INVALID_HANDLE;
+        }
+        core::ptr::write_bytes(buf, 0, all);
+        *buf.add(W).cast::<u32>() = v[1];
+        *buf.add(2 * W).cast::<u32>() = v[0];
+        if !need.is_null() {
+            *need = all;
+        }
+    }
+    STATUS_SUCCESS
+}

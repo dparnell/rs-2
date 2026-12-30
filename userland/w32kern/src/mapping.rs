@@ -383,3 +383,13 @@ pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
     }
     TRUE
 }
+
+/// Rs2W32QuerySection(h, out), for NTDLL's NtQuerySection: the mapping's
+/// size and SEC_* (SEC_COMMIT, SEC_FILE, SEC_IMAGE).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32QuerySection(h: u32, out: *mut [u32; 2]) -> i32 {
+    let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let kind = if m.image { SEC_IMAGE | 0x80_0000 } else if m.hf.is_some() { 0x880_0000 } else { 0x800_0000 };
+    unsafe { *out = [m.size, kind] };
+    TRUE
+}

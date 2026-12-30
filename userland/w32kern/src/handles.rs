@@ -299,7 +299,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
         CURRENT_THREAD => crate::sync::current_thread_object().map(Obj::Wait),
         _ => get(h),
     };
-    let Some(o) = o else { return fail(err::INVALID_HANDLE, FALSE) };
+    let Some(o) = o else { crate::trace(alloc::format!("DuplicateHandle {sp:x} {h:x} {tp:x} opt {options:x} failed").as_bytes()); return fail(err::INVALID_HANDLE, FALSE) };
     let o = match o {
         Obj::File { hf } => {
             let mut new = 0xffff_ffffu32;
