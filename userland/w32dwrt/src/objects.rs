@@ -61,8 +61,12 @@ pub struct Font {
     item: Item,
 }
 
-/// Names programs ask for that no file has: Windows' user interface fonts.
-const ALIASES: [(&str, &str); 5] = [
+/// Names programs ask for that no file has: Windows' user interface fonts
+/// (MS Sans Serif, a bitmap font there, is what SystemParametersInfo names:
+/// Chromium asks for it again and again when it is not here).
+const ALIASES: [(&str, &str); 7] = [
+    ("MS Sans Serif", "Arial"),
+    ("MS Shell Dlg 2", "Arial"),
     ("Segoe UI", "Arial"),
     ("Tahoma", "Arial"),
     ("Microsoft Sans Serif", "Arial"),

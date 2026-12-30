@@ -19,6 +19,7 @@ crate::com_thunks! {
     dwt_factory_RegisterFontFileLoader => crate::factory_RegisterFontFileLoader, 8;
     dwt_factory_UnregisterFontFileLoader => crate::factory_UnregisterFontFileLoader, 8;
     dwt_factory_GetGdiInterop => crate::factory_GetGdiInterop, 8;
+    dwt_factory_CreateNumberSubstitution => crate::factory_CreateNumberSubstitution, 20;
     dwt_factory_CreateGlyphRunAnalysis => crate::factory_CreateGlyphRunAnalysis, 36;
     dwt_factory_GetEudcFontCollection => crate::factory_GetEudcFontCollection, 12;
     dwt_factory_CreateCustomRenderingParams1 => crate::factory_CreateCustomRenderingParams1, 32;
@@ -182,6 +183,9 @@ crate::com_thunks! {
     dwt_fallback_AddRef => crate::com::addref, 4;
     dwt_fallback_Release => crate::com::unref::<()>, 4;
     dwt_fallback_MapCharacters => crate::objects::fallback_MapCharacters, 48;
+    dwt_numbers_QueryInterface => qi_numbers, 12;
+    dwt_numbers_AddRef => crate::com::addref, 4;
+    dwt_numbers_Release => crate::com::unref::<()>, 4;
     dwt_set_QueryInterface => qi_set, 12;
     dwt_set_AddRef => crate::com::addref, 4;
     dwt_set_Release => crate::com::unref::<crate::objects::Set>, 4;
@@ -215,7 +219,6 @@ crate::dw_stubs! {
     dwt_factory_CreateGdiCompatibleTextLayout, 40, "factory.CreateGdiCompatibleTextLayout", missing;
     dwt_factory_CreateEllipsisTrimmingSign, 12, "factory.CreateEllipsisTrimmingSign", missing;
     dwt_factory_CreateTextAnalyzer, 8, "factory.CreateTextAnalyzer", missing;
-    dwt_factory_CreateNumberSubstitution, 20, "factory.CreateNumberSubstitution", missing;
     dwt_factory_CreateFontFallbackBuilder, 8, "factory.CreateFontFallbackBuilder", missing;
     dwt_factory_CreateFontFaceReference_, 20, "factory.CreateFontFaceReference_", missing;
     dwt_factory_CreateFontFaceReference, 24, "factory.CreateFontFaceReference", missing;
@@ -304,6 +307,11 @@ unsafe extern "C" fn qi_fallback(this: usize, iid: *const Guid, o: *mut usize) -
 }
 pub static FALLBACK: Vtbl<4> = Vtbl([dwt_fallback_QueryInterface, dwt_fallback_AddRef, dwt_fallback_Release, dwt_fallback_MapCharacters]);
 pub const FALLBACK_IIDS: &[Guid] = &[guid(0xefa008f9, 0xf7a1, 0x48bf, [0xb0, 0x5c, 0xf2, 0x24, 0x71, 0x3c, 0xc0, 0xff])];
+unsafe extern "C" fn qi_numbers(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
+    crate::query(this, iid, o, NUMBERS_IIDS, "numbers")
+}
+pub static NUMBERS: Vtbl<3> = Vtbl([dwt_numbers_QueryInterface, dwt_numbers_AddRef, dwt_numbers_Release]);
+pub const NUMBERS_IIDS: &[Guid] = &[guid(0x14885cc9, 0xbab0, 0x4f90, [0xb6, 0xed, 0x5c, 0x36, 0x6a, 0x2c, 0xd0, 0x3d])];
 unsafe extern "C" fn qi_set(this: usize, iid: *const Guid, o: *mut usize) -> u32 {
     crate::query(this, iid, o, SET_IIDS, "set")
 }

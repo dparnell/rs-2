@@ -284,6 +284,12 @@ pub(crate) unsafe extern "C" fn factory_GetSystemFontFallback(_this: usize, o: *
     out(o, Ok(make(&vtbl::FALLBACK, ())))
 }
 
+/// Which digits numbers are written with: always 0 to 9 here. (Skia asks
+/// for one before it looks for a font with a character.)
+pub(crate) unsafe extern "C" fn factory_CreateNumberSubstitution(_this: usize, _method: u32, _locale: usize, _ignore: i32, o: *mut usize) -> u32 {
+    out(o, Ok(make(&vtbl::NUMBERS, ())))
+}
+
 /// No font here has colour glyphs: DWRITE_E_NOCOLOR.
 pub(crate) unsafe extern "C" fn factory_TranslateColorGlyphRun(_this: usize, _x: f32, _y: f32, _run: usize, _desc: usize, _measure: u32, _m: usize, _palette: u32, o: *mut usize) -> u32 {
     out(o, Err(0x8898_500c))

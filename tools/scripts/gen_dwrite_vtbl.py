@@ -34,6 +34,7 @@ OBJECTS = [
     ("params", "IDWriteRenderingParams3", "crate::objects::Params"),
     ("analysis", "IDWriteGlyphRunAnalysis", "crate::glyphs::Analysis"),
     ("fallback", "IDWriteFontFallback", "()"),
+    ("numbers", "IDWriteNumberSubstitution", "()"),
     ("set", "IDWriteFontSet", "crate::objects::Set"),
     ("faceref", "IDWriteFontFaceReference", "crate::objects::Font"),
     ("interop", "IDWriteGdiInterop", "()"),
