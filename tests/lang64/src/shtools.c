@@ -3,6 +3,7 @@
  * C compiler there is none: for run-compiler.sh it is prebuilt\X.so (or .exe)
  * for X.c, made beforehand. */
 #include <fcntl.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
