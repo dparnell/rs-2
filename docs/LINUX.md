@@ -124,6 +124,10 @@ after a restart or a power failure:
   Between two attempts are 0.1 seconds, then twice as long each time up to a
   minute; after a run of 10 seconds it is 0.1 again. `ps` shows `restarting`
   meanwhile, and `logs -f` and `wait` go on until it is really over.
+- `container update --restart POLICY CONTAINER...` changes it for containers
+  there are, running or not. It counts from the next time the container ends
+  or the system starts: it starts nothing itself, and `no` also ends the
+  attempts of one that is `restarting`. (`C<id>.STA` has the policy.)
 - The system finds them in `\RS2\LINUX` on its own drive, or where
   `SET CONTAINER_ROOT=` in CONFIG.SYS says. (Set in a session only, they start
   with the first `container` command.) It waits up to 30 seconds for DHCP.
@@ -193,7 +197,9 @@ images were Docker Hub's, from a registry on the host:
   a container's own files, started again after each power failure
   (`OWN=own crash.sh`): no confirmed row was lost.
 - `--restart`: each policy through failures, `stop`, two power failures and a
-  shutdown (`again.sh`). PostgreSQL 18 with `always` answered from outside after
+  shutdown (`again.sh`); changed with `update`, with a power failure right
+  after it (`update.sh`); `rm -f` and `stop` while the system starts them
+  (`race.sh`). PostgreSQL 18 with `always` answered from outside after
   each power failure without a command, with every confirmed row
   (`OWN=auto crash.sh`).
 - 800 MB on a volume and as much in a container's own files, on a machine
@@ -205,7 +211,7 @@ images were Docker Hub's, from a registry on the host:
 - Other images are untested; expect missing system calls.
 - Images are `linux/amd64` only.
 - OS/2 directories as volumes (`-v C:\DATA:/data`), `docker build`,
-  networks, Compose, changing the restart policy of a container there is, the Docker API socket.
+  networks, Compose, `update` for anything but `--restart`, the Docker API socket.
 - IPv6, `io_uring` (PostgreSQL 18 uses it only if told to), limits on
   memory and processor time.
 

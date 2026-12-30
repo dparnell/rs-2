@@ -43,6 +43,16 @@ impl Policy {
         })
     }
 
+    /// The other way round: kind and number.
+    pub fn numbers(self) -> (u32, u32) {
+        match self {
+            Policy::No => (0, 0),
+            Policy::Failure(most) => (1, most),
+            Policy::Always => (2, 0),
+            Policy::UnlessStopped => (3, 0),
+        }
+    }
+
     /// Whether a container that has run before starts with the system.
     pub fn at_start(self, by_hand: bool) -> bool {
         self == Policy::Always || self == Policy::UnlessStopped && !by_hand
@@ -92,17 +102,29 @@ pub fn began(c: &Container, by_hand: bool) {
     (a.at, a.began) = (None, mono_ns());
 }
 
-/// Somebody stops it.
+/// Somebody stops it. (STARTING is held.)
 pub fn stopped(c: &Container) {
+    WAITING.lock().retain(|&id| id != c.id);
     let mut a = c.again.lock();
     (a.by_hand, a.at) = (true, None);
+}
+
+/// It has another policy from now on: for the next time it ends, or the
+/// system starts. (STARTING is held.)
+pub fn change(c: &Container, p: Policy) {
+    *c.policy.lock() = p;
+    if p == Policy::No {
+        WAITING.lock().retain(|&id| id != c.id);
+        c.again.lock().at = None;
+    }
 }
 
 /// It has ended, or could not be started. (Before others can see that.)
 pub fn ended(c: &Container, status: i32) {
     {
+        let policy = *c.policy.lock();
         let mut a = c.again.lock();
-        let wanted = match c.policy {
+        let wanted = match policy {
             Policy::No => false,
             Policy::Failure(most) => status != 0 && (most == 0 || a.tries < most),
             Policy::Always | Policy::UnlessStopped => true,
@@ -164,11 +186,14 @@ fn network() {
 fn run() {
     loop {
         let seen = NOTE.count();
-        let start = core::mem::take(&mut *WAITING.lock());
-        if !start.is_empty() {
+        if !WAITING.lock().is_empty() {
             network();
         }
-        for id in start {
+        loop {
+            // (Stopped until now: it is not among them any more.)
+            let _g = STARTING.lock();
+            let Some(&id) = WAITING.lock().first() else { break };
+            WAITING.lock().remove(0);
             match ctl::container(id) {
                 Ok(c) if !c.running() => c.again.lock().at = Some(mono_ns()),
                 Ok(_) | Err(ESRCH) => {}

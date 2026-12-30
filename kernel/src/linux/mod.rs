@@ -183,7 +183,7 @@ pub struct Container {
     pub io: ctl::Stdio,
     /// Its files, if it is to be there after a restart.
     pub keep: Option<saved::Keep>,
-    pub policy: restart::Policy,
+    pub policy: SpinLock<restart::Policy>,
     pub again: SpinLock<restart::Again>,
     /// The first process's wait status, once all have ended.
     pub ended: SpinLock<Option<i32>>,

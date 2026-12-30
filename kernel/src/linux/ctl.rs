@@ -414,6 +414,7 @@ fn reopen(id: u32, s: &Saved) -> Res<Arc<Container>> {
     let c = c?;
     *c.ended.lock() = s.ended;
     c.again.lock().by_hand = s.by_hand;
+    *c.policy.lock() = s.policy;
     Ok(c)
 }
 
@@ -482,7 +483,7 @@ fn furnished(id: u32, k: Config, root: Arc<FileSys>, volumes: Vec<(Vec<u8>, Arc<
             next_pid: AtomicI32::new(1),
             io,
             keep,
-            policy: k.policy,
+            policy: SpinLock::new(k.policy),
             again: SpinLock::new(Default::default()),
             spec: k.spec,
             stop_signal: k.stop_signal,
@@ -1001,7 +1002,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 }
             }
             let c = container(id)?;
-            let _g = STARTING.lock();
+            let starting = STARTING.lock();
             if c.running() && !fresh(id) {
                 return Err(EBUSY);
             }
@@ -1026,7 +1027,16 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 let k: Vec<_> = g.keys().filter(|k| k.0 == id).copied().collect();
                 k.iter().filter_map(|k| g.remove(k)).collect()
             };
-            drop((x, c));
+            drop((x, starting));
+            // Threads that go through all containers may have this one, and
+            // with it its volumes: those are free when this returns.
+            for _ in 0..1000 {
+                if Arc::strong_count(&c) == 1 {
+                    break;
+                }
+                sched::sleep_ms(5);
+            }
+            drop(c);
             volume::trim();
             Ok(Vec::new())
         }
@@ -1122,6 +1132,24 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
         }
         // The containers in a directory, from before the last start.
         23 => saved::restore(&text(b)).map(|_| Vec::new()),
+        // Another restart policy: container, kind, times.
+        24 => {
+            let p = Policy::new(u32_at(b, 4)?, u32_at(b, 8)?)?;
+            let c = container(u32_at(b, 0)?)?;
+            let _g = STARTING.lock();
+            // (One that goes when it ends has none.)
+            if c.keep.is_none() {
+                return Err(EOPNOTSUPP);
+            }
+            let old = *c.policy.lock();
+            restart::change(&c, p);
+            if let Err(e) = saved::save(&c) {
+                restart::change(&c, old);
+                return Err(e);
+            }
+            c.io.log.note.fire();
+            Ok(Vec::new())
+        }
         22 => Ok(VOLUMES.lock().keys().map(|n| format!("{n}\n")).collect::<String>().into_bytes()),
         _ => Err(ENOSYS),
     }

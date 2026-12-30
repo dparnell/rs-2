@@ -32,6 +32,7 @@ CONTAINER runs Linux programs from container images.
                   start it with the system
   container start|stop|kill|wait|top CONTAINER...
   container rm [-f] CONTAINER...
+  container update --restart POLICY CONTAINER...
   container exec [-d -i -t -e -w -u] CONTAINER command...
   container ps [-a]                      containers running, or all there are
   container logs [-f] CONTAINER          what it has written
@@ -160,7 +161,30 @@ fn command(args: &[String]) -> Res<i32> {
                 if force && matches!(c.state.as_str(), "running" | "restarting") {
                     stop(c.id, 0)?;
                 }
-                remove(c.id).map_err(|e| format!("{n}: {}", if e.0 == 16 { "it runs; stop it first".into() } else { e.to_string() }))?;
+                let mut r = remove(c.id);
+                // (It may have been started since.)
+                while force && matches!(r, Err(Errno(16))) {
+                    stop(c.id, 0)?;
+                    r = remove(c.id);
+                }
+                r.map_err(|e| format!("{n}: {}", if e.0 == 16 { "it runs; stop it first".into() } else { e.to_string() }))?;
+                println!("{n}");
+            }
+            Ok(0)
+        }
+        "update" => {
+            const HOW: &str = "container update --restart POLICY CONTAINER...";
+            let (p, names) = match rest {
+                [o, p, n @ ..] if o == "--restart" => (p.as_str(), n),
+                [o, n @ ..] if o.starts_with("--restart=") => (&o[10..], n),
+                _ => return Err(HOW.into()),
+            };
+            if names.is_empty() {
+                return Err(HOW.into());
+            }
+            let [way, most] = policy(p)?;
+            for n in names {
+                call(24, &words(&[find(n)?.id, way, most], &[]), 0).map_err(|e| format!("{n}: {e}"))?;
                 println!("{n}");
             }
             Ok(0)

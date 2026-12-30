@@ -26,6 +26,7 @@ impl std::fmt::Display for Errno {
             22 => "invalid argument",
             28 => "no room left on the drive",
             30 => "read-only file system",
+            95 => "not for a container with --rm",
             71 => "damaged layer",
             116 => "its image or its files are not there any more, or damaged",
             n if n < 0 => return write!(f, "OS/2 error {}", -n),
