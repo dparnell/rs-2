@@ -28,6 +28,9 @@ pub struct Mapping {
     shared: u32,
     /// SEC_IMAGE.
     image: bool,
+    /// The handle has no FILE_MAP_WRITE: Chromium passes such to its
+    /// renderers, and makes sure that no writable one can be had of it.
+    pub read_only: bool,
 }
 
 /// This process' shared memory: (address, the mappings of it). Memory
@@ -43,7 +46,7 @@ fn shared_mapping(p: *mut u8, size: u32) -> Mapping {
         Some(e) => e.1 += 1,
         None => v.push((a, 1)),
     });
-    Mapping { hf: None, size, shared: a, image: false }
+    Mapping { hf: None, size, shared: a, image: false, read_only: false }
 }
 
 /// A mapping goes: whether it was the last of its memory.
@@ -64,12 +67,43 @@ impl Mapping {
     pub fn memory(&self) -> Option<(u32, u32)> {
         (self.shared != 0).then_some((self.shared, self.size))
     }
+
+    /// Its file and size, if it is of one (and not an image's).
+    pub fn of_file(&self) -> Option<(u32, u32)> {
+        self.hf.filter(|_| !self.image).map(|hf| (hf, self.size))
+    }
+
+    /// Another mapping of the same, for reading only.
+    pub fn for_reading(&self) -> Option<Mapping> {
+        let mut m = match self.hf {
+            None => shared_mapping(self.shared as *mut u8, self.size),
+            Some(hf) => {
+                let mut dup = 0xffff_ffffu32;
+                if unsafe { os2::DosDupHandle(hf, &mut dup) } != 0 {
+                    return None;
+                }
+                Mapping { hf: Some(dup), size: self.size, shared: 0, image: self.image, read_only: false }
+            }
+        };
+        m.read_only = true;
+        Some(m)
+    }
 }
 
-/// The parent's mapping of shared memory.
-pub fn inherited(a: u32, size: u32) -> Option<Mapping> {
+/// Another process's mapping of shared memory.
+pub fn inherited(a: u32, size: u32, read_only: bool) -> Option<Mapping> {
     let p = a as *mut u8;
-    (unsafe { os2::DosGetSharedMem(p, os2::PAG_READ | os2::PAG_WRITE) } == 0).then(|| shared_mapping(p, size))
+    if unsafe { os2::DosGetSharedMem(p, os2::PAG_READ | os2::PAG_WRITE) } != 0 {
+        return None;
+    }
+    let mut m = shared_mapping(p, size);
+    m.read_only = read_only;
+    Some(m)
+}
+
+/// A mapping of the file `hf`, which is this process's own already.
+pub fn of_handle(hf: u32, size: u32, read_only: bool) -> Mapping {
+    Mapping { hf: Some(hf), size, shared: 0, image: false, read_only }
 }
 
 impl Drop for Mapping {
@@ -77,7 +111,8 @@ impl Drop for Mapping {
         if let Some(hf) = self.hf {
             unsafe { os2::DosClose(hf) };
         }
-        if self.shared != 0 && let_go(self.shared) {
+        // (Not what another process has just given a handle to.)
+        if self.shared != 0 && let_go(self.shared) && !crate::dup::given_memory(self.shared) {
             unsafe { os2::DosFreeMem(self.shared as *mut u8) };
         }
     }
@@ -206,7 +241,7 @@ unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8)
         // ERROR_FILE_INVALID: an empty file cannot be mapped.
         return fail(1006, 0);
     }
-    crate::handle(handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0 }))))
+    crate::handle(handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0, read_only: false }))))
 }
 
 #[unsafe(no_mangle)]
@@ -260,6 +295,9 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     // (FILE_MAP_ALL_ACCESS has FILE_MAP_COPY's bit too: only that alone
     // is a copy.)
     let write = access & FILE_MAP_WRITE != 0;
+    if write && m.read_only {
+        return fail(err::ACCESS_DENIED, 0);
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(hf) = m.hf {
         if off_lo % 0x1_0000 != 0 {

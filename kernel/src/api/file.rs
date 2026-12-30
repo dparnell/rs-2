@@ -15,9 +15,33 @@ pub fn get(c: &Ctx, hf: u32) -> Option<Handle> {
     c.process.handles.lock().get(hf as usize).cloned().flatten()
 }
 
+/// Rs2DupFileHandle(pidFrom, hf, pidTo, phfNew), RS2API 737: a duplicate of
+/// one process's handle in another (0: the caller), as DosDupHandle's within
+/// one: Windows' DuplicateHandle, by which programs of several processes
+/// hand files and pipes to each other. A child of the target does not
+/// inherit it.
+pub fn rs2_dup_file_handle(c: &mut Ctx) -> u32 {
+    let (from, hf, to, pnew) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+    let find = |pid: u32| if pid == 0 { Some(c.process.clone()) } else { crate::task::process::by_pid(pid) };
+    let (Some(from), Some(to)) = (find(from), find(to)) else { return err::INVALID_PROCID };
+    let Some(h) = from.handles.lock().get(hf as usize).cloned().flatten() else { return err::INVALID_HANDLE };
+    match add_to(&to, h) {
+        Ok(n) => {
+            to.noinherit.lock().insert(n);
+            c.write_u32(pnew, n);
+            0
+        }
+        Err(e) => e,
+    }
+}
+
 /// Put a handle in the lowest free slot.
 pub fn add(c: &Ctx, h: Handle) -> Result<u32, u32> {
-    let mut hs = c.process.handles.lock();
+    add_to(&c.process, h)
+}
+
+fn add_to(p: &crate::task::process::Process, h: Handle) -> Result<u32, u32> {
+    let mut hs = p.handles.lock();
     if let Some(i) = hs.iter().position(|s| s.is_none()) {
         hs[i] = Some(h);
         return Ok(i as u32);

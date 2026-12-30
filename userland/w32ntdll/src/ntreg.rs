@@ -207,8 +207,6 @@ unsafe extern "stdcall" {
     fn HeapFree(heap: usize, flags: u32, p: usize) -> i32;
     #[link_name = "W32KERN.GetProcessHeap"]
     fn GetProcessHeap() -> usize;
-    #[link_name = "W32KERN.GetFileType"]
-    fn GetFileType(h: u32) -> u32;
 }
 
 /// The name of the user's key, for RtlFreeUnicodeString to free.
@@ -263,17 +261,26 @@ pub extern "stdcall" fn RtlGetLastNtStatus() -> u32 {
     status()
 }
 
-/// NtQueryObject: the basic information (0) and the type's name (2), File
-/// for what is one, else Event. Objects' names (1) are not known: none.
+/// NtQueryObject: the basic information (0) and the type's name (2).
+/// Objects' names (1) are not known: none.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn NtQueryObject(h: u32, class: u32, buf: *mut u8, len: u32, need: *mut u32) -> u32 {
     const HEAD: usize = 2 * size_of::<usize>();
-    let name: &str = match class {
-        0 | 1 => "",
-        2 if unsafe { GetFileType(h) } != 0 => "File",
-        2 => "Event",
-        _ => return STATUS_INVALID_INFO_CLASS,
+    static SLOT: AtomicUsize = AtomicUsize::new(0);
+    if class > 2 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let f = lookup(&SLOT, b"W32KERN\0", b"Rs2W32HandleType\0");
+    if f == 0 {
+        return STATUS_PROCEDURE_NOT_FOUND;
+    }
+    let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let ty = match unsafe { f(h) } as usize {
+        0 if KEYS.iter().any(|k| h != 0 && k.load(Relaxed) == h) => "Key",
+        0 => return STATUS_INVALID_HANDLE,
+        n => ["", "File", "Section", "Event", "Mutant", "Semaphore", "Process", "Thread", "IoCompletion"][n],
     };
+    let name: &str = if class == 2 { ty } else { "" };
     let w: alloc::vec::Vec<u16> = name.encode_utf16().chain([0]).collect();
     // OBJECT_TYPE_INFORMATION is the name and 22 words of counts.
     let head = match class {

@@ -50,7 +50,7 @@ struct Request {
 }
 
 /// The OS/2 handles of such pipes, and what is pending for them.
-static PIPES: Global<Vec<u32>> = Global::new(Vec::new());
+pub static PIPES: Global<Vec<u32>> = Global::new(Vec::new());
 static PENDING: Global<Vec<Request>> = Global::new(Vec::new());
 /// The event semaphore the pipes post.
 static SEM: AtomicU32 = AtomicU32::new(0);

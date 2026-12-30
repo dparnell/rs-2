@@ -947,6 +947,11 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OpenProcess(_access: u32, inherit: i32, pid: u32) -> usize {
+    // The idle process is not to be opened (Chromium takes the failure for
+    // "this process").
+    if pid == 0 {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
     let h = open(pid);
     if inherit != 0 {
         handles::set_inherit(h as u32, true);

@@ -169,6 +169,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (734, 0b10),       // Rs2SockConnectEx(s, addr, cb)
     (735, 0),          // Rs2ChildSignal(on)
     (736, 0b10),       // Rs2PtyOpen(size, psid)
+    (737, 0b1000),     // Rs2DupFileHandle(pidFrom, hf, pidTo, phfNew)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

@@ -294,6 +294,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 734) => super::sockets::connect_ex,
         (8, 735) => super::api64::child_signal,
         (8, 736) => super::pty::open,
+        (8, 737) => super::file::rs2_dup_file_handle,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,
