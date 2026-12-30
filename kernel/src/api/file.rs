@@ -159,7 +159,7 @@ pub fn write_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u3
             }
             let r = f.file.write(*pos, &data[..want as usize]);
             if let Ok(n) = r {
-                crate::vmfile::after_write(&c.process, &f, *pos, &data[..n]);
+                crate::vmfile::after_write(&f, *pos, &data[..n]);
             }
             super::filelock::changed(&f, c.process.pid);
             match r {
@@ -230,7 +230,6 @@ pub fn read_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u32
                 return (super::filelock::ERROR_LOCK_VIOLATION, 0);
             }
             let mut v = alloc::vec![0u8; want as usize];
-            crate::vmfile::before_read(&c.process, &f, *pos, want as u64);
             match f.file.read(*pos, &mut v) {
                 Ok(n) => {
                     // Short of the locked piece only at the end of the file.
@@ -238,6 +237,7 @@ pub fn read_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u32
                         status = super::filelock::ERROR_LOCK_VIOLATION;
                     }
                     v.truncate(n);
+                    crate::vmfile::after_read(&f, *pos, &mut v);
                     *pos += n as u64;
                     v
                 }

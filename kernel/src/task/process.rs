@@ -1109,7 +1109,7 @@ impl Process {
             if let Some(b) = sp.regions.keys().next().copied() {
                 let _ = sp.free(b);
             } else if let Some(b) = sp.high64.keys().next().copied() {
-                let file = sp.take_file(b);
+                let file = sp.file64(b);
                 let _ = sp.release64(b);
                 // (Closing it may sleep.)
                 drop(sp);

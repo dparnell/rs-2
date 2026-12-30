@@ -441,7 +441,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
     if places.is_empty() {
         return Step::Full;
     }
-    let (mut frames, mut flight) = (Vec::new(), Vec::new());
+    let (mut frames, mut flight, mut dropped) = (Vec::new(), Vec::new(), 0);
     let more;
     {
         let mut sp = p.space.lock();
@@ -455,7 +455,9 @@ fn step(h: &mut Hand, any: bool) -> Step {
                 // (One of zeros comes back with the object's own access.)
                 let usual = e & WRITABLE == sp.page_bits(va) & WRITABLE;
                 let data = unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE as usize / 8) };
-                if usual && data.iter().all(|&w| w == 0) || sp.is_file64(va) {
+                if sp.let_go64(va) {
+                    dropped += 1;
+                } else if usual && data.iter().all(|&w| w == 0) || sp.is_file64(va) {
                     frames.push(f);
                 } else {
                     let slot = places[flight.len()];
@@ -483,7 +485,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
             s.give(slot);
         }
     }
-    Step::Freed(frames.len())
+    Step::Freed(frames.len() + dropped)
 }
 
 /// Write the buffer's pages to their places, which follow one another.

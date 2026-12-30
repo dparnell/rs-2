@@ -467,6 +467,17 @@ impl AddressSpace {
             self.shootdown();
             return Ok(());
         }
+        if r.file_shared() {
+            let mut gone = Vec::new();
+            for at in (0..r.size).step_by(PAGE as usize) {
+                if paging::unmap(self.root, r.base + at).is_some() {
+                    gone.push(at);
+                }
+            }
+            self.shootdown();
+            r.let_go(&gone);
+            return Ok(());
+        }
         let mut frames = Freed::new(self);
         for i in 0..r.size / PAGE64 {
             if r.pages[i as usize].state() == PageState::Reserved {
@@ -488,7 +499,7 @@ impl AddressSpace {
         }
         let root = self.root;
         let mut frames = Freed::new(self);
-        let r = self.region64_mut(addr).filter(|r| matches!(r.kind, Kind64::Private | Kind64::File) || r.kind == Kind64::Shared && flags & pag::DECOMMIT == 0).ok_or(VmError::InvalidAddress)?;
+        let r = self.region64_mut(addr).filter(|r| matches!(r.kind, Kind64::Private | Kind64::File) || r.kind == Kind64::Shared && flags & pag::DECOMMIT == 0).filter(|r| flags & pag::DECOMMIT == 0 || !r.file_shared()).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE64;
         let last = (addr + size - 1 - r.base) / PAGE64;
         if last >= r.size / PAGE64 {
@@ -704,6 +715,16 @@ impl AddressSpace {
         }
         if !self.check64(addr, data.len() as u64, true) {
             return false;
+        }
+        if self.is_file64(addr) {
+            // Not through the page table: it is to be written to the file.
+            let mut va = addr & !(PAGE64 - 1);
+            while va < addr + data.len() as u64 {
+                if let Some(e) = self.resident(va).and_then(|_| paging::entry(self.root, va)) {
+                    paging::set_entry(self.root, va, e | paging::DIRTY);
+                }
+                va += PAGE64;
+            }
         }
         self.copy64(addr, data.len(), |pa, done, n| unsafe {
             core::ptr::copy_nonoverlapping(data[done..].as_ptr(), phys::phys_to_virt(pa), n)
