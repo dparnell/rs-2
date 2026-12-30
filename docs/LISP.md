@@ -83,4 +83,4 @@ reasons:
 - one of the allocation profiler (functions with `&rest`) was not looked
   into.
 
-SBCL's 53 tests that are shell scripts need a Unix shell and are not run.
+SBCL's 44 tests that are shell scripts need a Unix shell and are not run.
