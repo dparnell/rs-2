@@ -140,7 +140,10 @@ static int none(int e) {
 }
 int link(const char *a, const char *b) { (void)a; (void)b; return none(ENOSYS); }
 int symlink(const char *a, const char *b) { (void)a; (void)b; return none(ENOSYS); }
-ssize_t readlink(const char *__restrict p, char *__restrict b, size_t n) { (void)p; (void)b; (void)n; return none(EINVAL); }
+ssize_t readlink(const char *__restrict p, char *__restrict b, size_t n) {
+    (void)b; (void)n;
+    return access(p, F_OK) ? -1 : none(EINVAL);   /* there are no links */
+}
 
 static APIRET set_readonly(FILESTATUS3 *st, mode_t mode) {
     st->attrFile = mode & S_IWUSR ? st->attrFile & ~FILE_READONLY : st->attrFile | FILE_READONLY;
@@ -323,6 +326,15 @@ struct passwd *getpwnam(const char *n) {
     errno = ENOENT;
     return 0;
 }
+
+/* The list of all of them, which is as short. */
+static int pw_at, gr_at;
+void setpwent(void) { pw_at = 0; }
+void endpwent(void) { pw_at = 0; }
+struct passwd *getpwent(void) { return pw_at++ ? (pw_at = 1, (struct passwd *)0) : getpwuid(0); }
+void setgrent(void) { gr_at = 0; }
+void endgrent(void) { gr_at = 0; }
+struct group *getgrent(void) { return gr_at++ ? (gr_at = 1, (struct group *)0) : getgrgid(0); }
 
 struct group *getgrgid(gid_t g) {
     static char name[] = "users", none_[] = "";

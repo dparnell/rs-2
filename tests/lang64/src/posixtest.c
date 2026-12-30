@@ -1,6 +1,8 @@
 /* mmap's MAP_FIXED, mprotect, semaphores, /dev/null (../posix.sh). */
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <setjmp.h>
@@ -54,6 +56,32 @@ int main(void) {
     CHECK(!stat("/dev/null", &st) && S_ISCHR(st.st_mode) && !access("/dev/null", W_OK));
     int f = open("/dev/null", O_RDWR);
     CHECK(f >= 0 && write(f, "x", 1) == 1 && read(f, &st, 1) == 0 && !close(f));
+
+    f = open("/dev/null", O_RDONLY | O_NONBLOCK);
+    CHECK((fcntl(f, F_GETFL) & O_NONBLOCK) && !close(f));
+
+    char dir[] = "/pxXXXXXX", name[40], long_[300];
+    CHECK(mkdtemp(dir) == dir && !stat(dir, &st) && S_ISDIR(st.st_mode));
+    snprintf(name, sizeof name, "%s/file", dir);
+    CHECK((f = open(name, O_CREAT | O_WRONLY, 0600)) >= 0 && !close(f));
+#define FAILS(x, e) CHECK((x) == -1 && errno == (e))
+    FAILS(rmdir(dir), ENOTEMPTY);
+    FAILS(rmdir(name), ENOTDIR);
+    FAILS(rmdir("/"), EBUSY);
+    FAILS(mkdir("/", 0), EEXIST);
+    FAILS(mkdir(dir, 0), EEXIST);
+    FAILS(chdir(name), ENOTDIR);
+    FAILS(readlink(name, long_, 9), EINVAL);
+    FAILS(readlink("/not there", long_, 9), ENOENT);
+    FAILS(readlink("/not there/x", long_, 9), ENOENT);
+    memset(long_, 'a', 299);
+    long_[299] = 0;
+    FAILS(stat(long_, &st), ENAMETOOLONG);
+    strcat(name, "/x");
+    FAILS(stat(name, &st), ENOTDIR);
+    name[strlen(name) - 2] = 0;
+    CHECK(!stat("/", &st) && S_ISDIR(st.st_mode) && !unlink(name) && !rmdir(dir));
+    CHECK(getpwent() && !getpwent() && !getpwent() && (setpwent(), getpwent()));
 
     pthread_t t;
     int v;

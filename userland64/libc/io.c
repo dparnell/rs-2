@@ -456,6 +456,8 @@ int open(const char *path, int flags, ...) {
         f |= _RS2_FD_APPEND;
     if (flags & O_NOINHERIT)
         f |= _RS2_FD_NOINHERIT;
+    if (flags & O_NONBLOCK)
+        f |= _RS2_FD_NONBLOCK;
     setflags((int)h, f);
     if (h < _RS2_FD_MAX) {
         fdino[h] = path_ino(path);
@@ -899,12 +901,43 @@ int isatty(int fd) {
 
 /* The root of a drive (it has no directory entry) that there is. */
 static int is_root(const char *path) {
+    if ((path[0] == '/' || path[0] == '\\') && !path[1])
+        return 1;
     ULONG cur, map = 0;
     int d = (path[0] | 0x20) - 'a';
     if (d < 0 || d > 25 || path[1] != ':' || (path[2] && ((path[2] != '\\' && path[2] != '/') || path[3])))
         return 0;
     DosQueryCurrentDisk(&cur, &map);
     return map >> d & 1;
+}
+
+/* The error of a call with a path: OS/2 has one for a directory that is not
+ * there and one that is a file. */
+static int patherr(APIRET rc, const char *path) {
+    size_t n = strlen(path);
+    char dir[PATH_MAX + 4];
+    FILESTATUS3 st;
+    if (rc == ERROR_PATH_NOT_FOUND && n < sizeof dir) {
+        memcpy(dir, path, n + 1);
+        while (n-- > 1) {
+            if (dir[n] != '/' && dir[n] != '\\')
+                continue;
+            dir[n] = 0;
+            if (DosQueryPathInfo(LOW(dir), FIL_STANDARD, &st, sizeof st) == 0) {
+                if (st.attrFile & FILE_DIRECTORY)
+                    break;
+                errno = ENOTDIR;
+                return -1;
+            }
+        }
+    }
+    size_t part = 0;
+    for (; *path; path++) {
+        part = *path == '/' || *path == '\\' ? 0 : part + 1;
+        if (part > NAME_MAX)
+            rc = 206;   /* ERROR_FILENAME_EXCED_RANGE */
+    }
+    return _rs2_oserr(rc);
 }
 
 int access(const char *path, int mode) {
@@ -915,7 +948,7 @@ int access(const char *path, int mode) {
         if (is_root(path) || is_dev_null(path)) {
             return 0;
         }
-        return _rs2_oserr(rc);
+        return patherr(rc, path);
     }
     if ((mode & W_OK) && (st.attrFile & FILE_READONLY)) {
         errno = EACCES;
@@ -958,7 +991,7 @@ int rename(const char *from, const char *to) {
 int mkdir(const char *path, mode_t mode) {
     (void)mode;
     APIRET rc = DosCreateDir(LOW(path), 0);
-    if (rc == ERROR_ACCESS_DENIED && access(path, F_OK) == 0) {
+    if (rc && access(path, F_OK) == 0) {
         errno = EEXIST;
         return -1;
     }
@@ -967,6 +1000,26 @@ int mkdir(const char *path, mode_t mode) {
 
 int rmdir(const char *path) {
     APIRET rc = DosDeleteDir(LOW(path));
+    struct stat st;
+    if (rc && is_root(path)) {
+        errno = EBUSY;
+        return -1;
+    }
+    if (rc && stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    DIR *d;
+    if (rc == ERROR_ACCESS_DENIED && (d = opendir(path))) {   /* what is in it? */
+        struct dirent *e;
+        while ((e = readdir(d)) && (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")))
+            ;
+        closedir(d);
+        if (e) {
+            errno = ENOTEMPTY;
+            return -1;
+        }
+    }
     return rc ? _rs2_oserr(rc) : 0;
 }
 
@@ -990,6 +1043,11 @@ int chdir(const char *path) {
             return 0;
     }
     APIRET rc = DosSetCurrentDir(LOW(path));
+    struct stat st;
+    if (rc && stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
     return rc ? _rs2_oserr(rc) : 0;
 }
 
@@ -1074,7 +1132,7 @@ int stat(const char *path, struct stat *s) {
             s->st_nlink = 1;
             return 0;
         }
-        return _rs2_oserr(rc);
+        return patherr(rc, path);
     }
     fill_stat(s, &st, drive);
     s->st_ino = path_ino(path);

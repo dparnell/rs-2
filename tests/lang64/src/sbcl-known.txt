@@ -1,0 +1,59 @@
+# Tests of SBCL's that fail on rs2, and why (docs/LISP.md).
+
+# QEMU's emulation raises no floating-point traps (a real processor does).
+float-2.pure.lisp / :BUG-407A
+float-2.pure.lisp / :BUG-407B
+float-2.pure.lisp / :BIGNUM-DOUBLE-FLOAT-OVERFLOW
+reader.pure.lisp / :BUG-309070
+reader.pure.lisp / (READ FLOAT :LONG-DIGITS-OUT-OF-RANGE)
+float.pure.lisp / (:SCALE-FLOAT-OVERFLOW :BUG-372)
+float.pure.lisp / (:ADDITION-OVERFLOW :BUG-372)
+arith-2.pure.lisp / (COERCE :OVERFLOW)
+compiler.pure.lisp / :REDUCING-CONSTANTS
+
+# No fork, symbolic links, mkfifo, pseudo terminals or SIGSTOP.
+# (FCNTL.FLOCK.2 comes after FCNTL.FLOCK.1 has failed to fork.)
+posix-tests.lisp / :FCNTL.FLOCK.1
+posix-tests.lisp / :FCNTL.FLOCK.2
+posix-tests.lisp / :STAT-MODE.7
+posix-tests.lisp / :READLINK.1
+posix-tests.lisp / :READLINK.2
+posix-tests.lisp / :READLINK.ERROR.3
+stream.impure.lisp / :OVEREAGER-CHARACTER-BUFFERING
+fifo-slow.impure.lisp / (OPEN :INTERRUPT)
+run-program.impure.lisp / (RUN-PROGRAM :PTY-STREAM)
+run-program.impure.lisp / (RUN-PROGRAM :STOP+CONTINUE)
+run-program.impure.lisp / (RUN-PROGRAM :STOP+CONTINUE :POSIX-KILL)
+
+# No IPv6.
+sb-bsd-sockets/tests.lisp / :MAKE-INET6-ADDRESS.1
+sb-bsd-sockets/tests.lisp / :UNPARSE-INET6-ADDRESS
+
+# An open file cannot be deleted.
+stream.impure.lisp / (DELETE-FILE :ON STREAM)
+simple-stream-tests.lisp / :WRITE-READ-UNFLUSHED-SC-2
+posix-tests.lisp / :FILENAME-DESIGNATOR.1
+posix-tests.lisp / :MKSTEMP.1
+posix-tests.lisp / :MKSTEMP.NULL-TERMINATE
+Unhandled Error sb-posix.impure.lisp
+
+# File times go from 1980 on, in steps of two seconds.
+posix-tests.lisp / :UTIME.1
+posix-tests.lisp / :UTIMES.1
+
+# They want /dev/zero, /dev/, a user "root", ps, pwd, or an echo that ends
+# lines with LF alone.
+stream.impure.lisp / (:DEFAULT :ELEMENT-TYPE READ-BYTE ERROR)
+stream.impure.lisp / :FORM-TRACKING-SET-FILE-POSITION
+stream.pure.lisp / :READ-SEQUENCE-DISPLACED-OFFSET
+seq.impure.lisp / (:BOUNDING-INDEX PARSE-NAMESTRING)
+posix-tests.lisp / :PWENT.2
+run-program.impure.lisp / (RUN-PROGRAM :MINIMIZES-ZOMBIES)
+run-program.impure.lisp / (RUN-PROGRAM :SET-DIRECTORY)
+stream.impure.lisp / (READ-CHAR :NO-HANG-AFTER UNREAD-CHAR)
+
+# Not rs2's: they fail on other systems too, or "fail" by succeeding.
+debug.impure.lisp / (:DEBUGGER :VARIABLES :COPY :ERROR)
+debug.impure.lisp / (:DEBUGGER :VARIABLES :ERROR :BOUNDS)
+aprof.impure.lisp / :APROF-SMOKETEST-STRUCT
+debug.impure.lisp / (TRACE :FLET :KNOWN-VALUES-RETURN)
