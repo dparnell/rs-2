@@ -32,8 +32,8 @@ const ACCEPT: u32 = 0x80;
 // Rs2Poll's events (kernel/src/net/socket.rs).
 pub const POLL_IN: u8 = 1;
 pub const POLL_OUT: u8 = 2;
-const POLL_CLOSED: u8 = 4;
-const POLL_INVALID: u8 = 8;
+pub const POLL_CLOSED: u8 = 4;
+pub const POLL_INVALID: u8 = 8;
 
 unsafe extern "C" {
     #[link_name = "RS2API.720"]

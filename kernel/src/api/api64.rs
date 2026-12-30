@@ -114,6 +114,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (434, 0b1),        // Rs2W32AllocAt(addr, cb, fl)
     (435, 0b1),        // Rs2W32DebugRaise(pRecord)
     (30, 0b101),       // Rs2QueryProcessInfo(pBuf, cb, pcbNeeded)
+    (31, 0b1010),      // Rs2QueryThreadInfo(pid, pBuf, cb, pcbNeeded)
     (436, 0b10_0000),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
     (437, 0b1110),     // Rs2W32QueryMemEx(pid, addr, pcb, pFlag)
     (438, 0b110),      // Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)

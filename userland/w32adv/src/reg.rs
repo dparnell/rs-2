@@ -374,7 +374,32 @@ fn write_environment() {
     unsafe { r_RegCloseKey(k) };
 }
 
+// ---- The Windows Runtime's version ----
+
+/// Which level of the "universal" programming interfaces Windows has:
+/// Chromium's user agent tells it to pages that ask. 10.0 is Windows 10 of
+/// 2020 and later (what W32KERN's version.rs tells it).
+fn write_contracts() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let name = b"SOFTWARE\\Microsoft\\WindowsRuntime\\WellKnownContracts\0";
+    let mut k = 0u32;
+    if unsafe { r_RegCreateKeyExA(HKEY_LOCAL_MACHINE, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) } != err::SUCCESS {
+        return;
+    }
+    for (value, v) in [(&b"Windows.Foundation.UniversalApiContract\0"[..], 0xa_0000u32), (b"Windows.Foundation.FoundationContract\0", 0x4_0000)] {
+        unsafe { r_RegSetValueExA(k, value.as_ptr() as usize, 0, 4, &v as *const u32 as usize, 4) };
+    }
+    unsafe { r_RegCloseKey(k) };
+}
+
 fn before_open(sub: &[u8]) {
+    let tail = b"\\WellKnownContracts";
+    if sub.len() > tail.len() && sub[sub.len() - tail.len()..].eq_ignore_ascii_case(tail) {
+        write_contracts();
+    }
     if shell_folders_key(sub) {
         write_shell_folders();
     }

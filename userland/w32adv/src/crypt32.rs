@@ -1801,6 +1801,26 @@ unsafe fn local(b: &[u8], out: *mut u32) -> i32 {
     TRUE
 }
 
+/// CryptProtectMemory(data, bytes, flags): blocks of 16 made unreadable in
+/// a dump of the process's memory. rs2 keeps them so by a key made of
+/// their place in the block alone: other processes (flags 1 and 2) can
+/// read them back.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CryptProtectMemory(p: *mut u8, n: u32, _flags: u32) -> i32 {
+    if p.is_null() || n % 16 != 0 {
+        return crate::fail(87, 0);
+    }
+    for i in 0..n as usize {
+        unsafe { *p.add(i) ^= (i as u8).wrapping_mul(0x9d) ^ 0xa7 };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CryptUnprotectMemory(p: *mut u8, n: u32, flags: u32) -> i32 {
+    unsafe { CryptProtectMemory(p, n, flags) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CryptProtectData(data: *const u32, description: *const u16, entropy: *const u32, _r: usize, _prompt: usize, _flags: u32, out: *mut u32) -> i32 {
     unsafe {

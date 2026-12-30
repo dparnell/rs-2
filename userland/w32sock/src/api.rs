@@ -301,6 +301,61 @@ pub unsafe extern "stdcall" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: 
     total
 }
 
+/// WSAPoll(WSAPOLLFD list, count, ms): SOCKET, the events wanted and, set
+/// here, those found; a negative socket is passed over.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WSAPoll(list: *mut u8, n: u32, ms: i32) -> i32 {
+    use crate::afd::{self, Item};
+    const RDNORM: u16 = 0x100;
+    const RDBAND: u16 = 0x200;
+    const WRNORM: u16 = 0x10;
+    if list.is_null() || n == 0 {
+        return fail(WSAEINVAL);
+    }
+    let size = 2 * crate::W;
+    let at = |i: usize| unsafe { list.add(i * size) };
+    let events = |i: usize| unsafe { at(i).add(crate::W).cast::<u16>() };
+    let mut which = Vec::new();
+    let mut items = Vec::new();
+    for i in 0..n as usize {
+        let s = unsafe { at(i).cast::<isize>().read_unaligned() };
+        unsafe { events(i).add(1).write_unaligned(0) };
+        if s < 0 {
+            continue;
+        }
+        let e = unsafe { events(i).read_unaligned() };
+        let want = if e & (RDNORM | RDBAND) != 0 { afd::POLL_IN } else { 0 } | if e & WRNORM != 0 { afd::POLL_OUT } else { 0 };
+        which.push(i);
+        items.push(Item::new(s as u32, want));
+    }
+    if !afd::poll(&mut items, ms) {
+        return fail(WSAEINVAL);
+    }
+    let mut ready = 0;
+    for (&i, it) in which.iter().zip(&items) {
+        let e = unsafe { events(i).read_unaligned() };
+        let mut r = 0;
+        if it.got & afd::POLL_IN != 0 {
+            r |= e & RDNORM;
+        }
+        if it.got & afd::POLL_OUT != 0 {
+            r |= e & WRNORM;
+        }
+        // POLLHUP, POLLNVAL.
+        r |= if it.got & afd::POLL_CLOSED != 0 { 2 } else { 0 } | if it.got & afd::POLL_INVALID != 0 { 4 } else { 0 };
+        unsafe { events(i).add(1).write_unaligned(r) };
+        ready += (r != 0) as i32;
+    }
+    ready
+}
+
+/// WSALookupServiceBegin: there are no name services to look through.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn WSALookupServiceBeginW(_query: usize, _flags: u32, _h: usize) -> i32 {
+    // WSASERVICE_NOT_FOUND.
+    fail(10108)
+}
+
 /// __WSAFDIsSet(s, set): the FD_ISSET macro's function.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn __WSAFDIsSet(s: u32, set: *const u8) -> i32 {
