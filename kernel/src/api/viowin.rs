@@ -245,11 +245,11 @@ pub fn read_screen(c: &mut Ctx) -> u32 {
 }
 
 /// Rs2VioReadHistory(sid, ulEnd, cLines, cCols, pCells, cbCells): the
-/// scroll back of a windowable session: lines ulEnd - cLines .. ulEnd
+/// scroll back of a windowable or pseudo terminal session: lines ulEnd - cLines .. ulEnd
 /// (numbered from the first line that ever scrolled off its screen;
 /// RS2VIOSTATE says how many did), cCols cells each, oldest first, as
-/// far as cbCells holds. Lines no longer kept (the last 1000 are) are
-/// blank.
+/// far as cbCells holds. Lines no longer kept (the last 1000 are, 5000 of a
+/// pseudo terminal) are blank.
 pub fn read_history(c: &mut Ctx) -> u32 {
     let (sid, end, n, cols, p, cb) = (c.arg(0), c.arg(1), c.arg(2) as usize, c.arg(3) as usize, c.arg(4), c.arg(5) as usize);
     if cols == 0 || cols > crate::screen::MAX_COLS || n > crate::screen::HISTORY {
@@ -331,7 +331,7 @@ pub fn mouse(c: &mut Ctx) -> u32 {
 /// 5 register the caller as the host, 6 the window was sized to show
 /// arg = cols | rows << 16 cells: a windowed text session's screen
 /// takes that size (ERROR_INVALID_PARAMETER for a DOS session or one in
-/// a graphics mode).
+/// a graphics mode); a pseudo terminal session's too.
 pub fn control(c: &mut Ctx) -> u32 {
     let (sid, cmd, arg) = (c.arg(0), c.arg(1), c.arg(2));
     match cmd {
@@ -347,11 +347,12 @@ pub fn control(c: &mut Ctx) -> u32 {
             if session::set_windowed(sid, arg != 0) { 0 } else { ERROR_SMG_SESSION_NOT_FOUND }
         }
         CTL_RESIZE => {
-            if !session::is_windowable(sid) || crate::vdm::is_dos(sid) {
+            let pty = session::is_pty(sid);
+            if !(session::is_windowable(sid) || pty) || crate::vdm::is_dos(sid) {
                 return ERROR_SMG_SESSION_NOT_FOUND;
             }
             let (cols, rows) = ((arg & 0xffff) as usize, (arg >> 16) as usize);
-            match crate::screen::with_session(sid, |s| s.windowed.then(|| s.resize_text(cols, rows))) {
+            match crate::screen::with_session(sid, |s| (s.windowed || pty).then(|| s.resize_text(cols, rows))) {
                 Some(Some(_)) => 0,
                 Some(None) => err::INVALID_PARAMETER,
                 None => ERROR_SMG_SESSION_NOT_FOUND,
@@ -364,11 +365,7 @@ pub fn control(c: &mut Ctx) -> u32 {
             if sid == 1 || !session::exists(sid) || sid == session::pm_session() {
                 return ERROR_SMG_SESSION_NOT_FOUND;
             }
-            for p in crate::task::process::all() {
-                if p.session.load(Ordering::Relaxed) == sid && p.exit_info().is_none() {
-                    p.exit(3, 0); // TC_KILLPROCESS
-                }
-            }
+            session::stop(sid);
             0
         }
         _ => err::INVALID_PARAMETER,

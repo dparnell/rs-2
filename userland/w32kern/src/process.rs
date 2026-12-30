@@ -682,6 +682,17 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, v);
     }
+    // EXTENDED_STARTUPINFO_PRESENT with a pseudo console: the child's.
+    let mut pty = None;
+    if flags & 0x8_0000 != 0 && !si.is_null() {
+        let list = unsafe { *(si.byte_add(si::SIZE) as *const *const u8) };
+        if let Some(h) = unsafe { crate::vista::attribute(list, crate::vista::ATTRIBUTE_PSEUDOCONSOLE) } {
+            pty = crate::pseudocon::session(h);
+            if pty.is_none() {
+                return fail(err::INVALID_HANDLE, FALSE);
+            }
+        }
+    }
     let mut slots = Vec::new();
     if inherit != 0 {
         let (var, s) = handles::for_child();
@@ -714,7 +725,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // for their end until the child is gone, which for MSPDBSRV.EXE
     // would be minutes after the compiler's: it gets NUL.
     let uses_std = unsafe { si_flags(si) } & 0x100 != 0;
-    if flags & 0x0800_0018 != 0 && !uses_std {
+    if flags & 0x0800_0018 != 0 && !uses_std && pty.is_none() {
         for (i, save) in saved.iter_mut().enumerate() {
             let (mut ty, mut attr) = (0, 0);
             if unsafe { os2::DosQueryHType(i as u32, &mut ty, &mut attr) } != 0 || ty & 0xff != 2 {
@@ -746,6 +757,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     let debug = flags & 3 != 0;
     // (0x100, rs2's: only handles 0 to 2 are inherited.)
     let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT } | if inherit == 0 { 0x100 } else { 0 };
+    // (0x200, 0x400, rs2's too: in this session, with the standard handles
+    // given or the session's console.)
+    let mode = mode | pty.map_or(0, |sid| 0x200 | sid << 16 | if uses_std { 0x400 } else { 0 });
     let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, mode, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
     if let Some(d) = old_dir {
         unsafe { crate::file::SetCurrentDirectoryA(z(&d).as_ptr()) };

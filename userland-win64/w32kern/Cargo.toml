@@ -14,6 +14,7 @@ os2 = { path = "../../userland/os2" }
 timezone = { path = "../../crates/timezone" }
 sfntname = { path = "../../crates/sfntname" }
 szdd = { path = "../../crates/szdd" }
+vt100 = { path = "../../crates/vt100" }
 peres = { path = "../../crates/peres" }
 
 

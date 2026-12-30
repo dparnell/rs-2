@@ -77,6 +77,11 @@ const RS2API: u8 = 8;
 /// their pointer arguments for `high_args`. The buffers of the
 /// socket transfers may be anywhere.
 const RS2API_PTR_ARGS: &[(u16, u16)] = &[
+    (12, 0b110),       // Rs2VioReadScreen(sid, state, cells, cb)
+    (14, 0b10),        // Rs2VioKey(sid, key)
+    (16, 0),           // Rs2VioControl(sid, cmd, arg)
+    (17, 0b1_0000),    // Rs2VioReadHistory(sid, end, lines, cols, cells, cb)
+    (19, 0b10),        // Rs2PtyWait(sid, changes, ms)
     (200, 0b10),       // Rs2NetQueryIface(index, info, cb)
     (201, 0b1000),     // Rs2SockCreate(domain, type, protocol, ps)
     (202, 0b10),       // Rs2SockBind(s, addr, cb)
@@ -163,6 +168,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (733, 0b100),      // Rs2SockAcceptInto(s, into, peer)
     (734, 0b10),       // Rs2SockConnectEx(s, addr, cb)
     (735, 0),          // Rs2ChildSignal(on)
+    (736, 0b10),       // Rs2PtyOpen(size, psid)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

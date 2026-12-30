@@ -57,6 +57,7 @@ mod notify;
 mod misc;
 mod pool;
 mod process;
+mod pseudocon;
 mod profile;
 mod res;
 mod shared;

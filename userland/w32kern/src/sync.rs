@@ -1202,6 +1202,11 @@ pub extern "stdcall" fn ResumeThread(h: u32) -> u32 {
     if let Some(prev) = crate::debug::suspend(h, false) {
         return prev;
     }
+    // The first thread of a process CreateProcess started (its handle is
+    // the process's): CREATE_SUSPENDED does not hold it, it runs already.
+    if handles::waitable(h).is_some_and(|o| o.read(|k| matches!(k, Kind::Process { .. }))) {
+        return 1;
+    }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
     suspend_count(t, 1)
 }

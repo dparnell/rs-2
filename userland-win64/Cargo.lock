@@ -145,6 +145,10 @@ name = "timezone"
 version = "0.1.0"
 
 [[package]]
+name = "vt100"
+version = "0.1.0"
+
+[[package]]
 name = "w32adv"
 version = "0.1.0"
 dependencies = [
@@ -227,6 +231,7 @@ dependencies = [
  "sfntname",
  "szdd",
  "timezone",
+ "vt100",
  "w64build",
 ]
 
