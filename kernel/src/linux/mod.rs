@@ -16,6 +16,7 @@ mod futex;
 mod mm;
 mod poll;
 mod procfs;
+pub mod restart;
 pub mod saved;
 mod signal;
 mod sock;
@@ -64,7 +65,7 @@ pub struct Notify {
 
 impl Notify {
     #[track_caller]
-    pub fn new() -> Notify {
+    pub const fn new() -> Notify {
         Notify { waiters: SpinLock::new(Vec::new()), count: AtomicU64::new(0) }
     }
     pub fn watch(&self, w: &Arc<Waiter>) {
@@ -182,6 +183,8 @@ pub struct Container {
     pub io: ctl::Stdio,
     /// Its files, if it is to be there after a restart.
     pub keep: Option<saved::Keep>,
+    pub policy: restart::Policy,
+    pub again: SpinLock<restart::Again>,
     /// The first process's wait status, once all have ended.
     pub ended: SpinLock<Option<i32>>,
     pub note: Notify,
@@ -631,6 +634,7 @@ pub fn process_ended(os: &Arc<Process>) {
         c.stopped_at.store(real_ns(), Ordering::Relaxed);
         let procs = core::mem::take(&mut *c.procs.lock());
         drop(procs);
+        restart::ended(&c, first);
         c.ended.lock().get_or_insert(first);
     }
     c.note.fire();

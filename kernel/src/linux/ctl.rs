@@ -18,6 +18,7 @@ use linux_support::fs::{Who, ROOT};
 use linux_support::tar::Unpacker;
 
 use super::file::{Fd, Files, Kind, OpenFile, Pipe, O_RDWR, O_WRONLY};
+use super::restart::{self, Policy, STARTING};
 use super::saved::{self, Keep, Saved, SAVED};
 use super::signal::{self, Info};
 use super::tty::Tty;
@@ -226,6 +227,12 @@ struct Config {
     lasting: String,
     /// The image's name for the kernel, and its file.
     image_file: (String, String),
+    policy: Policy,
+}
+
+/// What a configuration says of starting again.
+pub fn policy(b: &[u8]) -> Policy {
+    Config::parse(b).map_or(Policy::No, |k| k.policy)
 }
 
 /// Whether a configuration can be read.
@@ -269,6 +276,7 @@ impl Config {
                 14 => c.scratch = text(d),
                 15 => c.lasting = text(d),
                 16 => c.image_file = named(d)?,
+                17 => c.policy = Policy::new(u32_at(d, 0)?, u32_at(d, 4)?)?,
                 _ => return Err(EINVAL),
             }
         }
@@ -277,7 +285,7 @@ impl Config {
 }
 
 /// A container; one from before the last start is made ready.
-fn container(id: u32) -> Res<Arc<Container>> {
+pub fn container(id: u32) -> Res<Arc<Container>> {
     if let Some(c) = CONTAINERS.lock().get(&id) {
         return Ok(c.clone());
     }
@@ -405,6 +413,7 @@ fn reopen(id: u32, s: &Saved) -> Res<Arc<Container>> {
     }
     let c = c?;
     *c.ended.lock() = s.ended;
+    c.again.lock().by_hand = s.by_hand;
     Ok(c)
 }
 
@@ -473,6 +482,8 @@ fn furnished(id: u32, k: Config, root: Arc<FileSys>, volumes: Vec<(Vec<u8>, Arc<
             next_pid: AtomicI32::new(1),
             io,
             keep,
+            policy: k.policy,
+            again: SpinLock::new(Default::default()),
             spec: k.spec,
             stop_signal: k.stop_signal,
             ports: k.ports,
@@ -648,6 +659,22 @@ fn launch(c: &Arc<Container>, spec: &Spec, io: &Stdio, stdin: Option<Arc<OpenFil
 
 fn start(id: u32) -> Res<()> {
     let c = container(id)?;
+    let _g = STARTING.lock();
+    run(&c, true)
+}
+
+/// For restart.rs: if it is still to be started.
+pub fn start_again(c: &Arc<Container>) -> Res<()> {
+    let _g = STARTING.lock();
+    if !restart::pending(c) || !CONTAINERS.lock().contains_key(&c.id) {
+        return Ok(());
+    }
+    run(c, false)
+}
+
+/// (STARTING is held.)
+fn run(c: &Arc<Container>, by_hand: bool) -> Res<()> {
+    let id = c.id;
     let first = FIRST.lock().remove(&id);
     let stdin = match first {
         Some(s) => s,
@@ -666,19 +693,40 @@ fn start(id: u32) -> Res<()> {
             drop(old);
             c.unix.lock().clear();
             c.next_pid.store(1, Ordering::Relaxed);
+            // Shared memory was the programs', too.
+            let old = core::mem::take(&mut *c.shm.lock());
+            drop(old);
+            empty_shm(c);
             *c.ended.lock() = None;
             r
         }
     };
-    let r = launch(&c, &c.spec, &c.io, stdin, None);
+    restart::began(c, by_hand);
+    let r = launch(c, &c.spec, &c.io, stdin, None);
     if let Err(e) = r {
-        c.ended.lock().get_or_insert(if e == ENOENT { 127 << 8 } else { 126 << 8 });
+        let status = if e == ENOENT { 127 << 8 } else { 126 << 8 };
+        // (Who starts it is told; a later attempt may do better.)
+        if !by_hand {
+            restart::ended(c, status);
+        }
+        c.ended.lock().get_or_insert(status);
         c.io.log.note.fire();
         return Err(e);
     }
     // (That it ran is known after a power failure.)
-    let _ = saved::save(&c);
+    let _ = saved::save(c);
     Ok(())
+}
+
+/// Delete what the last programs left in /dev/shm.
+fn empty_shm(c: &Container) {
+    let mut g = c.dev.fs.lock();
+    let Ok(d) = g.find(b"/shm") else { return };
+    for (name, ino, _) in g.list(d, None, usize::MAX).unwrap_or_default() {
+        if g.stat(ino).is_ok_and(|s| !s.is_dir()) {
+            let _ = g.unlink(d, &name, super::real_ns());
+        }
+    }
 }
 
 fn start_exec(b: &[u8]) -> Res<u32> {
@@ -715,7 +763,8 @@ fn start_exec(b: &[u8]) -> Res<u32> {
 fn with_io<T>(c: u32, x: u32, f: impl FnOnce(&Arc<Container>, &Stdio, Option<i32>) -> T) -> Res<T> {
     let c = container(c)?;
     if x == 0 {
-        let e = *c.ended.lock();
+        // (While it is about to start again it is not over.)
+        let e = c.ended.lock().filter(|_| !restart::pending(&c));
         return Ok(f(&c, &c.io, e));
     }
     let x = EXECS.lock().get(&(c.id, x)).cloned().ok_or(ESRCH)?;
@@ -780,10 +829,11 @@ fn list() -> Vec<u8> {
         (a.values().cloned().collect::<Vec<_>>(), b.iter().map(|(&n, s)| (n, s.clone())).collect::<Vec<_>>())
     };
     let mut all = BTreeMap::new();
-    let mut line = |id: u32, name: &str, image: &str, args: &[Vec<u8>], ports: &[Port], ended: Option<i32>, created: bool, made: i64, procs: usize| {
+    let mut line = |id: u32, name: &str, image: &str, args: &[Vec<u8>], ports: &[Port], ended: Option<i32>, created: bool, again: bool, made: i64, procs: usize| {
         let cmd: Vec<String> = args.iter().map(|a| text(a)).collect();
         let ports: Vec<String> = ports.iter().map(|p| format!("{}->{}/{}", p.outside, p.inside, if p.udp { "udp" } else { "tcp" })).collect();
         let state = match ended {
+            Some(_) if again => "restarting".into(),
             Some(e) => format!("exited {}", if e & 0x7f != 0 { 128 + (e & 0x7f) } else { e >> 8 & 0xff }),
             None if created => "created".into(),
             None => "running".into(),
@@ -792,11 +842,12 @@ fn list() -> Vec<u8> {
     };
     for c in l {
         let (ended, procs) = (*c.ended.lock(), c.procs.lock().len());
-        line(c.id, &c.name, &c.image, &c.spec.args, &c.ports, ended, fresh(c.id), c.started, procs);
+        let again = ended.is_some() && restart::pending(&c);
+        line(c.id, &c.name, &c.image, &c.spec.args, &c.ports, ended, fresh(c.id), again, c.started, procs);
     }
     for (id, s) in old {
         if let Ok(k) = Config::parse(&s.config) {
-            line(id, &k.name, &k.image_name, &k.spec.args, &k.ports, s.ended, true, s.created, 0);
+            line(id, &k.name, &k.image_name, &k.spec.args, &k.ports, s.ended, true, false, s.created, 0);
         }
     }
     all.into_values().collect::<String>().into_bytes()
@@ -924,7 +975,14 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 s if (1..=64).contains(&s) => s,
                 _ => return Err(EINVAL),
             };
+            let g = STARTING.lock();
+            if sig == c.stop_signal || sig == signal::SIGKILL {
+                restart::stopped(&c);
+                let _ = saved::save(&c);
+                c.io.log.note.fire();
+            }
             let p = c.proc(1).ok_or(ESRCH)?;
+            drop(g);
             // (Not for a first process without a handler, as in Linux;
             // SIGKILL always.)
             signal::send(&p, Info::kernel(sig), sig == signal::SIGKILL);
@@ -943,6 +1001,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 }
             }
             let c = container(id)?;
+            let _g = STARTING.lock();
             if c.running() && !fresh(id) {
                 return Err(EBUSY);
             }

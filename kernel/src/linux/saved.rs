@@ -7,7 +7,8 @@
 //!   its configuration as [`super::ctl`] got it. Written last when a
 //!   container is made and deleted first when it goes: files without one
 //!   are left over from something that was not finished.
-//! - `C12.STA`: whether it has been started, and how it ended.
+//! - `C12.STA`: whether it has been started, how it ended, and whether
+//!   somebody stopped it.
 //! - `C12.LOG`, and before that `C12.OLD`: what it wrote. Records of
 //!   'L', the stream, the length (16 bits), a sum (32 bits), the bytes.
 //! - `C12.VOL`, `C12.001`...: its own files, on top of its image; `C12V0.VOL`,
@@ -28,7 +29,7 @@ use linux_support::log::sum;
 
 use super::signal::{self, Info};
 use super::volume::{errno, full_path, read_at, settle, write_at, Store};
-use super::{ctl, sched, Container, Res, CONTAINERS};
+use super::{ctl, restart, sched, Container, Res, CONTAINERS};
 use crate::fs::path::FullPath;
 use crate::fs::{fs_of, FsFile};
 use crate::sync::{Mutex, SpinLock};
@@ -46,6 +47,8 @@ pub struct Saved {
     pub config: Vec<u8>,
     /// None: never started. Else its wait status.
     pub ended: Option<i32>,
+    /// Somebody stopped it.
+    pub by_hand: bool,
     pub dir: String,
 }
 
@@ -105,15 +108,18 @@ fn load(dir: &str, id: u32) -> Res<Saved> {
     }
     // (Without a state that can be read: it did run, and was cut off.)
     let cut = Some(255 << 8);
-    let ended = match read_all(&file(dir, id, "STA")?) {
-        Ok(s) if s.len() == STATE && word(&s, 24) == sum(id as u64, &s[..24]) => match word(&s, 0) {
-            0 => None,
-            2 => Some(word(&s, 8) as i32),
-            _ => cut,
-        },
-        _ => cut,
+    let (ended, by_hand) = match read_all(&file(dir, id, "STA")?) {
+        Ok(s) if s.len() == STATE && word(&s, 24) == sum(id as u64, &s[..24]) => {
+            let ended = match word(&s, 0) & 0xff {
+                0 => None,
+                2 => Some(word(&s, 8) as i32),
+                _ => cut,
+            };
+            (ended, word(&s, 0) & 0x100 != 0)
+        }
+        _ => (cut, false),
     };
-    Ok(Saved { created: word(&b, 32) as i64, mark: word(&b, 40), config: b[HEAD..].to_vec(), ended, dir: dir.into() })
+    Ok(Saved { created: word(&b, 32) as i64, mark: word(&b, 40), config: b[HEAD..].to_vec(), ended, by_hand, dir: dir.into() })
 }
 
 /// Learn of the containers in a directory, once.
@@ -138,14 +144,21 @@ pub fn restore(dir: &str) -> Res<()> {
             let _ = drive.delete(&format!("{}\\{}", top.rel(), f.name));
         }
     }
+    let mut start = Vec::new();
     for &id in &known {
         ctl::not_before(id + 1);
         match load(dir, id) {
-            Ok(s) if ctl::valid(&s.config) => drop(SAVED.lock().insert(id, Arc::new(s))),
+            Ok(s) if ctl::valid(&s.config) => {
+                if s.ended.is_some() && ctl::policy(&s.config).at_start(s.by_hand) {
+                    start.push(id);
+                }
+                drop(SAVED.lock().insert(id, Arc::new(s)));
+            }
             r => crate::println!("linux: container {id} in {} cannot be read (error {})", top.display(), r.err().unwrap_or(EPROTO)),
         }
     }
     done.push(top.display());
+    restart::at_start(start);
     Ok(())
 }
 
@@ -178,7 +191,7 @@ impl Keep {
         let s = sum(id as u64, &b[32..]);
         b[24..32].copy_from_slice(&s.to_le_bytes());
         let k = Keep { dir: dir.into(), id, st: Mutex::new(Written::default()) };
-        k.state(&mut k.st.lock(), None, true, created)?;
+        k.state(&mut k.st.lock(), None, true, false, created)?;
         // (Under another name until it is whole.)
         let (new, cfg) = (file(dir, id, "CF1")?, file(dir, id, "CFG")?);
         let drive = fs_of(&cfg).map_err(errno)?;
@@ -225,10 +238,10 @@ impl Keep {
         delete(&self.dir, self.id, false)
     }
 
-    fn state(&self, w: &mut Written, ended: Option<i32>, fresh: bool, at: i64) -> Res<()> {
+    fn state(&self, w: &mut Written, ended: Option<i32>, fresh: bool, by_hand: bool, at: i64) -> Res<()> {
         let mut b = [0; STATE];
         let (kind, status) = if fresh { (0u64, 0) } else { ended.map_or((1, 0), |e| (2, e as u32 as u64)) };
-        b[..8].copy_from_slice(&kind.to_le_bytes());
+        b[..8].copy_from_slice(&(kind | (by_hand as u64) << 8).to_le_bytes());
         b[8..16].copy_from_slice(&status.to_le_bytes());
         b[16..24].copy_from_slice(&at.to_le_bytes());
         let s = sum(self.id as u64, &b[..24]);
@@ -301,7 +314,8 @@ pub fn save(c: &Container) -> Res<()> {
     let ended = *c.ended.lock();
     let at = if ended.is_some() { c.stopped_at.load(Ordering::Relaxed) } else { c.started };
     let r = k.log(&mut w, c);
-    k.state(&mut w, ended, ctl::fresh(c.id), at)?;
+    let by_hand = c.again.lock().by_hand;
+    k.state(&mut w, ended, ctl::fresh(c.id), by_hand, at)?;
     r
 }
 
@@ -316,6 +330,7 @@ pub fn save_all() {
 /// The system goes down: containers get the signal they want to be stopped
 /// with, and some seconds.
 pub fn stop_all() {
+    restart::down();
     let l: Vec<Arc<Container>> = CONTAINERS.lock().values().filter(|c| c.running() && !ctl::fresh(c.id)).cloned().collect();
     for c in &l {
         if let Some(p) = c.proc(1) {

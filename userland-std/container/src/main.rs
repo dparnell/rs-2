@@ -27,6 +27,9 @@ CONTAINER runs Linux programs from container images.
     -e NAME=VALUE environment variable      -p [IP:]OUT:IN  publish a port
     -v NAME:/DIR  a volume                  -w DIR, -u USER, -h HOSTNAME
     --rm          remove it when it ends    --entrypoint PROGRAM
+    --restart no|on-failure[:TIMES]|always|unless-stopped
+                  start it again when it has ended; the last two also
+                  start it with the system
   container start|stop|kill|wait|top CONTAINER...
   container rm [-f] CONTAINER...
   container exec [-d -i -t -e -w -u] CONTAINER command...
@@ -99,7 +102,7 @@ fn command(args: &[String]) -> Res<i32> {
             let all = rest.iter().any(|a| a == "-a");
             println!("{:<4} {:<16} {:<24} {:<12} {:<18} COMMAND", "ID", "NAME", "IMAGE", "STATE", "PORTS");
             for c in containers()? {
-                if all || c.state == "running" {
+                if all || matches!(c.state.as_str(), "running" | "restarting") {
                     println!("{:<4} {:<16} {:<24} {:<12} {:<18} {}", c.id, c.name, c.image, c.state, c.ports, c.command);
                 }
             }
@@ -154,7 +157,7 @@ fn command(args: &[String]) -> Res<i32> {
             let force = rest.iter().any(|a| a == "-f");
             for n in rest.iter().filter(|a| !a.starts_with('-')) {
                 let c = find(n)?;
-                if force && c.state == "running" {
+                if force && matches!(c.state.as_str(), "running" | "restarting") {
                     stop(c.id, 0)?;
                 }
                 remove(c.id).map_err(|e| format!("{n}: {}", if e.0 == 16 { "it runs; stop it first".into() } else { e.to_string() }))?;
@@ -464,6 +467,7 @@ struct Options {
     user: Option<String>,
     hostname: String,
     entrypoint: Option<String>,
+    restart: Option<[u32; 2]>,
     rest: Vec<String>,
 }
 
@@ -500,6 +504,7 @@ fn options(args: &[String]) -> Res<Options> {
             "-w" | "--workdir" => o.cwd = Some(value()?),
             "-u" | "--user" => o.user = Some(value()?),
             "-h" | "--hostname" => o.hostname = value()?,
+            "--restart" => o.restart = Some(policy(&value()?)?),
             "--entrypoint" => o.entrypoint = Some(value()?),
             // Letters together: -it.
             _ if !a.starts_with("--") && a[1..].chars().all(|c| "dit".contains(c)) => {
@@ -515,6 +520,21 @@ fn options(args: &[String]) -> Res<Options> {
         }
     }
     Ok(o)
+}
+
+/// When to start a container again: which way, and how often.
+fn policy(s: &str) -> Res<[u32; 2]> {
+    let (name, most) = match s.split_once(':') {
+        Some((n, k)) => (n, Some(k.parse::<u32>().map_err(|_| format!("--restart {s}: how many times?"))?)),
+        None => (s, None),
+    };
+    match (name, most) {
+        ("no", None) => Ok([0, 0]),
+        ("on-failure", n) => Ok([1, n.unwrap_or(0)]),
+        ("always", None) => Ok([2, 0]),
+        ("unless-stopped", None) => Ok([3, 0]),
+        _ => Err(format!("--restart {s}: no, on-failure[:TIMES], always or unless-stopped")),
+    }
 }
 
 /// OUT:IN[/udp], IP:OUT:IN or IN: (udp, inside, outside).
@@ -538,6 +558,9 @@ fn strings(v: &Value) -> Vec<String> {
 fn run(args: &[String], go: bool) -> Res<i32> {
     let o = options(args)?;
     let Some((image, cmd)) = o.rest.split_first() else { return Err("which image?".into()) };
+    if o.rm && o.restart.is_some_and(|r| r[0] != 0) {
+        return Err("--rm and --restart do not go together".into());
+    }
     let name = Name::parse(image)?;
     let i = match store::images().into_iter().find(|i| i.name == name.full) {
         Some(i) => i,
@@ -571,6 +594,9 @@ fn run(args: &[String], go: bool) -> Res<i32> {
     }
     if o.input {
         r.add(6, &[]);
+    }
+    if let Some(p) = o.restart {
+        r.add(17, &words(&p, &[]));
     }
     if !o.hostname.is_empty() {
         r.add(7, o.hostname.as_bytes());

@@ -6,10 +6,12 @@ SET DIR=/var/lib/postgresql
 IF "%1"=="17" SET DIR=/var/lib/postgresql/data
 container trace 2
 IF "%4" == "own" GOTO own
+SET HOW=no
+IF "%4" == "auto" SET HOW=always
 container rm -f pg
 IF "%3" == "new" container volume rm pgdata
 container volume ls
-container run -d --name pg -p 5432:5432 -v pgdata:%DIR% -e POSTGRES_PASSWORD=pw %2/postgres:%1-alpine
+container run -d --restart %HOW% --name pg -p 5432:5432 -v pgdata:%DIR% -e POSTGRES_PASSWORD=pw %2/postgres:%1-alpine
 GOTO logs
 :own
 REM (On its own files: the container is started again.)
