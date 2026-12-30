@@ -229,10 +229,15 @@ int main(int argc, char **argv)
     check(code(&c) == 0, "the exit code");
     closep(c.pc);
 
-    /* the command processor */
+    /* the command processor, where Windows has it */
+    i = GetWindowsDirectoryA(cmd, MAX_PATH);
+    strcpy(cmd + i, "\\System32\\cmd.exe");
+    check(!(GetFileAttributesA(cmd) & FILE_ATTRIBUTE_DIRECTORY), "System32\\cmd.exe is a file");
+    SetEnvironmentVariableA("PROMPT", "$i<$p>");
     check(open_con(&c, 80, 25), "a fourth");
-    check(run(&c, "cmd.exe", 0), "cmd.exe");
-    check(wait_for(&c, ":\\"), "its prompt");
+    check(run(&c, cmd, 0), "cmd.exe");
+    check(wait_for(&c, "<") && wait_for(&c, ":\\") && wait_for(&c, ">"), "its prompt");
+    check(!has(&c, "OS/2 "), "without OS/2's line of help");
     forget(&c);
     type(&c, "echo one^&two\r");
     check(wait_for(&c, "one&two"), "echo");

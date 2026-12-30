@@ -461,6 +461,9 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         cands.insert(0, n);
     }
     if name.contains(&b'\\') || name.contains(&b'/') || name.contains(&b':') {
+        if let Some(p) = cands.iter().find_map(|c| system_exe(c)) {
+            return Some(p);
+        }
         if let Some(c) = cands.iter().find(|c| exists(c)) {
             return Some(crate::file::full_path(c));
         }
@@ -493,6 +496,55 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     find_program(base)
+}
+
+/// A program of Windows' system directory (`C:\\WIN32\\System32\\cmd.exe`)
+/// that is not there but in rs2's \\OS2 or \\RS2: its file. Programs look
+/// whether there is one (IntelliJ, for the shells it offers). Only for
+/// questions: what writes or deletes must not reach rs2's own.
+pub(crate) fn system_exe(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
+    let dir = name[..name.len() - base.len()].strip_suffix(b"\\").or_else(|| name[..name.len() - base.len()].strip_suffix(b"/"))?;
+    let sub = dir.rsplit(|&c| c == b'\\' || c == b'/').next()?;
+    if base.len() < 5 || !base[base.len() - 4..].eq_ignore_ascii_case(b".EXE") || ![&b"SYSTEM32"[..], b"SYSTEM64", b"SYSWOW64"].iter().any(|s| sub.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let parent = &dir[..dir.len() - sub.len()];
+    if !parent[..parent.len().saturating_sub(1)].eq_ignore_ascii_case(&crate::misc::windows_dir()) {
+        return None;
+    }
+    let there = |p: &[u8]| {
+        let mut st = [0u8; 24];
+        unsafe { os2::DosQueryPathInfo(z(p).as_ptr(), 1, st.as_mut_ptr(), 24) == 0 }
+    };
+    if there(name) {
+        return None;
+    }
+    let drive = b'A' + crate::file::boot_drive() as u8 - 1;
+    [&b":\\OS2\\"[..], b":\\RS2\\"].iter().map(|d| [&[drive], *d, base].concat()).find(|p| there(p))
+}
+
+/// The prompt of a CMD in a pseudo console: without $i, OS/2's line of
+/// help over the top line of the screen, which there is the program's.
+fn plain_prompt(env: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < env.len() && env[at] != 0 {
+        let end = at + env[at..].iter().position(|&c| c == 0).unwrap_or(env.len() - at);
+        if env[at..end].len() > 7 && env[at..at + 7].eq_ignore_ascii_case(b"PROMPT=") {
+            let mut v = Vec::new();
+            let mut i = at + 7;
+            while i < end {
+                let n = if env[i] == b'$' && i + 1 < end { 2 } else { 1 };
+                if n == 1 || !env[i + 1].eq_ignore_ascii_case(&b'i') {
+                    v.extend_from_slice(&env[i..i + n]);
+                }
+                i += n;
+            }
+            env.splice(at + 7..end, v);
+            return;
+        }
+        at = end + 1;
+    }
 }
 
 /// A Windows system DLL asked for as a file of the system directory
@@ -690,6 +742,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
             pty = crate::pseudocon::session(h);
             if pty.is_none() {
                 return fail(err::INVALID_HANDLE, FALSE);
+            }
+            if is_cmd {
+                plain_prompt(&mut env_b);
             }
         }
     }
