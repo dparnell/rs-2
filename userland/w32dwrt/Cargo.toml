@@ -1,0 +1,15 @@
+[package]
+name = "w32dwrt-dll"
+description = "W32DWRT.DLL: DWRITE of rs2's Win32 layer: DirectWrite (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32dwrt"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+gpi = { path = "../../crates/gpi" }

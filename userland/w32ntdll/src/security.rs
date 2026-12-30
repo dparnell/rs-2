@@ -14,7 +14,7 @@ const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xC000_007A;
 const TOKEN: u32 = 0x7ead_0001;
 
 /// The address of `module`.`name` (zero-terminated), kept in `slot`.
-fn lookup(slot: &AtomicUsize, module: &[u8], name: &[u8]) -> usize {
+pub fn lookup(slot: &AtomicUsize, module: &[u8], name: &[u8]) -> usize {
     let p = slot.load(Ordering::Relaxed);
     if p != 0 {
         return p;
@@ -98,6 +98,9 @@ pub extern "stdcall" fn NtOpenThreadToken(_thread: u32, _access: u32, _self: u32
 pub extern "stdcall" fn NtClose(h: u32) -> u32 {
     if h == TOKEN {
         return STATUS_SUCCESS;
+    }
+    if let Some(s) = crate::ntreg::close(h) {
+        return s;
     }
     match adv!("W32KERN", "CloseHandle", (h: u32)) {
         STATUS_UNSUCCESSFUL => STATUS_INVALID_HANDLE,

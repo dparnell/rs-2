@@ -166,6 +166,10 @@ pub struct Counted {
 }
 
 impl Counted {
+    /// Where its text is.
+    pub fn pointer(&self) -> usize {
+        self.text
+    }
     /// The text of a UNICODE_STRING, with a NUL after it.
     pub unsafe fn wide(&self) -> alloc::vec::Vec<u16> {
         let p = self.text as *const u16;

@@ -1346,6 +1346,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("HLINK", "W32HLINK"),
     // The Windows Imaging Component (userland/w32wic).
     ("WINDOWSCODECS", "W32WIC"),
+    // DirectWrite (userland/w32dwrt).
+    ("DWRITE", "W32DWRT"),
     // GDI+ (userland/w32gdip).
     ("GDIPLUS", "W32GDIP"),
     ("WINDOWSCODECSEXT", "W32WIC"),

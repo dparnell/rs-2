@@ -103,6 +103,9 @@ pub struct Process {
     /// boot.
     pub cpu: Arc<AtomicU64>,
     pub started: u64,
+    /// The same as a time of day: milliseconds since 1970 (UTC), as the
+    /// clock was then, so that it never changes.
+    pub started_utc: u64,
     /// Per-CPU page tables for thread-local memory, once it is used.
     pub tlm: crate::sync::Once<crate::mm::tlm::Tlm>,
     /// The program ([`Process::exe`]); a stand-in once the process ended.
@@ -589,6 +592,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         cpus: space.cpus.clone(),
         cpu: Arc::new(AtomicU64::new(0)),
         started: crate::rtc::mono_scaled(1_000_000),
+        started_utc: crate::rtc::utc_ms(),
         tlm: crate::sync::Once::new(),
         space: SpinLock::new(space),
         module: SpinLock::new(exe.clone()),

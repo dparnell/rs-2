@@ -187,6 +187,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32dwrt"
+version = "0.1.0"
+dependencies = [
+ "gpi",
+ "os2",
+ "w64build",
+]
+
+[[package]]
 name = "w32gdip"
 version = "0.1.0"
 dependencies = [

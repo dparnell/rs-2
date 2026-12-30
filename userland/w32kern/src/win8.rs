@@ -554,8 +554,8 @@ pub unsafe extern "stdcall" fn GetQueuedCompletionStatusEx(h: u32, entries: *mut
     TRUE
 }
 
-/// KB committed and in memory of a process (RS2API's list of processes).
-fn memory_of(pid: u32) -> Option<(usize, usize)> {
+/// RS2API's list of processes.
+fn processes() -> Option<alloc::vec::Vec<u8>> {
     unsafe extern "C" {
         #[link_name = "RS2API.30"]
         fn Rs2QueryProcessInfo(buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
@@ -567,16 +567,57 @@ fn memory_of(pid: u32) -> Option<(usize, usize)> {
         b = alloc::vec![0u8; need as usize + 0x4000];
         rc = unsafe { Rs2QueryProcessInfo(b.as_mut_ptr(), b.len() as u32, &mut need) };
     }
-    if rc != 0 { None } else { find(&b, pid) }
+    (rc == 0).then_some(b)
 }
 
-/// Rs2QueryProcessInfo's answer: the header's size, a record's and their
-/// number; in a record the process, at 48 and 52 the KB.
-fn find(b: &[u8], pid: u32) -> Option<(usize, usize)> {
-    let at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
-    let (head, size, count) = (at(0)?, at(4)?, at(8)?);
-    let r = (0..count).map(|i| head + i * size).find(|&r| at(r) == Some(pid as usize))?;
-    Some((at(r + 48)? << 10, at(r + 52)? << 10))
+/// A process's record in it: the header has its own size, a record's and
+/// their number; a record begins with the process.
+fn record(b: &[u8], pid: u32) -> Option<&[u8]> {
+    let (head, size, count) = (word(b, 0)?, word(b, 4)?, word(b, 8)?);
+    (0..count).map(|i| head + i * size).find(|&r| word(b, r) == Some(pid as usize)).and_then(|r| b.get(r..r + size))
+}
+
+fn word(b: &[u8], o: usize) -> Option<usize> {
+    b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+}
+fn long(b: &[u8], o: usize) -> Option<u64> {
+    b.get(o..o + 8).map(|x| u64::from_le_bytes(x.try_into().unwrap()))
+}
+
+/// KB committed and in memory of a process.
+fn memory_of(pid: u32) -> Option<(usize, usize)> {
+    let b = processes()?;
+    let r = record(&b, pid)?;
+    Some((word(r, 48)? << 10, word(r, 52)? << 10))
+}
+
+/// When a process started (FILETIME: the same for whoever asks, whenever,
+/// since programs tell a process by it) and the processor time it used
+/// (100 ns).
+pub fn times_of(pid: u32) -> Option<(u64, u64)> {
+    let b = processes()?;
+    let r = record(&b, pid)?;
+    Some((long(r, 328)? * 10_000 + 116_444_736_000_000_000, long(r, 32)? * 10))
+}
+
+/// The processor time a thread of this process used (100 ns).
+pub fn thread_time(pid: u32, tid: u32) -> Option<u64> {
+    unsafe extern "C" {
+        #[link_name = "RS2API.31"]
+        fn Rs2QueryThreadInfo(pid: u32, buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
+    }
+    let mut b = alloc::vec![0u8; 0x2000];
+    let mut need = 0u32;
+    let mut rc = unsafe { Rs2QueryThreadInfo(pid, b.as_mut_ptr(), b.len() as u32, &mut need) };
+    if need as usize > b.len() {
+        b.resize(need as usize + 0x400, 0);
+        rc = unsafe { Rs2QueryThreadInfo(pid, b.as_mut_ptr(), b.len() as u32, &mut need) };
+    }
+    if rc != 0 {
+        return None;
+    }
+    b.truncate(need as usize);
+    b.chunks_exact(64).find(|r| word(r, 0) == Some(tid as usize)).and_then(|r| long(r, 16)).map(|us| us * 10)
 }
 
 // ---- Job objects ----

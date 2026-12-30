@@ -791,19 +791,47 @@ pub extern "stdcall" fn SetPriorityClass(_h: u32, _c: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetProcessTimes(_h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetProcessTimes(h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+    let pid = crate::process::GetProcessId(h);
+    if pid == 0 {
+        return FALSE;
+    }
+    // An ended process is not in the kernel's list any more.
+    let (start, end, used) = match crate::win8::times_of(pid) {
+        Some((start, used)) => (start, 0, used),
+        None => (crate::time::now_ft(), crate::time::now_ft(), 0),
+    };
     unsafe {
-        crate::time::put_ft(created, crate::time::now_ft());
-        crate::time::put_ft(exited, 0);
+        crate::time::put_ft(created, start);
+        crate::time::put_ft(exited, end);
         crate::time::put_ft(kernel, 0);
-        crate::time::put_ft(user, crate::time::GetTickCount() as u64 * 10_000);
+        crate::time::put_ft(user, used);
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetThreadTimes(h: u32, c: *mut u32, e: *mut u32, k: *mut u32, u: *mut u32) -> i32 {
-    unsafe { GetProcessTimes(h, c, e, k, u) }
+pub unsafe extern "stdcall" fn GetThreadTimes(h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+    let tid = crate::win8::GetThreadId(h);
+    if tid == 0 {
+        return FALSE;
+    }
+    let pid = crate::process::GetCurrentProcessId();
+    let used = crate::win8::thread_time(pid, tid).unwrap_or(0);
+    // When a thread started is not known: its process did before.
+    static START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let mut start = START.load(core::sync::atomic::Ordering::Relaxed);
+    if start == 0 {
+        start = crate::win8::times_of(pid).map_or(0, |t| t.0);
+        START.store(start, core::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe {
+        crate::time::put_ft(created, start);
+        crate::time::put_ft(exited, 0);
+        crate::time::put_ft(kernel, 0);
+        crate::time::put_ft(user, used);
+    }
+    TRUE
 }
 
 #[unsafe(no_mangle)]

@@ -111,12 +111,19 @@ impl Coverage {
     /// The coverage of each pel, 0..=255, through `GAMMA` (text a little
     /// darker, as eyes expect of small type).
     pub fn finish(&self) -> Vec<u8> {
+        let mut v = self.linear();
+        v.iter_mut().for_each(|c| *c = gamma(*c));
+        v
+    }
+
+    /// The coverage of each pel, 0..=255, as it is.
+    pub fn linear(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.w * self.h);
         let mut sum = 0.0f32;
         for i in 0..self.w * self.h {
             sum += self.acc[i];
             let v = if sum < 0.0 { -sum } else { sum };
-            out.push(gamma((v.min(1.0) * 255.0 + 0.5) as u8));
+            out.push((v.min(1.0) * 255.0 + 0.5) as u8);
         }
         out
     }

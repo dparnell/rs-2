@@ -1218,6 +1218,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32dwrt-dll"
+version = "0.1.0"
+dependencies = [
+ "gpi",
+ "os2",
+]
+
+[[package]]
 name = "w32gdip-dll"
 version = "0.1.0"
 dependencies = [

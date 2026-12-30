@@ -42,7 +42,7 @@ unsafe extern "stdcall" {
 }
 
 /// The status for the call that just failed.
-fn status() -> u32 {
+pub fn status() -> u32 {
     match unsafe { GetLastError() } {
         5 => STATUS_ACCESS_DENIED,
         6 => STATUS_INVALID_HANDLE,
