@@ -10,5 +10,8 @@ struct group {
 };
 struct group *getgrgid(gid_t);
 struct group *getgrnam(const char *);
+void setgrent(void);
+void endgrent(void);
+struct group *getgrent(void);
 _RS2_END
 #endif

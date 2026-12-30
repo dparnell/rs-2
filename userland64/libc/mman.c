@@ -7,6 +7,16 @@
 #include <string.h>
 #include <unistd.h>
 
+/* mmap's own calls (docs/API64.md), above 4 GB. */
+extern APIRET Rs2VmMap(void **p, void *hint, size_t cb, ULONG prot, ULONG fixed) __asm__("RS2API.722");
+extern APIRET Rs2VmUnmap(void *p, size_t cb) __asm__("RS2API.723");
+extern APIRET Rs2VmProtect(void *p, size_t cb, ULONG prot) __asm__("RS2API.724");
+#define HIGH(p) ((size_t)(p) >> 32)
+
+static ULONG access_of(int prot) {
+    return (prot & PROT_READ ? PAG_READ : 0) | (prot & PROT_WRITE ? PAG_WRITE : 0) | (prot & PROT_EXEC ? PAG_EXECUTE : 0);
+}
+
 /* The mappings, by address: munmap may free a part of one, or several. */
 struct map {
     char *addr;
@@ -52,12 +62,50 @@ static int add(struct map m) {
     return 0;
 }
 
-void *mmap(void *hint, size_t len, int prot, int flags, int fd, off_t off) {
-    (void)hint;
-    if (!len || len > 0xfffff000UL || flags & MAP_FIXED) {
-        errno = len > 0xfffff000UL ? ENOMEM : EINVAL;
+/* MAP_FIXED: private memory in place of what is at `at`, above 4 GB. */
+static void *map_fixed(char *at, size_t len, int prot, int flags, int fd, off_t off) {
+    size_t cb = (len + 4095) & ~4095UL;
+    if (!HIGH(at) || (size_t)at & 4095 || (flags & MAP_SHARED && prot & PROT_WRITE)) {
+        errno = EINVAL;
         return MAP_FAILED;
     }
+    _rs2_spin_lock(&lock);
+    size_t i = find(at);
+    int inside = i < nmaps && maps[i].addr <= at && at + cb <= maps[i].addr + maps[i].len;
+    int apart = i == nmaps || at + cb <= maps[i].addr;
+    _rs2_spin_unlock(&lock);
+    if (!inside && !apart)
+        munmap(at, cb);
+    PVOID p = at;
+    APIRET rc = Rs2VmMap(&p, at, cb, PAG_READ | PAG_WRITE, 1);
+    if (rc) {
+        _rs2_oserr(rc);
+        return MAP_FAILED;
+    }
+    for (size_t n = 0; !(flags & MAP_ANONYMOUS) && n < len;) {
+        ssize_t k = pread(fd, at + n, len - n, off + (off_t)n);
+        if (k < 0)
+            return MAP_FAILED;
+        if (!k)
+            break;
+        n += (size_t)k;
+    }
+    if (!inside && add((struct map){at, cb, len, -1, 0})) {
+        Rs2VmUnmap(at, cb);
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    Rs2VmProtect(at, cb, access_of(prot));
+    return at;
+}
+
+void *mmap(void *hint, size_t len, int prot, int flags, int fd, off_t off) {
+    if (!len || len > 0xfffff000UL) {
+        errno = len ? ENOMEM : EINVAL;
+        return MAP_FAILED;
+    }
+    if (flags & MAP_FIXED)
+        return map_fixed(hint, len, prot, flags, fd, off);
     PVOID p = 0;
     ULONG cb = (ULONG)((len + 4095) & ~4095UL);
     ULONG fl = PAG_READ | PAG_WRITE | PAG_COMMIT | (prot & PROT_EXEC ? PAG_EXECUTE : 0);
@@ -175,7 +223,7 @@ int munmap(void *addr, size_t len) {
         if (whole) {
             if (m.fd >= 0)
                 close(m.fd);
-            APIRET rc = DosFreeMem(m.addr);
+            APIRET rc = HIGH(m.addr) ? Rs2VmUnmap(m.addr, m.len) : DosFreeMem(m.addr);
             if (rc)
                 r = _rs2_oserr(rc);
         }
@@ -189,8 +237,9 @@ int munmap(void *addr, size_t len) {
 }
 
 int mprotect(void *addr, size_t len, int prot) {
-    ULONG fl = PAG_READ | (prot & PROT_WRITE ? PAG_WRITE : 0) | (prot & PROT_EXEC ? PAG_EXECUTE : 0);
-    APIRET rc = DosSetMem(addr, (ULONG)len, fl);
+    /* (No access at all is not DosSetMem's.) */
+    APIRET rc = HIGH(addr) || !prot ? Rs2VmProtect(addr, (len + 4095) & ~4095UL, access_of(prot))
+                                    : DosSetMem(addr, (ULONG)len, access_of(prot) | PAG_READ);
     return rc ? _rs2_oserr(rc) : 0;
 }
 int madvise(void *a, size_t n, int v) { (void)a; (void)n; (void)v; return 0; }

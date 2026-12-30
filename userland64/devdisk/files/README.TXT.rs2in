@@ -9,7 +9,7 @@ rs2 developer disk, installed in @DIR@
   lua          Lua; include and lib are for C programs
   zig          Zig, with its standard library's sources
   fpc          Free Pascal, which makes 32-bit OS/2 programs
-  sbcl         Common Lisp (a 64-bit Windows program)
+  sbcl         Common Lisp (SBCL)
   emacs        GNU Emacs: bin, lisp, etc, info
   samples      programs in each language; BUILD.CMD there builds them all
   docs         the 64-bit API, the C and C++ libraries, std, self-hosting
@@ -69,6 +69,7 @@ Common Lisp:
   sbcl                         the prompt; (exit) leaves it
   sbcl --script hello.lisp
   sbcl --script build.lisp     makes HELLO.EXE (in samples\lisp)
+  sbcl --script pmhello.lisp   a Presentation Manager window
 
 GNU Emacs (its first start takes some seconds longer):
 

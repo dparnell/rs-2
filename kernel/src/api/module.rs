@@ -145,12 +145,13 @@ pub struct InitRun {
     pub at_start: bool,
     /// Address that receives the module handle (DosLoadModule) and whether
     /// it is a 16-bit (USHORT) location.
-    pub result_handle: Option<(u32, bool, u16)>,
+    pub result_handle: Option<(u64, bool, u16)>,
     /// Termination routines at process end: when they are done the exit
     /// list machinery finishes the exit.
     pub then_exit: bool,
-    /// Linear address below which the routines' stack frames go.
-    pub stack_top: u32,
+    /// Linear address below which the routines' stack frames go (a 64-bit
+    /// thread's stack may be above 4 GB).
+    pub stack_top: u64,
     /// The run this one started inside (a DLL's init routine that loads
     /// another DLL): it goes on when this one is done.
     pub outer: Option<alloc::boxed::Box<InitRun>>,
@@ -278,8 +279,11 @@ pub fn start_term(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCal
 
 /// Point `f` at the init routine of `call`, returning to the gate (or at
 /// INIT_WAIT_ORDINAL when the initialisation is another thread's or done).
-fn setup_call(p: &Process, t: &Thread, f: &mut TrapFrame, call: &InitCall, top: u32) {
+fn setup_call(p: &Process, t: &Thread, f: &mut TrapFrame, call: &InitCall, top64: u64) {
     let m = &call.module;
+    // 32-bit routines, and the gate, run in 32-bit mode: below 4 GB. (The
+    // thread's own stack if it is not the one the caller is on.)
+    let top = if top64 >> 32 == 0 { top64 as u32 } else { t.stack_top.load(Ordering::Relaxed) };
     if call.flag == 0 && !matches!(claim(m, p, t), Turn::Run) {
         // The thread decides in the kernel, on its own (at exec this runs
         // on the parent's thread).
@@ -328,10 +332,10 @@ fn setup_call(p: &Process, t: &Thread, f: &mut TrapFrame, call: &InitCall, top: 
         // A 64-bit DLL's _DLL_InitTerm(hmod, flag), System V: the return
         // address (the gate slot, whose code runs in either mode) on an
         // aligned stack.
-        let rsp = (top.wrapping_sub(0x40) & !0xf).wrapping_sub(8);
-        sp.poke_bytes(rsp, &(ret as u64).to_le_bytes());
+        let rsp = (top64.wrapping_sub(0x40) & !0xf).wrapping_sub(8);
+        sp.write_bytes64(rsp, &(ret as u64).to_le_bytes());
         f.ss = USER_DS as u64;
-        f.rsp = rsp as u64;
+        f.rsp = rsp;
         f.cs = crate::arch::gdt::USER_CS64 as u64;
         f.rip = start.entry.flat as u64;
         f.rdi = m.hmte as u64;
@@ -360,7 +364,7 @@ fn setup_call(p: &Process, t: &Thread, f: &mut TrapFrame, call: &InitCall, top: 
 
 /// Begin running `calls` on the current thread; `f` is redirected to the
 /// first one. Returns false if there is nothing to run.
-pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, at_start: bool, result_handle: Option<(u32, bool, u16)>) -> bool {
+pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, at_start: bool, result_handle: Option<(u64, bool, u16)>) -> bool {
     if calls.is_empty() {
         return false;
     }
@@ -374,12 +378,14 @@ pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, a
         super::exceptions64::forget_handlers(p, t);
     }
     let stack_top = if at_start || ending {
-        t.stack_top.load(Ordering::Relaxed)
+        t.stack_top.load(Ordering::Relaxed) as u64
+    } else if f.cs as u16 == crate::arch::gdt::USER_CS64 {
+        f.rsp.wrapping_sub(0x100)
     } else {
         let sp = p.space.lock();
         let d = sp.descriptor(f.ss as u16);
         let esp = if vm::desc_big(d) { f.rsp as u32 } else { f.rsp as u32 & 0xffff };
-        vm::desc_base(d).wrapping_add(esp).wrapping_sub(0x100)
+        vm::desc_base(d).wrapping_add(esp).wrapping_sub(0x100) as u64
     };
     let outer = t.init_run.lock().take().map(alloc::boxed::Box::new);
     let run = InitRun { calls: calls.into(), resume: *f, at_start, result_handle, stack_top, then_exit: false, outer };
@@ -438,9 +444,9 @@ pub fn returned(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) {
     if let Some((addr, is16, h)) = run.result_handle {
         let mut sp = p.space.lock();
         if is16 {
-            sp.poke_bytes(addr, &h.to_le_bytes());
+            sp.poke_bytes(addr as u32, &h.to_le_bytes());
         } else {
-            sp.poke_bytes(addr, &(h as u32).to_le_bytes());
+            sp.write_bytes64(addr, &(h as u32).to_le_bytes());
         }
         f.rax = 0;
     }
@@ -498,7 +504,7 @@ pub(super) fn load(c: &mut Ctx, fail: u32, cbfail: u32, pname: u32, phmod: u32) 
     // return now so the resume state is the caller's continuation.
     c.complete_return(0);
     let (p, t) = (c.process.clone(), c.thread.clone());
-    start(&p, &t, c.f, calls, false, Some((phmod, c.is16, m.hmte)));
+    start(&p, &t, c.f, calls, false, Some((c.pointer(phmod), c.is16, m.hmte)));
     c.no_return = true;
     0
 }
@@ -568,9 +574,10 @@ fn module_by_handle(c: &Ctx, h: u32) -> Option<Arc<Module>> {
 
 /// A procedure by name; "#n" names ordinal n (EPM's macros look up
 /// DOSCALLS and PMWIN procedures this way).
-fn resolve_named(m: &loader::Module, name: &str) -> Result<loader::Target, u32> {
+fn resolve_named(m: &loader::Module, name: &str, is64: bool) -> Result<loader::Target, u32> {
     match name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
         Some(o) => m.resolve_ordinal(o, 0),
+        None if is64 => m.resolve_name64(name),
         None => m.resolve_name(name, 0),
     }
 }
@@ -585,7 +592,7 @@ pub fn dos_query_proc_addr(c: &mut Ctx) -> u32 {
         if super::tracing() {
             crate::trace!("    proc {name} in {}", m.name);
         }
-        let t = resolve_named(&m, &name);
+        let t = resolve_named(&m, &name, c.is64);
         asked = Some(name);
         t
     } else {
@@ -644,7 +651,7 @@ pub fn dos_query_proc_type(c: &mut Ctx) -> u32 {
     let Some(m) = module_by_handle(c, h) else { return err::INVALID_HANDLE };
     let t = if pname != 0 && ord == 0 {
         let Some(name) = c.read_str(pname, 256) else { return err::INVALID_ADDRESS };
-        resolve_named(&m, &name)
+        resolve_named(&m, &name, false)
     } else {
         m.resolve_ordinal(ord, 0)
     };

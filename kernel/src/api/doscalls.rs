@@ -284,12 +284,15 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 724) => super::api64::vm_protect,
         (8, 725) => super::api64::vm_discard,
         (8, 726) => super::api64::interrupt_thread,
+        (8, 727) => super::api64::set_exception_stack,
+        (8, 728) => super::api64::signal_thread,
         (8, 729) => super::api64::map_file,
         (8, 730) => super::api64::sync_file,
         (8, 731) => super::api64::unmap_file,
         (8, 732) => super::fslog::rs2_fs_changes,
         (8, 733) => super::sockets::accept_into,
         (8, 734) => super::sockets::connect_ex,
+        (8, 735) => super::api64::child_signal,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,
@@ -792,7 +795,8 @@ fn dos16_sleep(c: &mut Ctx) -> u32 {
 
 fn dos_sleep(c: &mut Ctx) -> u32 {
     sched::sleep_ms(c.arg(0) as u64);
-    0
+    // Ended by a signal: the program may want to sleep the rest.
+    if c.thread.interrupted() { err::INTERRUPT } else { 0 }
 }
 
 fn write_datetime(c: &Ctx, a: u32) -> u32 {

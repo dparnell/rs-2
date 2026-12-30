@@ -42,6 +42,15 @@ locale_t uselocale(locale_t l) { (void)l; return &c_locale; }
 int clock_gettime(clockid_t c, struct timespec *ts) {
     if (c == CLOCK_REALTIME)
         return timespec_get(ts, TIME_UTC) ? 0 : -1;
+    if (c == CLOCK_PROCESS_CPUTIME_ID) {
+        struct rusage r;
+        if (getrusage(RUSAGE_SELF, &r))
+            return -1;
+        long us = r.ru_utime.tv_usec + r.ru_stime.tv_usec;
+        ts->tv_sec = r.ru_utime.tv_sec + r.ru_stime.tv_sec + us / 1000000;
+        ts->tv_nsec = us % 1000000 * 1000;
+        return 0;
+    }
     if (c != CLOCK_MONOTONIC) {
         errno = EINVAL;
         return -1;
@@ -131,7 +140,10 @@ static int none(int e) {
 }
 int link(const char *a, const char *b) { (void)a; (void)b; return none(ENOSYS); }
 int symlink(const char *a, const char *b) { (void)a; (void)b; return none(ENOSYS); }
-ssize_t readlink(const char *__restrict p, char *__restrict b, size_t n) { (void)p; (void)b; (void)n; return none(EINVAL); }
+ssize_t readlink(const char *__restrict p, char *__restrict b, size_t n) {
+    (void)b; (void)n;
+    return access(p, F_OK) ? -1 : none(EINVAL);   /* there are no links */
+}
 
 static APIRET set_readonly(FILESTATUS3 *st, mode_t mode) {
     st->attrFile = mode & S_IWUSR ? st->attrFile & ~FILE_READONLY : st->attrFile | FILE_READONLY;
@@ -314,6 +326,15 @@ struct passwd *getpwnam(const char *n) {
     errno = ENOENT;
     return 0;
 }
+
+/* The list of all of them, which is as short. */
+static int pw_at, gr_at;
+void setpwent(void) { pw_at = 0; }
+void endpwent(void) { pw_at = 0; }
+struct passwd *getpwent(void) { return pw_at++ ? (pw_at = 1, (struct passwd *)0) : getpwuid(0); }
+void setgrent(void) { gr_at = 0; }
+void endgrent(void) { gr_at = 0; }
+struct group *getgrent(void) { return gr_at++ ? (gr_at = 1, (struct group *)0) : getgrgid(0); }
 
 struct group *getgrgid(gid_t g) {
     static char name[] = "users", none_[] = "";
@@ -522,8 +543,8 @@ void *dlsym(void *__restrict h, const char *__restrict name) {
     for (int i = dl_count - 1; i >= 0 && !p; i--)
         p = dl_find(dl_loaded[i], name);
     _rs2_spin_unlock(&dl_lock);
-    static const char *const libs[] = {"LIBC64", "LIBCXX64"};
-    for (int i = 0; i < 2 && !p; i++) {
+    static const char *const libs[] = {"LIBC64", "LIBCXX64", "DOSCALLS"};
+    for (int i = 0; i < 3 && !p; i++) {
         HMODULE m = 0;
         if (!DosQueryModuleHandle(libs[i], &m))
             p = dl_find(m, name);

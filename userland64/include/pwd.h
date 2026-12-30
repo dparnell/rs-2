@@ -10,5 +10,8 @@ struct passwd {
 /* There is one user, 0: %USER% and %HOME%. */
 struct passwd *getpwuid(uid_t);
 struct passwd *getpwnam(const char *);
+void setpwent(void);
+void endpwent(void);
+struct passwd *getpwent(void);
 _RS2_END
 #endif

@@ -1,9 +1,9 @@
 rs2 developer disk
 
 Languages that run on rs2: C and C++ (clang), Rust (rustc, cargo), Go, Zig,
-Fortran (flang), Python and Lua make 64-bit OS/2 programs, Free Pascal 32-bit
-ones, Common Lisp (SBCL) 64-bit Windows ones. With C and Rust rs2 itself can
-be built. GNU Emacs is there to write them.
+Fortran (flang), Python, Lua and Common Lisp (SBCL) make 64-bit OS/2 programs,
+Free Pascal 32-bit ones. With C and Rust rs2 itself can be built. GNU Emacs is
+there to write them.
 
 To install, with rs2 running from an HPFS or JFS disk:
 

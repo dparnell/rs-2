@@ -21,7 +21,6 @@ cat > "$b/more.lisp" <<'L'
 (gc) (require :asdf)
 (format t "asdf ~a~%" (uiop:symbol-call :asdf :asdf-version))
 (uiop:symbol-call :asdf :initialize-source-registry)
-(format t "local ~a~%" (sb-ext:posix-getenv "LOCALAPPDATA"))
 (dolist (m '(:sb-posix :sb-bsd-sockets :sb-introspect)) (require m))
 (format t "modules ok~%")
 (finish-output)
@@ -31,13 +30,14 @@ cat > "$b/t.cmd" <<'C'
 @echo off
 E:
 set PATH=E:\sbcl;%PATH%
+set HOME=E:\
 cd \src
 echo begin
 sbcl --version
 sbcl --script hello.lisp a b
 sbcl --script build.lisp
 HELLO.EXE c
-sbcl --script winhello.lisp /T
+sbcl --script pmhello.lisp /T
 sbcl --noinform < prompt.txt
 sbcl --noinform --disable-debugger --load more.lisp
 if errorlevel 3 echo status 3
@@ -52,14 +52,13 @@ has "Hello from SBCL $ver: 5050 ([23] arguments)"
 has '1267650600228229401496703205376'
 has 'four threads: (500500 2001000 4501500 8002000)'
 has 'ver says: The Operating System/2'
-has 'winhello: a window with a title of 15 characters'
+has 'pmhello: the window was open'
 has '42$'
 has 'TYPE-ERROR'
-has '^gc (0 1 2 3)'
+has 'gc (0 1 2 3)'
 has '^stack CAUGHT'
 has '^null CAUGHT'
 has '^gc after CAUGHT'
 has '^asdf 3'
-has '^local .*Application Data'
 has '^modules ok'
 has '^status 3'

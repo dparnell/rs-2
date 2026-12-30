@@ -154,12 +154,15 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (724, 0),          // Rs2VmProtect(pv, cb, prot)
     (725, 0),          // Rs2VmDiscard(pv, cb)
     (726, 0),          // Rs2InterruptThread(tid)
-    (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
+    (727, 0),          // Rs2SetExceptionStack(end)
+    (728, 0),          // Rs2SignalThread(tid)
     (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
     (730, 0),          // Rs2SyncFile(pv, cb)
     (731, 0),          // Rs2UnmapFile(pv, cb)
+    (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
     (733, 0b100),      // Rs2SockAcceptInto(s, into, peer)
     (734, 0b10),       // Rs2SockConnectEx(s, addr, cb)
+    (735, 0),          // Rs2ChildSignal(on)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -452,10 +455,6 @@ fn dos_query_module_handle64(c: &mut Ctx) -> u32 {
 /// 32-bit one (whose procedures 64-bit code calls through thunks).
 fn dos_load_module64(c: &mut Ctx) -> u32 {
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
-    if c.arg64(3) > u32::MAX as u64 {
-        // (Written after the DLL's initialisation, by its address alone.)
-        return err::INVALID_ADDRESS;
-    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     let loading = crate::loader::lock();
@@ -492,7 +491,7 @@ fn dos_load_module64(c: &mut Ctx) -> u32 {
     }
     c.complete_return(0);
     let (p, t) = (c.process.clone(), c.thread.clone());
-    super::module::start(&p, &t, c.f, calls, false, Some((phmod, false, m.hmte)));
+    super::module::start(&p, &t, c.f, calls, false, Some((c.pointer(phmod), false, m.hmte)));
     c.no_return = true;
     0
 }
@@ -506,10 +505,6 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
         return err::INVALID_FUNCTION;
     }
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
-    if c.arg64(3) > u32::MAX as u64 {
-        // (Written after the DLL's initialisation, by its address alone.)
-        return err::INVALID_ADDRESS;
-    }
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
     let name = super::module::load_name(c, name);
     if let Err(e) = c.process.host64() {
@@ -550,7 +545,7 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
     }
     c.complete_return(0);
     let (p, t) = (c.process.clone(), c.thread.clone());
-    super::module::start(&p, &t, c.f, calls, false, Some((phmod, false, m.hmte)));
+    super::module::start(&p, &t, c.f, calls, false, Some((c.pointer(phmod), false, m.hmte)));
     c.no_return = true;
     0
 }
@@ -769,13 +764,18 @@ pub fn vm_unmap(c: &mut Ctx) -> u32 {
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
-/// Rs2VmProtect(pv, cb, prot), RS2API 724: mprotect.
+/// Rs2VmProtect(pv, cb, prot), RS2API 724: mprotect. (Also of committed
+/// memory below 4 GB, where DosSetMem has no "no access".)
 pub fn vm_protect(c: &mut Ctx) -> u32 {
     if c.arg(2) & !7 != 0 {
         return err::INVALID_PARAMETER;
     }
     let (at, cb, prot) = (c.arg64(0), c.arg64(1), c.arg(2));
-    let r = c.space().protect64(at, cb, prot);
+    let r = match (u32::try_from(at), u32::try_from(cb)) {
+        (Ok(at), Ok(cb)) => c.space().protect(at, cb, prot),
+        (Ok(_), Err(_)) => return err::INVALID_ADDRESS,
+        _ => c.space().protect64(at, cb, prot),
+    };
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
@@ -824,6 +824,16 @@ pub fn unmap_file(c: &mut Ctx) -> u32 {
 /// it is raised are one. (How a garbage collector or a scheduler stops a
 /// thread that is in a loop: Go's asynchronous preemption.)
 pub fn interrupt_thread(c: &mut Ctx) -> u32 {
+    interrupt(c, false)
+}
+
+/// Rs2SignalThread(tid), RS2API 728: the same, but a wait of the thread
+/// ends too, with ERROR_INTERRUPT (pthread_kill).
+pub fn signal_thread(c: &mut Ctx) -> u32 {
+    interrupt(c, true)
+}
+
+fn interrupt(c: &mut Ctx, end_wait: bool) -> u32 {
     use core::sync::atomic::Ordering;
     let tid = c.arg(0);
     let t = c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead && !t.exit_requested()).cloned();
@@ -838,6 +848,39 @@ pub fn interrupt_thread(c: &mut Ctx) -> u32 {
             smp::kick(cpu);
         }
     }
+    if end_wait {
+        t.interrupt();
+        crate::task::sched::wake(&t);
+    }
+    0
+}
+
+/// Rs2SetExceptionStack(end), RS2API 727: the calling thread's 64-bit
+/// exception handlers run on the stack that ends at `end` (0: on the
+/// interrupted code's again), unless one is running already. They get
+/// there even when the thread's own stack is used up or protected, and
+/// have to return (sigaltstack).
+pub fn set_exception_stack(c: &mut Ctx) -> u32 {
+    if !c.process.is64() {
+        return err::INVALID_PARAMETER;
+    }
+    c.thread.xcpt_stack.store(c.arg64(0), core::sync::atomic::Ordering::Relaxed);
+    0
+}
+
+/// Rs2ChildSignal(on), RS2API 735: from now on thread 1 gets the exception
+/// XCPT_RS2_CHILD when a child process ends whose result DosWaitChild can
+/// collect, and a wait of it ends with ERROR_INTERRUPT (SIGCHLD).
+pub fn child_signal(c: &mut Ctx) -> u32 {
+    use core::sync::atomic::Ordering;
+    if !c.process.is64() {
+        return err::INVALID_PARAMETER;
+    }
+    let on = c.arg(0) != 0;
+    c.process.child_signal.store(on, Ordering::Release);
+    if !on {
+        c.process.child_ended.store(false, Ordering::Release);
+    }
     0
 }
 
@@ -851,7 +894,12 @@ pub fn in_interrupt(t: &Thread) -> bool {
 /// On the way back to user mode: raise what Rs2InterruptThread asked for.
 pub fn deliver_interrupt(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
     use core::sync::atomic::Ordering;
-    if !t.async_xcpt.load(Ordering::Acquire) || !super::exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || in_interrupt(t) {
+    if !t.async_xcpt.load(Ordering::Acquire) {
+        return;
+    }
+    // (Rs2SignalThread's: the wait it was to end has ended.)
+    t.clear_interrupt();
+    if !super::exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || in_interrupt(t) {
         return;
     }
     t.async_xcpt.store(false, Ordering::Release);

@@ -83,7 +83,7 @@ remove everything, delete the directory and take those entries out.
 | `zig` | Zig and its standard library's sources ([ZIG.md](ZIG.md)) |
 | `fpc` | Free Pascal, which makes 32-bit programs ([PASCAL.md](PASCAL.md)) |
 | `emacs` | GNU Emacs ([EMACS.md](EMACS.md)); SETUP puts it into the Developer folder |
-| `sbcl` | Common Lisp, a 64-bit Windows program ([LISP.md](LISP.md)) |
+| `sbcl` | Common Lisp ([LISP.md](LISP.md)) |
 | `samples` | text, PM and DLL programs in each language, and REXX ones (REXX is a part of rs2: [REXX.md](REXX.md)); `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
 | `docs`, `licenses` | |
 | `src` | rs2's sources with their dependencies (optional); `BUILD.CMD` makes the live ISO |

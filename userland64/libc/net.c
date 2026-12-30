@@ -63,6 +63,9 @@ static int bsd_errno(ULONG e) {
     return e < 35 ? (int)e : e - 35 < sizeof map ? map[e - 35] : EIO;
 }
 
+/* A socket call, again after a SIGCHLD whose handler has SA_RESTART. */
+#define AGAIN(call) ({ ULONG rc_; do rc_ = (call); while (_rs2_restart(rc_) || (rc_ == EINTR && _rs2_restart(95))); rc_; })
+
 static int check(ULONG rc) {
     if (!rc)
         return 0;
@@ -229,7 +232,7 @@ int accept4(int fd, struct sockaddr *__restrict a, socklen_t *__restrict len, in
     struct sockaddr_in in = {0};
     ULONG n;
     SOCK(s, fd);
-    if (check(sock_accept((ULONG)s, &in, &n)))
+    if (check(AGAIN(sock_accept((ULONG)s, &in, &n))))
         return -1;
     put_addr(&in, a, len);
     return new_sock(n, flags);
@@ -246,7 +249,7 @@ ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockad
     if (to && get_addr(to, len, &in))
         return -1;
     flags &= ~MSG_NOSIGNAL;
-    ULONG rc = to ? sock_sendto((ULONG)s, buf, CHUNK(n), (ULONG)flags, &in, &done) : sock_send((ULONG)s, buf, CHUNK(n), (ULONG)flags, &done);
+    ULONG rc = AGAIN(to ? sock_sendto((ULONG)s, buf, CHUNK(n), (ULONG)flags, &in, &done) : sock_send((ULONG)s, buf, CHUNK(n), (ULONG)flags, &done));
     return check(rc) ? -1 : (ssize_t)done;
 }
 
@@ -257,7 +260,7 @@ ssize_t recvfrom(int fd, void *__restrict buf, size_t n, int flags, struct socka
     ULONG got = 0;
     SOCK(s, fd);
     flags &= ~MSG_NOSIGNAL;
-    ULONG rc = from ? sock_recvfrom((ULONG)s, buf, CHUNK(n), (ULONG)flags, &in, &got) : sock_recv((ULONG)s, buf, CHUNK(n), (ULONG)flags, &got);
+    ULONG rc = AGAIN(from ? sock_recvfrom((ULONG)s, buf, CHUNK(n), (ULONG)flags, &in, &got) : sock_recv((ULONG)s, buf, CHUNK(n), (ULONG)flags, &got));
     if (check(rc))
         return -1;
     put_addr(&in, from, len);

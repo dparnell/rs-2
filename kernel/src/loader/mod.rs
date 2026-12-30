@@ -335,6 +335,18 @@ impl Module {
         self.resolve_ordinal(ord as u32, depth)
     }
 
+    /// `resolve_name` for 64-bit code: an API module's 64-bit functions
+    /// first, and never a 16-bit entry.
+    pub fn resolve_name64(&self, name: &str) -> Result<Target, u32> {
+        if self.format != Format::Virtual {
+            return self.resolve_name(name, 0);
+        }
+        if let Some(o) = crate::api::names::ordinal64(&self.name, name) {
+            return self.resolve_ordinal(o as u32, 0);
+        }
+        self.resolve_name(name, 0).and_then(|t| if t.is16 { Err(err::PROC_NOT_FOUND) } else { Ok(t) })
+    }
+
     pub fn ordinal_of(&self, name: &str) -> Option<u16> {
         if self.format == Format::Virtual {
             return crate::api::names::ordinal(&self.name, name);

@@ -781,8 +781,9 @@ fn build(o: &Opts) -> Option<PathBuf> {
 /// program of `--init` / `--desktop` and the words of `--cmdline`.
 fn command_line(o: &Opts, esp: &Path) -> Option<()> {
     let cmdline = root().join("work/cmdline.txt");
-    if (o.desktop || o.init.is_some()) && !o.dist {
-        let old = std::fs::read_to_string(&cmdline).unwrap_or_default();
+    if o.init.is_some() || (o.desktop && !o.dist) {
+        // (work/cmdline.txt is not the distributable system's.)
+        let old = if o.dist { String::new() } else { std::fs::read_to_string(&cmdline).unwrap_or_default() };
         let mut words: Vec<&str> = old.split_whitespace().filter(|w| !w.starts_with("init=")).collect();
         // The kernel takes the arguments after " -- " for init=.
         if let Some(i) = words.iter().position(|&w| w == "--") {

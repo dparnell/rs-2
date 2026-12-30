@@ -8713,6 +8713,19 @@ index 383e56d..03b3d19 100644
  static void
  deliver_child_signal (int sig)
  {
+@@ -8647,6 +8683,12 @@ catch_child_signal (void)
+   struct sigaction action, old_action;
+   sigset_t oldset;
+   emacs_sigaction_init (&action, deliver_child_signal);
++#ifdef RS2
++  /* The threads that wait for the children tell of their end (rs2.c), and
++     the handler may not take their lock.  */
++  lib_child_handler = dummy_handler;
++  return;
++#endif
+   block_child_signal (&oldset);
+   sigaction (SIGCHLD, &action, &old_action);
+   eassert (old_action.sa_handler == SIG_DFL || old_action.sa_handler == SIG_IGN
 diff --git a/src/rs2.c b/src/rs2.c
 new file mode 100644
 index 0000000..4ea6cee
@@ -8850,7 +8863,7 @@ index 0000000..4ea6cee
 +  return result;
 +}
 +
-+/* Child processes.  There is no SIGCHLD: a thread waits for each child,
++/* Child processes.  SIGCHLD is not used: a thread waits for each child,
 +   keeps its status for rs2_waitpid, and wakes the main thread by the
 +   pipe that a SIGCHLD handler would write to.  */
 +
