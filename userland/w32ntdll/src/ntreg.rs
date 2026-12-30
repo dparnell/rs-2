@@ -343,3 +343,44 @@ pub unsafe extern "stdcall" fn NtQuerySection(h: u32, class: u32, buf: *mut u8, 
     }
     STATUS_SUCCESS
 }
+
+/// NtQuerySemaphore: SemaphoreBasicInformation (0) is the count and the
+/// most there can be (boost::interprocess asks before each wait).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQuerySemaphore(h: u32, class: u32, buf: *mut [i32; 2], len: u32, need: *mut u32) -> u32 {
+    static SLOT: AtomicUsize = AtomicUsize::new(0);
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if len != 8 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let f = lookup(&SLOT, b"W32KERN\0", b"Rs2W32QuerySemaphore\0");
+    if f == 0 {
+        return STATUS_PROCEDURE_NOT_FOUND;
+    }
+    let f: unsafe extern "stdcall" fn(u32, *mut [i32; 2]) -> i32 = unsafe { core::mem::transmute(f) };
+    let mut v = [0i32; 2];
+    unsafe {
+        if f(h, &mut v) == 0 {
+            return STATUS_INVALID_HANDLE;
+        }
+        buf.write_unaligned(v);
+        if !need.is_null() {
+            *need = 8;
+        }
+    }
+    STATUS_SUCCESS
+}
+
+/// The timer's resolution in 100 ns: the coarsest, the finest and what it
+/// is (1 ms, always).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQueryTimerResolution(min: *mut u32, max: *mut u32, cur: *mut u32) -> u32 {
+    unsafe {
+        *min = 156_250;
+        *max = 10_000;
+        *cur = 10_000;
+    }
+    STATUS_SUCCESS
+}

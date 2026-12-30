@@ -1276,6 +1276,17 @@ pub unsafe extern "stdcall" fn GetTempPathA(size: u32, buf: *mut u8) -> u32 {
     unsafe { put_str(&p, buf, size) }
 }
 
+/// (Windows 11's: another directory only for services.)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTempPath2A(size: u32, buf: *mut u8) -> u32 {
+    unsafe { GetTempPathA(size, buf) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTempPath2W(size: u32, buf: *mut u16) -> u32 {
+    unsafe { GetTempPathW(size, buf) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetTempPathW(size: u32, buf: *mut u16) -> u32 {
     let mut a = [0u8; 260];

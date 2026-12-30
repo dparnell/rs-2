@@ -781,6 +781,25 @@ pub extern "stdcall" fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32 
     }
 }
 
+/// Rs2W32QuerySemaphore(h, out), for NTDLL's NtQuerySemaphore: its count
+/// and the most that can be.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32QuerySemaphore(h: u32, out: *mut [i32; 2]) -> i32 {
+    let shared = with_shared(h, crate::shared::SEMAPHORE, |s| crate::shared::update(s, |e| Some([e.state, e.max])));
+    let v = match shared {
+        Some(v) => v.flatten(),
+        None => handles::waitable(h).and_then(|o| {
+            o.update(|k| match k {
+                Kind::Semaphore { count, max } => Some([*count, *max]),
+                _ => None,
+            })
+        }),
+    };
+    let Some(v) = v else { return fail(err::INVALID_HANDLE, FALSE) };
+    unsafe { *out = v };
+    TRUE
+}
+
 // ---- Critical sections ----
 
 /// CRITICAL_SECTION: DebugInfo, LockCount (-1 free), RecursionCount,

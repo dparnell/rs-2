@@ -306,7 +306,7 @@ fn sysinfo(i: u32) -> u32 {
     v
 }
 
-/// NtQuerySystemInformation: the basic information (0) and the
+/// NtQuerySystemInformation: the basic information (0), the time (3) and the
 /// processors' times (8: idle all the time, which rs2 does not count).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u32, n: u32, ret: *mut u32) -> u32 {
@@ -326,6 +326,24 @@ pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u3
             }
             (48 * cpus).min(if n >= 48 { n / 48 * 48 } else { u32::MAX })
         }
+        // SystemTimeOfDayInformation: when the system started and what
+        // time it is. (boost::interprocess names its files after the first:
+        // it is the same for all who ask, the first process's start.)
+        3 => {
+            let mut t = [0i64; 4];
+            let mut now = 0i64;
+            unsafe {
+                let h = OpenProcess(0x1000, 0, 1);
+                GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]);
+                CloseHandle(h);
+                GetSystemTimeAsFileTime(&mut now);
+            }
+            for (i, v) in [t[0], now].iter().enumerate() {
+                out[2 * i] = *v as u32;
+                out[2 * i + 1] = (*v >> 32) as u32;
+            }
+            48.min(n)
+        }
         // SystemProcessInformation: W32KERN's, which has the process list.
         5 => return unsafe { Rs2W32SystemProcesses(buf as *mut u8, n, ret) },
         _ => return STATUS_INVALID_INFO_CLASS,
@@ -343,6 +361,14 @@ pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u3
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.Rs2W32SystemProcesses"]
     fn Rs2W32SystemProcesses(buf: *mut u8, n: u32, ret: *mut u32) -> u32;
+    #[link_name = "W32KERN.OpenProcess"]
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> usize;
+    #[link_name = "W32KERN.GetProcessTimes"]
+    fn GetProcessTimes(h: usize, start: *mut i64, end: *mut i64, kernel: *mut i64, user: *mut i64) -> i32;
+    #[link_name = "W32KERN.CloseHandle"]
+    fn CloseHandle(h: usize) -> i32;
+    #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
+    fn GetSystemTimeAsFileTime(t: *mut i64);
     #[link_name = "W32KERN.Rs2W32ParentProcess"]
     fn Rs2W32ParentProcess(pid: u32) -> u32;
     #[link_name = "W32KERN.GetProcessId"]
