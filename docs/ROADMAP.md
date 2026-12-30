@@ -143,8 +143,7 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Linux containers
 
 CONTAINER and Linux's system calls in the kernel (docs/LINUX.md):
-PostgreSQL 17 and 18 work. Left: more images; containers
-that start with the system (`--restart`); OS/2 directories as volumes; limits on memory and
+PostgreSQL 17 and 18 work. Left: more images; OS/2 directories as volumes; limits on memory and
 processor time; IPv6; io_uring.
 
 ## Win64

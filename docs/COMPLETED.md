@@ -974,7 +974,8 @@ file (docs/WIN32.md).
   programs and metafiles in WIN16
 - done (2026-12-30): Linux containers (LINUX.md): x86-64 Linux programs as
   processes of rs2, the CONTAINER command, images, containers and volumes on
-  the disk (memory is a cache), all there after a restart or power failure;
+  the disk (memory is a cache), all there after a restart or power failure,
+  `--restart`;
   PostgreSQL 17 and 18
 
 ## LAN requester

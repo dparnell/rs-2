@@ -108,9 +108,25 @@ after a restart or a power failure:
   `C12.001`... its own files, `C12V0.*` its first volume without a name. The
   settings are written last and deleted first: what has none was not finished
   and is deleted at the next start.
-- After a restart nothing runs. `container ps -a` lists the containers,
+- After a restart only those with `--restart` run (below). `container ps -a` lists the containers,
   `container start` goes on with the files as they were. One that was running
   when the power failed shows `exited 255`.
+- `--restart` says when a container starts by itself, as in Docker
+  (`restart.rs`; a thread of the kernel does it, no program has to run):
+
+  | Policy | After it ended | With the system |
+  |---|---|---|
+  | `no` | no | no |
+  | `on-failure[:TIMES]` | if its exit code is not 0, TIMES at most | no |
+  | `always` | yes, unless `stop` or `kill` ended it | yes, if it ever ran |
+  | `unless-stopped` | the same | the same, unless it was stopped |
+
+  Between two attempts are 0.1 seconds, then twice as long each time up to a
+  minute; after a run of 10 seconds it is 0.1 again. `ps` shows `restarting`
+  meanwhile, and `logs -f` and `wait` go on until it is really over.
+- The system finds them in `\RS2\LINUX` on its own drive, or where
+  `SET CONTAINER_ROOT=` in CONFIG.SYS says. (Set in a session only, they start
+  with the first `container` command.) It waits up to 30 seconds for DHCP.
 - DosShutdown sends running containers their stop signal and waits up to 8
   seconds before it kills them.
 - A container needs the unpacked image it was made from: `rmi`, and `volume
@@ -142,7 +158,8 @@ needs cgroups, namespaces, overlayfs and netfilter from the kernel.
 ```
 container run hello-world
 container run -it alpine sh
-container run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=secret ^
+container run -d --restart always --name pg -p 5432:5432 ^
+           -e POSTGRES_PASSWORD=secret ^
            -v pgdata:/var/lib/postgresql postgres:18-alpine
 container exec -it pg psql -U postgres
 ```
@@ -175,6 +192,10 @@ images were Docker Hub's, from a registry on the host:
   exit codes, unnamed volumes; on HPFS and FAT (`keep.sh`). PostgreSQL 18 in
   a container's own files, started again after each power failure
   (`OWN=own crash.sh`): no confirmed row was lost.
+- `--restart`: each policy through failures, `stop`, two power failures and a
+  shutdown (`again.sh`). PostgreSQL 18 with `always` answered from outside after
+  each power failure without a command, with every confirmed row
+  (`OWN=auto crash.sh`).
 - 800 MB on a volume and as much in a container's own files, on a machine
   with 512 MB; a disk that gets full (`big.sh`). PostgreSQL 17 runs with
   512 MB too. The drive was HPFS, for `big.sh` also FAT32; JFS is untested.
@@ -184,7 +205,7 @@ images were Docker Hub's, from a registry on the host:
 - Other images are untested; expect missing system calls.
 - Images are `linux/amd64` only.
 - OS/2 directories as volumes (`-v C:\DATA:/data`), `docker build`,
-  networks, Compose, restart policies (nothing starts by itself), the Docker API socket.
+  networks, Compose, changing the restart policy of a container there is, the Docker API socket.
 - IPv6, `io_uring` (PostgreSQL 18 uses it only if told to), limits on
   memory and processor time.
 
