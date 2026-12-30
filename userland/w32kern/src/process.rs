@@ -1011,6 +1011,9 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     if b.starts_with(b"API-MS-WIN-CRT-") {
         return Some(b"W32CRT");
     }
+    if b.starts_with(b"API-MS-WIN-CORE-WINRT-") || b.starts_with(b"API-MS-WIN-CORE-COM-") {
+        return Some(b"W32OLE");
+    }
     if b.starts_with(b"API-MS-WIN-CORE-") {
         return Some(b"W32KERN");
     }
@@ -1022,13 +1025,14 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
         // IDispatch while converting an SLTG library here).
-        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
+        b"OLE32" | b"COMBASE" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"HLINK" => Some(b"W32HLINK"),
         b"GDIPLUS" => Some(b"W32GDIP"),
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => Some(b"W32WIC"),
+        b"DWRITE" => Some(b"W32DWRT"),
         b"ODBC32" => Some(b"W32ODBC"),
         b"ODBCCP32" => Some(b"W32ODBCP"),
         b"MSI" => Some(b"W32MSI"),
@@ -1138,6 +1142,52 @@ fn stub_named(dll: &[u8], name: *const u8) -> u32 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     p as u32
+}
+
+/// A name that is in an image's table of delay-loaded functions: the
+/// program calls the function as it would one it imports (Visual C++'s
+/// __delayLoadHelper2 raises an exception without it), so it gets what
+/// the kernel's loader binds a missing import to, the stub.
+fn delayed_stub(name: *const u8) -> u32 {
+    let at = name as usize as u32;
+    if at < 0x10000 {
+        return 0;
+    }
+    let rd = |a: u32| unsafe { (a as *const u32).read_unaligned() };
+    for (base, _) in pe_modules() {
+        let pe = base + rd(base + 0x3c);
+        if at < base || at - base >= rd(pe + 0x50) {
+            continue;
+        }
+        let long = rd(pe + 24) & 0xffff == 0x20b;
+        // The delay import directory: attributes (1: by RVA), the DLL's
+        // name, its handle, the IAT, the names.
+        let dir = rd(pe + 24 + if long { 112 } else { 96 } + 13 * 8);
+        if dir == 0 {
+            return 0;
+        }
+        for d in (base + dir..).step_by(32) {
+            if rd(d + 4) == 0 {
+                return 0;
+            }
+            if rd(d) & 1 == 0 {
+                continue;
+            }
+            let step = if long { 8 } else { 4 };
+            let mut t = base + rd(d + 16);
+            while rd(t) != 0 {
+                if rd(t) == at - base - 2 && (!long || rd(t + 4) == 0) {
+                    let dll = unsafe { cstr((base + rd(d + 4)) as *const u8) }.to_ascii_uppercase();
+                    let dll = dll.strip_suffix(b".DLL").unwrap_or(&dll);
+                    let dll: &[u8] = if dll.starts_with(b"API-MS-WIN-CORE-") { b"KERNEL32" } else { dll };
+                    return stub_named(dll, name);
+                }
+                t += step;
+            }
+        }
+        return 0;
+    }
+    0
 }
 
 /// Whether `hmte` is the named module of rs2's.
@@ -1512,6 +1562,10 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usiz
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }
     };
     if rc != 0 || pfn == 0 {
+        let p = delayed_stub(name);
+        if p != 0 {
+            return p as usize;
+        }
         // W32CCTL (COMCTL32) and W32SOCK (WSOCK32, WS2_32) give their
         // missing functions' stubs, as the loader binds their imports to
         // them: Delphi's CommCtrl calls FlatSB_* found so without a check,

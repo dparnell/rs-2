@@ -1309,6 +1309,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("VCRUNTIME140_1", "W32CRT"),
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
+    ("COMBASE", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
     // OLEPRO32's functions (the font object...) are OLEAUT32's too.
     ("OLEPRO32", "W32OLE"),
@@ -1451,6 +1452,9 @@ pub fn win32_import(name: &str) -> String {
     let m = module_name(name);
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
+    }
+    if m.starts_with("API-MS-WIN-CORE-WINRT-") || m.starts_with("API-MS-WIN-CORE-COM-") {
+        return String::from("W32OLE");
     }
     if m.starts_with("API-MS-WIN-CORE-") {
         return String::from("W32KERN");

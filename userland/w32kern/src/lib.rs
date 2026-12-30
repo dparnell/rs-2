@@ -69,6 +69,7 @@ mod toolhelp;
 mod version;
 mod vista;
 mod win8;
+mod win10;
 mod waitaddr;
 #[cfg(target_arch = "x86")]
 mod thunks;
