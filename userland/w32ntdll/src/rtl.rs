@@ -56,11 +56,12 @@ mod head {
     }
     pub unsafe fn swap(h: *mut Raw, old: Raw, new: Raw) -> Result<Raw, Raw> {
         let (mut a, mut d, ok): (u64, u64, u8);
-        // (RBX is the compiler's.)
+        // RBX is the compiler's, and it may give RBX or BL to an operand
+        // that it chooses: so none of them is left to it.
         unsafe {
             core::arch::asm!(
-                "xchg {b}, rbx", "lock cmpxchg16b [{h}]", "sete {ok}", "mov rbx, {b}",
-                b = inout(reg) new.0 => _, h = in(reg) h, ok = out(reg_byte) ok,
+                "xchg rsi, rbx", "lock cmpxchg16b [rdi]", "mov rbx, rsi", "sete r8b",
+                inout("rsi") new.0 => _, in("rdi") h, out("r8b") ok,
                 in("rcx") new.1, inout("rax") old.0 => a, inout("rdx") old.1 => d, options(nostack)
             );
         }
