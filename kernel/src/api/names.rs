@@ -1,5 +1,6 @@
 //! API names and conventions (from the generated table).
 
+use super::names64_gen::ENTRIES64;
 use super::names_gen::{ALIASES, DOS_ALIASES, ENTRIES};
 
 fn find(module: u8, ordinal: u16) -> Option<&'static (u8, u16, bool, &'static str)> {
@@ -70,6 +71,14 @@ const KERNEL16: [(u16, &str); 15] = [
 
 /// MONCALLS (not in the Toolkit 4.5 import libraries).
 const MONCALLS: [(&str, u16); 5] = [("DosMonWrite", 1), ("DosMonRead", 2), ("DosMonClose", 3), ("DosMonOpen", 4), ("DosMonReg", 5)];
+
+/// Ordinal of a 64-bit API function (exactly as the headers spell it).
+/// The 32-bit names do not do for 64-bit code: several name a 16-bit entry
+/// too, or alone (DosBeep, DosCreateQueue).
+pub fn ordinal64(module: &str, name: &str) -> Option<u16> {
+    let m = ENTRIES64.iter().find(|e| e.0.eq_ignore_ascii_case(module))?.0;
+    ENTRIES64.binary_search_by(|e| (e.0, e.1).cmp(&(m, name))).ok().map(|i| ENTRIES64[i].2)
+}
 
 /// Ordinal for an import by name.
 pub fn ordinal(module: &str, name: &str) -> Option<u16> {

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #ifdef _RS2_STD
@@ -824,6 +825,21 @@ int mkstemp(char *t) {
             return fd;
     }
     return -1;
+}
+
+char *mkdtemp(char *t) {
+    size_t n = strlen(t);
+    for (int i = 0; i < 1000; i++) {
+        if (n >= 6 && i)
+            memcpy(t + n - 6, "XXXXXX", 6);
+        if (!*mktemp(t))
+            return 0;
+        if (!mkdir(t, 0700))
+            return t;
+        if (errno != EEXIST)
+            return 0;
+    }
+    return 0;
 }
 
 /* mkstemps: mkstemp with `suffix` characters after the XXXXXX. */

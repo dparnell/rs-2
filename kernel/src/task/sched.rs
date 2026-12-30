@@ -654,6 +654,10 @@ fn prepare_switch(prev: &Arc<Thread>, next: &Arc<Thread>) {
                 None => {}
             }
             gdt::set_tib_base(next.tib(), 0xfff);
+            let w64 = p.w64.load(Ordering::Relaxed);
+            if w64 != 0 {
+                gdt::set_teb_base(crate::task::process::teb64(w64, next.tid));
+            }
             gdt::set_ports(p.io_map.load(Ordering::Acquire));
             // The local information segment's tidCurrent is the running
             // thread's (Microsoft C's multithread _chkstk finds the

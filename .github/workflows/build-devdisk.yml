@@ -102,7 +102,8 @@ jobs:
 
   # clang, lld and llvm-ar for rs2 (userland64/llvm), rustc with its own LLVM
   # and cargo (userland64/rustc, userland64/cargo), Flang (userland64/flang),
-  # and what takes minutes: Go, Python, Zig, Emacs, and Lua, Free Pascal and SBCL ("small").
+  # and what takes minutes: Go, Python, Zig, Emacs, SBCL (which compiles
+  # itself in rs2 in QEMU), and Lua and Free Pascal ("small").
   compilers:
     needs: flang-host
     if: ${{ !cancelled() }}
@@ -111,7 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [llvm, rust, flang, go, python, zig, emacs, small]
+        part: [llvm, rust, flang, go, python, zig, emacs, sbcl, small]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,7 +128,8 @@ jobs:
             echo "python=${{ hashFiles('userland64/python/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "zig=${{ hashFiles('userland64/zig/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "emacs=${{ hashFiles('userland64/emacs/**', 'userland64/mesa/rs2cc', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
-            echo "small=${{ hashFiles('userland64/lua/**', 'userland64/fpc/**', 'userland64/sbcl/**', 'crates/msi/examples/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
+            echo "small=${{ hashFiles('userland64/lua/**', 'userland64/fpc/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
+            echo "sbcl=${{ hashFiles('userland64/sbcl/**', 'userland64/mesa/rs2cc', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
           } >> "$GITHUB_OUTPUT"
 
       - id: built
@@ -235,12 +237,22 @@ jobs:
           sudo apt-get install -y libncurses-dev
           tools/scripts/ci-errors.sh userland64/emacs/build.sh
 
-      - name: Build Lua, unpack Free Pascal and SBCL
+      - name: Build Lua, unpack Free Pascal
         if: matrix.part == 'small' && steps.built.outputs.cache-hit != 'true'
         run: |
           userland64/lua/build.sh
           userland64/fpc/build.sh
-          userland64/sbcl/build.sh
+
+      # SBCL is built with SBCL, and half of it in rs2 (`xtask run`), so rs2
+      # is built first.
+      - name: Build SBCL
+        if: matrix.part == 'sbcl' && steps.built.outputs.cache-hit != 'true'
+        run: |
+          v=$(sed -n 's/^ver=//p' userland64/rustc/build.sh)
+          rustup target add --toolchain "$v" x86_64-unknown-uefi i686-unknown-linux-gnu x86_64-pc-windows-gnullvm
+          sudo apt-get install -y sbcl qemu-system-x86 ovmf
+          sudo chmod a+rw /dev/kvm || true
+          tools/scripts/ci-errors.sh userland64/sbcl/build.sh
 
       # Also after a failure: the next run goes on from there.
       - uses: actions/cache/save@v5

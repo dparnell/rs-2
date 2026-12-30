@@ -61,6 +61,37 @@ pub unsafe extern "stdcall" fn GetStringTypeExWrapW(lcid: u32, ty: u32, s: *cons
     unsafe { GetStringTypeExW(lcid, ty, s, n, out) }
 }
 
+/// Ordinal 219: a QueryInterface from a table of QITAB { the interface's
+/// id, the offset of its vtable in the object }, which ends with a null id;
+/// the first one is the object's IUnknown. (Java's AWT for its file
+/// dialog's events.)
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QISearch(this: usize, table: usize, iid: usize, out: *mut usize) -> u32 {
+    const IID_IUNKNOWN: u128 = 0x4600_0000_0000_00c0_0000_0000_0000_0000;
+    if out.is_null() {
+        return 0x8000_4003; // E_POINTER
+    }
+    let rd = |p: usize| unsafe { (p as *const usize).read_unaligned() };
+    let guid = |p: usize| unsafe { (p as *const u128).read_unaligned() };
+    let mut e = table;
+    if this != 0 && table != 0 && iid != 0 {
+        let want = guid(iid);
+        while rd(e) != 0 {
+            if want == IID_IUNKNOWN || guid(rd(e)) == want {
+                let offset = unsafe { ((e + W) as *const i32).read_unaligned() };
+                let p = this.wrapping_add_signed(offset as isize);
+                unsafe { *out = p };
+                let add_ref: extern "stdcall" fn(usize) -> u32 = unsafe { core::mem::transmute(rd(rd(p) + W)) };
+                add_ref(p);
+                return 0;
+            }
+            e += 2 * W;
+        }
+    }
+    unsafe { *out = 0 };
+    0x8000_4002 // E_NOINTERFACE
+}
+
 /// Ordinal 376: the language of the user interface.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MLGetUILanguage() -> u16 {

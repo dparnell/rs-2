@@ -14,7 +14,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::handles::{self, Obj, INVALID_HANDLE_VALUE};
 use crate::sync::{self, Kind, Waitable, INFINITE, WAIT_IO_COMPLETION, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -447,7 +447,7 @@ pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: us
         (p.clone(), handles::add(Obj::Port(p)))
     };
     if file != INVALID_HANDLE_VALUE {
-        let Some(hf) = handles::file(file).or_else(|| crate::dirwatch::port_key(file)) else {
+        let Some(hf) = handles::file(file).or_else(|| crate::dirwatch::port_key(file)).or_else(|| socket_key(file)) else {
             if existing == 0 {
                 handles::CloseHandle(h);
             }
@@ -459,6 +459,50 @@ pub extern "stdcall" fn CreateIoCompletionPort(file: u32, existing: u32, key: us
         });
     }
     crate::handle(h)
+}
+
+/// What stands for a socket in the table of files (its number is no
+/// handle's, the kernel sees to that: they are no multiples of 4).
+fn socket_key(s: u32) -> Option<u32> {
+    handles::is_socket(s).then_some(s | 0x2000_0000)
+}
+
+/// W32SOCK: a call with an OVERLAPPED has ended; `routine` is its
+/// completion routine, for the thread that made it.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32SocketDone(s: u32, ov: usize, n: u32, error: u32, routine: usize, tid: u32) {
+    if routine != 0 {
+        sync::queue_socket_completion(tid, routine, error, n, ov);
+    } else {
+        transferred(s | 0x2000_0000, ov, 0, n, error);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32SocketClosed(s: u32) {
+    file_closed(s | 0x2000_0000);
+}
+
+/// W32SOCK's function for CancelIo and CancelIoEx: (socket, OVERLAPPED or
+/// 0, thread or 0), whether there was one.
+static SOCKET_CANCEL: AtomicUsize = AtomicUsize::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32SetSocketCancel(f: usize) {
+    SOCKET_CANCEL.store(f, Ordering::Release);
+}
+
+/// None: not a socket.
+pub fn cancel_socket(s: u32, ov: usize, tid: u32) -> Option<bool> {
+    if !handles::is_socket(s) {
+        return None;
+    }
+    let f = SOCKET_CANCEL.load(Ordering::Acquire);
+    if f == 0 {
+        return Some(false);
+    }
+    let f: extern "stdcall" fn(u32, usize, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    Some(f(s, ov, tid) != 0)
 }
 
 /// A file was closed: its association ends.

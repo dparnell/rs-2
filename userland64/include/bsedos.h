@@ -84,8 +84,8 @@ APIRET APIENTRY DosGetInfoBlocks(PPTIB pptib, PPPIB pppib) __asm__("DOSCALLS.312
 APIRET APIENTRY DosExecPgm(PCHAR pObjname, LONG cbObjname, ULONG execFlag, PCSZ pArg, PCSZ pEnv, PRESULTCODES pRes, PCSZ pName) __asm__("DOSCALLS.283");
 APIRET APIENTRY DosWaitChild(ULONG action, ULONG option, PRESULTCODES pres, PPID ppid, PID pid) __asm__("DOSCALLS.280");
 APIRET APIENTRY DosKillProcess(ULONG action, PID pid) __asm__("DOSCALLS.235");
-APIRET APIENTRY DosSetPriority(ULONG scope, ULONG ulClass, LONG delta, ULONG PorTid) __asm__("DOSCALLS.236");
 APIRET APIENTRY DosVerifyPidTid(PID pid, TID tid) __asm__("DOSCALLS.460");
+APIRET APIENTRY DosSetPriority(ULONG scope, ULONG ulClass, LONG delta, ULONG PorTid) __asm__("DOSCALLS.236");
 APIRET APIENTRY DosEnterCritSec(VOID) __asm__("DOSCALLS.232");
 APIRET APIENTRY DosExitCritSec(VOID) __asm__("DOSCALLS.233");
 APIRET APIENTRY DosEnterMustComplete(PULONG pulNesting) __asm__("DOSCALLS.380");

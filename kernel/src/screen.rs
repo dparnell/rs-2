@@ -40,6 +40,8 @@ pub const MAX_COLS: usize = 132;
 pub const MAX_ROWS: usize = 100;
 /// Lines kept that scrolled off a windowable session's screen.
 pub const HISTORY: usize = 1000;
+/// The same for a pseudo terminal session, whose server fetches them.
+pub const PTY_HISTORY: usize = 5000;
 
 /// Note that framebuffer rows `top..end` were drawn (whole rows: the
 /// width is clipped when the damage is taken).
@@ -399,7 +401,7 @@ impl Screen {
             n = (top..self.rows).rev().find(|&r| !blank(&self.cells[r][..self.cols])).map_or(0, |r| r + 1 - top);
         }
         for r in top..top + n {
-            if self.history.len() == HISTORY {
+            if self.history.len() >= if self.pty { PTY_HISTORY } else { HISTORY } {
                 self.history.pop_front();
             }
             self.history.push_back(self.cells[r][..self.cols].to_vec());
@@ -535,6 +537,8 @@ impl Screen {
         }
         let max_c = (self.fb.width as usize / CELL_W).min(MAX_COLS);
         let max_r = (self.fb.height as usize / self.cell_h.max(1)).min(MAX_ROWS);
+        // (A pseudo terminal's is never drawn.)
+        let (max_c, max_r) = if self.pty { (MAX_COLS, MAX_ROWS) } else { (max_c, max_r) };
         let cols = cols.clamp(20.min(max_c), max_c);
         let rows = rows.clamp(4.min(max_r), max_r);
         if (cols, rows) == (self.cols, self.rows) {
@@ -872,7 +876,7 @@ impl Screen {
         let n = n.min(bottom - top + 1);
         self.touch();
         // The whole screen, or all of it below a status line (rs2's shell).
-        if top <= 1 && bottom == self.rows - 1 && self.watched && !self.graphics && self.pixmap.is_none() {
+        if top <= 1 && bottom == self.rows - 1 && (self.watched || self.pty) && !self.graphics && self.pixmap.is_none() {
             self.keep_history(top, n);
         }
         if top == 0 && bottom == self.rows - 1 && n == self.rows {

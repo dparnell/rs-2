@@ -4,6 +4,7 @@ ParseURLA @1
 ParseURLW @2
 SHCreateMemStream @12
 GetStringTypeExWrapW @88
+QISearch @219
 MLGetUILanguage @376
 IsOS @437
 wnsprintfA=va Rs2WnsprintfA 3

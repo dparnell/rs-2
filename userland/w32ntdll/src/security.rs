@@ -168,3 +168,186 @@ pub extern "stdcall" fn RtlNtStatusToDosError(s: u32) -> u32 {
         _ => 317, // ERROR_MR_MID_NOT_FOUND
     }
 }
+
+// ---- Files, as Rust's library reads and writes them ----
+
+unsafe fn transfer(ok: u32, n: u32, iosb: *mut usize) -> u32 {
+    // (End of file: STATUS_END_OF_FILE; a closed pipe: STATUS_PIPE_BROKEN.)
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.GetLastError"]
+        fn GetLastError() -> u32;
+    }
+    let status = if ok == STATUS_SUCCESS {
+        ok
+    } else {
+        match unsafe { GetLastError() } {
+            38 => 0xc000_0011,
+            109 | 232 | 233 => 0xc000_014b,
+            997 => 0x103,
+            5 => 0xc000_0022,
+            6 => STATUS_INVALID_HANDLE,
+            112 => 0xc000_007f,
+            _ => STATUS_UNSUCCESSFUL,
+        }
+    };
+    unsafe {
+        *iosb.cast::<u32>() = status;
+        *iosb.add(1) = n as usize;
+    }
+    status
+}
+
+/// An OVERLAPPED's place in the file, for calls that give one.
+unsafe fn place(offset: *const u64) -> [usize; 4] {
+    let mut ov = [0usize; 4];
+    if !offset.is_null() {
+        // (Offset and OffsetHigh, after Internal and InternalHigh.)
+        unsafe { ov.as_mut_ptr().add(2).cast::<u64>().write_unaligned(*offset) };
+    }
+    ov
+}
+
+/// NtReadFile without an event or procedure call: at the end of a file no
+/// bytes and STATUS_END_OF_FILE.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtReadFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    let mut got = 0u32;
+    let mut ov = unsafe { place(offset) };
+    let (g, o) = (&raw mut got as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
+    let r = adv!("W32KERN", "ReadFile", (h: u32, buf: usize, n: u32, g: usize, o: usize));
+    if r == STATUS_SUCCESS && got == 0 && n != 0 {
+        unsafe {
+            *iosb.cast::<u32>() = 0xc000_0011;
+            *iosb.add(1) = 0;
+        }
+        return 0xc000_0011;
+    }
+    unsafe { transfer(r, got, iosb) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtWriteFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    let mut put = 0u32;
+    let mut ov = unsafe { place(offset) };
+    let (p, o) = (&raw mut put as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
+    let r = adv!("W32KERN", "WriteFile", (h: u32, buf: usize, n: u32, p: usize, o: usize));
+    unsafe { transfer(r, put, iosb) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlDllShutdownInProgress() -> u8 {
+    0
+}
+
+/// Call a function that returns an NTSTATUS itself.
+macro_rules! nt {
+    ($module:literal, $name:literal, ($($a:ident: $t:ty),*)) => {{
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
+        let f = lookup(&SLOT, concat!($module, "\0").as_bytes(), concat!($name, "\0").as_bytes());
+        if f == 0 {
+            STATUS_PROCEDURE_NOT_FOUND
+        } else {
+            let f: unsafe extern "stdcall" fn($($t),*) -> u32 = unsafe { core::mem::transmute(f) };
+            unsafe { f($($a),*) }
+        }
+    }};
+}
+
+const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xc000_0034;
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.CreateFileW"]
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: u32) -> usize;
+    #[link_name = "W32KERN.SetEvent"]
+    fn SetEvent(h: u32) -> i32;
+}
+
+/// NtCreateFile of the socket driver (`\Device\Afd...`, for
+/// IOCTL_AFD_POLL) and of files by their DOS names (`\??\C:\...`).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtCreateFile(h: *mut usize, access: u32, attrs: *const usize, iosb: *mut usize, _size: usize, fattr: u32, share: u32, disposition: u32, options: u32, _ea: usize, _ealen: u32) -> u32 {
+    // OBJECT_ATTRIBUTES: length, root, name.
+    let name = unsafe { attrs.add(2).read() as *const crate::rtl::Counted };
+    if h.is_null() || name.is_null() {
+        return 0xc000_000d;
+    }
+    let n = unsafe { (*name).wide() };
+    let is = |p: &str| n.len() >= p.len() && p.bytes().zip(&n).all(|(a, &b)| b < 128 && a.eq_ignore_ascii_case(&(b as u8)));
+    let r = if is("\\Device\\Afd") {
+        // A handle of its own that a completion port takes: NUL's.
+        let nul = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
+        unsafe { CreateFileW(nul.as_ptr(), 0xc000_0000, 3, 0, 3, 0, 0) }
+    } else if is("\\??\\") {
+        // FILE_SUPERSEDE, OPEN, CREATE, OPEN_IF, OVERWRITE, OVERWRITE_IF.
+        let how = [2, 3, 1, 4, 5, 2].get(disposition as usize).copied().unwrap_or(3);
+        let dir = if options & 0x40 == 0 { 0x0200_0000 } else { 0 };
+        let gone = if options & 0x1000 != 0 { 0x0400_0000 } else { 0 };
+        unsafe { CreateFileW(n.as_ptr().add(4), access, share, 0, how, fattr | dir | gone, 0) }
+    } else {
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    };
+    if r == usize::MAX {
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    unsafe {
+        *h = r;
+        if !iosb.is_null() {
+            *iosb = 0;
+            *iosb.add(1) = 1;
+        }
+    }
+    STATUS_SUCCESS
+}
+
+/// NtDeviceIoControlFile: IOCTL_AFD_POLL.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtDeviceIoControlFile(h: u32, event: u32, _apc: usize, cx: usize, iosb: usize, code: u32, inb: usize, inlen: u32, out: usize, _outlen: u32) -> u32 {
+    if code != 0x0001_2024 {
+        return 0xc000_0010; // STATUS_INVALID_DEVICE_REQUEST
+    }
+    let r = nt!("W32SOCK", "Rs2W32AfdPoll", (h: u32, cx: usize, iosb: usize, inb: usize, inlen: u32, out: usize));
+    if event != 0 && r != 0x103 {
+        unsafe { SetEvent(event) };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtCancelIoFileEx(h: u32, which: usize, iosb: *mut usize) -> u32 {
+    let r = nt!("W32SOCK", "Rs2W32AfdCancel", (h: u32, which: usize));
+    if !iosb.is_null() {
+        unsafe {
+            *iosb.cast::<u32>() = r;
+            *iosb.add(1) = 0;
+        }
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtCancelIoFile(h: u32, iosb: *mut usize) -> u32 {
+    unsafe { NtCancelIoFileEx(h, 0, iosb) }
+}
+
+// Keyed events: a release waits until somebody waits with its key.
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtCreateKeyedEvent(h: *mut usize, _access: u32, _attrs: usize, _flags: u32) -> u32 {
+    adv!("W32ADV", "OpenProcessToken", (_access: u32, _flags: u32, h: *mut usize))
+}
+
+fn keyed(key: usize, timeout: *const i64, release: u32) -> u32 {
+    // In 100 ns, negative: from now on.
+    let ms = if timeout.is_null() { u32::MAX } else { ((-unsafe { *timeout }).max(0).min(0x7fff_ffff_ffff) as u64).div_ceil(10_000).min(0xffff_fffe) as u32 };
+    nt!("W32KERN", "Rs2W32Keyed", (key: usize, ms: u32, release: u32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn NtWaitForKeyedEvent(_h: u32, key: usize, _alertable: u32, timeout: *const i64) -> u32 {
+    keyed(key, timeout, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn NtReleaseKeyedEvent(_h: u32, key: usize, _alertable: u32, timeout: *const i64) -> u32 {
+    keyed(key, timeout, 1)
+}

@@ -1,6 +1,6 @@
 //! Winsock 2's WSA* calls: sockets made with WSASocket, scatter/gather
-//! sends and receives (WSABUF {len, buf}; an OVERLAPPED is completed at
-//! once, its event set), events (Windows' manual-reset events), the
+//! sends and receives (WSABUF {len, buf}; with an OVERLAPPED they are
+//! ovl.rs's), events (Windows' manual-reset events), the
 //! WSAHton*/Ntoh* calls, addresses as strings, and the WSAIoctl codes
 //! programs probe.
 
@@ -32,32 +32,32 @@ pub unsafe extern "stdcall" fn WSAAccept(s: u32, addr: *mut u8, len: *mut i32, _
     unsafe { api::accept(s, addr, len) }
 }
 
-/// An OVERLAPPED done at once: Internal (status), InternalHigh (bytes),
-/// its event set.
-fn complete(ov: usize, bytes: u32, ok: bool) {
-    if ov == 0 {
-        return;
-    }
-    wrw(ov, 0, if ok { 0 } else { 0xc000_0001 });
-    wrw(ov, W, bytes as usize);
-    let ev = rd32(ov, 2 * W + 8);
-    if ev != 0 {
-        unsafe { SetEvent(ev) };
-    }
-}
-
 /// WSASend(s, bufs, count, sent, flags, overlapped, completion).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSASend(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, ov: usize, _cr: usize) -> i32 {
-    unsafe { WSASendTo(s, bufs, count, sent, flags, core::ptr::null(), 0, ov, 0) }
+pub unsafe extern "stdcall" fn WSASend(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, ov: usize, cr: usize) -> i32 {
+    unsafe { WSASendTo(s, bufs, count, sent, flags, core::ptr::null(), 0, ov, cr) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, to: *const u8, tolen: i32, ov: usize, _cr: usize) -> i32 {
+pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: *mut u32, flags: u32, to: *const u8, tolen: i32, ov: usize, cr: usize) -> i32 {
+    if ov != 0 {
+        let to = (!to.is_null() && tolen >= 16).then(|| unsafe { (to as *const [u8; 16]).read_unaligned() });
+        // (A connected socket's datagram: likewise in one piece.)
+        return ovl::submit(s, ovl::What::Send { bufs: ovl::buffers(bufs, count), flags, to }, ov, cr, sent);
+    }
+    let list = ovl::buffers(bufs, count);
+    if ovl::small(&list) {
+        let all = ovl::gather(&list);
+        let r = unsafe { api::sendto(s, all.as_ptr(), all.len() as i32, flags as i32, to, tolen) };
+        if r >= 0 && !sent.is_null() {
+            unsafe { *sent = r as u32 };
+        }
+        return r.min(0);
+    }
     let mut total = 0u32;
-    for i in 0..count as usize {
-        let (len, buf) = (rd32(bufs, 2 * W * i), rdw(bufs, 2 * W * i + W));
-        if len == 0 {
+    for (buf, len) in list {
+        let len = len as u32;
+        if len == 0 && count > 1 {
             continue;
         }
         let r = unsafe { api::sendto(s, buf as *const u8, len as i32, flags as i32, to, tolen) };
@@ -65,7 +65,6 @@ pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: 
             if total > 0 {
                 break;
             }
-            complete(ov, 0, false);
             return SOCKET_ERROR;
         }
         total += r as u32;
@@ -76,7 +75,6 @@ pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: 
     if !sent.is_null() {
         unsafe { *sent = total };
     }
-    complete(ov, total, true);
     0
 }
 
@@ -84,12 +82,16 @@ pub unsafe extern "stdcall" fn WSASendTo(s: u32, bufs: usize, count: u32, sent: 
 /// completion): one receive into the first buffer with room, as a
 /// stream gives what it has.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSARecv(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, ov: usize, _cr: usize) -> i32 {
-    unsafe { WSARecvFrom(s, bufs, count, got, flags, core::ptr::null_mut(), core::ptr::null_mut(), ov, 0) }
+pub unsafe extern "stdcall" fn WSARecv(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, ov: usize, cr: usize) -> i32 {
+    unsafe { WSARecvFrom(s, bufs, count, got, flags, core::ptr::null_mut(), core::ptr::null_mut(), ov, cr) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, from: *mut u8, fromlen: *mut i32, ov: usize, _cr: usize) -> i32 {
+pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: usize, count: u32, got: *mut u32, flags: *mut u32, from: *mut u8, fromlen: *mut i32, ov: usize, cr: usize) -> i32 {
+    if ov != 0 {
+        let fl = if flags.is_null() { 0 } else { unsafe { flags.replace(0) } };
+        return ovl::submit(s, ovl::What::Recv { bufs: ovl::buffers(bufs, count), flags: fl, from: from as usize, fromlen: fromlen as usize }, ov, cr, got);
+    }
     let fl = if flags.is_null() { 0 } else { (unsafe { *flags }) as i32 };
     let mut total = 0u32;
     for i in 0..count as usize {
@@ -102,7 +104,6 @@ pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: usize, count: u32, got:
             if total > 0 {
                 break;
             }
-            complete(ov, 0, false);
             return SOCKET_ERROR;
         }
         total += r as u32;
@@ -115,7 +116,6 @@ pub unsafe extern "stdcall" fn WSARecvFrom(s: u32, bufs: usize, count: u32, got:
     if !flags.is_null() {
         unsafe { *flags = 0 };
     }
-    complete(ov, total, true);
     0
 }
 
@@ -127,21 +127,6 @@ pub extern "stdcall" fn WSARecvDisconnect(s: u32, _data: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn WSASendDisconnect(s: u32, _data: usize) -> i32 {
     api::shutdown(s, 1)
-}
-
-/// WSAGetOverlappedResult: every operation is done when it returns.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn WSAGetOverlappedResult(_s: u32, ov: usize, bytes: *mut u32, _wait: i32, flags: *mut u32) -> i32 {
-    if ov == 0 {
-        return 0;
-    }
-    if !bytes.is_null() {
-        unsafe { *bytes = rd32(ov, W) };
-    }
-    if !flags.is_null() {
-        unsafe { *flags = 0 };
-    }
-    (rd32(ov, 0) == 0) as i32
 }
 
 // ---- Events ----
@@ -212,11 +197,36 @@ pub extern "stdcall" fn WSANtohs(_s: u32, v: u32, out: *mut u16) -> i32 {
 
 /// WSAIoctl(s, code, in, inlen, out, outlen, returned, overlapped,
 /// completion): FIONBIO, FIONREAD and SIOCATMARK as ioctlsocket; the
-/// extension functions (AcceptEx...) are not here.
+/// extension functions (AcceptEx...) are ovl.rs's.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: u32, outb: *mut u8, outlen: u32, returned: *mut u32, ov: usize, _cr: usize) -> i32 {
     if code == SIO_GET_EXTENSION_FUNCTION_POINTER {
-        return fail(WSAEOPNOTSUPP);
+        if inb.is_null() || inlen < 16 || outb.is_null() || (outlen as usize) < W {
+            return fail(WSAEFAULT);
+        }
+        let Some(f) = ovl::extension(inb as usize) else { return fail(WSAEINVAL) };
+        unsafe {
+            (outb as *mut usize).write_unaligned(f);
+            if !returned.is_null() {
+                *returned = W as u32;
+            }
+        }
+        ovl::at_once(s, ov, W as u32);
+        return 0;
+    }
+    // SIO_BASE_SOCKET, SIO_BSP_HANDLE_SELECT, _POLL: no provider is in
+    // between.
+    if matches!(code, 0x4800_0022 | 0x4800_001c | 0x4800_001d) {
+        if outb.is_null() || (outlen as usize) < crate::W {
+            return fail(WSAEFAULT);
+        }
+        unsafe {
+            (outb as *mut usize).write_unaligned(s as usize);
+            if !returned.is_null() {
+                *returned = crate::W as u32;
+            }
+        }
+        return 0;
     }
     let mut v: u32 = if !inb.is_null() && inlen >= 4 { rd32(inb as usize, 0) } else { 0 };
     let r = unsafe { api::ioctlsocket(s, code, &mut v) };
@@ -231,7 +241,7 @@ pub unsafe extern "stdcall" fn WSAIoctl(s: u32, code: u32, inb: *mut u8, inlen: 
     } else if !returned.is_null() {
         unsafe { *returned = 0 };
     }
-    complete(ov, 0, true);
+    ovl::at_once(s, ov, 0);
     0
 }
 

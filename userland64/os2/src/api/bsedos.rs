@@ -408,6 +408,8 @@ unsafe extern "C" {
     pub fn DosWaitChild(action: ULONG, option: ULONG, pres: PRESULTCODES, ppid: PPID, pid: PID) -> APIRET;
     #[link_name = "DOSCALLS.235"]
     pub fn DosKillProcess(action: ULONG, pid: PID) -> APIRET;
+    #[link_name = "DOSCALLS.460"]
+    pub fn DosVerifyPidTid(pid: PID, tid: TID) -> APIRET;
     #[link_name = "DOSCALLS.236"]
     pub fn DosSetPriority(scope: ULONG, ulClass: ULONG, delta: LONG, PorTid: ULONG) -> APIRET;
     #[link_name = "DOSCALLS.232"]

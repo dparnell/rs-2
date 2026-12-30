@@ -63,6 +63,7 @@ DLLS = [
     # Network DDE (Office 2000's SQLSTR.DLL refuses to load without it).
     ("NDDEAPI", "nddeapi"),
     ("BCRYPT", "bcrypt"), ("DWMAPI", "dwmapi"), ("PROPSYS", "propsys"),
+    ("NCRYPT", "ncrypt"), ("WINSCARD", "winscard"), ("DBGENG", "dbgeng"),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,
@@ -164,6 +165,8 @@ def fail_value(dll, name, ty):
         return 0
     if ty == "HRESULT":
         return E_NOTIMPL
+    if ty == "NTSTATUS":
+        return 0xC0000002  # STATUS_NOT_IMPLEMENTED
     if ty == "LSTATUS" or (dll == "ADVAPI32" and name.startswith("Reg") and ty == "LONG"):
         return ERROR_CALL_NOT_IMPLEMENTED
     if ty in ("MMRESULT", "MCIERROR"):

@@ -14,6 +14,8 @@
 //! - events.rs: WSAAsyncSelect (window messages) and WSAEventSelect
 //!   (events), seen to by a thread of the DLL's;
 //! - iphlp.rs: IPHLPAPI's interface, route and DNS tables;
+//! - ovl.rs: receives, sends, accepts and connects with an OVERLAPPED;
+//! - unix.rs: AF_UNIX stream sockets, and the list of protocols;
 //! - ws2.rs: Winsock 2's WSA* calls (scatter/gather, events, WSAIoctl).
 //!
 //! Errors: Winsock's codes are 10000 plus the BSD errno, as tcpipcore
@@ -29,12 +31,15 @@
 extern crate alloc;
 extern crate os2;
 
+mod afd;
 mod api;
 mod db;
 mod events;
 mod iphlp;
+mod ovl;
 #[cfg(target_arch = "x86")]
 mod thunks;
+mod unix;
 mod ws2;
 
 #[cfg(target_arch = "x86_64")]

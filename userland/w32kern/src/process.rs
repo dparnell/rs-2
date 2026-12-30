@@ -89,6 +89,16 @@ pub fn init() {
         env.push(s.to_vec());
         p = unsafe { p.add(s.len() + 1) };
     }
+    // What every 64-bit program finds in Windows' environment.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let win = crate::misc::windows_path(env.iter().find(|e| key_of(e).eq_ignore_ascii_case(b"WINDIR") || key_of(e).eq_ignore_ascii_case(b"SystemRoot")).map(|e| e[key_of(e).len() + 1..].to_vec()));
+        for (name, v) in [(&b"SystemRoot"[..], &win[..]), (b"windir", &win), (b"SystemDrive", &win[..2]), (b"PROCESSOR_ARCHITECTURE", b"AMD64"), (b"OS", b"Windows_NT")] {
+            if !env.iter().any(|e| key_of(e).eq_ignore_ascii_case(name)) {
+                env.push([name, b"=", v].concat());
+            }
+        }
+    }
     // The starter's STARTUPINFO show state travels as SHOW_VAR (a
     // shortcut's "Run" setting, CreateProcess's wShowWindow); the
     // program does not see it, and its own children do not inherit it.
@@ -451,6 +461,9 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         cands.insert(0, n);
     }
     if name.contains(&b'\\') || name.contains(&b'/') || name.contains(&b':') {
+        if let Some(p) = cands.iter().find_map(|c| system_exe(c)) {
+            return Some(p);
+        }
         if let Some(c) = cands.iter().find(|c| exists(c)) {
             return Some(crate::file::full_path(c));
         }
@@ -483,6 +496,86 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     find_program(base)
+}
+
+/// A program of Windows' system directory (`C:\\WIN32\\System32\\cmd.exe`)
+/// that is not there but in rs2's \\OS2 or \\RS2: its file. Programs look
+/// whether there is one (IntelliJ, for the shells it offers). Only for
+/// questions: what writes or deletes must not reach rs2's own.
+pub(crate) fn system_exe(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
+    let dir = name[..name.len() - base.len()].strip_suffix(b"\\").or_else(|| name[..name.len() - base.len()].strip_suffix(b"/"))?;
+    let sub = dir.rsplit(|&c| c == b'\\' || c == b'/').next()?;
+    if base.len() < 5 || !base[base.len() - 4..].eq_ignore_ascii_case(b".EXE") || ![&b"SYSTEM32"[..], b"SYSTEM64", b"SYSWOW64"].iter().any(|s| sub.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let parent = &dir[..dir.len() - sub.len()];
+    if !parent[..parent.len().saturating_sub(1)].eq_ignore_ascii_case(&crate::misc::windows_dir()) {
+        return None;
+    }
+    let there = |p: &[u8]| {
+        let mut st = [0u8; 24];
+        unsafe { os2::DosQueryPathInfo(z(p).as_ptr(), 1, st.as_mut_ptr(), 24) == 0 }
+    };
+    if there(name) {
+        return None;
+    }
+    let drive = b'A' + crate::file::boot_drive() as u8 - 1;
+    [&b":\\OS2\\"[..], b":\\RS2\\"].iter().map(|d| [&[drive], *d, base].concat()).find(|p| there(p))
+}
+
+/// The prompt of a CMD in a pseudo console: without $i, OS/2's line of
+/// help over the top line of the screen, which there is the program's.
+fn plain_prompt(env: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < env.len() && env[at] != 0 {
+        let end = at + env[at..].iter().position(|&c| c == 0).unwrap_or(env.len() - at);
+        if env[at..end].len() > 7 && env[at..at + 7].eq_ignore_ascii_case(b"PROMPT=") {
+            let mut v = Vec::new();
+            let mut i = at + 7;
+            while i < end {
+                let n = if env[i] == b'$' && i + 1 < end { 2 } else { 1 };
+                if n == 1 || !env[i + 1].eq_ignore_ascii_case(&b'i') {
+                    v.extend_from_slice(&env[i..i + n]);
+                }
+                i += n;
+            }
+            env.splice(at + 7..end, v);
+            return;
+        }
+        at = end + 1;
+    }
+}
+
+/// A Windows system DLL asked for as a file of the system directory
+/// (`C:\\WIN32\\System32\\kernel32.dll`), where there is none: the DLL of
+/// rs2's that is it. (LoadLibrary goes by the name alone.)
+pub(crate) fn system_dll(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\').next().unwrap_or(name);
+    if base.len() < 5 || !base[base.len() - 4..].eq_ignore_ascii_case(b".DLL") || base.contains(&b'*') {
+        return None;
+    }
+    let dir = name[..name.len() - base.len()].strip_suffix(b"\\")?;
+    let sub = dir.rsplit(|&c| c == b'\\').next()?;
+    if ![&b"SYSTEM32"[..], b"SYSTEM64", b"SYSWOW64"].iter().any(|s| sub.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let win = crate::misc::windows_dir();
+    if !dir[..dir.len() - sub.len()].strip_suffix(b"\\")?.eq_ignore_ascii_case(&win) {
+        return None;
+    }
+    // (One there are only stubs for is W32STUB. MAPI32 is a mail
+    // client's.)
+    if base.eq_ignore_ascii_case(b"MAPI32.DLL") {
+        return None;
+    }
+    let m = win32_module(base).or_else(|| (stub_index(base) != 0).then_some(b"W32STUB"))?;
+    let mut st = [0u8; 24];
+    if unsafe { os2::DosQueryPathInfo(z(name).as_ptr(), 1, st.as_mut_ptr(), 24) } == 0 {
+        return None;
+    }
+    let at: &[u8] = if cfg!(target_arch = "x86_64") { b":\\RS2\\DLL64\\" } else { b":\\OS2\\DLL\\" };
+    Some([&[b'A' + crate::file::boot_drive() as u8 - 1], at, m, b".DLL"].concat())
 }
 
 /// Split a command line into its program and the rest.
@@ -641,6 +734,20 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, v);
     }
+    // EXTENDED_STARTUPINFO_PRESENT with a pseudo console: the child's.
+    let mut pty = None;
+    if flags & 0x8_0000 != 0 && !si.is_null() {
+        let list = unsafe { *(si.byte_add(si::SIZE) as *const *const u8) };
+        if let Some(h) = unsafe { crate::vista::attribute(list, crate::vista::ATTRIBUTE_PSEUDOCONSOLE) } {
+            pty = crate::pseudocon::session(h);
+            if pty.is_none() {
+                return fail(err::INVALID_HANDLE, FALSE);
+            }
+            if is_cmd {
+                plain_prompt(&mut env_b);
+            }
+        }
+    }
     let mut slots = Vec::new();
     if inherit != 0 {
         let (var, s) = handles::for_child();
@@ -673,7 +780,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // for their end until the child is gone, which for MSPDBSRV.EXE
     // would be minutes after the compiler's: it gets NUL.
     let uses_std = unsafe { si_flags(si) } & 0x100 != 0;
-    if flags & 0x0800_0018 != 0 && !uses_std {
+    if flags & 0x0800_0018 != 0 && !uses_std && pty.is_none() {
         for (i, save) in saved.iter_mut().enumerate() {
             let (mut ty, mut attr) = (0, 0);
             if unsafe { os2::DosQueryHType(i as u32, &mut ty, &mut attr) } != 0 || ty & 0xff != 2 {
@@ -705,6 +812,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     let debug = flags & 3 != 0;
     // (0x100, rs2's: only handles 0 to 2 are inherited.)
     let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT } | if inherit == 0 { 0x100 } else { 0 };
+    // (0x200, 0x400, rs2's too: in this session, with the standard handles
+    // given or the session's console.)
+    let mode = mode | pty.map_or(0, |sid| 0x200 | sid << 16 | if uses_std { 0x400 } else { 0 });
     let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, mode, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
     if let Some(d) = old_dir {
         unsafe { crate::file::SetCurrentDirectoryA(z(&d).as_ptr()) };
@@ -907,7 +1017,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     match &b[..] {
         b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
         b"WINMM" => Some(b"W32MM"),
-        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" => Some(b"W32ADV"),
+        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
@@ -929,7 +1039,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" | b"VCRUNTIME140" | b"VCRUNTIME140_1" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
@@ -976,32 +1086,41 @@ fn w32stub() -> u32 {
 
 /// The pseudo handle of a system DLL rs2 has only stubs for.
 pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
+    match stub_index(name) {
+        0 => None,
+        i => Some(crate::facade::handle(w32stub(), i, &base_name(name))),
+    }
+}
+
+/// The number W32STUB knows a system DLL by; 0: no such DLL.
+fn stub_index(name: &[u8]) -> u32 {
     let hm = w32stub();
     let mut pfn = 0usize;
     if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDll\0".as_ptr(), &mut pfn) } != 0 {
-        return None;
+        return 0;
     }
     let f: unsafe extern "C" fn(*const u8) -> u32 = unsafe { core::mem::transmute(pfn) };
-    let b = z(&base_name(name));
-    match unsafe { f(b.as_ptr()) } {
-        0 => None,
-        i => Some(crate::facade::handle(hm, i, &b[..b.len() - 1])),
-    }
+    unsafe { f(z(&base_name(name)).as_ptr()) }
 }
 
 /// The stub of function `name` of the DLL of a pseudo handle.
 fn stub_proc(h: u32, name: *const u8) -> u32 {
+    match stub_dll_name(crate::facade::find(h).map_or(0, |x| x.stub)) {
+        Some(dll) if name as usize >= 0x10000 => stub_named(dll, name),
+        _ => fail(err::PROC_NOT_FOUND, 0),
+    }
+}
+
+/// The name of the system DLL W32STUB knows by number `i` (from 1).
+fn stub_dll_name(i: u32) -> Option<&'static [u8]> {
     let hm = w32stub();
     let mut pfn = 0usize;
-    if hm == 0 || (name as usize) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
-        return fail(err::PROC_NOT_FOUND, 0);
+    if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
+        return None;
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
-    let dll = unsafe { f(crate::facade::find(h).map_or(0, |x| x.stub)) };
-    if dll.is_null() {
-        return fail(err::PROC_NOT_FOUND, 0);
-    }
-    stub_named(unsafe { cstr(dll) }, name)
+    let dll = unsafe { f(i) };
+    (!dll.is_null()).then(|| unsafe { cstr(dll) })
 }
 
 /// W32STUB's stub "DLL.name", or 0 (PROC_NOT_FOUND).
@@ -1414,6 +1533,11 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usiz
             let p = stub_named(b"WS2_32", name);
             let p = if p != 0 { p } else { stub_named(b"WSOCK32", name) };
             return if p != 0 { p as usize } else { stub_named(b"IPHLPAPI", name) as usize };
+        }
+        // W32STUB by its own path (what Java makes of
+        // <system>\winhttp.dll): the function of whichever DLL has it.
+        if is_module(hmte, b"W32STUB\0") {
+            return (1..).map_while(stub_dll_name).map(|d| stub_named(d, name) as usize).find(|&p| p != 0).unwrap_or(0);
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }

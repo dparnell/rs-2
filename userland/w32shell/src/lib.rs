@@ -27,6 +27,7 @@ mod autocomp;
 mod browse;
 mod cpl;
 mod exec;
+mod filedlg;
 mod folder;
 mod info;
 mod link;

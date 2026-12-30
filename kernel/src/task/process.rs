@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::thread::Thread;
 use super::{sched, WaitQueue};
-use crate::arch::gdt::{TIB_SEL, USER_CS, USER_DS};
+use crate::arch::gdt::{TEB_SEL, TIB_SEL, USER_CS, USER_DS};
 use crate::arch::idt::TrapFrame;
 use crate::fs::Handle;
 use crate::loader::{self, Module};
@@ -168,6 +168,10 @@ pub struct Process {
     pub session: AtomicU32,
     /// Signal waiting for delivery to thread 1.
     pub pending_signal: SpinLock<Option<u32>>,
+    /// Rs2ChildSignal: thread 1 gets an exception when a child whose result
+    /// can be collected ends; and one that has ended since.
+    pub child_signal: AtomicBool,
+    pub child_ended: AtomicBool,
     /// 16-bit signal handlers: (far handler, action) per signal number.
     pub signals: SpinLock<[(u32, u32); 8]>,
     /// Open directory searches (DosFindFirst handles).
@@ -203,9 +207,6 @@ pub struct Process {
     /// first page, then two pages for each thread's TEB (0: not Win64).
     /// Its dispatcher is `w32_dispatch` too.
     pub w64: AtomicU32,
-    /// The selectors of its TEBs, for GS (thread ID, selector). Threads
-    /// with a used ID get the same again.
-    pub w64_gs: SpinLock<Vec<(u32, u16)>>,
     /// A 32-bit program that loaded 64-bit DLLs (Rs2LoadModule64): it has
     /// the 64-bit PIB and TIBs too.
     pub host64: AtomicBool,
@@ -435,6 +436,8 @@ fn make(m: Made) -> Arc<Process> {
         session: AtomicU32::new(m.session),
         signals: SpinLock::new([(0, 0); 8]),
         pending_signal: SpinLock::new(None),
+        child_signal: AtomicBool::new(false),
+        child_ended: AtomicBool::new(false),
         sig_held: AtomicU32::new(0),
         sig_focus: AtomicU32::new(0),
         tls_used: SpinLock::new([0; TLS_DWORDS64 / 64]),
@@ -450,7 +453,6 @@ fn make(m: Made) -> Arc<Process> {
         w32: AtomicU32::new(m.w32),
         w32_dispatch: AtomicU32::new(0),
         w64: AtomicU32::new(m.w64),
-        w64_gs: SpinLock::new(Vec::new()),
         host64: AtomicBool::new(false),
     });
     AddressSpace::settle(&proc.space);
@@ -883,7 +885,8 @@ impl Process {
         Ok(t)
     }
 
-    /// Make the 64-bit TEB of a new thread, and the selector its GS holds.
+    /// Make the 64-bit TEB of a new thread; its GS is the selector whose
+    /// base every thread switch sets (gdt::TEB_SEL).
     fn new_teb64(&self, t: &Thread, w64: u32, stack_bottom: u32, stack_top: u32) -> Result<(), u32> {
         let teb = teb64(w64, t.tid);
         let mut sp = self.space.lock();
@@ -895,18 +898,7 @@ impl Process {
         write_u64s(&mut sp, teb + teb64::CLIENT_PID, &[self.pid as u64, t.tid as u64]);
         write_u64s(&mut sp, teb + teb64::PEB, &[w64 as u64]);
         write_u64s(&mut sp, teb + teb64::DEALLOCATION_STACK, &[stack_bottom as u64]);
-        let mut known = self.w64_gs.lock();
-        let sel = match known.iter().find(|k| k.0 == t.tid) {
-            Some(k) => k.1,
-            None => {
-                let sel = sp.alias(teb, 0xffff, SegKind::Data).map_err(|e| e.code())?;
-                // Writable (alias() makes it read-only).
-                sp.ldt[(sel >> 3) as usize] |= 1 << 41;
-                known.push((t.tid, sel));
-                sel
-            }
-        };
-        t.user_frame().gs = sel as u64;
+        t.user_frame().gs = TEB_SEL as u64;
         Ok(())
     }
 
@@ -1167,6 +1159,9 @@ impl Process {
         loader::discard_unused();
         // Kept for DosWaitChild only while the parent is alive to collect it.
         let keep = parent.as_ref().is_some_and(|pp| pp.exit_info().is_none()) && !self.detached.load(Ordering::Relaxed) && !self.abandoned.load(Ordering::SeqCst);
+        if let Some(pp) = parent.as_ref().filter(|_| keep) {
+            crate::api::signal::child_ended(pp);
+        }
         // Our own children that ended and were never collected go now.
         for q in all() {
             if q.ppid == self.pid && q.finished.load(Ordering::Acquire) {
@@ -1193,13 +1188,18 @@ impl Process {
     /// Free every memory object of an ended process. The address space
     /// itself (now empty) stays as long as the process object.
     fn release_memory(&self) {
+        crate::vmfile::sync_all(self);
         // One object per turn of the lock: there may be hundreds of MB.
         loop {
             let mut sp = self.space.lock();
             if let Some(b) = sp.regions.keys().next().copied() {
                 let _ = sp.free(b);
             } else if let Some(b) = sp.high64.keys().next().copied() {
+                let file = sp.take_file(b);
                 let _ = sp.release64(b);
+                // (Closing it may sleep.)
+                drop(sp);
+                drop(file);
             } else {
                 break;
             }

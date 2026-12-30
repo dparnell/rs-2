@@ -111,7 +111,7 @@ fn is_w32(p: &Process) -> bool {
 }
 
 /// A 32- or 64-bit Windows program.
-fn is_windows(p: &Process) -> bool {
+pub fn is_windows(p: &Process) -> bool {
     is_w32(p) || p.w64.load(Ordering::Relaxed) != 0
 }
 

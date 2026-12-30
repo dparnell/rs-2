@@ -4,8 +4,8 @@
 //! layer over it in the same process: every export calls the 32-bit
 //! function of the same name in compatibility mode ([`call32`]), with the
 //! arguments as 32-bit values. Memory above 4 GB (DosAllocMem with
-//! OBJ_ANY) is out of the 32-bit PMWIN's reach: a pointer argument above
-//! 4 GB, or an MPARAM that is not a 32-bit value, makes the call fail
+//! OBJ_ANY) is out of the 32-bit PMWIN's reach: strings are copied
+//! ([`call32_strings`]); another pointer argument above 4 GB, or an MPARAM that is not a 32-bit value, makes the call fail
 //! (0, PMERR_INVALID_PARAMETERS) instead of being truncated ([`fits`]). Window procedures go the other way through 32-bit stubs that
 //! switch to long mode ([`to32`], `rs2_entry64`), and 32-bit procedures
 //! PMWIN hands out (WinSubclassWindow's old procedure) get 64-bit stubs
@@ -29,14 +29,14 @@ use os2::*;
 // special: DevOpenDC WinDefWindowProc WinDefDlgProc WinFileDlg
 
 macro_rules! thunks {
-    ($($name:ident [$ptr:literal, $mp:literal] ($($a:ident)*);)*) => {$(
+    ($($name:ident [$ptr:literal, $mp:literal, $str:literal, $count:literal] ($($a:ident)*);)*) => {$(
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name($($a: u64),*) -> u64 {
             static ADDR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            if !crate::fits($ptr, $mp, &[$($a),*]) {
-                return crate::refuse();
-            }
             let f = crate::proc32(&ADDR, concat!(stringify!($name), "\0"));
+            if !crate::fits($ptr, $mp, &[$($a),*]) {
+                return unsafe { crate::call32_strings(f, $ptr, $mp, $str, $count, &mut [$($a),*]) };
+            }
             crate::call32(f, &[$($a as u32),*]) as u64
         }
     )*};
@@ -63,6 +63,77 @@ fn low(p: u64) -> bool {
 /// An MPARAM as a 32-bit value, if it is one.
 fn mp32(v: u64) -> Option<u32> {
     (v <= u32::MAX as u64 || v as i32 as i64 as u64 == v).then_some(v as u32)
+}
+
+/// Copies below 4 GB of a call's strings, whose length is known: the short
+/// ones on the stack (which 32-bit code runs on, so it is below 4 GB).
+struct Strings {
+    buf: [u8; 1024],
+    used: usize,
+    more: [*mut core::ffi::c_void; 4],
+}
+
+impl Strings {
+    fn new() -> Self {
+        Strings { buf: [0; 1024], used: 0, more: [core::ptr::null_mut(); 4] }
+    }
+
+    /// The string at `p` where 32-bit code can read it: `count` bytes, or
+    /// up to its NUL.
+    unsafe fn low(&mut self, p: u64, count: Option<usize>) -> Option<u64> {
+        if low(p) {
+            return Some(p);
+        }
+        let from = p as *const u8;
+        let n = count.unwrap_or_else(|| unsafe { core::ffi::CStr::from_ptr(from.cast()) }.to_bytes_with_nul().len());
+        let to = if n <= self.buf.len() - self.used {
+            let to = unsafe { self.buf.as_mut_ptr().add(self.used) };
+            self.used += n;
+            to
+        } else {
+            let slot = self.more.iter_mut().find(|m| m.is_null())?;
+            let n = u32::try_from(n).ok()?;
+            if unsafe { DosAllocMem(slot, n, PAG_COMMIT | PAG_READ | PAG_WRITE) } != 0 {
+                *slot = core::ptr::null_mut();
+                return None;
+            }
+            (*slot).cast()
+        };
+        unsafe { core::ptr::copy_nonoverlapping(from, to, n) };
+        Some(to as u64)
+    }
+}
+
+impl Drop for Strings {
+    fn drop(&mut self) {
+        for &m in self.more.iter().filter(|m| !m.is_null()) {
+            unsafe { DosFreeMem(m) };
+        }
+    }
+}
+
+/// A thunk's call whose arguments do not fit as they are: its strings
+/// (bit n of `strings`; with `count` = m + 1, argument m is their length,
+/// or -1) are copied below 4 GB.
+#[cold]
+#[inline(never)]
+pub unsafe fn call32_strings(f: u32, ptr: u32, mp: u32, strings: u32, count: usize, args: &mut [u64]) -> u64 {
+    let mut s = Strings::new();
+    let n = if count == 0 { None } else { usize::try_from(args[count - 1] as i32).ok() };
+    for i in (0..args.len()).filter(|i| strings & (1 << i) != 0) {
+        match unsafe { s.low(args[i], n) } {
+            Some(p) => args[i] = p,
+            None => return refuse(),
+        }
+    }
+    if args.len() > 16 || !fits(ptr, mp, args) {
+        return refuse();
+    }
+    let mut a = [0u32; 16];
+    for (a, &v) in a.iter_mut().zip(args.iter()) {
+        *a = v as u32;
+    }
+    call32(f, &a[..args.len()]) as u64
 }
 
 const PMERR_INVALID_PARAMETERS: u32 = 0x1208;
@@ -496,9 +567,8 @@ extern "C" fn rs2_proc4(target: u32, hwnd: u64, msg: u64, mp1: u64, mp2: u64) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn WinRegisterClass(hab: u64, class: u64, pfn: u64, style: u64, cb: u64) -> u64 {
-    if !low(class) {
-        return refuse();
-    }
+    let mut strings = Strings::new();
+    let Some(class) = (unsafe { strings.low(class, None) }) else { return refuse() };
     call32(target!("WinRegisterClass"), &[hab as u32, class as u32, to32(pfn), style as u32, cb as u32]) as u64
 }
 
@@ -698,9 +768,8 @@ pub unsafe extern "C" fn WinCallMsgFilter(hab: u64, pq: u64, msgf: u64) -> u64 {
 /// CLASSINFO: { ULONG flClassStyle; PFNWP pfnWindowProc; ULONG cbWindowData }.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn WinQueryClassInfo(hab: u64, class: u64, pci: u64) -> u64 {
-    if !low(class) {
-        return refuse();
-    }
+    let mut strings = Strings::new();
+    let Some(class) = (unsafe { strings.low(class, None) }) else { return refuse() };
     let mut ci = [0u32; 3];
     let r = call32(target!("WinQueryClassInfo"), &[hab as u32, class as u32, ci.as_mut_ptr() as u32]);
     if r != 0 && pci != 0 {

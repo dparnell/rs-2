@@ -12,8 +12,8 @@
 //! 0x20000000  end of the tiled region; high private arena, bottom up
 //!     ...
 //!             high shared arena, top down
-//! limit       VIRTUALADDRESSLIMIT (default 1 GB): above it only big stacks of
-//!             64-bit programs' threads
+//! limit       VIRTUALADDRESSLIMIT (default 1 GB): above it only big stacks and
+//!             big blocks of 64-bit programs
 //! ```
 //!
 //! Every memory object starts on a 64 KB boundary. LDT entry `n` describes
@@ -107,6 +107,35 @@ fn high_private_ends() -> &'static SpinLock<BTreeMap<u64, u32>> {
     &ENDS
 }
 
+/// The private objects in the low shared arena's range, (base, page-table
+/// root) to end, of every address space: private memory growing up from
+/// the bottom gets there, and a shared object or DLL must be at an address
+/// free in every process. Taken after the shared arena lock, never before.
+fn low_private() -> &'static SpinLock<BTreeMap<(u32, u64), u32>> {
+    static LOW: SpinLock<BTreeMap<(u32, u64), u32>> = SpinLock::new(BTreeMap::new());
+    &LOW
+}
+
+/// Their ranges (base, size), those of one address space if `root` is not 0.
+fn low_taken(root: u64) -> Vec<(u32, u32)> {
+    low_private().lock().iter().filter(|(k, _)| root == 0 || k.1 == root).map(|(&(b, _), &e)| (b, e - b)).collect()
+}
+
+/// The highest start in `lo..top` for `span` free bytes, none of them in
+/// the `taken` ranges (base, size).
+fn highest_gap(mut taken: Vec<(u32, u32)>, lo: u32, mut top: u32, span: u32) -> Option<u32> {
+    // By their ends, from the top: once one ends below the place, so do
+    // the rest. (They may overlap.)
+    taken.sort_unstable_by_key(|t| core::cmp::Reverse(t.0 + t.1));
+    for (b, s) in taken {
+        if top.checked_sub(span)? >= b + s {
+            break;
+        }
+        top = top.min(b);
+    }
+    top.checked_sub(span).filter(|&b| b >= lo)
+}
+
 /// Lowest high shared reservation (the ceiling of high private objects).
 fn lowest_high_shared(a: &BTreeMap<u32, u32>) -> u32 {
     a.range(HIGH_BASE..).next().map_or(limit(), |(&b, _)| b)
@@ -131,6 +160,8 @@ pub mod pag {
     /// rs2's own: the object is never swapped out (swap.rs). Something
     /// knows its frames, or touches it where it cannot wait.
     pub const FIXED: u32 = 0x8000_0000;
+    /// rs2's own: a DLL's data of this process (alloc_instance).
+    pub const INSTANCE: u32 = 0x4000_0000;
 }
 
 /// How the tiles of an object are described in the LDT.
@@ -374,25 +405,39 @@ pub fn reserve_shared_group(objs: &[(u32, u32)]) -> Option<u32> {
     let hi = objs.iter().map(|&(b, s)| b as u64 + s.max(1).next_multiple_of(TILE) as u64).max()?;
     let span = u32::try_from(hi - lo as u64).ok()?;
     let mut a = shared_arena().lock();
-    let keep = (DLL_WINDOW.0, DLL_WINDOW.1);
-    for avoid in [Some(keep), None] {
-        let mut top = GATE_BASE;
-        loop {
-            let Some(base) = top.checked_sub(span).filter(|&b| b >= SHARED_FLOOR) else { break };
-            let taken = a.iter().map(|(&b, &s)| (b, s)).chain(avoid.map(|(lo, hi)| (lo, hi - lo)));
-            match taken.filter(|&(b, s)| base < b + s && b < base + span).map(|(b, _)| b).min() {
-                Some(b) => top = b,
-                None => {
-                    let delta = base.wrapping_sub(lo);
-                    for &(b, s) in objs {
-                        a.insert(b.wrapping_add(delta), s.max(1).next_multiple_of(TILE));
-                    }
-                    return Some(delta);
-                }
-            }
+    let mut found = None;
+    for (window, others) in PLACES {
+        let base = highest_gap(low_ranges(&a, window, others), SHARED_FLOOR, GATE_BASE, span);
+        if base.is_some() {
+            found = base;
+            break;
         }
     }
-    None
+    let delta = found?.wrapping_sub(lo);
+    for &(b, s) in objs {
+        a.insert(b.wrapping_add(delta), s.max(1).next_multiple_of(TILE));
+    }
+    Some(delta)
+}
+
+/// Where a shared object may go in the low arena, tried in this order: with
+/// the window for DLLs that ask for their own base kept free, and other
+/// processes' private objects. (The arena full, these may be in the way
+/// when such a process wants the DLL too: attach() then refuses it.)
+const PLACES: [(bool, bool); 3] = [(true, true), (false, true), (false, false)];
+
+/// What is taken there: the reservations and this process's private
+/// objects, the window's range and the other processes' objects if so.
+fn low_ranges(a: &BTreeMap<u32, u32>, window: bool, others: bool) -> Vec<(u32, u32)> {
+    let mut v: Vec<(u32, u32)> = a.iter().map(|(&b, &s)| (b, s)).collect();
+    if window {
+        v.push((DLL_WINDOW.0, DLL_WINDOW.1 - DLL_WINDOW.0));
+    }
+    let root = crate::smp::this().space_root.load(core::sync::atomic::Ordering::Relaxed);
+    if others || root != 0 {
+        v.extend(low_taken(if others { 0 } else { root }));
+    }
+    v
 }
 
 fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
@@ -412,6 +457,11 @@ fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
             return None;
         }
         let end = base.checked_add(size)?;
+        // (This process's own memory there.)
+        let root = crate::smp::this().space_root.load(core::sync::atomic::Ordering::Relaxed);
+        if root != 0 && low_taken(root).iter().any(|&(b, s)| base < b + s && b < end) {
+            return None;
+        }
         let ok = if base >= HIGH_BASE { base >= high_floor() && end <= limit() } else { end <= TILED_TOP };
         if !ok {
             return None;
@@ -419,25 +469,14 @@ fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
         a.insert(base, size);
         return Some(base);
     }
-    let (top, floor) = if high { (limit(), high_floor()) } else { (GATE_BASE, SHARED_FLOOR) };
-    // Anywhere: first outside the window kept for DLLs that ask for their
-    // own base there, then (the arena full) in it.
-    let keep = (!high).then_some((DLL_WINDOW.0, DLL_WINDOW.1));
-    for avoid in [keep, None] {
-        let mut top = top;
-        loop {
-            let Some(base) = top.checked_sub(size).filter(|&b| b >= floor) else { break };
-            let taken = a.iter().map(|(&b, &s)| (b, s)).chain(avoid.map(|(lo, hi)| (lo, hi - lo)));
-            match taken.filter(|&(b, s)| base < b + s && b < base + size).map(|(b, _)| b).min() {
-                Some(b) => top = b,
-                None => {
-                    a.insert(base, size);
-                    return Some(base);
-                }
-            }
-        }
-    }
-    None
+    // Anywhere, from the top.
+    let base = if high {
+        highest_gap(a.iter().map(|(&b, &s)| (b, s)).collect(), high_floor(), limit(), size)
+    } else {
+        PLACES.iter().find_map(|&(window, others)| highest_gap(low_ranges(&a, window, others), SHARED_FLOOR, GATE_BASE, size))
+    }?;
+    a.insert(base, size);
+    Some(base)
 }
 
 /// The shared arena's range kept for Win32 DLLs that ask for their own
@@ -460,10 +499,11 @@ pub const WIN16_DLL_TOP: u32 = 0x1000_0000;
 pub fn reserve_win16(size: u32) -> Option<u32> {
     let size = size.checked_next_multiple_of(TILE).filter(|&s| s <= WIN16_DLL_TOP - WIN16_DLL_BASE)?;
     let mut a = shared_arena().lock();
+    let taken = low_ranges(&a, false, true);
     let mut base = WIN16_DLL_BASE;
     while base + size <= WIN16_DLL_TOP {
-        match a.iter().find(|&(&b, &s)| base < b + s && b < base + size) {
-            Some((&b, &s)) => base = (b + s).next_multiple_of(TILE),
+        match taken.iter().find(|&&(b, s)| base < b + s && b < base + size) {
+            Some(&(b, s)) => base = (b + s).next_multiple_of(TILE),
             None => {
                 a.insert(base, size);
                 return Some(base);
@@ -642,9 +682,13 @@ impl AddressSpace {
 
     /// Find room for `size` bytes in the private arena.
     pub fn find_private(&self, size: u32) -> Option<u32> {
+        self.find_private_below(size, TILED_TOP)
+    }
+
+    fn find_private_below(&self, size: u32, top: u32) -> Option<u32> {
         let size = size.checked_next_multiple_of(TILE)?;
         let mut base = ARENA_START;
-        while base.checked_add(size)? <= TILED_TOP {
+        while base.checked_add(size)? <= top {
             let end = base + size;
             // Regions are disjoint and sorted: if the last one starting
             // below `end` reaches past `base`, no window starting before
@@ -670,6 +714,9 @@ impl AddressSpace {
             r.seg_limit = None;
         }
         self.write_descriptors(&r);
+        if matches!(r.backing, Backing::Private) && r.base < HIGH_BASE && r.reserved_end() > SHARED_FLOOR {
+            low_private().lock().insert((r.base, self.root), r.reserved_end());
+        }
         self.regions.insert(r.base, r);
     }
 
@@ -703,14 +750,16 @@ impl AddressSpace {
     /// VIRTUALADDRESSLIMIT and 4 GB, where nothing else is (the limit is
     /// for 32-bit programs), else in the high arena.
     pub fn alloc_stack64(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
+        self.alloc_above(size, flags).or_else(|_| self.alloc_high(size, flags))
+    }
+
+    /// Allocate between VIRTUALADDRESSLIMIT and 4 GB.
+    pub fn alloc_above(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
         let size = whole_pages(size)?;
-        match self.first_gap(limit(), LIMIT_MAX_MB << 20, size.next_multiple_of(TILE)) {
-            Some(base) => {
-                self.insert_high(base, size, flags)?;
-                Ok(base)
-            }
-            None => self.alloc_high(size, flags),
-        }
+        let span = size.checked_next_multiple_of(TILE).ok_or(VmError::NoMemory)?;
+        let base = self.first_gap(limit(), LIMIT_MAX_MB << 20, span).ok_or(VmError::NoMemory)?;
+        self.insert_high(base, size, flags)?;
+        Ok(base)
     }
 
     /// The first free `span` bytes from `lo` on that end by `ceiling`.
@@ -846,6 +895,14 @@ impl AddressSpace {
             }
             None => self.find_private(size).ok_or(VmError::NoMemory)?,
         };
+        let pages = page_states(
+            match flags & (pag::COMMIT | pag::GUARD) {
+                f if f & pag::COMMIT == 0 => PageState::Reserved,
+                f if f & pag::GUARD != 0 => PageState::Guard,
+                _ => PageState::Committed,
+            },
+            size,
+        )?;
         if base >= HIGH_BASE {
             let a = shared_arena().lock();
             // A shared reservation made since the check above (another
@@ -858,22 +915,40 @@ impl AddressSpace {
             let e = ends.entry(self.root).or_insert(0);
             *e = (*e).max(base + size.next_multiple_of(TILE));
             drop(a);
+        } else if base + size > SHARED_FLOOR {
+            // The same below: from here on reservations keep clear of it.
+            let a = shared_arena().lock();
+            let end = base + size.next_multiple_of(TILE);
+            if a.iter().any(|(&b, &s)| base < b + s && b < end) {
+                drop(a);
+                return if at.is_some() { Err(VmError::InvalidAddress) } else { self.alloc(size, flags, seg, None) };
+            }
+            low_private().lock().insert((base, self.root), end);
         }
-        let state = if flags & pag::COMMIT != 0 {
-            if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed }
-        } else {
-            PageState::Reserved
-        };
         self.insert(Region {
             base,
             size,
             flags,
-            pages: page_states(state, size)?,
+            pages,
             backing: Backing::Private,
             seg,
             seg_limit: None,
         });
         Ok(base)
+    }
+
+    /// Memory for a 64-bit program that did not say where (DosAllocMem
+    /// without OBJ_ANY): with tiles while the lower half of the tiled range
+    /// has room, then above 512 MB. A big program (IntelliJ) would fill the
+    /// upper half too, where every process's DLLs and shared memory go.
+    pub fn alloc_low64(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
+        if has_high() && size != 0 && self.find_private_below(size, HIGH_BASE / 2).is_none() {
+            match self.alloc_high(size, flags) {
+                Err(VmError::NoMemory) => {}
+                r => return r,
+            }
+        }
+        self.alloc(size, flags, SegKind::Data, None)
     }
 
     /// Allocate per-process instance data for a DLL at the address its
@@ -888,13 +963,19 @@ impl AddressSpace {
         self.insert(Region {
             base,
             size,
-            flags,
+            flags: flags | pag::INSTANCE,
             pages: page_states(state, size)?,
             backing: Backing::Private,
             seg,
             seg_limit: None,
         });
         Ok(base)
+    }
+
+    /// Whether the region at `base` is the DLL object mapped there, not
+    /// memory of the program's own.
+    pub fn is_dll_object(&self, base: u32) -> bool {
+        self.region(base).is_some_and(|r| r.base == base && (matches!(r.backing, Backing::Shared(_)) || r.flags & pag::INSTANCE != 0))
     }
 
     /// Map a shared object (it already has an address in the shared arena).
@@ -913,6 +994,9 @@ impl AddressSpace {
     /// Release the object starting at `base`.
     pub fn free(&mut self, base: u32) -> Result<(), VmError> {
         let r = self.regions.remove(&base).ok_or(VmError::InvalidAddress)?;
+        if r.base < HIGH_BASE && r.reserved_end() > SHARED_FLOOR && matches!(r.backing, Backing::Private) {
+            low_private().lock().remove(&(r.base, self.root));
+        }
         if !self.aliases.is_empty() {
             self.aliases.retain(|a| a.0 != base);
             self.drop_aliases(r.base, r.base + r.size);
@@ -1131,7 +1215,7 @@ impl AddressSpace {
 
     /// Whether the calling thread may sleep: it holds no spin lock but this
     /// address space's, and is not an interrupt handler.
-    fn can_wait(&self) -> bool {
+    pub(crate) fn can_wait(&self) -> bool {
         !self.no_wait
             && crate::sync::held_spin_locks() == (self.home != 0) as u32
             && crate::smp::this().irq_depth.load(core::sync::atomic::Ordering::Relaxed) == 0
@@ -1140,7 +1224,7 @@ impl AddressSpace {
 
     /// Run `f`, which sleeps, without the lock. Anything may have changed
     /// afterwards.
-    fn relaxed<R>(&self, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn relaxed<R>(&self, f: impl FnOnce() -> R) -> R {
         match self.home {
             0 => f(),
             lock => unsafe { (*(lock as *const SpinLock<AddressSpace>)).relax(f) },
@@ -1255,6 +1339,30 @@ impl AddressSpace {
         for r in self.regions.range_mut(..end).rev().map(|(_, r)| r).take_while(|r| r.base + r.size > addr) {
             r.flags |= pag::FIXED;
         }
+    }
+
+    /// mprotect of committed pages: `set_mem` gives its access to the pages
+    /// of the object that nobody has touched too, this to the range alone
+    /// (whose pages are made present, so that they have their own).
+    pub fn protect(&mut self, addr: u32, size: u32, prot: u32) -> Result<(), VmError> {
+        let at = addr & !(PAGE - 1);
+        let n = size.checked_add(addr - at + PAGE - 1).ok_or(VmError::InvalidAddress)? & !(PAGE - 1);
+        if n == 0 {
+            return Ok(());
+        }
+        self.set_no_access(at, n, prot == 0)?;
+        if prot == 0 {
+            return Ok(());
+        }
+        let before = self.region(at).ok_or(VmError::InvalidAddress)?.flags;
+        if before & 7 != prot && !self.populate(at, n) {
+            return Err(VmError::NoMemory);
+        }
+        self.set_mem(at, n, prot)?;
+        if let Some(r) = self.region_mut(at) {
+            r.flags = before;
+        }
+        Ok(())
     }
 
     /// Bring the page containing `addr` in. `write` requests write access.

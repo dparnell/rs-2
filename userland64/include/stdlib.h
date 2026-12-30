@@ -76,6 +76,7 @@ char *_fullpath(char *, const char *, size_t);
 char *realpath(const char *__restrict, char *__restrict);
 char *mktemp(char *);
 int mkstemp(char *);
+char *mkdtemp(char *);
 int mkstemps(char *, int);
 _RS2_END
 #endif

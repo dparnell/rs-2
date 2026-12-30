@@ -10,6 +10,9 @@ rm -rf "$b"; mkdir -p "$b"
 "$root/userland64/c/cc64.sh" -o "$b/CLIBTEST.EXE" "$root/userland64/c/samples/clibtest.c"
 "$root/userland64/c/cc64.sh" --static -o "$b/CLIBTSTS.EXE" "$root/userland64/c/samples/clibtest.c"
 cat > "$b/t.cmd" <<'C'
+rem A bare test image has neither ETC nor rs2's CMD.EXE as COMSPEC.
+set ETC=C:\MPTN\ETC
+set COMSPEC=C:\OS2\CMD.EXE
 E:
 cd \src
 echo begin

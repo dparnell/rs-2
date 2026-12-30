@@ -43,6 +43,10 @@ pub struct Session {
     pub windowed: bool,
     /// A pseudo terminal session (crate::pty): never shown, in no list.
     pub pty: bool,
+    /// A pseudo terminal session its server opened (Rs2PtyOpen): the
+    /// server's process. The session and its last screen stay when its
+    /// programs have ended, until the server lets it go or ends.
+    pub owner: u32,
     /// Its leader is the next process started in it (`claim_leader`).
     pub awaiting_leader: bool,
     /// STARTDATA PgmControl's SSF_CONTROL_MAXIMIZE / MINIMIZE: how its
@@ -258,7 +262,7 @@ pub fn create(title: String, parent_session: u32, parent_pid: Option<u32>, termq
     let _g = SWITCH.lock();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     crate::screen::create(id);
-    SESSIONS.lock().push(Session { id, title, leader: 0, parent_session, parent_pid, termq, windowable: false, windowed: false, pty: false, awaiting_leader: false, start_control: 0 });
+    SESSIONS.lock().push(Session { id, title, leader: 0, parent_session, parent_pid, termq, windowable: false, windowed: false, pty: false, owner: 0, awaiting_leader: false, start_control: 0 });
     id
 }
 
@@ -284,6 +288,54 @@ pub fn make_pty(sid: u32, cols: usize, rows: usize) {
             s.set_mode(cols, rows);
         }
     });
+}
+
+/// A pseudo terminal session for process `owner` that waits for its first
+/// program (`claim_pty`).
+pub fn open_pty(owner: u32, parent: u32, cols: usize, rows: usize) -> u32 {
+    let sid = create(String::from("Terminal"), parent, None, None);
+    if let Some(s) = SESSIONS.lock().iter_mut().find(|s| s.id == sid) {
+        s.owner = owner;
+        s.awaiting_leader = true;
+    }
+    make_pty(sid, 80, 25);
+    crate::screen::with_session(sid, |s| s.resize_text(cols, rows));
+    sid
+}
+
+/// Process `owner` starts a program in its session `sid`: the leader if
+/// the session has none.
+pub fn claim_pty(sid: u32, owner: u32) -> bool {
+    match SESSIONS.lock().iter_mut().find(|s| s.id == sid && s.pty && s.owner == owner && owner != 0) {
+        Some(s) => {
+            s.awaiting_leader |= s.leader == 0;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Session `sid` was opened with `open_pty` and its programs have ended.
+pub fn pty_over(sid: u32) -> bool {
+    let idle = SESSIONS.lock().iter().any(|s| s.id == sid && s.owner != 0 && s.leader == 0 && !s.awaiting_leader);
+    idle && !crate::task::process::all().iter().any(|p| p.session.load(Ordering::Relaxed) == sid && p.exit_info().is_none())
+}
+
+/// End session `sid`: its programs are killed. One that its server keeps
+/// goes with the last of them.
+pub fn stop(sid: u32) {
+    let empty = {
+        let mut ss = SESSIONS.lock();
+        ss.iter_mut().find(|s| s.id == sid).is_some_and(|s| core::mem::take(&mut s.owner) != 0 && s.leader == 0)
+    };
+    for p in crate::task::process::all() {
+        if p.session.load(Ordering::Relaxed) == sid && p.exit_info().is_none() {
+            p.exit(3, 0); // TC_KILLPROCESS
+        }
+    }
+    if empty {
+        discard(sid);
+    }
 }
 
 pub fn is_pty(sid: u32) -> bool {
@@ -393,6 +445,11 @@ pub fn discard(sid: u32) {
     SESSIONS.lock().retain(|s| s.id != sid);
     crate::screen::destroy(sid);
     crate::kbd::drop_queue(sid);
+    crate::console::drop_session(sid);
+    crate::mouse::drop_session(sid);
+    crate::conkbd::drop_session(sid);
+    crate::api::vio::drop_session(sid);
+    crate::pty::changed();
 }
 
 pub fn is_leader(pid: u32) -> bool {
@@ -470,6 +527,18 @@ pub fn select_next() {
 
 /// A process ended; if it led a session, the session ends.
 pub fn process_ended(pid: u32, code: u32) {
+    // The terminals it served.
+    let (ptys, any) = {
+        let ss = SESSIONS.lock();
+        (ss.iter().filter(|s| s.owner == pid).map(|s| s.id).collect::<Vec<u32>>(), ss.iter().any(|s| s.owner != 0))
+    };
+    for sid in ptys {
+        stop(sid);
+    }
+    if any {
+        // (It may have been the last program of one, pty_over.)
+        crate::pty::changed();
+    }
     let _g = SWITCH.lock();
     let _ = end_popup_of(pid);
     crate::display::process_ended(pid);
@@ -493,6 +562,10 @@ pub fn process_ended(pid: u32, code: u32) {
     let s = {
         let mut ss = SESSIONS.lock();
         let Some(i) = ss.iter().position(|s| s.leader == pid) else { return };
+        if ss[i].owner != 0 {
+            ss[i].leader = 0;
+            return;
+        }
         ss.remove(i)
     };
     if let Some(q) = &s.termq {

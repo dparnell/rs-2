@@ -139,6 +139,69 @@ fn file_name(path: &[u8]) -> &[u8] {
     &path[i..]
 }
 
+/// The process that started `pid`; 0 if there is no such process.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32ParentProcess(pid: u32) -> u32 {
+    query().and_then(|(p, _)| p.iter().find(|p| p.pid == pid).map(|p| p.ppid)).unwrap_or(0)
+}
+
+/// NtQuerySystemInformation's SystemProcessInformation (W32NTDLL): for each
+/// process a SYSTEM_PROCESS_INFORMATION, its threads'
+/// SYSTEM_THREAD_INFORMATIONs and its name. Times and memory are 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32SystemProcesses(buf: *mut u8, n: u32, ret: *mut u32) -> u32 {
+    const W: usize = size_of::<usize>();
+    // The two structures' sizes, and where the process's id and the
+    // thread's ids are.
+    const PROC: usize = if W == 8 { 256 } else { 184 };
+    const THREAD: usize = if W == 8 { 80 } else { 64 };
+    const PID: usize = if W == 8 { 80 } else { 68 };
+    const TID: usize = if W == 8 { 40 } else { 32 };
+    let Some((procs, mods)) = query() else { return 0xC000_0017 };
+    let mut out: Vec<u8> = Vec::new();
+    // The names' places, whose addresses depend on the buffer.
+    let mut last = 0;
+    for (i, p) in procs.iter().enumerate() {
+        let at = out.len();
+        if i != 0 {
+            out[last..last + 4].copy_from_slice(&((at - last) as u32).to_le_bytes());
+        }
+        last = at;
+        let path = mods.iter().find(|m| m.hmte == p.exe).map_or(&[][..], |m| &m.path);
+        let name = file_name(path);
+        let text = at + PROC + p.threads.len() * THREAD;
+        out.resize((text + (name.len() + 1) * 2 + 7) & !7, 0);
+        let mut put = |o: usize, v: usize, size: usize| out[at + o..at + o + size].copy_from_slice(&v.to_le_bytes()[..size]);
+        put(4, p.threads.len(), 4);
+        if !name.is_empty() {
+            put(56, name.len() * 2, 2);
+            put(58, name.len() * 2 + 2, 2);
+            put(56 + W, buf as usize + text, W);
+        }
+        put(56 + 2 * W, 8, 4);
+        put(PID, p.pid as usize, W);
+        put(PID + W, p.ppid as usize, W);
+        for (k, &t) in p.threads.iter().enumerate() {
+            let o = PROC + k * THREAD;
+            put(o + TID, p.pid as usize, W);
+            put(o + TID + W, t as usize, W);
+            put(o + TID + 2 * W, 8, 4);
+            put(o + TID + 2 * W + 4, 8, 4);
+        }
+        for (k, &c) in name.iter().enumerate() {
+            put(text - at + k * 2, c as usize, 2);
+        }
+    }
+    if !ret.is_null() {
+        unsafe { *ret = out.len() as u32 };
+    }
+    if (n as usize) < out.len() {
+        return 0xC000_0004; // STATUS_INFO_LENGTH_MISMATCH
+    }
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), buf, out.len()) };
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> usize {
     let Some((procs, mods)) = query() else { return fail(err::NOT_ENOUGH_MEMORY, crate::handle(handles::INVALID_HANDLE_VALUE)) };

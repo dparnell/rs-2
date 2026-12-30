@@ -228,12 +228,15 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
 
 fn close(h: u32) -> i32 {
     crate::dirwatch::closed(h);
+    crate::win8::job_closed(h as usize);
+    crate::dirwatch::closed(h);
     match remove(h) {
         Some(Obj::File { hf }) => {
             // The standard handles stay open (programs close them at
             // their end; their OS/2 handles belong to the session).
             if hf > 2 {
                 crate::overlapped::closed(hf);
+                crate::file::append_closed(hf);
                 crate::pool::file_closed(hf);
                 unsafe { os2::DosClose(hf) };
             }
@@ -302,6 +305,9 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             let mut new = 0xffff_ffffu32;
             if unsafe { os2::DosDupHandle(hf, &mut new) } != 0 {
                 return fail(err::INVALID_HANDLE, FALSE);
+            }
+            if crate::file::is_append_only(hf) {
+                crate::file::append_only(new);
             }
             if crate::overlapped::is(hf) {
                 crate::overlapped::register(new);
@@ -375,12 +381,17 @@ pub extern "stdcall" fn GetHandleInformation(h: u32, flags: *mut u32) -> i32 {
     TRUE
 }
 
+/// Whether `h` may be a socket: W32SOCK's, and no multiple of 4.
+pub fn is_socket(h: u32) -> bool {
+    let mut m = 0;
+    h % 4 != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i32 {
     if get(h).is_none() {
-        // A socket: W32SOCK's, which no child inherits.
-        let mut m = 0;
-        if h != 0 && h < 0x1_0000 && unsafe { os2::DosQueryModuleHandle(b"W32SOCK\0".as_ptr(), &mut m) } == 0 {
+        // (No child inherits a socket.)
+        if is_socket(h) {
             return TRUE;
         }
         return fail(err::INVALID_HANDLE, FALSE);

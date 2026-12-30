@@ -1032,7 +1032,9 @@ fn read_regs(p: &Process, t: &Thread, u: &mut Udb) -> bool {
     // switched with the thread).
     let fs_base = (f.fs as u16 == crate::arch::gdt::TIB_SEL).then(|| t.tib());
     put_seg(u, udb::FS, &space, f.fs as u16, fs_base);
-    put_seg(u, udb::GS, &space, f.gs as u16, None);
+    let w64 = p.w64.load(Ordering::Relaxed);
+    let gs_base = (f.gs as u16 == crate::arch::gdt::TEB_SEL && w64 != 0).then(|| process::teb64(w64, t.tid));
+    put_seg(u, udb::GS, &space, f.gs as u16, gs_base);
     put_seg(u, udb::SS, &space, f.ss as u16, None);
     true
 }

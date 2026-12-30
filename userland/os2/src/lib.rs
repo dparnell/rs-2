@@ -143,13 +143,71 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 // ---- Support routines the compiler expects ----
 //
 // Volatile accesses keep LLVM from turning these loops back into calls to
-// themselves.
+// themselves. They go by machine words, at any address (x86 allows it),
+// and the rest by bytes: every copy and comparison of the DLLs is here.
+
+/// A machine word at any address.
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct Word(usize);
+
+const WORD: usize = size_of::<usize>();
+
+#[inline(always)]
+unsafe fn word(p: *const u8) -> Word {
+    unsafe { (p as *const Word).read_volatile() }
+}
+
+#[inline(always)]
+unsafe fn put_word(p: *mut u8, w: Word) {
+    unsafe { (p as *mut Word).write_volatile(w) }
+}
+
+/// From the lowest address up: also right for an overlapping destination
+/// below the source, as every word is read before it is written over.
+#[inline(always)]
+unsafe fn copy_up(d: *mut u8, s: *const u8, n: usize) {
+    let mut i = 0;
+    unsafe {
+        while n - i >= 4 * WORD {
+            put_word(d.add(i), word(s.add(i)));
+            put_word(d.add(i + WORD), word(s.add(i + WORD)));
+            put_word(d.add(i + 2 * WORD), word(s.add(i + 2 * WORD)));
+            put_word(d.add(i + 3 * WORD), word(s.add(i + 3 * WORD)));
+            i += 4 * WORD;
+        }
+        while n - i >= WORD {
+            put_word(d.add(i), word(s.add(i)));
+            i += WORD;
+        }
+        while i < n {
+            d.add(i).write_volatile(s.add(i).read_volatile());
+            i += 1;
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
 #[allow(suspicious_runtime_symbol_definitions)]
 pub unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
-    for i in 0..n {
-        unsafe { d.add(i).write_volatile(c as u8) };
+    let w = Word(usize::from_ne_bytes([c as u8; WORD]));
+    let mut i = 0;
+    unsafe {
+        while n - i >= 4 * WORD {
+            put_word(d.add(i), w);
+            put_word(d.add(i + WORD), w);
+            put_word(d.add(i + 2 * WORD), w);
+            put_word(d.add(i + 3 * WORD), w);
+            i += 4 * WORD;
+        }
+        while n - i >= WORD {
+            put_word(d.add(i), w);
+            i += WORD;
+        }
+        while i < n {
+            d.add(i).write_volatile(c as u8);
+            i += 1;
+        }
     }
     d
 }
@@ -157,22 +215,33 @@ pub unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 #[allow(suspicious_runtime_symbol_definitions)]
 pub unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
-    for i in 0..n {
-        unsafe { d.add(i).write_volatile(s.add(i).read_volatile()) };
-    }
+    unsafe { copy_up(d, s, n) };
     d
 }
 
 #[unsafe(no_mangle)]
 #[allow(suspicious_runtime_symbol_definitions)]
 pub unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
-    if (d as usize) < (s as usize) {
-        for i in 0..n {
-            unsafe { d.add(i).write_volatile(s.add(i).read_volatile()) };
+    if (d as usize) <= (s as usize) || d as usize >= s as usize + n {
+        unsafe { copy_up(d, s, n) };
+        return d;
+    }
+    let mut i = n;
+    unsafe {
+        while i >= 4 * WORD {
+            put_word(d.add(i - WORD), word(s.add(i - WORD)));
+            put_word(d.add(i - 2 * WORD), word(s.add(i - 2 * WORD)));
+            put_word(d.add(i - 3 * WORD), word(s.add(i - 3 * WORD)));
+            put_word(d.add(i - 4 * WORD), word(s.add(i - 4 * WORD)));
+            i -= 4 * WORD;
         }
-    } else {
-        for i in (0..n).rev() {
-            unsafe { d.add(i).write_volatile(s.add(i).read_volatile()) };
+        while i >= WORD {
+            i -= WORD;
+            put_word(d.add(i), word(s.add(i)));
+        }
+        while i > 0 {
+            i -= 1;
+            d.add(i).write_volatile(s.add(i).read_volatile());
         }
     }
     d
@@ -181,10 +250,18 @@ pub unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 
 #[unsafe(no_mangle)]
 #[allow(suspicious_runtime_symbol_definitions)]
 pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    for i in 0..n {
-        let (x, y) = unsafe { (a.add(i).read_volatile(), b.add(i).read_volatile()) };
-        if x != y {
-            return x as i32 - y as i32;
+    let mut i = 0;
+    unsafe {
+        while n - i >= WORD && { word(a.add(i)).0 } == { word(b.add(i)).0 } {
+            i += WORD;
+        }
+        // (The first difference is in this word, or in the rest.)
+        while i < n {
+            let (x, y) = (a.add(i).read_volatile(), b.add(i).read_volatile());
+            if x != y {
+                return x as i32 - y as i32;
+            }
+            i += 1;
         }
     }
     0

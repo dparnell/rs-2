@@ -1258,6 +1258,7 @@ dependencies = [
  "sfntname",
  "szdd",
  "timezone",
+ "vt100",
 ]
 
 [[package]]

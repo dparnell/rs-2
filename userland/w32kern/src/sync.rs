@@ -302,6 +302,8 @@ struct Apc {
     func: usize,
     args: [usize; 3],
     completion: bool,
+    /// ... of a socket's call, which has a fourth argument (flags).
+    socket: bool,
 }
 
 /// Those queued, oldest first (under SYNC).
@@ -326,7 +328,12 @@ pub fn queue_completion(func: usize, error: u32, n: u32, ov: usize) {
 
 /// The same for thread `tid`.
 pub fn queue_completion_for(tid: u32, func: usize, error: u32, n: u32, ov: usize) {
-    queue_apc(Apc { tid, func, args: [error as usize, n as usize, ov], completion: true });
+    queue_apc(Apc { tid, func, args: [error as usize, n as usize, ov], completion: true, socket: false });
+}
+
+/// The same for a socket's call.
+pub fn queue_socket_completion(tid: u32, func: usize, error: u32, n: u32, ov: usize) {
+    queue_apc(Apc { tid, func, args: [error as usize, n as usize, ov], completion: true, socket: true });
 }
 
 /// Run the calling thread's.
@@ -340,7 +347,10 @@ fn run_apcs() {
             q.remove(i)
         };
         unsafe {
-            if a.completion {
+            if a.socket {
+                let f: extern "stdcall" fn(u32, u32, usize, u32) = core::mem::transmute(a.func);
+                f(a.args[0] as u32, a.args[1] as u32, a.args[2], 0);
+            } else if a.completion {
                 let f: extern "stdcall" fn(u32, u32, usize) = core::mem::transmute(a.func);
                 f(a.args[0] as u32, a.args[1] as u32, a.args[2]);
             } else {
@@ -360,7 +370,7 @@ pub extern "stdcall" fn QueueUserAPC(func: usize, thread: u32, data: usize) -> u
         })
     });
     let Some(t) = t else { return fail(err::INVALID_HANDLE, 0) };
-    queue_apc(Apc { tid: t, func, args: [data, 0, 0], completion: false });
+    queue_apc(Apc { tid: t, func, args: [data, 0, 0], completion: false, socket: false });
     1
 }
 
@@ -1191,6 +1201,11 @@ pub fn thread_context(h: u32, ctx: *mut u8, set: bool) -> i32 {
 pub extern "stdcall" fn ResumeThread(h: u32) -> u32 {
     if let Some(prev) = crate::debug::suspend(h, false) {
         return prev;
+    }
+    // The first thread of a process CreateProcess started (its handle is
+    // the process's): CREATE_SUSPENDED does not hold it, it runs already.
+    if handles::waitable(h).is_some_and(|o| o.read(|k| matches!(k, Kind::Process { .. }))) {
+        return 1;
     }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
     suspend_count(t, 1)

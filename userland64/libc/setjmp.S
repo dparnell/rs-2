@@ -61,6 +61,10 @@ _rs2_sigtramp:
     jne 2b
     sub $512, %rsp
     fxsave64 (%rsp)
+    /* (Before this another signal would overwrite the saved registers.) */
+    .globl _rs2_sigtramp_copied
+    .hidden _rs2_sigtramp_copied
+_rs2_sigtramp_copied:
     call *%rax
     fxrstor64 (%rsp)
     mov %r12, %r15

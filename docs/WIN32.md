@@ -370,6 +370,27 @@ Not yet: mouse input, Ctrl+C and Ctrl+Break handlers
 (SetConsoleCtrlHandler is accepted and does nothing), the window title,
 several screen buffers.
 
+**Pseudo consoles** (`pseudocon.rs`: CreatePseudoConsole,
+ResizePseudoConsole, ClosePseudoConsole), for terminal programs. The
+console is one of the kernel's pseudo terminal sessions
+([NETWORK.md](NETWORK.md), "Pseudo terminals"), and CreateProcess starts
+a program in it when its attribute list has
+PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. One thread turns the screen's changes
+into VT sequences for the output pipe (`crates/vt100`, as TELNETD does; the
+lines that scrolled off are sent too), another turns what comes from the
+input pipe into keys. CREATE_SUSPENDED does not hold such a program, or any
+other. A console has 20 to 132 columns and 4 to 100 rows: in a wider
+terminal text wraps at 132, and one with more or fewer rows is drawn wrongly.
+CMD's prompt leaves out `$i`, OS/2's line of help over the top line.
+
+`PTY32.EXE` and `PTY64.EXE` (`pty32.c`) test it: the output of a program
+to its end, 300 lines through a screen of 25, keys, colours, sizes, exit
+codes, CMD, and closing a console with a program still running.
+`NTF32.EXE` and `NTF64.EXE` (`ntf32.c`) test the NTDLL calls that Zig's
+library makes itself (NtAllocateVirtualMemory, NtOpenFile,
+NtQueryInformationFile, RtlWaitOnAddress...) and C99's float functions in
+the UCRT.
+
 ### The C runtime (W32CRT)
 
 `userland/w32crt` → `\OS2\DLL\W32CRT.DLL` is the C runtime of every
@@ -1136,12 +1157,19 @@ of it goes straight through; what differs:
   sent once and again only after the call that re-enables it (accept,
   recv, a send that would block), as Windows does. A socket accepted
   from a watched one is watched the same way.
-- Winsock 2: WSASocket, WSASend/WSARecv(From/To) with WSABUFs (an
-  OVERLAPPED is completed at once and its event set), the WSA events
+- Winsock 2: WSASocket, WSASend/WSARecv(From/To) with WSABUFs
+  (several go out as one segment or datagram), the WSA events
   (manual-reset events; WSAWaitForMultipleEvents is
   WaitForMultipleObjectsEx), WSAIoctl's FIONBIO/FIONREAD/SIOCATMARK,
-  WSAAddressToString/WSAStringToAddress. No AcceptEx or other extension
-  functions, no IPv6.
+  WSAAddressToString/WSAStringToAddress.
+- With an OVERLAPPED (ovl.rs) WSARecv(From), WSASend(To), AcceptEx,
+  ConnectEx and DisconnectEx (WSAIoctl gives them) end at once or are
+  pending, and tell of their end by the event, a packet to the socket's
+  completion port or a completion routine; CancelIo and CancelIoEx work.
+  One thread of the DLL waits for all of them (afd.rs, with NTDLL's socket
+  polls). SOCKETs are never multiples of 4, which KERNEL32's handles are.
+  No WSARecvMsg, no FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, and ReadFile and
+  WriteFile do not take sockets.
 - Programs import Winsock 1.1's calls by ordinal: W32SOCK keeps
   WSOCK32's and WS2_32's numbers for them (exports.extra). What it lacks
   is W32STUB's stubs, for GetProcAddress too (Indy loads every function
@@ -1195,6 +1223,10 @@ W32SHELL.DLL is SHELL32:
   or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
   drop from other programs (none comes), the notification area and
   change notifications accept what they are given.
+- Vista's file dialogs (filedlg.rs): IFileOpenDialog, IFileSaveDialog and
+  IFileDialogEvents stand on COMDLG32's dialogs, with folders to choose
+  (FOS_PICKFOLDERS), another text on the OK button, IShellItem and
+  IShellItemArray for what was chosen. FDLG32 and FDLG64 test them.
 - SHBrowseForFolder is a modal window (browse.rs) with the caller's
   title, a status line (BIF_STATUSTEXT), OK and Cancel and a tree of
   folders, My Computer's drives and their folders read as they are

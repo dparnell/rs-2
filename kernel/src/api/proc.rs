@@ -63,6 +63,11 @@ pub(super) fn parent_env(c: &Ctx) -> Vec<String> {
 /// rs2's own: the child inherits handles 0 to 2 and no others (Windows'
 /// CreateProcess without bInheritHandles).
 const EXEC_RS2_STDONLY: u32 = 0x100;
+/// rs2's own: the child runs in the pseudo terminal session given by the
+/// flags' high word, which the caller opened (Rs2PtyOpen), with its console
+/// as the standard handles (with EXEC_RS2_HANDLES: the caller's).
+const EXEC_RS2_PTY: u32 = 0x200;
+const EXEC_RS2_HANDLES: u32 = 0x400;
 
 fn exec(c: &mut Ctx) -> u32 {
     let (fail, cbfail, flags, pargs, penv, pres, pname) = if c.is16 {
@@ -127,6 +132,17 @@ fn exec(c: &mut Ctx) -> u32 {
     if flags & EXEC_RS2_STDONLY != 0 {
         handles.truncate(3);
     }
+    let mut session = c.process.session.load(core::sync::atomic::Ordering::Relaxed);
+    if flags & EXEC_RS2_PTY != 0 {
+        session = flags >> 16;
+        if !crate::session::claim_pty(session, c.process.pid) {
+            return 371; // ERROR_SMG_SESSION_NOT_FOUND
+        }
+        if flags & EXEC_RS2_HANDLES == 0 {
+            let con = super::file::console_handles();
+            handles.splice(..handles.len().min(con.len()), con);
+        }
+    }
     let _ = crate::loader::take_fail();
     let r = process::exec(process::ExecParams {
         path: &path.display(),
@@ -136,7 +152,7 @@ fn exec(c: &mut Ctx) -> u32 {
         parent: Some(c.process.clone()),
         handles,
         detached: mode == EXEC_ASYNC || mode == EXEC_BACKGROUND,
-        session: c.process.session.load(core::sync::atomic::Ordering::Relaxed),
+        session,
         traced: mode == EXEC_TRACE || mode == EXEC_ASYNCRESULTDB,
     });
     let child = match r {
@@ -157,7 +173,13 @@ fn exec(c: &mut Ctx) -> u32 {
         }
     };
     if mode == EXEC_SYNC {
-        child.exit_waiters.wait_until(None, || child.finished.load(Ordering::Acquire));
+        loop {
+            child.exit_waiters.wait_until(None, || child.finished.load(Ordering::Acquire));
+            // (The end of another child does not end this wait.)
+            if child.finished.load(Ordering::Acquire) || !super::signal::only_child(&c.thread, &c.process) {
+                break;
+            }
+        }
         // Interrupted (the caller is being ended): the child runs on and
         // is collected when it ends. Reaping it now dropped a running
         // process: its threads went on on freed page tables (closing the

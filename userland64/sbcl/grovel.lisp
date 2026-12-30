@@ -1,0 +1,20 @@
+;;;; On the build machine: the C programs that print the constants of
+;;;; sb-posix and sb-bsd-sockets, from SBCL's sources, as they are for rs2.
+;;;; sbcl --script grovel.lisp OUTDIR   (in SBCL's source directory)
+(defvar *out* (second sb-ext:*posix-argv*))
+(load "contrib/sb-grovel/defpackage.lisp")
+(load "contrib/sb-grovel/def-to-lisp.lisp")
+(defvar *rs2* '(:rs2 :unix :elf :x86-64 :64-bit :sb-thread :sb-safepoint :little-endian :sbcl
+                :sb-unicode :ansi-cl :common-lisp :ieee-floating-point :sb-bsd-sockets-addrinfo))
+(defun make (system package files)
+  (unless (find-package package) (make-package package))
+  (let (headers definitions)
+    (dolist (f files)
+      (with-open-file (s (format nil "contrib/~a/~a.lisp" system f))
+        (let ((*package* (find-package "CL-USER")) (*features* *rs2*))
+          (setf headers (append headers (read s))
+                definitions (append definitions (read s))))))
+    (with-open-file (s (format nil "~a/~a.c" *out* system) :direction :output :if-exists :supersede)
+      (sb-grovel::print-c-source s headers definitions package))))
+(make "sb-posix" "SB-POSIX" '("constants"))
+(make "sb-bsd-sockets" "SOCKINT" '("constants" "constants-unix" "constants-addrinfo"))

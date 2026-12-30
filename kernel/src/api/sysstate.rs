@@ -74,8 +74,11 @@ struct Sft {
     attr: u16,
 }
 
-fn handle_name(h: &Handle) -> (String, u32, u16, u16) {
+/// (`files`: a file's size and attributes too. They may come from the disk
+/// or the network, for every open file.)
+fn handle_name(h: &Handle, files: bool) -> (String, u32, u16, u16) {
     match h {
+        Handle::File(_) if !files => (String::new(), 0, 0, 0),
         Handle::File(f) => {
             let info = f.file.info();
             (f.path.display(), f.file.size() as u32, f.mode.load(core::sync::atomic::Ordering::Relaxed) as u16, info.attr as u16)
@@ -273,7 +276,7 @@ pub fn dos_query_sys_state(c: &mut Ctx) -> u32 {
             // Copied out first: a file's size and name may come from the
             // disk, which must not be read under the handle table's spin lock.
             let handles: Vec<Option<crate::fs::Handle>> = p.handles.lock().clone();
-            let hs: Vec<Option<(String, u32, u16, u16)>> = handles.iter().map(|h| h.as_ref().map(handle_name)).collect();
+            let hs: Vec<Option<(String, u32, u16, u16)>> = handles.iter().map(|h| h.as_ref().map(|h| handle_name(h, list & QS_FILESYS != 0))).collect();
             drop(handles);
             let fs_at = o.at();
             for h in &hs {

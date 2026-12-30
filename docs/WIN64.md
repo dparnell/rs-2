@@ -165,11 +165,44 @@ its strings and tables. For those:
   bits) into low memory. It knows the sizes, where PMWIN's generic layer
   does not.
 
-Large reservations go up as well: a VirtualAlloc of 256 MB or more, and
+Large reservations go up as well: a VirtualAlloc of 16 MB or more, and
 any that finds no room below (RS2API 460 `Rs2W64Reserve` and 461
 `Rs2W64QueryMem`; the sizes are 64-bit all the way). SBCL reserves 8 GB
-for its heap that way. Only VirtualAlloc does this; the C heap, stacks
-and images stay low as before.
+for its heap that way. Only VirtualAlloc and mapped files do this; the C
+heap, stacks and images stay below 4 GB.
+
+Below 4 GB there are two kinds of room. DLLs and shared memory have the
+same address in every process, below VIRTUALADDRESSLIMIT (1 GB); a program
+that fills that takes it from DLLs everywhere. So a Win64 program's blocks
+of 256 KB and more, its heaps' pieces and its threads' stacks go between
+the limit and 4 GB, and only what is left over goes lower (`alloc_above`,
+`alloc_low64` in `kernel/src/vm.rs`). IntelliJ has 700 buffers of 1 MB.
+
+A thread's GS is the selector 1513h of the GDT, whose base is set at every
+thread switch, as FS is for 32-bit code. (A selector of the LDT would take
+a 64 KB tile below 512 MB for each thread.)
+
+### Mapped files
+
+MapViewOfFile of a file on disk is a view above 4 GB that the kernel fills
+as it is touched (`kernel/src/vmfile.rs`), so that a file of a gigabyte
+costs only what is read of it. ReadFile and WriteFile see what a program
+wrote into a view and the other way round. RS2API, 64-bit programs only:
+
+| No. | Call |
+|-----|------|
+| 729 | `Rs2MapFile(ppv, hf, off, cb, fl)`: `off` a multiple of 64 KB; `fl` 1 to write, 2 for a private copy |
+| 730 | `Rs2SyncFile(pv, cb)`: writes back what was changed there |
+| 731 | `Rs2UnmapFile(pv, cb)`: the view goes |
+| 732 | `Rs2FsChanges`: what has changed below a directory, for ReadDirectoryChangesW |
+
+### Programs with large sections
+
+Of a program with sections of more than 4 MB the file system hands the
+loader a copy without these (`fs::load_module_file`); the loader reads them
+into the program's memory and puts the file's own section table back, by
+which GraalVM's native programs find their data in the file. BIG32 and
+BIG64 test this.
 
 ### 32- and 64-bit programs together
 
@@ -504,7 +537,8 @@ ASDF, sb-posix, sb-bsd-sockets, sb-cltl2, sb-introspect and sb-md5.
 - ASDF reads LOCALAPPDATA, APPDATA and ALLUSERSPROFILE. W32KERN gives
   every program them now, when nothing else has set them: SHGetFolderPath's
   folders.
-- It is on the developer disk ([LISP.md](LISP.md)), now as 2.7.0.
+- The developer disk had it, as 2.7.0, until SBCL was ported to rs2
+  ([LISP.md](LISP.md)).
 - Not tried: its MSI with rs2's MSIEXEC, a socket connection, GUI
   programs, Quicklisp.
 - A Win64 program cannot call PM or other OS/2 DLLs.
@@ -559,12 +593,63 @@ Open:
 - ReadDirectoryChangesW does not see changes that a server or QEMU's host
   makes to its files, nor writes through a mapped file; with only one of
   FILE_NOTIFY_CHANGE_FILE_NAME and DIR_NAME asked for it tells of both.
-- WSAIoctl gives no AcceptEx and ConnectEx, so Python's `asyncio` does not
-  load; no `platform.machine()`.
-- `__CxxFrameHandler4` only goes on to the next handler: a C++ exception
-  such code should catch itself ends the program.
+- No `platform.machine()` in its Python. (`asyncio` was not tried again
+  since Winsock has AcceptEx and ConnectEx.)
 - UXTHEME's themes, the locale functions by name (GetLocaleInfoEx...) and
   WININET are missing or stubs; Sublime does without them.
+
+## IntelliJ IDEA
+
+IntelliJ IDEA 2026.3.2 (`idea-2026.3.2.win.zip`, unpacked, no installer)
+with the Java 25 it comes with. It needs 6 GB of memory.
+
+Checked in QEMU: the start, opening a folder, the editor with syntax
+colours and code analysis, saving, a JDK added from disk, building a Java
+project and running it with its output in the Run window, debugging it (a
+breakpoint, the stack and variables, a step, resuming), the terminal (a
+prompt, `dir` with a long listing, a Java program, Ctrl+C, another window
+size, `exit`), leaving the IDE with Alt+F4.
+
+**The terminal** needs one setting: Settings, Tools, Terminal, Shell path:
+`cmd.exe`. IntelliJ's own choice on Windows is always `powershell.exe`,
+which rs2 does not have, and the tab then stays empty. (The drop-down
+beside the tabs offers only shells it finds on the PATH inside
+`%SystemRoot%`, so not rs2's CMD.)
+
+What it needed of rs2, for other programs of this size:
+
+- memory: the sections "Memory above 4 GB", "Mapped files" and "Programs
+  with large sections" above, and pages without access (PAGE_NOACCESS)
+  that Java's threads are stopped at;
+- `__CxxFrameHandler4`, and the UCRT's layout of `stdout`;
+- WaitOnAddress, thread pool work, job objects, ReadDirectoryChangesW,
+  AF_UNIX sockets, the AFD driver's polls (Java's selectors, wepoll),
+  overlapped sockets with AcceptEx ("Winsock" in [WIN32.md](WIN32.md));
+- Vista's file dialogs (IFileOpenDialog), QISearch;
+- a DLL's thread-local data in threads that were there before it;
+- pseudo consoles ("The console" in [WIN32.md](WIN32.md)) for the terminal,
+  and for its emulator (libghostty-vt, written in Zig) NTDLL's own memory
+  and file calls and C99's float functions.
+
+Running it in QEMU without hardware virtualization: use
+`-accel tcg,thread=single`. With one host thread for each processor QEMU
+now and then runs code that Java has just changed in its old form, and Java
+ends with "A fatal error has been detected". That is QEMU's, not rs2's:
+the same crash comes at random places at the start of compiled methods and
+never with one thread. The price is that all processors share one of the
+host's, and starting the IDE takes minutes.
+
+Known gaps:
+
+- The web browser inside the IDE (JCEF, Chromium) does not start; the IDE
+  reports "IDE error occurred" once and goes on. Previews of Markdown and
+  HTML need it.
+- The background program for JetBrains accounts (jetbrainsd) starts but
+  does not answer the IDE, which gives up after ten tries.
+- `air-ide` (JetBrains' AI features) wants SHCORE.DLL, which rs2 does not
+  have.
+- Nothing that needs a JetBrains account or a subscription was tried, and
+  no Git, Maven or Gradle.
 
 ## Risks
 

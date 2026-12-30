@@ -428,7 +428,7 @@ pub fn dlg_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     if state(h).is_none() {
         return 0;
     }
-    if (CDM_GETSPEC..=CDM_SETDEFEXT).contains(&m) && file(h).is_some() {
+    if ((CDM_GETSPEC..=CDM_SETDEFEXT).contains(&m) || m == CDM_RS2_SETFOLDER) && file(h).is_some() {
         let r = cdm(h, m, wp, lp);
         crate::wnd::window_value(h, 0, Some(r), crate::W, false);
         return 1;
@@ -491,7 +491,20 @@ struct File {
     xtemplate: Vec<u8>,
     xhinst: usize,
     child: u16,
+    /// SHELL32's file dialogs (COM): MODERN_*, or 0.
+    modern: u32,
 }
+
+// SHELL32's IFileDialog runs this dialog with dwReserved MODERN_MAGIC and
+// these in FlagsEx.
+const MODERN_MAGIC: u32 = 0x7273_3246;
+/// Names keep their case, and an empty name is shown as none.
+const MODERN: u32 = 1;
+/// A folder is what is chosen (FOS_PICKFOLDERS): an empty name is the
+/// folder shown.
+const MODERN_PICK: u32 = 2;
+const OFN_RESERVED: usize = crate::at(80, 144);
+const OFN_FLAGSEX: usize = crate::at(84, 148);
 
 // OPENFILENAME offsets.
 const OFN_HWNDOWNER: usize = crate::at(4, 8);
@@ -575,7 +588,8 @@ fn get_file_name(st: usize, save: bool, wide: bool) -> bool {
         e
     };
     let start = cur_dir();
-    let cd = Cd { kind: Kind::File(File { save, start: start.clone(), xhook, xtemplate, xhinst: hinst, ..Default::default() }), st, hook, wide };
+    let modern = if rd32(st, 0) >= crate::at(88, 152) as u32 && rd32(st, OFN_RESERVED) == MODERN_MAGIC { rd32(st, OFN_FLAGSEX) | MODERN } else { 0 };
+    let cd = Cd { kind: Kind::File(File { save, start: start.clone(), xhook, xtemplate, xhinst: hinst, modern, ..Default::default() }), st, hook, wide };
     let r = run(&t, rd32(st, OFN_HWNDOWNER), hinst, cd);
     if fl & OFN_NOCHANGEDIR != 0 {
         set_dir(&start);
@@ -736,7 +750,8 @@ fn file_init(h: u16) {
         f.pattern = pattern.clone();
     }
     change_dir(h, &dir);
-    set_text(h, EDT1, if file_given.is_empty() { &pattern } else { &file_given });
+    let modern = file(h).is_some_and(|f| f.modern != 0);
+    set_text(h, EDT1, if file_given.is_empty() && !modern { &pattern } else { &file_given });
 }
 
 fn volume_label(drive: u32) -> Option<Vec<u8>> {
@@ -928,6 +943,15 @@ fn file_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
             }
             1
         }
+        LST2 if code == LBN_SELCHANGE && file(h).is_some_and(|f| f.modern != 0 && !f.save) => {
+            // (The folder can be what is chosen.)
+            let i = send(get_item(h, LST2), LB_GETCURSEL, 0, 0) as usize;
+            if let Some(d) = file(h).and_then(|f| f.dirs.get(i).cloned()) {
+                set_text(h, EDT1, &d);
+                notify(h, CDN_SELCHANGE);
+            }
+            1
+        }
         LST2 if code == LBN_DBLCLK => {
             open_dir_item(h);
             1
@@ -939,10 +963,12 @@ fn file_msg(h: u16, m: u16, wp: usize, lp: usize) -> usize {
                 f.pattern = p.clone();
                 let d = f.dir.clone();
                 let typed = text(h, EDT1);
-                if typed.is_empty() || has_wild(&typed) {
+                let modern = f.modern != 0;
+                if !modern && typed.is_empty() || has_wild(&typed) {
                     set_text(h, EDT1, &p);
                 }
                 fill_files(h, &d, &p);
+                notify(h, CDN_TYPECHANGE);
             }
             1
         }
@@ -974,6 +1000,10 @@ fn open_dir_item(h: u16) {
     let i = send(get_item(h, LST2), LB_GETCURSEL, 0, 0) as usize;
     if let Some(d) = file(h).and_then(|f| f.dirs.get(i).cloned()) {
         change_dir(h, &d);
+        if file(h).is_some_and(|f| f.modern != 0 && !f.save) {
+            set_text(h, EDT1, b"");
+            notify(h, CDN_SELCHANGE);
+        }
     }
 }
 
@@ -987,7 +1017,15 @@ fn file_ok(h: u16) {
         open_dir_item(h);
         return;
     }
-    let typed = text(h, EDT1).trim_ascii().to_ascii_lowercase();
+    let modern = f.modern;
+    let mut typed = text(h, EDT1).trim_ascii().to_vec();
+    if modern == 0 {
+        typed.make_ascii_lowercase();
+    }
+    let pick = modern & MODERN_PICK != 0;
+    if pick && typed.is_empty() {
+        typed = dir.clone();
+    }
     if typed.is_empty() {
         return;
     }
@@ -1014,23 +1052,30 @@ fn file_ok(h: u16) {
         set_text(h, EDT1, &spec);
         return;
     }
-    if is_dir(&path) {
+    if is_dir(&path) && !pick {
         let p = file(h).map_or_else(|| b"*.*".to_vec(), |f| f.pattern.clone());
         change_dir(h, &path);
-        set_text(h, EDT1, &p);
+        set_text(h, EDT1, if modern != 0 { b"" } else { &p });
+        return;
+    }
+    if pick && !is_dir(&path) {
+        let mut t = path.clone();
+        t.extend_from_slice(b"\nPath does not exist.\nPlease verify the correct path was given.");
+        message(h, &t, 0x30);
         return;
     }
     let fl = rd32(st, OFN_FLAGS);
     let mut path = path;
     let title = title_of(&path);
-    if !title.contains(&b'.') {
+    if !title.contains(&b'.') && !pick {
         if let Some(ext) = get_str(crate::rdw(st, OFN_DEFEXT), w).filter(|e| !e.is_empty()) {
             path.push(b'.');
-            path.extend_from_slice(&ext.to_ascii_lowercase());
+            path.extend_from_slice(&if modern != 0 { ext } else { ext.to_ascii_lowercase() });
         }
     }
     let title = title_of(&path);
-    if title.is_empty() || title.len() > 255 || title.iter().any(|&c| b"\"<>|".contains(&c) || c < b' ') {
+    // (A drive's root has no name.)
+    if title.is_empty() && !pick || title.len() > 255 || title.iter().any(|&c| b"\"<>|".contains(&c) || c < b' ') {
         let mut t = path.clone();
         t.extend_from_slice(b"\nThe filename is not valid.");
         message(h, &t, 0x30);
@@ -1044,7 +1089,7 @@ fn file_ok(h: u16) {
         message(h, &t, 0x30);
         return;
     }
-    if !exists && fl & OFN_FILEMUSTEXIST != 0 {
+    if !exists && !pick && fl & OFN_FILEMUSTEXIST != 0 {
         let mut t = path.clone();
         t.extend_from_slice(b"\nFile not found.\nPlease verify the correct filename was given.");
         message(h, &t, 0x30);
@@ -1139,12 +1184,15 @@ const CDN_INITDONE: u32 = (-601i32) as u32;
 const CDN_SELCHANGE: u32 = (-602i32) as u32;
 const CDN_FOLDERCHANGE: u32 = (-603i32) as u32;
 const CDN_FILEOK: u32 = (-606i32) as u32;
+const CDN_TYPECHANGE: u32 = (-607i32) as u32;
 const CDM_GETSPEC: u16 = 0x0464;
 const CDM_GETFILEPATH: u16 = 0x0465;
 const CDM_GETFOLDERPATH: u16 = 0x0466;
 const CDM_SETCONTROLTEXT: u16 = 0x0468;
 const CDM_HIDECONTROL: u16 = 0x0469;
 const CDM_SETDEFEXT: u16 = 0x046a;
+/// SHELL32's: show the folder lParam (as the call's strings).
+const CDM_RS2_SETFOLDER: u16 = 0x046f;
 
 /// An Explorer-style dialog's child dialog, whose procedure is the
 /// program's hook (WM_INITDIALOG's lParam the structure), then
@@ -1199,6 +1247,10 @@ fn cdm(h: u16, m: u16, wp: usize, lp: usize) -> usize {
             let t = get_str(lp, w).unwrap_or_default();
             set_text(h, wp as u16, &t);
             return 1;
+        }
+        CDM_RS2_SETFOLDER => {
+            let t = get_str(lp, w).unwrap_or_default();
+            return change_dir(h, &t) as usize;
         }
         CDM_HIDECONTROL => {
             crate::wnd::show_window(get_item(h, wp as u16), 0);

@@ -9,6 +9,10 @@
 //! mapping's pages are reserved until VirtualAlloc commits them (in any
 //! process: OS/2 keeps shared pages' state with the memory). A SEC_IMAGE
 //! mapping's view is the PE file laid out as its image (not relocated).
+//!
+//! A 64-bit program's file views are the kernel's (kernel/src/vmfile.rs),
+//! above 4 GB: read as they are touched, all views of a file the same
+//! memory, in step with ReadFile and WriteFile.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -85,6 +89,38 @@ struct View {
     offset: u32,
     len: u32,
     write: bool,
+    /// The kernel's view, above 4 GB.
+    high: bool,
+}
+
+#[cfg(target_arch = "x86_64")]
+mod high {
+    unsafe extern "C" {
+        #[link_name = "RS2API.729"]
+        fn Rs2MapFile(p: *mut usize, hf: u32, off: usize, cb: usize, fl: u32) -> u32;
+        #[link_name = "RS2API.730"]
+        fn Rs2SyncFile(p: usize, cb: usize) -> u32;
+        #[link_name = "RS2API.731"]
+        fn Rs2UnmapFile(p: usize, cb: usize) -> u32;
+    }
+    pub fn map(hf: u32, off: u32, len: u32, write: bool, copy: bool) -> Result<usize, u32> {
+        let mut p = 0;
+        match unsafe { Rs2MapFile(&mut p, hf, off as usize, len as usize, write as u32 | (copy as u32) << 1) } {
+            0 => Ok(p),
+            e => Err(e),
+        }
+    }
+    pub fn sync(p: usize, n: usize) {
+        unsafe { Rs2SyncFile(p, n) };
+    }
+    pub fn unmap(p: usize, n: usize) {
+        unsafe { Rs2UnmapFile(p, n) };
+    }
+}
+#[cfg(not(target_arch = "x86_64"))]
+mod high {
+    pub fn sync(_: usize, _: usize) {}
+    pub fn unmap(_: usize, _: usize) {}
 }
 
 static VIEWS: Global<Vec<View>> = Global::new(Vec::new());
@@ -206,7 +242,7 @@ pub unsafe extern "stdcall" fn OpenFileMappingW(access: u32, inherit: i32, name:
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize, _addr: usize) -> usize {
+pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize, at: usize) -> usize {
     let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, 0) };
     if off_hi != 0 || off_lo >= m.size {
         return fail(err::INVALID_PARAMETER, 0);
@@ -217,13 +253,36 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
             Ok(None) => return 0,
             Err(e) => return fail(e, 0),
         };
-        VIEWS.with(|v| v.push(View { addr: addr as usize, map: m, offset: 0, len, write: false }));
+        VIEWS.with(|v| v.push(View { addr: addr as usize, map: m, offset: 0, len, write: false, high: false }));
         return addr as usize;
     }
     let len = if n == 0 { m.size - off_lo } else { (n.min((m.size - off_lo) as usize)) as u32 };
     // (FILE_MAP_ALL_ACCESS has FILE_MAP_COPY's bit too: only that alone
     // is a copy.)
     let write = access & FILE_MAP_WRITE != 0;
+    #[cfg(target_arch = "x86_64")]
+    if let Some(hf) = m.hf {
+        if off_lo % 0x1_0000 != 0 {
+            return fail(1132, 0); // ERROR_MAPPED_ALIGNMENT
+        }
+        // (FILE_MAP_COPY alone: 1.)
+        match high::map(hf, off_lo, len, write, access & 0x1f == 1) {
+            Ok(addr) if at == 0 || at == addr => {
+                if crate::file::file_trace() {
+                    crate::trace(alloc::format!("w32: MapViewOfFile {h:#x} {off_lo:#x}+{len:#x} of {:#x} -> {addr:#x}", m.size).as_bytes());
+                }
+                VIEWS.with(|v| v.push(View { addr, map: m, offset: off_lo, len, write, high: true }));
+                return addr;
+            }
+            // Not where it is wanted.
+            Ok(addr) => {
+                high::unmap(addr, len as usize);
+                return fail(err::INVALID_ADDRESS, 0);
+            }
+            Err(e) => return fail(e, 0),
+        }
+    }
+    let _ = at;
     let addr = match m.hf {
         None => (m.shared + off_lo) as usize,
         Some(hf) => {
@@ -247,7 +306,7 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     if crate::file::file_trace() {
         crate::trace(alloc::format!("w32: MapViewOfFile {h:#x} {off_lo:#x}+{len:#x} of {:#x} file {} -> {addr:#x}", m.size, m.hf.is_some()).as_bytes());
     }
-    VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write }));
+    VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write, high: false }));
     addr
 }
 
@@ -267,6 +326,9 @@ fn write_back(v: &View, from: usize, n: usize) {
     if end <= start {
         return;
     }
+    if v.high {
+        return high::sync(start, end - start);
+    }
     let mut cur = 0u32;
     let mut x = 0u32;
     let mut done = 0u32;
@@ -276,6 +338,13 @@ fn write_back(v: &View, from: usize, n: usize) {
         os2::DosWrite(hf, start as *const u8, (end - start) as u32, &mut done);
         os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
     }
+}
+
+/// The view above 4 GB that `addr` is in: where it starts and ends, and
+/// whether it may be written to.
+#[cfg(target_arch = "x86_64")]
+pub fn high_view(addr: usize) -> Option<(usize, usize, bool)> {
+    VIEWS.with(|vs| vs.iter().find(|v| v.high && addr >= v.addr && addr < v.addr + (v.len as usize).next_multiple_of(0x1000)).map(|v| (v.addr, v.addr + (v.len as usize).next_multiple_of(0x1000), v.write)))
 }
 
 /// The process ends: what it wrote to views still mapped goes to their
@@ -306,7 +375,9 @@ pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
     if crate::file::file_trace() {
         crate::trace(alloc::format!("w32: UnmapViewOfFile {addr:#x}").as_bytes());
     }
-    if v.map.hf.is_some() {
+    if v.high {
+        high::unmap(v.addr, v.len as usize);
+    } else if v.map.hf.is_some() {
         write_back(&v, v.addr, v.len as usize);
         unsafe { os2::DosFreeMem(v.addr as *mut u8) };
     }

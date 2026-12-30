@@ -160,7 +160,8 @@ fn load_context(sp: &mut AddressSpace, at: u64, f: &mut TrapFrame) {
     (f.r8, f.r9, f.r10, f.r11, f.r12, f.r13, f.r14, f.r15) = (r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
     f.rip = g64(ctx::RIP);
     // User code may not set IOPL, VM or other system flags.
-    f.rflags = (f.rflags & !0xcd5) | (g64(ctx::RFLAGS) & 0xcd5) | 0x202;
+    // (The trap flag it may: a program that steps through itself.)
+    f.rflags = (f.rflags & !0xdd5) | (g64(ctx::RFLAGS) & 0xdd5) | 0x202;
     // Long mode, or the 32-bit code of a thunk (before_user_return checks
     // the rest).
     let cs = g32(ctx::CS) & 0xffff;
@@ -252,11 +253,15 @@ pub fn raise(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, fl
     let Some(head) = rd64(&mut sp, head_slot(t)).and_then(link) else { return false };
     let stack = f.rsp;
     // Dispatches whose records are above the stack pointer now were left
-    // by a handler that jumped out instead of returning.
-    t.xcpt.lock().retain(|d| d.stack > stack);
+    // by a handler that jumped out instead of returning. (At the record's
+    // own place it is when a handler has returned to the gate.)
+    t.xcpt.lock().retain(|d| d.stack >= stack);
     let nested = !t.xcpt.lock().is_empty();
     let flags = flags | if nested { xcpt::EH_NESTED_CALL } else { 0 };
-    let Some((report, context)) = build_records(&mut sp, f, stack, code, flags, info, address) else { return false };
+    // (Rs2SetExceptionStack. A second one goes on where the first one is.)
+    let own = t.xcpt_stack.load(core::sync::atomic::Ordering::Relaxed);
+    let on = if own != 0 && !nested { own } else { stack };
+    let Some((report, context)) = build_records(&mut sp, f, on, code, flags, info, address) else { return false };
     let d = Dispatch { report, context, reg: head, unwind: None, code, stack: report.wrapping_sub(16), is64: true };
     call_handler(&mut sp, f, &d);
     drop(sp);
@@ -450,7 +455,10 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
         crate::println!("RIP is in {name}, object {obj}, offset {off:#x}");
     }
     let mut stack = [0u8; 8 * 128];
-    if p.space.lock().read_bytes64(f.rsp, &mut stack) {
+    // (Less near the stack's top.)
+    let left = (0x1000 - (f.rsp & 0xfff) as usize).min(stack.len());
+    let whole = p.space.lock().read_bytes64(f.rsp, &mut stack);
+    if whole || p.space.lock().read_bytes64(f.rsp, &mut stack[..left]) {
         let mut found = 0;
         for (i, q) in stack.chunks_exact(8).enumerate() {
             let v = u64::from_le_bytes(q.try_into().unwrap());
@@ -460,6 +468,13 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
                 if found == 12 {
                     break;
                 }
+            }
+        }
+        if found == 0 {
+            // Nobody known called it: the words themselves.
+            for (i, q) in stack.chunks_exact(32).take(6).enumerate() {
+                let w = |k: usize| u64::from_le_bytes(q[8 * k..8 * k + 8].try_into().unwrap());
+                crate::println!("  [rsp+{:#x}] {:016x} {:016x} {:016x} {:016x}", i * 32, w(0), w(1), w(2), w(3));
             }
         }
     }

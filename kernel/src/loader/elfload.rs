@@ -470,7 +470,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         let module = imports.iter().find(|x| x.name.eq_ignore_ascii_case(&mname)).ok_or(err::MOD_NOT_FOUND)?;
         let t = match what.parse::<u32>() {
             Ok(o) => module.resolve_ordinal(o, 0),
-            Err(_) => module.resolve_name(&what, 0),
+            Err(_) => module.resolve_name64(&what),
         };
         t.map(|t| t.flat as u64).map_err(|e| {
             crate::trace!("loader: {path}: import {} not found", s.name);

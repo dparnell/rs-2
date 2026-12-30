@@ -146,7 +146,10 @@ int spawnlp(int mode, const char *file, const char *arg0, ...) {
 int cwait(int *status, int pid, int action) {
     RESULTCODES rc;
     PID done;
-    APIRET r = DosWaitChild(action ? DCWA_PROCESSTREE : DCWA_PROCESS, DCWW_WAIT, &rc, &done, (PID)pid);
+    APIRET r;
+    do
+        r = DosWaitChild(action ? DCWA_PROCESSTREE : DCWA_PROCESS, DCWW_WAIT, &rc, &done, (PID)pid);
+    while (_rs2_restart(r));
     if (r)
         return _rs2_oserr(r);
     if (status)
@@ -205,7 +208,10 @@ pid_t getppid(void) {
 pid_t waitpid(pid_t pid, int *status, int options) {
     RESULTCODES rc;
     PID done;
-    APIRET r = DosWaitChild(DCWA_PROCESS, options & 1 /* WNOHANG */ ? DCWW_NOWAIT : DCWW_WAIT, &rc, &done, pid < 0 ? 0 : (PID)pid);
+    APIRET r;
+    do
+        r = DosWaitChild(DCWA_PROCESS, options & 1 /* WNOHANG */ ? DCWW_NOWAIT : DCWW_WAIT, &rc, &done, pid < 0 ? 0 : (PID)pid);
+    while (_rs2_restart(r));
     if (r == 129)   /* ERROR_CHILD_NOT_COMPLETE */
         return 0;
     if (r)

@@ -5,6 +5,7 @@ ParseURLA=__w32t_ParseURLA @1
 ParseURLW=__w32t_ParseURLW @2
 SHCreateMemStream=__w32t_SHCreateMemStream @12
 GetStringTypeExWrapW=__w32t_GetStringTypeExWrapW @88
+QISearch=__w32t_QISearch @219
 MLGetUILanguage=__w32t_MLGetUILanguage @376
 IsOS=__w32t_IsOS @437
 wnsprintfA=__w32v_wnsprintfA

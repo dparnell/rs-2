@@ -66,6 +66,31 @@ static void remove_spec(const char *a, const char *want, int ret)
     is(what, r != 0, ret);
 }
 
+/* QISearch, by its number: an object with two interfaces. */
+typedef HRESULT (WINAPI *qisearch_t)(void *, const void *, const GUID *, void **);
+struct qitab { const GUID *id; DWORD offset; };
+static struct { void **a, **b; } obj;
+static void *added;
+static ULONG WINAPI add_ref(void *p) { added = p; return 2; }
+static void qi_search(void)
+{
+    static const GUID unk = { 0, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } }, a = { 1, 2, 3, { 4 } }, b = { 1, 2, 3, { 5 } }, c = { 1, 2, 3, { 6 } };
+    static void *vt[3];
+    struct qitab t[] = { { &a, 0 }, { &b, sizeof(void *) }, { 0, 0 } };
+    qisearch_t f = (qisearch_t)GetProcAddress(GetModuleHandleA("SHLWAPI.DLL"), (LPCSTR)219);
+    void *p = 0;
+    vt[1] = (void *)add_ref;
+    obj.a = obj.b = vt;
+    is("QISearch is number 219", f != 0, 1);
+    if (!f)
+        return;
+    is("QISearch: the second interface", f(&obj, t, &b, &p) == 0 && p == &obj.b && added == p, 1);
+    is("QISearch: IUnknown is the first", f(&obj, t, &unk, &p) == 0 && p == &obj.a && added == p, 1);
+    added = 0;
+    is("QISearch: one it has not", f(&obj, t, &c, &p) == (HRESULT)0x80004002 && !p && !added, 1);
+    is("QISearch: nowhere to put it", f(&obj, t, &a, 0) == (HRESULT)0x80004003, 1);
+}
+
 int main(void)
 {
     append("C:\\dir", "name.txt", "C:\\dir\\name.txt");
@@ -170,6 +195,7 @@ int main(void)
     StrTrimA(t, " ");
     eq("StrTrim", t, "pad");
 
+    qi_search();
     printf("SHLW32: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
