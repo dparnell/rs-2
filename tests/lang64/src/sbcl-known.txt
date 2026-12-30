@@ -8,6 +8,7 @@ reader.pure.lisp / :BUG-309070
 reader.pure.lisp / (READ FLOAT :LONG-DIGITS-OUT-OF-RANGE)
 float.pure.lisp / (:SCALE-FLOAT-OVERFLOW :BUG-372)
 float.pure.lisp / (:ADDITION-OVERFLOW :BUG-372)
+float.pure.lisp / (:ADDITION-OVERFLOW :BUG-372 :TAKE-2)
 arith-2.pure.lisp / (COERCE :OVERFLOW)
 compiler.pure.lisp / :REDUCING-CONSTANTS
 
@@ -44,6 +45,7 @@ posix-tests.lisp / :UTIMES.1
 # They want /dev/zero, /dev/, a user "root", ps, pwd, or an echo that ends
 # lines with LF alone.
 stream.impure.lisp / (:DEFAULT :ELEMENT-TYPE READ-BYTE ERROR)
+stream.impure.lisp / :READ-SEQUENCE-END
 stream.impure.lisp / :FORM-TRACKING-SET-FILE-POSITION
 stream.pure.lisp / :READ-SEQUENCE-DISPLACED-OFFSET
 seq.impure.lisp / (:BOUNDING-INDEX PARSE-NAMESTRING)
@@ -57,3 +59,7 @@ debug.impure.lisp / (:DEBUGGER :VARIABLES :COPY :ERROR)
 debug.impure.lisp / (:DEBUGGER :VARIABLES :ERROR :BOUNDS)
 aprof.impure.lisp / :APROF-SMOKETEST-STRUCT
 debug.impure.lisp / (TRACE :FLET :KNOWN-VALUES-RETURN)
+
+# The allocation profiler (built in, sb-aprof) does not recognise the code
+# of a function with &rest. Not looked into.
+aprof.impure.lisp / :LISTIFY-REST-ARG

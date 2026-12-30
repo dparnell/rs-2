@@ -40,8 +40,8 @@ procedure is a `define-alien-callable`, as `samples\lisp\pmhello.lisp` shows.
   timers, `interrupt-thread`, SIGCHLD and stack overflow work as on Unix.
 - `(/ 1d0 0d0)` gives infinity in QEMU without hardware virtualization; it
   should be an error. Not checked on a real processor.
-- Not there: pseudo terminals (`run-program :pty`), IPv6, named pipes made
-  with `mkfifo`. Not tried: Quicklisp.
+- Not there: pseudo terminals (`run-program :pty`), IPv6, Unix-domain
+  sockets, `fork`, named pipes made with `mkfifo`. Not tried: Quicklisp.
 
 The Windows version of SBCL runs too ([WIN64.md](WIN64.md)); the disk had
 that before.
@@ -50,7 +50,7 @@ that before.
 
     userland64/sbcl/build.sh       needs sbcl and QEMU here; result in target/sbcl
     tests/lang64/lisp.sh           the samples and more, on rs2 in QEMU
-    tests/lang64/sbcl-tests.sh     SBCL's own tests (about an hour)
+    tests/lang64/sbcl-tests.sh     SBCL's own tests (20 minutes)
 
 A Lisp system is built by itself. `build.sh` downloads the sources, puts
 `rs2.patch` on them, compiles the compiler with this machine's SBCL and with
