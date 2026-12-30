@@ -3,6 +3,7 @@
  * each sleeps on its thread's own event semaphore. */
 #include "libc.h"
 #include <pthread.h>
+#include <semaphore.h>
 #include <process.h>
 #include <stdlib.h>
 #include <string.h>
@@ -659,3 +660,45 @@ long sysconf(int name) {
     errno = EINVAL;
     return -1;
 }
+
+/* Semaphores (semaphore.h). `count` is what is left, never below 0. */
+int sem_init(sem_t *s, int shared, unsigned v) {
+    if (shared) {
+        errno = ENOSYS;
+        return -1;
+    }
+    s->count = v;
+    return 0;
+}
+int sem_destroy(sem_t *s) { (void)s; return 0; }
+int sem_getvalue(sem_t *s, int *v) { *v = (int)s->count; return 0; }
+int sem_post(sem_t *s) {
+    __atomic_fetch_add(&s->count, 1, __ATOMIC_SEQ_CST);
+    __rs2_wake(&s->count, 1);
+    return 0;
+}
+int sem_trywait(sem_t *s) {
+    unsigned v = __atomic_load_n(&s->count, __ATOMIC_SEQ_CST);
+    while (v)
+        if (__atomic_compare_exchange_n(&s->count, &v, v - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            return 0;
+    errno = EAGAIN;
+    return -1;
+}
+int sem_timedwait(sem_t *__restrict s, const struct timespec *__restrict until) {
+    while (sem_trywait(s)) {
+        long ms = -1;
+        if (until) {
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            ms = (until->tv_sec - now.tv_sec) * 1000 + (until->tv_nsec - now.tv_nsec + 999999) / 1000000;
+            if (ms <= 0) {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+        }
+        __rs2_wait(&s->count, 0, 4, ms);
+    }
+    return 0;
+}
+int sem_wait(sem_t *s) { return sem_timedwait(s, 0); }

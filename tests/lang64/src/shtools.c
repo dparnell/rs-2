@@ -53,6 +53,8 @@ static int compiler(int n, char **a) {
 
 int main(int n, char **a) {
     const char *me = base(a[0]);
+    setmode(0, O_BINARY);
+    setmode(1, O_BINARY);
     if (!strncmp(me, "cat", 3)) {
         int r = n < 2 ? copy(0, 1) : 0;
         for (int i = 1; i < n; i++) {

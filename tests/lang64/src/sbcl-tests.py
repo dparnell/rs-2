@@ -18,7 +18,7 @@ for name in ("filesys.pure.lisp", "pathnames.pure.lisp"):
     # But "a//b" is "a/b", as on Unix.
     s = s.replace(
         "              (substitute #\\\\ #\\/ s)\n              #+unix\n",
-        "              (let* ((s (substitute #\\\\ #\\/ s)) (p (search \"\\\\\\\\\" s)))\n"
+        "              (let* ((s (substitute #\\\\ #\\/ s)) (p (search \"\\\\\\\\\" s :start2 (min 1 (length s)))))\n"
         "                (if p (canon (concatenate 'string (subseq s 0 p) (subseq s (1+ p)))) s))\n"
         "              #-(or win32 rs2)\n",
     )

@@ -379,6 +379,12 @@ ssize_t getdents(int fd, void *buf, size_t size) {
     }
 }
 
+/* (With a drive too: programs add one to a path that has none.) */
+static int is_dev_null(const char *path) {
+    const char *dev = path[0] && path[1] == ':' ? path + 2 : path;
+    return !strcmp(dev, "/dev/null") || !strcmp(dev, "\\dev\\null");
+}
+
 int open(const char *path, int flags, ...) {
     mode_t mode = 0666;
     if (flags & O_CREAT) {
@@ -387,9 +393,7 @@ int open(const char *path, int flags, ...) {
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    /* (With a drive too: programs add one to a path that has none.) */
-    const char *dev = path[0] && path[1] == ':' ? path + 2 : path;
-    if (!strcmp(dev, "/dev/null") || !strcmp(dev, "\\dev\\null"))
+    if (is_dev_null(path))
         path = "NUL";
     if (flags & O_DIRECTORY) {
         struct stat st;
@@ -908,7 +912,7 @@ int access(const char *path, int mode) {
     APIRET rc = DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st);
     if (rc) {
         /* The root of a drive has no directory entry. */
-        if (is_root(path)) {
+        if (is_root(path) || is_dev_null(path)) {
             return 0;
         }
         return _rs2_oserr(rc);
@@ -1062,6 +1066,12 @@ int stat(const char *path, struct stat *s) {
             s->st_dev = drive;
             s->st_nlink = 1;
             s->st_attr = FILE_DIRECTORY;
+            return 0;
+        }
+        if (is_dev_null(path)) {
+            memset(s, 0, sizeof *s);
+            s->st_mode = S_IFCHR | 0666;
+            s->st_nlink = 1;
             return 0;
         }
         return _rs2_oserr(rc);

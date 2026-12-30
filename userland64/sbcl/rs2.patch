@@ -399,7 +399,7 @@ index e6eb1d7..5698d00 100644
    (if (/= (extern-alien "install_sig_memory_fault_handler" int) 0)
        (%install-handler sigbus #'sigbus-handler)
 diff --git a/src/code/target-thread.lisp b/src/code/target-thread.lisp
-index a3dec6f..04ab486 100644
+index a3dec6f..d892956 100644
 --- a/src/code/target-thread.lisp
 +++ b/src/code/target-thread.lisp
 @@ -11,7 +11,7 @@
@@ -411,6 +411,24 @@ index a3dec6f..04ab486 100644
  (defmacro my-kernel-thread-id () `(thread-os-tid *current-thread*))
  
  ;;; CAS Lock
+@@ -2299,7 +2299,7 @@ terminates the thread."
+               (setf (thread-%visible thread) 1)
+               ;; Foreign threads don't pass the saved FP modes, so the modes have to be
+               ;; restored here and not in RUN.
+-              #+(or win32 darwin freebsd)
++              #+(or win32 darwin freebsd rs2)
+               (setf (sb-vm:floating-point-modes) (startup-info-fp-modes thread))
+               (try-set-os-thread-name (thread-%name thread))
+               ;; Join creator's session if there was one
+@@ -2343,7 +2343,7 @@ terminates the thread."
+                             (copy-seq child-sigmask) ; heap-allocate to pass to the new thread
+                             nil) ; otherwise, don't pass the saved mask
+                         ;; pass fp modes if neccessary, clearing the accrued exception bits
+-                        (+ #+(or win32 darwin freebsd)
++                        (+ #+(or win32 darwin freebsd rs2)
+                            (dpb 0 sb-vm:float-sticky-bits (sb-vm:floating-point-modes))))))
+       (setf (thread-primitive-thread thread) (sap-int thread-sap)
+             (thread-startup-info thread) startup-info)
 diff --git a/src/code/unix-foreign-load.lisp b/src/code/unix-foreign-load.lisp
 index 0927c93..82d6501 100644
 --- a/src/code/unix-foreign-load.lisp
@@ -735,10 +753,10 @@ index a9fae20..acfc386 100644
  #endif
 diff --git a/src/runtime/rs2-os.c b/src/runtime/rs2-os.c
 new file mode 100644
-index 0000000..39c1a43
+index 0000000..34fa139
 --- /dev/null
 +++ b/src/runtime/rs2-os.c
-@@ -0,0 +1,853 @@
+@@ -0,0 +1,898 @@
 +/* rs2: 64-bit OS/2 programs (docs/API64.md, docs/LIBC64.md of rs2).
 + *
 + * Signals. SBCL wants Unix's: handlers that get the interrupted context,
@@ -764,6 +782,7 @@ index 0000000..39c1a43
 +#include "gc.h"
 +#undef sigaction
 +#undef raise
++#undef pthread_create
 +#undef kill
 +
 +/* From os2.h, whose types would clash with SBCL's. */
@@ -902,7 +921,7 @@ index 0000000..39c1a43
 +    for (t = threads; t && (t->mask & BIT(sig)); t = t->next) ;
 +    if (t) {
 +        __sync_fetch_and_or(&t->pending, BIT(sig));
-+        Rs2SignalThread(t->tid);
++        if (t->tid) Rs2SignalThread(t->tid);
 +    } else __sync_fetch_and_or(&process_pending, BIT(sig));
 +    pthread_mutex_unlock(&threads_lock);
 +    arrived();
@@ -1030,24 +1049,69 @@ index 0000000..39c1a43
 +}
 +static void make_key(void) { pthread_key_create(&key, forget); }
 +
++static struct sigthread *new_thread(sigset_t mask)
++{
++    struct sigthread *t = aligned_alloc(64, sizeof *t);
++    if (!t) lose("no memory for a thread's signals");
++    memset(t, 0, sizeof *t);
++    t->reg.fn = (void*)rs2_exception_entry;
++    t->mask = mask;
++    return t;
++}
++
++/* The calling thread takes signals from now on. */
++static void begin(struct sigthread *t)
++{
++    pthread_setspecific(key, t);
++    Rs2SetExceptionStack(t->stack + sizeof t->stack);
++    DosSetExceptionHandler(&t->reg);
++    pthread_mutex_lock(&threads_lock); // (it is in the list only then)
++    __atomic_store_n(&t->tid, rs2_tid(), __ATOMIC_SEQ_CST);
++    pthread_mutex_unlock(&threads_lock);
++    if (t->pending & ~t->mask) Rs2SignalThread(t->tid);
++}
++
 +static struct sigthread *self(void)
 +{
 +    pthread_once(&once, make_key);
 +    struct sigthread *t = pthread_getspecific(key);
 +    if (t) return t;
-+    if (!(t = aligned_alloc(64, sizeof *t))) lose("no memory for a thread's signals");
-+    memset(t, 0, sizeof *t);
-+    t->reg.fn = (void*)rs2_exception_entry;
-+    t->thread = pthread_self();
-+    t->tid = rs2_tid();
-+    pthread_setspecific(key, t);
-+    Rs2SetExceptionStack(t->stack + sizeof t->stack);
-+    DosSetExceptionHandler(&t->reg);
++    t = new_thread(0);
 +    pthread_mutex_lock(&threads_lock);
++    t->thread = pthread_self();
 +    t->next = threads;
 +    threads = t;
 +    pthread_mutex_unlock(&threads_lock);
++    begin(t);
 +    return t;
++}
++
++/* A new thread has its creator's mask, and can be sent signals as soon as
++ * its creator knows it. */
++struct start { struct sigthread *t; void *(*fn)(void*); void *arg; };
++static void *thread_start(void *p)
++{
++    struct start s = *(struct start*)p;
++    free(p);
++    begin(s.t);
++    return s.fn(s.arg);
++}
++int rs2_thread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void*), void *arg)
++{
++    struct start *s = malloc(sizeof *s);
++    if (!s) return EAGAIN;
++    *s = (struct start){ new_thread(self()->mask), fn, arg };
++    struct sigthread *t = s->t;
++    pthread_mutex_lock(&threads_lock);
++    int r = pthread_create(thread, attr, thread_start, s);
++    if (!r) {
++        t->thread = *thread;
++        t->next = threads;
++        threads = t;
++    }
++    pthread_mutex_unlock(&threads_lock);
++    if (r) { free(t); free(s); }
++    return r;
 +}
 +
 +int rs2_sigmask(int how, const sigset_t *s, sigset_t *old)
@@ -1111,20 +1175,18 @@ index 0000000..39c1a43
 +
 +int rs2_thread_kill(pthread_t thread, int sig)
 +{
-+    int r = ESRCH;
 +    pthread_mutex_lock(&threads_lock);
 +    for (struct sigthread *t = threads; t; t = t->next)
 +        if (pthread_equal(t->thread, thread)) {
-+            r = 0;
 +            if (sig) {
 +                __sync_fetch_and_or(&t->pending, BIT(sig));
-+                if (!(t->mask & BIT(sig))) Rs2SignalThread(t->tid);
++                if (t->tid && !(t->mask & BIT(sig))) Rs2SignalThread(t->tid);
 +            }
 +            break;
 +        }
 +    pthread_mutex_unlock(&threads_lock);
-+    if (!r && sig) arrived();
-+    return r;
++    if (sig) arrived();
++    return 0; // also when it has ended (and is still to be joined)
 +}
 +int rs2_kill(pid_t pid, int sig)
 +{
@@ -1408,7 +1470,7 @@ index 0000000..39c1a43
 +
 +/* The space is there already (or, without an address, is made). */
 +void *load_core_bytes(int fd, os_vm_offset_t offset, os_vm_address_t addr, os_vm_size_t len,
-+                      int __attribute__((unused)) space_id)
++                      int space_id)
 +{
 +    if (!addr && !(addr = os_alloc_gc_space(0, MOVABLE, 0, len))) lose("load_core_bytes: no memory");
 +    if (lseek(fd, offset, SEEK_SET) < 0) lose("load_core_bytes: lseek: %s", strerror(errno));
@@ -1419,6 +1481,7 @@ index 0000000..39c1a43
 +        if (!k) break; // the last page may be short
 +        n += k;
 +    }
++    if (space_id == READ_ONLY_CORE_SPACE_ID) Rs2VmProtect(addr, (len + 4095) & ~4095UL, 1);
 +    return addr;
 +}
 +
@@ -1594,10 +1657,10 @@ index 0000000..39c1a43
 +}
 diff --git a/src/runtime/rs2-os.h b/src/runtime/rs2-os.h
 new file mode 100644
-index 0000000..e6004f5
+index 0000000..2a41f65
 --- /dev/null
 +++ b/src/runtime/rs2-os.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,96 @@
 +#ifndef _RS2_OS_H
 +#define _RS2_OS_H
 +
@@ -1663,6 +1726,8 @@ index 0000000..e6004f5
 +#define sigpending(a) rs2_sigpending(a)
 +#define sigaltstack(a,b) rs2_sigaltstack(a,b)
 +#define pthread_kill(a,b) rs2_thread_kill(a,b)
++#define pthread_create(a,b,c,d) rs2_thread_create(a,b,c,d)
++int rs2_thread_create(pthread_t*, const pthread_attr_t*, void *(*)(void*), void*);
 +#define raise(a) rs2_raise(a)
 +#define kill(a,b) rs2_kill(a,b)
 +#define sigwait(a,b) rs2_sigwait(a,b)

@@ -45,6 +45,8 @@ sh "$root/userland64/c/cc64.sh" --libc
 echo "SBCL: the cross-compiler and the runtime"
 export SBCL_OS=rs2 SBCL_ARCH=x86-64
 CC=${HOSTCC:-clang} quiet "$dir/config.log" sh make-config.sh --arch=x86-64 --xc-host="sbcl --no-userinit --no-sysinit" --without-sb-core-compression
+# (SBCL would have this machine's and user's name in it.)
+echo "\"rs2-$(date -u +%Y%m%d%H%M%S)\"" > output/build-id.inc
 quiet "$dir/host1.log" sh make-host-1.sh
 quiet "$dir/runtime.log" make -C src/runtime -j"$jobs" sbcl.exe CC="$here/cc.sh" NM="${NM:-nm}"
 
