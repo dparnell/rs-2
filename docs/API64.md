@@ -68,7 +68,8 @@ either format.
   using the DLL: before the program's entry point for DLLs it imports,
   imports first, or inside DosLoadModule before that returns. Flag 1
   comes when the process stops using it: at DosFreeModule's last
-  reference (for DLLs only that DLL imported too), or after the exit list at the end of the process. Returning
+  reference (for DLLs only that DLL imported too), or after the exit list at the end of the process. It runs on the caller's stack, which may be above
+  4 GB. Returning
   0 from flag 0 fails the load (ERROR_INIT_ROUTINE_FAILED), as for LX
   DLLs: kernel/src/api/module.rs runs both kinds the same way, returning
   through the same gate slot. Writable data is each process's own, and a
@@ -206,7 +207,9 @@ SYS317x report with the 64-bit registers on the console and the log, and
 the process ends (TC_TRAP). Signals (XCPT_SIGNAL), DosKillThread and the
 termination of a thread or process (XCPT_PROCESS_TERMINATE,
 XCPT_ASYNC_PROCESS_TERMINATE, unwinding the whole chain) reach 64-bit
-handlers the same way. An access violation's ExceptionInfo[1] is the full
+handlers the same way. A handler may set the trap flag in a context (as a
+debugger in the program itself does): one instruction runs, then comes
+XCPT_SINGLE_STEP. An access violation's ExceptionInfo[1] is the full
 fault address. Registration records and the reports passed to
 DosRaiseException and DosUnwindException may be above 4 GB (the kernel
 reaches them with `read_bytes64`/`write_bytes64`). Not yet: guard
@@ -252,7 +255,7 @@ private arena, those of 1 MB and more between VIRTUALADDRESSLIMIT and 4 GB) and,
   |---|---|
   | 722 | `Rs2VmMap(void **p, void *hint, size_t cb, ULONG prot, ULONG fixed)`: zeroed memory that comes in on first touch, at `hint` if that is free or (`fixed`) in place of what is there. No 4 GB limit; memory without access costs a byte a page |
   | 723 | `Rs2VmUnmap(void *p, size_t cb)`: frees those pages, of any objects; the rest of an object stays as objects of their own |
-  | 724 | `Rs2VmProtect(void *p, size_t cb, ULONG prot)`: the pages keep their contents; ERROR_INVALID_ADDRESS if some are free |
+  | 724 | `Rs2VmProtect(void *p, size_t cb, ULONG prot)`: the pages keep their contents; ERROR_INVALID_ADDRESS if some are free. Below 4 GB too |
   | 725 | `Rs2VmDiscard(void *p, size_t cb)`: gives the frames back; the pages are zero when next touched |
 
   User pages can always be executed (PAG_EXECUTE is kept but not
@@ -414,15 +417,17 @@ other way round:
   count) and the 32-bit functions' signatures (which arguments are
   pointers, which MPARAMs): `python3 -I tools/scripts/gen_pm64.py` writes
   `userland64/pmwin/src/thunks.rs`.
-- **Memory above 4 GB** is out of the 32-bit PMWIN's reach, and there are
-  no bounce buffers (a buffer's size is not known in general): a pointer
-  argument above 4 GB, or an MPARAM that is not a 32-bit value (zero- or
+- **Memory above 4 GB** is out of the 32-bit PMWIN's reach. Strings
+  a function only reads are copied below it for the call (gen_pm64.py knows
+  them by their type, WinDrawText's and GpiCharStringAt's by their count).
+  There are no other bounce buffers (a buffer's size is not known in
+  general): any other pointer argument above 4 GB, or an MPARAM that is not a 32-bit value (zero- or
   sign-extended, so MPFROMLONG(-1) passes), makes the call fail with 0
   (FALSE, NULLHANDLE, MRESULT 0) and PMERR_INVALID_PARAMETERS (0x1208)
   for WinGetLastError, instead of being truncated. The same holds for the
   converted calls (QMSG parameters, window procedures' MPARAMs, window
   words set with WinSetWindowPtr, dialog parameters, DEVOPENSTRUC). Keep
-  what PM gets (strings, structures, window data) below 4 GB: DosAllocMem
+  what PM gets (structures, buffers, window data) below 4 GB: DosAllocMem
   without OBJ_ANY, the stack, or the heap while it is below 4 GB.
 - **32 → 64.** A 64-bit window procedure given to PMWIN (WinRegisterClass,
   WinSubclassWindow, WinSetWindowPtr(QWP_PFNWP), WinDlgBox, WinLoadDlg,

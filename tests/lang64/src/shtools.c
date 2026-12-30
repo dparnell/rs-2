@@ -76,7 +76,8 @@ int main(int n, char **a) {
     if (!strncmp(me, "run-compiler", 12))
         return compiler(n - 1, a + 1);
     if (n > 2 && !strcmp(a[1], "-c")) {
-        execl("C:/OS2/CMD.EXE", "CMD.EXE", "/C", a[2], (char *)0);
+        char *v[] = {"CMD.EXE", "/C", a[2], 0};
+        execv("C:/OS2/CMD.EXE", v);
         return 127;
     }
     if (n > 1 && !strncmp(base(a[1]), "run-compiler", 12))

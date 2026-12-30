@@ -45,13 +45,15 @@ jobs=${JOBS:-5}
 base=$w/sbcl-tests.man
 {
     tree "$b/bin" bin
-    tree "$b/tests" 'SBCL\tests'
+    tree "$b/tests" SBCL/tests
     tree "$root/target/sbcl" SBCL
-    tree "$root/target/sbcl/contrib" 'SBCL\obj\sbcl-home\contrib'
-    for d in src contrib tools-for-build; do tree "$src/$d" "SBCL\\$d"; done
-    echo "$src/output/build-config -> SBCL\\output\\build-config"
-    for f in "$src"/*.lisp-expr; do echo "$f -> SBCL\\${f##*/}"; done
-} | grep -v '\.o -> \|\.a -> \|\.fasl-tmp -> \|\.\(fasl\|asd\) -> SBCL\\contrib\\[^\\]*$' > "$base"
+    tree "$root/target/sbcl/contrib" SBCL/obj/sbcl-home/contrib
+    for d in src contrib tools-for-build; do tree "$src/$d" "SBCL/$d"; done
+    echo "$src/output/build-config -> SBCL/output/build-config"
+    for f in "$src"/*.lisp-expr; do echo "$f -> SBCL/${f##*/}"; done
+} | sed ':a
+s|\( -> .*\)/|\1\\|; ta' | grep -v '\.o -> \|\.a -> \|\.fasl-tmp -> \|\.\(fasl\|asd\) -> SBCL\\contrib\\[^\\]*$' > "$base"
+rm -rf "$w/sbcl-tests-0"
 i=0
 while [ $i -lt "$jobs" ]; do
     n=0
@@ -84,9 +86,16 @@ echo begin
 ..\\sbcl.exe --noinform --no-sysinit --no-userinit --noprint --disable-debugger --load all.lisp < nul
 echo end
 C
-    { cat "$base"; echo "$w/sbcl-tests-$i.lisp -> SBCL\\tests\\all.lisp"; } > "$w/sbcl-tests-$i.man"
+    { cat "$base"; printf '%s\n' "$w/sbcl-tests-$i.lisp -> SBCL\\tests\\all.lisp"; } > "$w/sbcl-tests-$i.man"
     (vm "sbcl-tests-$i" 700 "$w/sbcl-tests-$i.cmd" < "$w/sbcl-tests-$i.man" > "$w/sbcl-tests-$i.err" 2>&1) &
     i=$((i + 1))
+    # The first builds the system, which the others start too.
+    while [ $i = 1 ] && [ "$jobs" != 1 ] && [ ! -s "$w/sbcl-tests-0/run/serial.log" ]; do
+        sleep 1
+        kill -0 $! || { cat "$w/sbcl-tests-0.err" >&2; exit 1; }
+    done
+    : "${RS2_BUILT:=$w/sbcl-tests-0/run}"
+    export RS2_BUILT
 done
 wait
 i=0
