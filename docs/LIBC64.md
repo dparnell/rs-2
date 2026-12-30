@@ -186,7 +186,9 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
   pop-up: start-up calls `DosError(FERR_DISABLEHARDERR)`.
 - **More of POSIX.** `mmap` gives memory above 4 GB; a file is read into
   it whole, and a shared writable mapping is written back by `msync` and
-  `munmap`, which can also free parts of mappings. `posix_spawn` does the file
+  `munmap`, which can also free parts of mappings. `MAP_FIXED` puts private
+  memory in place of what is there, above 4 GB; `mprotect` with `PROT_NONE`
+  allows no access. `/dev/null` is `NUL`. `posix_spawn` does the file
   actions (also `addchdir_np`) in the parent around DosExecPgm, and `waitpid` gives its status
   in Unix's form; `exec*` runs the program and ends with its result;
   `fork` fails. `open` of a directory gives a descriptor for `fstat`,
@@ -230,7 +232,8 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
 ## Threads, thread_local
 
 `pthread.h` (threads, mutexes with timed locking, condition variables,
-read-write locks, barriers, once, keys) is built on a futex, `__rs2_wait`/`__rs2_wake`
+read-write locks, barriers, once, keys) and `semaphore.h` (without named
+semaphores and those between processes) are built on a futex, `__rs2_wait`/`__rs2_wake`
 (userland64/libc/pthread.c). `thread_local` variables work (emulated TLS)
 and are freed, with their destructors run, when a thread ends by
 `_endthread` or `pthread_exit` or returns. C++ is in
