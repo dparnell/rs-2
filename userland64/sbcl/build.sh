@@ -94,11 +94,12 @@ if not exist obj\\from-self\\warm-vop-usage.txt goto x
 sbcl.exe --noinform $o --noprint < warm2.lisp
 if exist output\\sbcl.core echo the core is made
 :x
+echo.
 echo end
 C
 disk > "$dir/warm.man"
 TIMEOUT=${SBCL_TIMEOUT:-3600} vm sbcl-warm 600 "$dir/warm.cmd" < "$dir/warm.man"
-grep -aq '^the core is made' "$t/out" || { tail -60 "$t/out" >&2; exit 1; }
+grep -aq 'the core is made' "$t/out" || { tail -60 "$t/out" >&2; exit 1; }
 (cd "$root" && cargo xtask diskget "$t/d.img" 'SBCL\output\sbcl.core' -o "$src/output") > /dev/null
 
 echo "SBCL: its modules"
@@ -121,8 +122,7 @@ sb-mpfr sb-gmp.fasl
 sb-capstone
 sb-simple-streams sb-posix.fasl sb-bsd-sockets.fasl
 sb-simd
-sb-manual sb-cltl2.fasl sb-introspect.fasl
-'
+sb-manual sb-cltl2.fasl sb-introspect.fasl'
 for m in sb-aclrepl sb-bsd-sockets sb-concurrency sb-cover sb-grovel sb-introspect sb-md5 sb-posix sb-queue sb-rotate-byte sb-simd sb-simple-streams sb-sprof; do
     mods="$mods
 $m-manual $m.fasl sb-manual.fasl"
@@ -139,7 +139,7 @@ s='..\..\sbcl.exe --noinform --core ..\..\output\sbcl.core --lose-on-corruption 
         case $c in sb-manual) d=$c ;; *) d=${c%-manual} ;; esac
         printf 'cd \\SBCL\\contrib\\%s\n%s --load ../make-contrib.lisp %s %s < nul\n' "$d" "$s" "$c" "$deps"
     done
-    echo 'echo end'
+    printf 'echo.\necho end\n' # (The last prompt leaves the line open.)
 } > "$dir/contrib.cmd"
 { disk; for f in sb-posix sb-bsd-sockets; do echo "$dir/gr/$f.exe -> gr\\$f.exe"; done; } > "$dir/contrib.man"
 TIMEOUT=${SBCL_TIMEOUT:-3600} vm sbcl-contrib 600 "$dir/contrib.cmd" < "$dir/contrib.man"

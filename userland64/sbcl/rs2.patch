@@ -174,6 +174,28 @@ index 44dc631..aad2b4f 100644
             #:inet-socket #:inet6-socket
             #:make-inet-socket ; deprecated
  
+diff --git a/contrib/sb-bsd-sockets/manual.lisp b/contrib/sb-bsd-sockets/manual.lisp
+index e4dcab4..5293d93 100644
+--- a/contrib/sb-bsd-sockets/manual.lisp
++++ b/contrib/sb-bsd-sockets/manual.lisp
+@@ -12,7 +12,7 @@
+   (@general-sockets section)
+   (@socket-options section)
+   (@inet-domain-sockets section)
+-  #-win32
++  #-(or win32 rs2)
+   (@local-domain-sockets section)
+   (@name-service section))
+ 
+@@ -97,7 +97,7 @@
+   (sb-bsd-sockets:make-inet6-address function)
+   (sb-bsd-sockets:get-protocol-by-name function))
+ 
+-#-win32
++#-(or win32 rs2)
+ (defsection @local-domain-sockets (:title "Local Domain Sockets")
+   "Local domain (`\\\\AF_LOCAL`) sockets are also known as Unix-domain
+   sockets but were renamed by POSIX presumably on the basis that they
 diff --git a/contrib/sb-bsd-sockets/sb-bsd-sockets.asd b/contrib/sb-bsd-sockets/sb-bsd-sockets.asd
 index 2ec2152..15edd16 100644
 --- a/contrib/sb-bsd-sockets/sb-bsd-sockets.asd
