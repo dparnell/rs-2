@@ -162,9 +162,9 @@ pub unsafe extern "stdcall" fn GetVersionExW(info: *mut u32) -> i32 {
 
 /// The highest address a program can use.
 #[cfg(target_arch = "x86")]
-const MAX_ADDRESS: usize = 0x7ffe_ffff;
+pub const MAX_ADDRESS: usize = 0x7ffe_ffff;
 #[cfg(target_arch = "x86_64")]
-const MAX_ADDRESS: usize = 0x7ff_fffe_ffff;
+pub const MAX_ADDRESS: usize = 0x7ff_fffe_ffff;
 
 /// SYSTEM_INFO.
 #[unsafe(no_mangle)]

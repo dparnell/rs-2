@@ -330,6 +330,13 @@ pub unsafe extern "stdcall" fn GlobalMemoryStatusEx(m: *mut u32) -> i32 {
         for (i, v) in [s[2], s[3], s[4], s[5], s[6], s[7], 0].iter().enumerate() {
             q.add(i).write_unaligned(*v as u64);
         }
+        // The address space of a 64-bit program: V8 reserves an eighth of
+        // it for code, at most 512 MB, and wants that to be whole pages.
+        if cfg!(target_arch = "x86_64") {
+            let all = crate::misc::MAX_ADDRESS as u64 + 1 - 0x1_0000;
+            q.add(4).write_unaligned(all);
+            q.add(5).write_unaligned(all - s[4].saturating_sub(s[5]) as u64);
+        }
     }
     TRUE
 }
