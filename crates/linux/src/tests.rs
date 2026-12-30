@@ -3,6 +3,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use crate::disk;
 use crate::elf::*;
 use crate::errno::*;
 use crate::fs::*;
@@ -22,6 +23,9 @@ impl Page for Pg {
     fn read(&self, off: usize, out: &mut [u8]) {
         out.copy_from_slice(&self.0.borrow()[off..off + out.len()]);
     }
+    fn users(&self) -> u32 {
+        Rc::strong_count(&self.0) as u32
+    }
     fn write(&self, off: usize, data: &[u8]) {
         self.0.borrow_mut()[off..off + data.len()].copy_from_slice(data);
     }
@@ -36,7 +40,7 @@ fn file(f: &mut F, name: &[u8], data: &[u8]) -> Ino {
     i
 }
 
-fn all(f: &F, i: Ino) -> Vec<u8> {
+fn all(f: &mut F, i: Ino) -> Vec<u8> {
     let mut v = alloc::vec![0; f.stat(i).unwrap().size as usize];
     assert_eq!(f.read(i, 0, &mut v), Ok(v.len()));
     v
@@ -47,17 +51,17 @@ fn sparse_and_truncate() {
     let mut f = F::new();
     let i = file(&mut f, b"a", b"hello");
     f.write(i, 10_000, b"end", 1).unwrap();
-    let v = all(&f, i);
+    let v = all(&mut f, i);
     assert_eq!((v.len(), &v[..5], v[5000], &v[10_000..]), (10_003, &b"hello"[..], 0, &b"end"[..]));
     assert_eq!(f.stat(i).unwrap().blocks, 16);
     assert_eq!((f.seek(i, 0, true), f.seek(i, 5, false), f.seek(i, 4096, false)), (Ok(4096), Ok(5), Ok(8192)));
     // Cut in a page and grown again: zeros.
     f.truncate(i, 2, 1).unwrap();
     f.truncate(i, 8, 1).unwrap();
-    assert_eq!(all(&f, i), b"he\0\0\0\0\0\0");
+    assert_eq!(all(&mut f, i), b"he\0\0\0\0\0\0");
     assert_eq!(f.usage().0, 1);
     f.punch(i, 0, 1, 1).unwrap();
-    assert_eq!(all(&f, i)[..3], *b"\0e\0");
+    assert_eq!(all(&mut f, i)[..3], *b"\0e\0");
     assert_eq!(f.write(i, SIZE_MAX, b"x", 1), Err(EFBIG));
 }
 
@@ -67,9 +71,9 @@ fn snapshots_do_not_see_each_other() {
     let i = file(&mut a, b"a", b"one");
     let mut b = a.snapshot();
     b.write(i, 0, b"two", 1).unwrap();
-    assert_eq!((all(&a, i), all(&b, i)), (b"one".to_vec(), b"two".to_vec()));
+    assert_eq!((all(&mut a, i), all(&mut b, i)), (b"one".to_vec(), b"two".to_vec()));
     a.write(i, 0, b"six", 1).unwrap();
-    assert_eq!((all(&a, i), all(&b, i)), (b"six".to_vec(), b"two".to_vec()));
+    assert_eq!((all(&mut a, i), all(&mut b, i)), (b"six".to_vec(), b"two".to_vec()));
     // A shared mapping is the page write() changes.
     let p = b.map(i, 0, true).unwrap().unwrap();
     b.write(i, 1, b"HI", 1).unwrap();
@@ -85,7 +89,7 @@ fn unlinked_files_live_while_held() {
     let i = file(&mut f, b"a", b"x");
     f.hold(i);
     f.unlink(ROOT, b"a", 1).unwrap();
-    assert_eq!(all(&f, i), b"x");
+    assert_eq!(all(&mut f, i), b"x");
     f.release(i);
     assert_eq!(f.stat(i), Err(ENOENT));
     assert_eq!(f.usage(), (0, 1));
@@ -158,13 +162,15 @@ fn layers() {
         assert_eq!(pax.len(), long.len() + 10);
         unpack(&mut f, &l1, step).unwrap();
         let t = f.find(b"/usr/bin/tool").unwrap();
-        assert_eq!((all(&f, t), f.find(b"hard"), f.stat(t).unwrap().nlink, f.stat(t).unwrap().uid), (alloc::vec![9; 5000], Ok(t), 2, 1));
+        assert_eq!((all(&mut f, t), f.find(b"hard"), f.stat(t).unwrap().nlink, f.stat(t).unwrap().uid), (alloc::vec![9; 5000], Ok(t), 2, 1));
         assert!(f.find(b"usr/bin/more").is_ok());
-        assert_eq!(all(&f, f.find(long.as_bytes()).unwrap()), b"L");
+        let i = f.find(long.as_bytes()).unwrap();
+        assert_eq!(all(&mut f, i), b"L");
         // The next layer.
         let mut g = f.snapshot();
         unpack(&mut g, &[ent("usr/bin/.wh.tool", b'0', "", b""), ent("hard", b'0', "", b"new")], step).unwrap();
-        assert_eq!((g.find(b"usr/bin/tool"), all(&g, g.find(b"hard").unwrap())), (Err(ENOENT), b"new".to_vec()));
+        let i = g.find(b"hard").unwrap();
+        assert_eq!((g.find(b"usr/bin/tool"), all(&mut g, i)), (Err(ENOENT), b"new".to_vec()));
         unpack(&mut g, &[ent("usr/.wh..wh..opq", b'0', "", b"")], step).unwrap();
         assert_eq!(g.find(b"usr/bin"), Err(ENOENT));
         assert!(f.find(b"usr/bin/tool").is_ok());
@@ -230,7 +236,7 @@ fn real_image() {
 
 /// Everything about a file system that its log keeps: paths with their
 /// attributes, contents and which names are one file.
-fn picture(f: &F) -> Vec<(Vec<u8>, u64, u32, u32, u32, u32, u32, i64, Vec<u8>)> {
+fn picture(f: &mut F) -> Vec<(Vec<u8>, u64, u32, u32, u32, u32, u32, i64, Vec<u8>)> {
     let mut v = Vec::new();
     let mut todo = alloc::vec![(ROOT, Vec::new())];
     while let Some((i, path)) = todo.pop() {
@@ -311,67 +317,212 @@ fn act(f: &mut F, r: &mut Rng, held: &mut Vec<Ino>, mapped: &mut Vec<Pg>, now: i
     };
 }
 
-/// A page past the file's end, or its rest, is no content.
+/// A disk: blocks, and the log's frames.
+#[derive(Clone, Default)]
+struct Dsk {
+    blocks: Vec<[u8; 4096]>,
+    log: Vec<u8>,
+}
+
+impl Dsk {
+    fn block(&mut self, b: u32) -> &mut [u8; 4096] {
+        if self.blocks.len() <= b as usize {
+            self.blocks.resize(b as usize + 1, [0xee; 4096]);
+        }
+        &mut self.blocks[b as usize]
+    }
+
+    /// Write a batch, of which each part arrives if `r` says so.
+    fn put(&mut self, id: u64, b: &disk::Batch<Pg>, mut arrives: impl FnMut() -> bool) {
+        let mut sums = Vec::new();
+        for (_, _, at, p) in &b.pages {
+            let mut d = [0; 4096];
+            p.read(0, &mut d);
+            sums.push(disk::page_sum(&d));
+            if arrives() {
+                *self.block(*at) = d;
+            }
+        }
+        log::frame(id, self.log.len() as u64, &b.records(&sums), &mut self.log);
+    }
+
+    /// The file system on it.
+    fn mount(&self, id: u64) -> (F, usize) {
+        let (mut f, mut at) = (F::new(), 0);
+        while let Some(h) = self.log.get(at..at + log::FRAME_HEAD) {
+            let h = h.try_into().unwrap();
+            let Some(d) = log::frame_len(h).and_then(|n| self.log.get(at + log::FRAME_HEAD..at + log::FRAME_HEAD + n)) else { break };
+            if !log::frame_whole(id, at as u64, h, d) {
+                break;
+            }
+            let next = at + log::FRAME_HEAD + d.len();
+            // (Only of the last one the data may be missing.)
+            if next == self.log.len() && log::written(d).unwrap().iter().any(|&(b, s)| self.blocks.get(b as usize).is_none_or(|x| disk::page_sum(x) != s)) {
+                break;
+            }
+            f.replay(d, self.blocks.len() as u32).unwrap();
+            at = next;
+        }
+        f.settled();
+        f.keep_on_disk(true).unwrap();
+        (f, at)
+    }
+
+    /// Read what is absent of all files (`base`: the disk below).
+    fn load(&self, f: &mut F, base: Option<&Dsk>) {
+        let files: Vec<Ino> = f.stats().filter(|s| s.is_file()).map(|s| s.ino).collect();
+        for i in files {
+            for (n, at) in f.absent(i, 0, u64::MAX) {
+                let d = if at & disk::BASE != 0 { base.unwrap() } else { self };
+                f.install(i, n, at, Pg(Rc::new(RefCell::new(d.blocks[(at & !disk::BASE) as usize]))));
+            }
+        }
+    }
+}
+
+/// Random changes to a file system on a disk that is read and written all
+/// the time, next to the same changes to one in memory; the machine stops
+/// at any moment.
 #[test]
-fn log_replays() {
+fn on_disk() {
     for seed in 1..=300u64 {
         let mut r = Rng(seed * 0x1234_5677 + 1);
+        let mut dsk = Dsk::default();
         let mut f = F::new();
-        f.start_log();
+        f.keep_on_disk(true).unwrap();
         let (mut held, mut mapped) = (Vec::new(), Vec::new());
-        // The "disk", and what the file system was at each frame's end.
-        let mut disk = Vec::new();
-        let mut states = alloc::vec![(0, picture(&f))];
-        for round in 0..12 {
+        let mut before = picture(&mut f);
+        let mut at_least = 0;
+        for round in 0..15 {
             for k in 0..25 {
+                // Nothing is lost by taking pages out at any time.
+                f.evict(r.n(5), 1000);
+                let mut lost = false;
+                if r.n(3) > 0 {
+                    dsk.load(&mut f, None);
+                } else {
+                    lost = true;
+                }
+                // (With pages missing: an error, and no change.)
+                if lost {
+                    let i = f.stats().filter(|s| s.is_file()).map(|s| s.ino).find(|&i| !f.absent(i, 0, 99).is_empty());
+                    if let Some(i) = i {
+                        let (n, _) = f.absent(i, 0, 99)[0];
+                        let mut b = [0; 10];
+                        let size = f.stat(i).unwrap().size;
+                        if n * PAGE < size {
+                            assert_eq!(f.read(i, n * PAGE, &mut b), Err(disk::AWAY));
+                            assert_eq!(f.write(i, n * PAGE + 5, &b, 1), Err(disk::AWAY));
+                            assert_eq!(f.map(i, n, r.n(2) == 0).err(), Some(disk::AWAY));
+                        }
+                    }
+                    dsk.load(&mut f, None);
+                }
                 act(&mut f, &mut r, &mut held, &mut mapped, 1 + round * 100 + k);
+                if r.n(6) == 0 {
+                    // fsync of one file: what is written is only told of
+                    // files of their own, so no picture is taken here.
+                    let i = f.stats().filter(|s| s.is_file()).map(|s| s.ino).next();
+                    let b = f.collect(i, round * 100 + 98).unwrap();
+                    dsk.put(seed, &b, || true);
+                    f.landed(b);
+                    before.clear();
+                }
+                if r.n(20) == 0 {
+                    mapped.clear();
+                }
             }
-            f.log_loose(None, round * 100 + 99);
-            let (d, _) = f.drain();
-            log::frame(seed, disk.len() as u64, &d, &mut disk);
-            states.push((disk.len(), picture(&f)));
-        }
-        // The machine stops at any byte; or a byte of the last frame is bad.
-        for _ in 0..6 {
-            let cut = r.n(disk.len() as u64 + 1) as usize;
-            let mut torn = disk[..cut].to_vec();
+            dsk.load(&mut f, None);
+            // The disk is full, or does not work for now.
+            while r.n(3) == 0 {
+                let b = f.collect(None, round * 100 + 98).unwrap();
+                let log = dsk.log.clone();
+                dsk.put(seed, &b, || r.n(2) == 0);
+                dsk.log = log;
+                act(&mut f, &mut r, &mut held, &mut mapped, round * 100 + 98);
+                f.failed(b);
+                let (mut g, _) = dsk.mount(seed);
+                dsk.load(&mut g, None);
+                assert!(before.is_empty() || picture(&mut g) == before, "seed {seed} round {round}: failed");
+                dsk.load(&mut f, None);
+            }
+            let b = f.collect(None, round * 100 + 99).unwrap();
+            let after = picture(&mut f);
+            // It stops here, in the middle of the writing.
+            let mut torn = dsk.clone();
+            let whole = r.n(4) == 0;
+            let mut c = Rng(r.n(1 << 40) + 1);
+            torn.put(seed, &b, || whole || c.n(8) > 0);
             if r.n(2) == 0 {
-                torn.resize(cut + r.n(100) as usize, r.n(256) as u8);
+                let cut = dsk.log.len() + r.n((torn.log.len() - dsk.log.len()) as u64 + 1) as usize;
+                torn.log.truncate(cut);
             }
-            let (mut g, mut at) = (F::new(), 0);
-            while let Some(h) = torn.get(at..at + log::FRAME_HEAD) {
-                let h = h.try_into().unwrap();
-                let Some(d) = log::frame_len(h).and_then(|n| torn.get(at + log::FRAME_HEAD..at + log::FRAME_HEAD + n)) else { break };
-                if !log::frame_whole(seed, at as u64, h, d) {
-                    break;
-                }
-                g.replay(d).unwrap();
-                at += log::FRAME_HEAD + d.len();
+            let (mut g, at) = torn.mount(seed);
+            assert!(at >= at_least && at >= dsk.log.len(), "seed {seed}: a finished batch is missing");
+            torn.load(&mut g, None);
+            let got = picture(&mut g);
+            if at == torn.log.len() && at > dsk.log.len() {
+                assert!(got == after, "seed {seed} round {round}: after");
+            } else if !before.is_empty() {
+                assert!(got == before, "seed {seed} round {round}: before");
             }
-            g.settled();
-            let want = states.iter().rev().find(|s| s.0 <= cut).unwrap();
-            assert_eq!(at, want.0);
-            let got = picture(&g);
-            if got != want.1 {
-                for (a, b) in got.iter().zip(&want.1).filter(|(a, b)| a != b).take(3) {
-                    let at = a.8.iter().zip(&b.8).position(|(x, y)| x != y);
-                    std::eprintln!("{:?}\n{:?}\ndata differs at {at:?}, {} {}", (&a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7), (&b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7), a.8.len(), b.8.len());
+            // It does not.
+            dsk.put(seed, &b, || true);
+            f.landed(b);
+            at_least = dsk.log.len();
+            before = after;
+            // A new log now and then, with what is written at that time.
+            if r.n(4) == 0 {
+                act(&mut f, &mut r, &mut held, &mut mapped, round * 100 + 99);
+                let b = f.collect(None, round * 100 + 99).unwrap();
+                let all = f.dump(500);
+                dsk.put(seed, &b, || true);
+                dsk.log.clear();
+                for d in all {
+                    log::frame(seed, dsk.log.len() as u64, &d, &mut dsk.log);
                 }
-                panic!("seed {seed}, cut {cut}");
+                f.landed(b);
+                at_least = dsk.log.len();
+                dsk.load(&mut f, None);
+                before = picture(&mut f);
+                let (mut g, _) = dsk.mount(seed);
+                dsk.load(&mut g, None);
+                assert!(picture(&mut g) == before, "seed {seed}: dump");
+            }
+            // The disk does not grow without end.
+            let used = f.slots().count();
+            assert!(dsk.blocks.len() < used * 2 + 400, "seed {seed}: {} blocks for {used}", dsk.blocks.len());
+        }
+        // A snapshot on a second disk.
+        held.into_iter().for_each(|i| f.release(i));
+        mapped.clear();
+        let b = f.collect(None, 5000).unwrap();
+        dsk.put(seed, &b, || true);
+        f.landed(b);
+        let (mut own, mut g) = (Dsk::default(), f.snapshot());
+        g.keep_on_disk(false).unwrap();
+        dsk.load(&mut f, None);
+        let was = picture(&mut f);
+        own.load(&mut g, Some(&dsk));
+        assert!(picture(&mut g) == was, "seed {seed}: snapshot");
+        for k in 0..60 {
+            act(&mut g, &mut r, &mut Vec::new(), &mut Vec::new(), 6000 + k);
+            if k % 10 == 9 {
+                let b = g.collect(None, 6000).unwrap();
+                own.put(1, &b, || true);
+                g.failed(b);
+                let b = g.collect(None, 6000).unwrap();
+                let now = picture(&mut g);
+                own.put(1, &b, || true);
+                g.landed(b);
+                g.evict(1000, 100_000);
+                g.evict(1000, 100_000);
+                assert_eq!(g.in_memory(), (0, 0));
+                own.load(&mut g, Some(&dsk));
+                assert!(picture(&mut g) == now, "seed {seed}: the snapshot's own");
             }
         }
-        // A dump makes the same, and what is logged after fits onto it.
-        let mut g = F::new();
-        f.drain();
-        let copy = f.whole();
-        copy.dump(5000, &mut |d| g.replay(d)).unwrap();
-        for k in 0..30 {
-            act(&mut f, &mut r, &mut held, &mut Vec::new(), 5000 + k);
-        }
-        f.log_loose(None, 6000);
-        g.replay(&f.drain().0).unwrap();
-        g.settled();
-        assert!(picture(&g) == picture(&f), "seed {seed}: dump");
+        assert!(picture(&mut f) == was, "seed {seed}: the snapshot changed the original");
     }
 }
 
@@ -380,11 +531,12 @@ fn log_replays() {
 fn log_damaged() {
     let mut r = Rng(99);
     let mut f = F::new();
-    f.start_log();
+    f.keep_on_disk(true).unwrap();
     for k in 0..200 {
         act(&mut f, &mut r, &mut Vec::new(), &mut Vec::new(), k);
     }
-    let (d, _) = f.drain();
+    let b = f.collect(None, 1).unwrap();
+    let d = b.records(&alloc::vec![0; b.pages.len()]);
     for _ in 0..3000 {
         let mut b = d.clone();
         for _ in 0..1 + r.n(4) {
@@ -392,8 +544,9 @@ fn log_damaged() {
             b[i] = r.n(256) as u8;
         }
         let mut g = F::new();
-        let _ = g.replay(&b);
+        let _ = log::written(&b);
+        let _ = g.replay(&b, 1000);
         g.settled();
-        picture(&g);
+        let _ = g.keep_on_disk(true);
     }
 }

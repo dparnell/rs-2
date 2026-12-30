@@ -82,6 +82,12 @@ impl Unpacker {
         matches!(self.state, State::End) || matches!(self.state, State::Header) && self.block.is_empty() && self.entries > 0
     }
 
+    /// The file and the place in it that is written next: that page must be
+    /// in memory for [`Unpacker::feed`].
+    pub fn place(&self) -> Option<(Ino, u64)> {
+        if let State::File(Some(i), off, _) = self.state { Some((i, off)) } else { None }
+    }
+
     /// The next piece of the archive.
     pub fn feed<P: Page>(&mut self, fs: &mut Fs<P>, mut d: &[u8]) -> Result<(), Errno> {
         while !d.is_empty() {

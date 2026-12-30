@@ -143,9 +143,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Linux containers
 
 DOCKER.EXE and Linux's system calls in the kernel (docs/LINUX.md):
-PostgreSQL 17 and 18 work. Left: more images; images that need not be
-unpacked into memory at each start; OS/2 directories as volumes; limits on
-memory and processor time; IPv6; io_uring.
+PostgreSQL 17 and 18 work. Left: more images; containers that are
+still there after a restart; OS/2 directories as volumes; limits on memory and
+processor time; IPv6; io_uring.
 
 ## Win64
 

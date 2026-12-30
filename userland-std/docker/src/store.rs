@@ -3,11 +3,13 @@
 //! (its first 11 digits as an 8.3 name, which FAT needs; the whole digest
 //! is checked whenever one is used), `IMAGES.TXT` a line
 //! for each image: its name, the configuration's digest and the layers',
-//! with tabs between them.
+//! with tabs between them. `IMAGES` has the unpacked images, `VOLUMES` the
+//! volumes and `SCRATCH` what containers change, all three as the kernel
+//! keeps them (kernel/src/linux/volume.rs).
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ring::digest;
 use serde_json::Value;
@@ -42,16 +44,52 @@ pub fn volume(name: &str) -> PathBuf {
     root().join("VOLUMES").join(stem + ".VOL")
 }
 
+/// An unpacked image's file.
+pub fn unpacked(config: &str) -> Res<PathBuf> {
+    blob(config)?;
+    Ok(root().join("IMAGES").join(format!("{}.VOL", &config[7..15])))
+}
+
+/// A path for the kernel; its directory is made.
+pub fn for_kernel(p: &Path) -> Res<String> {
+    let dir = p.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(p.display().to_string().replace('/', "\\"))
+}
+
+/// The files with the contents that belong to `p`.
+fn parts(p: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (1..1000).map(|n| p.with_extension(format!("{n:03}"))).take_while(|f| f.exists())
+}
+
+/// The bytes that `p` and its contents have on the disk.
+pub fn size(p: &Path) -> u64 {
+    parts(p).chain([p.to_path_buf()]).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum()
+}
+
+/// Delete a volume's or image's files.
+pub fn delete(p: &Path) -> Res<()> {
+    let _ = fs::remove_file(p.with_extension("NEW"));
+    let l: Vec<PathBuf> = parts(p).collect();
+    // (Without this one it is not there any more.)
+    [p.to_path_buf()].iter().chain(l.iter().rev()).try_for_each(|f| fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display())))
+}
+
 /// The volumes on the disk: name and bytes.
 pub fn volumes() -> Vec<(String, u64)> {
-    let Ok(d) = fs::read_dir(root().join("VOLUMES")) else { return Vec::new() };
+    listed("VOLUMES").into_iter().map(|(n, p)| (n, size(&p))).collect()
+}
+
+/// The names (of images: configurations) and files in a directory.
+pub fn listed(dir: &str) -> Vec<(String, PathBuf)> {
+    let Ok(d) = fs::read_dir(root().join(dir)) else { return Vec::new() };
     d.filter_map(|e| {
         let p = e.ok()?.path();
         let mut h = [0u8; 512];
         fs::File::open(&p).ok()?.read_exact(&mut h).ok()?;
         let n = u16::from_le_bytes([h[40], h[41]]) as usize;
         (p.extension()?.eq_ignore_ascii_case("VOL") && h.starts_with(b"rs2 Linux volume")).then_some(())?;
-        Some((String::from_utf8_lossy(h.get(42..42 + n)?).into_owned(), p.metadata().ok()?.len()))
+        Some((String::from_utf8_lossy(h.get(42..42 + n)?).into_owned(), p))
     })
     .collect()
 }

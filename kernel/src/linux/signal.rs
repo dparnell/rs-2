@@ -258,7 +258,18 @@ pub fn exception(t: &Arc<Task>, f: &mut TrapFrame) {
         14 => {
             let addr = crate::arch::read_cr2();
             if addr < super::mm::TOP {
-                let r = t.proc.mm.lock().fault(addr, f.error & 2 != 0, f.error & 16 != 0);
+                let r = loop {
+                    let mut mm = t.proc.mm.lock();
+                    let r = mm.fault(addr, f.error & 2 != 0, f.error & 16 != 0);
+                    let Some((h, index)) = mm.away.take().filter(|_| r == Err(Fault::Away)) else { break r };
+                    drop(mm);
+                    match h.fs.bring(h.ino, index) {
+                        Ok(()) => {}
+                        Err(ENOMEM) => break Err(Fault::NoMemory),
+                        // (As Linux has it: SIGBUS.)
+                        Err(_) => break Err(Fault::Beyond),
+                    }
+                };
                 match r {
                     Ok(()) => return,
                     Err(Fault::NoMemory) => {
@@ -441,9 +452,8 @@ fn frame(t: &Arc<Task>, f: &mut TrapFrame, i: &Info, a: &Action) -> Res<()> {
     }
     b[312..].copy_from_slice(&i.bytes());
     {
-        let mut mm = t.proc.mm.lock();
-        mm.write(fp_at, &fp)?;
-        mm.write(uc_at - 8, &b)?;
+        t.proc.put(fp_at, &fp)?;
+        t.proc.put(uc_at - 8, &b)?;
     }
     f.rsp = uc_at - 8;
     f.rip = a.handler;

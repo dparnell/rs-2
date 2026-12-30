@@ -66,15 +66,24 @@ fn command(args: &[String]) -> Res<i32> {
         "images" => {
             println!("{:<40} {:<14} {:>9}", "IMAGE", "ID", "SIZE");
             for i in store::images() {
+                // What it takes on the disk: as it came, and unpacked.
                 let n: u64 = i.layers.iter().filter_map(|l| store::blob(l).ok()?.metadata().ok()).map(|m| m.len()).sum();
+                let n = n + store::unpacked(&i.config).map_or(0, |p| store::size(&p));
                 println!("{:<40} {:<14} {:>6} MB", i.name, i.config.get(7..19).unwrap_or(""), n.div_ceil(1 << 20));
             }
             Ok(0)
         }
         "rmi" => {
             for n in rest {
-                let i = store::remove(&Name::parse(n)?.full)?;
-                forget(&i.config)?;
+                let n = Name::parse(n)?.full;
+                let l = store::images();
+                if let Some(i) = l.iter().find(|i| i.name == n) {
+                    if !l.iter().any(|x| x.name != n && x.config == i.config) {
+                        forget(&i.config)?;
+                    }
+                }
+                let i = store::remove(&n)?;
+                tidy();
                 println!("removed {}", i.name);
             }
             Ok(0)
@@ -174,8 +183,7 @@ fn command(args: &[String]) -> Res<i32> {
                     if !store::volumes().iter().any(|v| v.0 == *n) {
                         return Err(format!("no such volume: {n}"));
                     }
-                    let p = store::volume(n);
-                    std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    store::delete(&store::volume(n))?;
                 }
                 Ok(0)
             }
@@ -345,22 +353,42 @@ fn start(c: u32) -> Res<()> {
 
 /// Take an image out of the kernel's memory.
 fn forget(config: &str) -> Res<()> {
-    let n = kernel::word(call(4, config.as_bytes(), 4)).map_err(|e| e.to_string())?;
-    if n != 0 {
-        call(6, &words(&[n], &[]), 0).map_err(|e| e.to_string())?;
+    match call(6, config.as_bytes(), 0) {
+        Ok(_) | Err(Errno(2)) => Ok(()),
+        Err(Errno(16)) => Err("a container has this image; remove it first (docker rm)".into()),
+        Err(e) => Err(e.to_string()),
     }
-    Ok(())
+}
+
+/// Delete unpacked images that no name stands for any more. (Those that a
+/// container still has stay until the next time.)
+fn tidy() {
+    let l = store::images();
+    for (config, p) in store::listed("IMAGES") {
+        if !l.iter().any(|i| i.config == config) && forget(&config).is_ok() {
+            let _ = store::delete(&p);
+        }
+    }
 }
 
 /// The kernel's number of an image; it gets the layers if it does not have
 /// them yet.
 fn load(i: &Image) -> Res<u32> {
     let err = |e: Errno| e.to_string();
-    let n = kernel::word(call(4, i.config.as_bytes(), 4)).map_err(err)?;
-    if n != 0 {
-        return Ok(n);
-    }
-    let id = kernel::word(call(1, i.config.as_bytes(), 4)).map_err(err)?;
+    let file = format!("{}\0{}", i.config, store::for_kernel(&store::unpacked(&i.config)?)?);
+    let id = loop {
+        // (One that cannot be read is unpacked again.)
+        let n = kernel::word(call(4, file.as_bytes(), 4)).unwrap_or(0);
+        if n != 0 {
+            return Ok(n);
+        }
+        match kernel::word(call(1, file.as_bytes(), 4)) {
+            // Another DOCKER is unpacking it.
+            Err(Errno(16)) => std::thread::sleep(Duration::from_millis(200)),
+            r => break r.map_err(|e| format!("{}: {e}", store::root().display()))?,
+        }
+    };
+    tidy();
     let r = (|| {
         for l in &i.layers {
             layer(id, l)?;
@@ -368,7 +396,7 @@ fn load(i: &Image) -> Res<u32> {
         call(5, &words(&[id], &[]), 0).map_err(err)
     })();
     if let Err(e) = r {
-        let _ = call(6, &words(&[id], &[]), 0);
+        let _ = forget(&i.config);
         return Err(e);
     }
     Ok(id)
@@ -547,9 +575,7 @@ fn run(args: &[String], go: bool) -> Res<i32> {
             return Err(format!("-v {v}: NAME:/DIRECTORY[:ro] (a volume; directories of OS/2 cannot be used)"));
         }
         let file = store::volume(n);
-        let dir = file.parent().unwrap();
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        r.add(13, format!("{n}\0{p}\0{how}\0{}", file.display().to_string().replace('/', "\\")).as_bytes());
+        r.add(13, format!("{n}\0{p}\0{how}\0{}", store::for_kernel(&file)?).as_bytes());
         taken.push(p.trim_end_matches('/').to_string());
     }
     // The image's own volumes, unnamed.
@@ -558,6 +584,8 @@ fn run(args: &[String], go: bool) -> Res<i32> {
             r.add(13, format!("\0{p}\0rw").as_bytes());
         }
     }
+    let scratch = store::for_kernel(&store::root().join("SCRATCH").join("X"))?;
+    r.add(14, scratch.trim_end_matches("\\X").as_bytes());
     r.add(11, &load(&i)?.to_le_bytes());
     let id = kernel::word(call(7, &r.0, 4)).map_err(|e| if e.0 == 17 { format!("the name {} is in use", o.name) } else { e.to_string() })?;
     if !go {

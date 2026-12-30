@@ -413,7 +413,7 @@ impl Call<'_> {
                 v.cred.may(&n.stat(&v.c)?, 2)?;
                 let h = n.mem()?;
                 v.not_read_only(h)?;
-                h.fs.fs.lock().truncate(h.ino, a[1], real_ns()).map(|_| 0)
+                h.fs.truncate(h.ino, a[1]).map(|_| 0)
             }
             77 => {
                 let f = self.file(a[0])?;
@@ -421,7 +421,7 @@ impl Call<'_> {
                 if !f.writable() || (a[1] as i64) < 0 {
                     return Err(EINVAL);
                 }
-                h.fs.fs.lock().truncate(h.ino, a[1], real_ns()).map(|_| 0)
+                h.fs.truncate(h.ino, a[1]).map(|_| 0)
             }
             78 => Err(ENOSYS),
             79 => {
@@ -922,7 +922,7 @@ impl Call<'_> {
         if off.is_some_and(|o| o as i64 <= -1) {
             return Err(EINVAL);
         }
-        let whole = matches!(f.kind, Kind::File(_));
+        let whole = matches!(f.kind, Kind::File(_) | Kind::Zero | Kind::Random);
         let mut done = 0u64;
         let len = len.min(0x7fff_f000);
         let mut buf = buffer(len.min(CHUNK as u64) as usize)?;
@@ -961,7 +961,6 @@ impl Call<'_> {
             }
             if let Kind::File(h) = &f.kind {
                 if h.fs.store.is_some() {
-                    h.fs.ease();
                     // O_DSYNC (and O_SYNC, which has its bit).
                     if done >= data.len() && f.flags() & 0x1000 != 0 {
                         h.fs.sync(Some(h.ino))?;
@@ -1018,7 +1017,7 @@ impl Call<'_> {
         let mut b = buffer(v.iter().map(|x| x.1).sum())?;
         let mut o = 0;
         for &(at, n) in v {
-            self.p.mm.lock().read(at, &mut b[o..o + n])?;
+            self.p.with_mm(|mm| mm.read(at, &mut b[o..o + n]))?;
             o += n;
         }
         Ok(b)
@@ -1161,16 +1160,16 @@ impl Call<'_> {
             return Err(EBADF);
         }
         let end = off.checked_add(len).filter(|&e| len > 0 && e < 1 << 43).ok_or(EINVAL)?;
-        let mut g = h.fs.fs.lock();
-        let size = g.stat(h.ino)?.size;
+        let size = h.fs.fs.lock().stat(h.ino)?.size;
         if how & !0x13 != 0 {
             return Err(EOPNOTSUPP);
         }
         if how & 0x12 != 0 {
-            g.punch(h.ino, off, len, real_ns())?;
+            h.fs.punch(h.ino, off, len)?;
         }
         if how & 1 == 0 && end > size {
-            g.truncate(h.ino, end, real_ns())?;
+            // (Unless it has grown further meanwhile.)
+            h.fs.change(h.ino, &[end], |g| if g.stat(h.ino)?.size < end { g.truncate(h.ino, end, real_ns()) } else { Ok(()) })?;
         }
         Ok(0)
     }
@@ -1626,7 +1625,8 @@ impl Call<'_> {
             Node::Proc(_) => 0x9fa0,
             Node::File(_) => 0x5049_5045,
         };
-        let (total, free) = (crate::mm::phys::total_frames(), crate::mm::phys::free_count());
+        let disk = if let Node::Mem(h) = n { h.fs.room() } else { None };
+        let (total, free) = disk.unwrap_or_else(|| (crate::mm::phys::total_frames(), crate::mm::phys::free_count()));
         let v = [kind, 4096, total, free, free, 1 << 20, 1 << 20, n.dev(), 255, 4096, 0x20, 0, 0, 0, 0];
         self.p.put(at, &v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).map(|_| 0)
     }
@@ -1779,7 +1779,7 @@ impl Call<'_> {
                     }
                 };
                 self.p.mm.lock().discard(at, len)?;
-                h.fs.fs.lock().punch(h.ino, off, len, real_ns()).map(|_| 0)
+                h.fs.punch(h.ino, off, len).map(|_| 0)
             }
             0..=3 | 8 | 10..=21 | 25 => Ok(0),
             _ => Err(EINVAL),
@@ -2210,7 +2210,7 @@ impl Call<'_> {
             4 | 7 | 8 | 24 | 28 | 29 | 36 | 38 | 41 | 47 => Ok(0),
             15 => {
                 let mut b = [0u8; 16];
-                p.mm.lock().read(a[1], &mut b[..15])?;
+                p.with_mm(|mm| mm.read(a[1], &mut b[..15]))?;
                 let n = b.iter().position(|&c| c == 0).unwrap_or(15);
                 *t.comm.lock() = b[..n].to_vec();
                 if t.tid == p.pid {

@@ -973,7 +973,8 @@ file (docs/WIN32.md).
 - done (2026-12-29): Windows 3.x games (WIN16.md "Games"), Visual Basic 1
   programs and metafiles in WIN16
 - done (2026-12-30): Linux containers (LINUX.md): x86-64 Linux programs as
-  processes of rs2, DOCKER.EXE, volumes that survive power failures;
+  processes of rs2, DOCKER.EXE, images, containers and volumes on the disk
+  (memory is a cache), volumes that survive power failures;
   PostgreSQL 17 and 18
 
 ## LAN requester

@@ -23,7 +23,7 @@ pub struct FileSys {
     pub lock_note: Notify,
     /// "overlay", "tmpfs": what /proc/mounts and statfs say.
     pub kind: &'static str,
-    /// Its file, for a volume that has one.
+    /// Its files on an OS/2 drive, if it is on a disk.
     pub store: Option<super::volume::Store>,
 }
 
@@ -473,15 +473,17 @@ pub fn groups_of(root: &Arc<FileSys>, user: &[u8]) -> Vec<u32> {
 
 /// A file of an image, in full.
 pub fn small_file(root: &Arc<FileSys>, path: &[u8]) -> Option<Vec<u8>> {
-    let g = root.fs.lock();
-    let mut i = g.find(path).ok()?;
-    if g.stat(i).ok()?.is_link() {
-        let t = g.readlink(i).ok()?;
-        i = g.find(&t).ok()?;
-    }
-    let n = g.stat(i).ok()?.size.min(1 << 20) as usize;
+    let (i, n) = {
+        let g = root.fs.lock();
+        let mut i = g.find(path).ok()?;
+        if g.stat(i).ok()?.is_link() {
+            let t = g.readlink(i).ok()?;
+            i = g.find(&t).ok()?;
+        }
+        (i, g.stat(i).ok()?.size.min(1 << 20) as usize)
+    };
     let mut v = super::buffer(n).ok()?;
-    let k = g.read(i, 0, &mut v).ok()?;
+    let k = root.read(i, 0, &mut v).ok()?;
     v.truncate(k);
     Some(v)
 }

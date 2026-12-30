@@ -30,6 +30,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
+use linux_support::disk::AWAY;
 use linux_support::errno::*;
 
 use crate::arch::gdt::{USER_CS64, USER_DS};
@@ -401,37 +402,51 @@ impl Proc {
         wait_on(&self.note, None, || if self.tasks.lock().len() > 1 { Err(EAGAIN) } else { Ok(()) })
     }
 
+    /// Do something with the process's memory that can be done again from
+    /// the start: that happens if a page has to be read from a disk.
+    pub fn with_mm<R>(&self, mut f: impl FnMut(&mut mm::Mm) -> Res<R>) -> Res<R> {
+        loop {
+            let (h, index) = {
+                let mut mm = self.mm.lock();
+                match f(&mut mm) {
+                    Err(AWAY) => mm.away.take().ok_or(EFAULT)?,
+                    r => return r,
+                }
+            };
+            h.fs.bring(h.ino, index).map_err(|_| EFAULT)?;
+        }
+    }
+
     pub fn read_u32(&self, at: u64) -> Res<u32> {
         let mut b = [0; 4];
-        self.mm.lock().read(at, &mut b)?;
+        self.with_mm(|mm| mm.read(at, &mut b))?;
         Ok(u32::from_le_bytes(b))
     }
 
     pub fn read_u64(&self, at: u64) -> Res<u64> {
         let mut b = [0; 8];
-        self.mm.lock().read(at, &mut b)?;
+        self.with_mm(|mm| mm.read(at, &mut b))?;
         Ok(u64::from_le_bytes(b))
     }
 
     pub fn read_vec(&self, at: u64, len: usize) -> Res<Vec<u8>> {
         let mut v = buffer(len)?;
-        self.mm.lock().read(at, &mut v)?;
+        self.with_mm(|mm| mm.read(at, &mut v))?;
         Ok(v)
     }
 
     pub fn put(&self, at: u64, data: &[u8]) -> Res<()> {
-        self.mm.lock().write(at, data)
+        self.with_mm(|mm| mm.write(at, data))
     }
 
     /// A string of the program, without its zero.
     pub fn string(&self, at: u64, max: usize) -> Res<Vec<u8>> {
         let mut v = Vec::new();
-        let mut mm = self.mm.lock();
         let mut at = at;
         loop {
             let mut b = [0u8; 256];
             let n = (4096 - at as usize % 4096).min(256);
-            mm.read(at, &mut b[..n])?;
+            self.with_mm(|mm| mm.read(at, &mut b[..n]))?;
             if let Some(z) = b[..n].iter().position(|&c| c == 0) {
                 v.extend_from_slice(&b[..z]);
                 return if v.len() > max { Err(ENAMETOOLONG) } else { Ok(v) };

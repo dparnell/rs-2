@@ -10,6 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use linux_support::disk::AWAY;
 use linux_support::errno::*;
 
 use super::frame::Frame;
@@ -59,6 +60,8 @@ pub enum Fault {
     /// Beyond the end of a mapped file (SIGBUS).
     Beyond,
     NoMemory,
+    /// The page of the file in `Mm::away` has to be read first.
+    Away,
 }
 
 pub struct Mm {
@@ -74,6 +77,8 @@ pub struct Mm {
     pub mapped: u64,
     /// The program's file, for /proc.
     pub exe: Option<Held>,
+    /// (See Fault::Away.)
+    pub away: Option<(Held, u64)>,
     /// System V segments attached at these addresses.
     pub shm: BTreeMap<u64, Arc<super::sys::Shm>>,
 }
@@ -128,6 +133,7 @@ impl Mm {
             env: (0, 0),
             mapped: 0,
             exe: None,
+            away: None,
             shm: BTreeMap::new(),
         }
     }
@@ -172,6 +178,7 @@ impl Mm {
         self.mapped = 0;
         (self.brk_base, self.brk) = (0, 0);
         self.exe = None;
+        self.away = None;
         self.shm.clear();
     }
 
@@ -443,8 +450,13 @@ impl Mm {
         let (frame, writable) = match &v.backing {
             Backing::Zero => (Frame::zeroed(), can_write),
             Backing::File(h, first) => {
-                let p = h.fs.fs.lock().map(h.ino, first + (va - lo) / PAGE, shared);
+                let index = first + (va - lo) / PAGE;
+                let p = h.fs.fs.lock().map(h.ino, index, shared);
                 match p {
+                    Err(AWAY) => {
+                        self.away = Some((h.clone(), index));
+                        return Err(Fault::Away);
+                    }
                     Err(EFAULT) => return Err(Fault::Beyond),
                     Err(_) => return Err(Fault::NoMemory),
                     Ok(Some(p)) if shared => (Some(p), can_write),
@@ -463,7 +475,7 @@ impl Mm {
     }
 
     /// The physical address of a byte of the process, for the kernel to
-    /// read or write.
+    /// read or write. (AWAY: see `Proc::with_mm`.)
     pub fn at(&mut self, addr: u64, write: bool) -> Result<u64, Errno> {
         if addr >= TOP {
             return Err(EFAULT);
@@ -477,7 +489,7 @@ impl Mm {
             if e & need == need {
                 return Ok(e & ADDR_MASK | addr & 0xfff);
             }
-            self.fault(addr, write, false).map_err(|_| EFAULT)?;
+            self.fault(addr, write, false).map_err(|e| if e == Fault::Away { AWAY } else { EFAULT })?;
         }
         Err(EFAULT)
     }

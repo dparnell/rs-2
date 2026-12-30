@@ -489,11 +489,12 @@ fn fixed_text(v: &View, p: &str) -> String {
                 })
                 .collect()
         }
-        "/filesystems" => "nodev\tproc\nnodev\ttmpfs\nnodev\toverlay\nnodev\tsysfs\n".into(),
+        "/filesystems" => "nodev\tproc\nnodev\ttmpfs\nnodev\toverlay\n\tvolume\nnodev\tsysfs\n".into(),
         "/loadavg" => format!("0.00 0.00 0.00 1/{} {}\n", v.c.procs.lock().len(), v.proc.as_ref().map_or(1, |p| p.pid)),
         "/meminfo" => {
-            let (t, f) = (phys::total_frames() * 4, phys::free_count() * 4);
-            format!("MemTotal:       {t:>8} kB\nMemFree:        {f:>8} kB\nMemAvailable:   {f:>8} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\nCommitLimit:    {t:>8} kB\nCommitted_AS:          0 kB\nHugePages_Total:       0\nHugePages_Free:        0\nHugepagesize:       2048 kB\n")
+            let (t, f, c) = (phys::total_frames() * 4, phys::free_count() * 4, super::volume::cached() * 4);
+            let a = f + c;
+            format!("MemTotal:       {t:>8} kB\nMemFree:        {f:>8} kB\nMemAvailable:   {a:>8} kB\nBuffers:               0 kB\nCached:         {c:>8} kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\nCommitLimit:    {t:>8} kB\nCommitted_AS:          0 kB\nHugePages_Total:       0\nHugePages_Free:        0\nHugepagesize:       2048 kB\n")
         }
         "/mounts" => mounts(&v.c, false),
         "/net/dev" => "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n".into(),

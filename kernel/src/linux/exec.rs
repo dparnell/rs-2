@@ -34,7 +34,7 @@ fn runnable(v: &View, n: &Node) -> Res<Held> {
 
 fn read_at(h: &Held, off: u64, len: usize) -> Res<Vec<u8>> {
     let mut b = super::buffer(len)?;
-    let n = h.fs.fs.lock().read(h.ino, off, &mut b)?;
+    let n = h.fs.read(h.ino, off, &mut b)?;
     b.truncate(n);
     Ok(b)
 }
@@ -131,11 +131,10 @@ pub fn exec(p: &Arc<Proc>, t: Option<&Arc<Task>>, v: &View, start: Node, mut arg
     let secure = cred.euid != cred.uid || cred.egid != cred.gid;
     cred.suid = cred.euid;
     cred.sgid = cred.egid;
-    let made = {
-        let mut mm = p.mm.lock();
+    let made = p.with_mm(|mm| {
         mm.clear();
-        build(&mut mm, &main, linker.as_ref(), &argv, &envp, &path, &cred, secure)
-    };
+        build(mm, &main, linker.as_ref(), &argv, &envp, &path, &cred, secure)
+    });
     let (rip, rsp) = match made {
         Ok(r) => r,
         Err(e) => {

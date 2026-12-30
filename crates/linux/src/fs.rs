@@ -1,4 +1,5 @@
-//! A Unix file system in memory: what a container's files are.
+//! A Unix file system: what a container's files are. What it knows of them
+//! is in memory, their data there or on a disk (disk.rs).
 //!
 //! File data is in pages of a type the user gives ([`Page`]): in the kernel
 //! counted page frames, which programs map, so that `MAP_SHARED` memory and
@@ -12,8 +13,9 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use crate::disk::{AWAY, BASE, Disk, NONE};
 use crate::errno::*;
-use crate::log::{Log, Rec, sum};
+use crate::log::{Rec, sum};
 
 pub const PAGE: u64 = 4096;
 pub const ROOT: Ino = 1;
@@ -31,10 +33,8 @@ pub trait Page: Clone {
     fn read(&self, off: usize, out: &mut [u8]);
     /// Seen through every clone.
     fn write(&self, off: usize, data: &[u8]);
-    /// Whether nobody has it besides the file and the caller.
-    fn sole(&self) -> bool {
-        false
-    }
+    /// How many have it.
+    fn users(&self) -> u32;
 }
 
 pub mod mode {
@@ -52,15 +52,22 @@ pub mod mode {
 }
 
 #[derive(Clone)]
-struct Slot<P> {
-    page: P,
+pub(crate) struct Slot<P> {
+    /// None: only on the disk.
+    pub page: Option<P>,
+    /// Its block there, or NONE.
+    pub at: u32,
     /// Shared with a snapshot: copied before it is written.
-    cow: bool,
+    pub cow: bool,
+    /// Lately.
+    pub used: bool,
 }
 
+type Pages<P> = BTreeMap<u64, Slot<P>>;
+
 #[derive(Clone)]
-enum Data<P> {
-    File(BTreeMap<u64, Slot<P>>),
+pub(crate) enum Data<P> {
+    File(Pages<P>),
     Dir { entries: BTreeMap<Vec<u8>, Ino>, parent: Ino },
     Link(Vec<u8>),
     /// Pipes, sockets and devices: only a name here.
@@ -68,7 +75,7 @@ enum Data<P> {
 }
 
 #[derive(Clone)]
-struct Inode<P> {
+pub(crate) struct Inode<P> {
     st: Stat,
     /// References besides names: open files, mappings, working directories.
     held: u32,
@@ -130,11 +137,18 @@ pub struct Who {
 }
 
 pub struct Fs<P> {
-    inodes: BTreeMap<Ino, Inode<P>>,
+    pub(crate) inodes: BTreeMap<Ino, Inode<P>>,
     next: Ino,
     pages: u64,
-    /// (See log.rs.)
-    pub(crate) log: Option<Log>,
+    /// For one whose data is on a disk.
+    pub(crate) disk: Option<Disk>,
+    /// Records of what has changed (log.rs), if somebody wants them.
+    pub(crate) log: Option<Vec<u8>>,
+}
+
+/// The files from `ino` on, with their pages.
+pub(crate) fn pages_from<P>(inodes: &mut BTreeMap<Ino, Inode<P>>, ino: Ino) -> impl Iterator<Item = (Ino, &mut Pages<P>)> {
+    inodes.range_mut(ino..).filter_map(|(&n, i)| if let Data::File(p) = &mut i.data { Some((n, p)) } else { None })
 }
 
 fn check_name(name: &[u8]) -> Result<(), Errno> {
@@ -153,30 +167,31 @@ impl<P: Page> Default for Fs<P> {
 impl<P: Page> Fs<P> {
     /// An empty root directory.
     pub fn new() -> Self {
-        let mut f = Fs { inodes: BTreeMap::new(), next: ROOT, pages: 0, log: None };
+        let mut f = Fs { inodes: BTreeMap::new(), next: ROOT, pages: 0, disk: None, log: None };
         f.add(mode::DIR | 0o755, 0, Who::default(), Data::Dir { entries: BTreeMap::new(), parent: ROOT });
         f
     }
 
     /// A second file system with the same contents, all pages shared until
-    /// they are written. Files without a name do not come along.
+    /// they are written. Files without a name do not come along. Of one on
+    /// a disk, all of which must be there: it must not change any more.
     pub fn snapshot(&mut self) -> Self {
-        let mut f = self.whole();
-        let gone: Vec<Ino> = f.inodes.iter().filter(|(_, i)| i.st.nlink == 0).map(|(&n, _)| n).collect();
-        gone.into_iter().for_each(|n| f.reap(n));
-        f
-    }
-
-    /// [`Fs::snapshot`] with the files that have no name (now), for a
-    /// [`Fs::dump`] that more of the log is to follow.
-    pub fn whole(&mut self) -> Self {
+        let on_disk = self.disk.is_some();
         for i in self.inodes.values_mut() {
             if let Data::File(p) = &mut i.data {
                 p.values_mut().for_each(|s| s.cow = true);
             }
         }
-        let mut f = Fs { inodes: self.inodes.clone(), next: self.next, pages: self.pages, log: None };
-        f.inodes.values_mut().for_each(|i| i.held = 0);
+        let mut f = Fs { inodes: self.inodes.clone(), next: self.next, pages: self.pages, disk: None, log: None };
+        for i in f.inodes.values_mut() {
+            i.held = 0;
+            if let (true, Data::File(p)) = (on_disk, &mut i.data) {
+                p.retain(|_, s| s.at != NONE);
+                p.values_mut().for_each(|s| (s.page, s.at) = (None, s.at | BASE));
+            }
+        }
+        let gone: Vec<Ino> = f.inodes.iter().filter(|(_, i)| i.st.nlink == 0).map(|(&n, _)| n).collect();
+        gone.into_iter().for_each(|n| f.reap(n));
         f
     }
 
@@ -187,9 +202,7 @@ impl<P: Page> Fs<P> {
 
     pub(crate) fn record(&mut self, r: Rec) {
         if let Some(l) = &mut self.log {
-            let had = l.buf.len();
-            r.put(&mut l.buf);
-            l.total += (l.buf.len() - had) as u64;
+            r.put(l);
         }
     }
 
@@ -208,14 +221,70 @@ impl<P: Page> Fs<P> {
         self.inodes.values().map(|i| i.st)
     }
 
-    pub(crate) fn page_numbers(&self, ino: Ino) -> Vec<u64> {
-        self.file(ino).map_or(Vec::new(), |f| f.0.keys().copied().collect())
+    pub(crate) fn pages_of(&self, ino: Ino) -> Option<&Pages<P>> {
+        self.file(ino).ok().map(|f| f.0)
     }
 
-    /// A page of a file, if it has one there, and the file's size.
-    pub(crate) fn page_at(&self, ino: Ino, index: u64) -> Option<(P, u64)> {
-        let (p, size) = self.file(ino).ok()?;
-        p.get(&index).map(|s| (s.page.clone(), size))
+    pub(crate) fn slot_mut(&mut self, ino: Ino, index: u64) -> Option<&mut Slot<P>> {
+        match &mut self.inodes.get_mut(&ino)?.data {
+            Data::File(p) => p.get_mut(&index),
+            _ => None,
+        }
+    }
+
+    /// All pages of all files: file, page, block.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (Ino, u64, u32)> + '_ {
+        self.inodes.iter().filter_map(|(&n, i)| if let Data::File(p) = &i.data { Some((n, p)) } else { None }).flat_map(|(n, p)| p.iter().map(move |(&k, s)| (n, k, s.at)))
+    }
+
+    /// Pages have left their file.
+    fn lost(&mut self, ino: Ino, p: Pages<P>) {
+        self.pages -= p.len() as u64;
+        if let Some(d) = &mut self.disk {
+            p.iter().for_each(|(&i, s)| d.lose((ino, i), s.at, s.page.is_some()));
+        }
+    }
+
+    // For Fs::replay. (Nothing is in memory then, and no block is free.)
+
+    pub(crate) fn raw_pages(&mut self, ino: Ino, index: u64, block: u32, n: u32, blocks: u32) -> Result<(), Errno> {
+        if block.checked_add(n).is_none_or(|e| e > blocks) || index.checked_add(n as u64).is_none_or(|e| e > SIZE_MAX / PAGE) {
+            return Err(EPROTO);
+        }
+        let Data::File(p) = &mut self.get_mut(ino)?.data else { return Err(EPROTO) };
+        let had = p.len();
+        for k in 0..n {
+            p.insert(index + k as u64, Slot { page: None, at: block + k, cow: false, used: false });
+        }
+        let more = p.len() - had;
+        self.pages += more as u64;
+        Ok(())
+    }
+
+    pub(crate) fn raw_size(&mut self, ino: Ino, size: u64, now: i64) -> Result<(), Errno> {
+        let i = self.get_mut(ino)?;
+        let Data::File(p) = &mut i.data else { return Err(EPROTO) };
+        if size > SIZE_MAX {
+            return Err(EPROTO);
+        }
+        let gone = p.split_off(&size.div_ceil(PAGE));
+        (i.st.size, i.st.mtime, i.st.ctime) = (size, now, now);
+        self.lost(ino, gone);
+        Ok(())
+    }
+
+    /// (Of pages that were cleared in part, records come along.)
+    pub(crate) fn raw_punch(&mut self, ino: Ino, off: u64, len: u64, now: i64) -> Result<(), Errno> {
+        let i = self.get_mut(ino)?;
+        let Data::File(p) = &mut i.data else { return Err(EPROTO) };
+        let (a, z) = (off.div_ceil(PAGE), off.saturating_add(len) / PAGE);
+        i.st.mtime = now;
+        if a < z {
+            let mut gone = p.split_off(&a);
+            p.append(&mut gone.split_off(&z));
+            self.lost(ino, gone);
+        }
+        Ok(())
     }
 
     pub(crate) fn raw_inode(&mut self, st: Stat, link: &[u8]) -> Result<(), Errno> {
@@ -263,7 +332,7 @@ impl<P: Page> Fs<P> {
     pub(crate) fn raw_gone(&mut self, ino: Ino) {
         if ino != ROOT {
             if let Some(Inode { data: Data::File(p), .. }) = self.inodes.remove(&ino) {
-                self.pages -= p.len() as u64;
+                self.lost(ino, p);
             }
         }
     }
@@ -349,7 +418,7 @@ impl<P: Page> Fs<P> {
     fn reap(&mut self, ino: Ino) {
         if self.inodes.get(&ino).is_some_and(|i| i.st.nlink == 0 && i.held == 0) {
             if let Some(Inode { data: Data::File(p), .. }) = self.inodes.remove(&ino) {
-                self.pages -= p.len() as u64;
+                self.lost(ino, p);
             }
             self.record(Rec::Gone { ino });
         }
@@ -585,6 +654,7 @@ impl<P: Page> Fs<P> {
                 d = self.lookup(d, b"..")?;
             }
         }
+        let mut over = false;
         match self.lookup(to_dir, to) {
             Ok(_) if keep => return Err(EEXIST),
             Ok(old) if old == ino => return Ok(()),
@@ -592,10 +662,16 @@ impl<P: Page> Fs<P> {
                 (true, false) => return Err(ENOTDIR),
                 (false, true) => return Err(EISDIR),
                 (true, true) => self.rmdir(to_dir, to, now)?,
-                (false, false) => self.unlink(to_dir, to, now)?,
+                (false, false) => {
+                    self.unlink(to_dir, to, now)?;
+                    over = true;
+                }
             },
             Err(ENOENT) => {}
             Err(e) => return Err(e),
+        }
+        if let (true, Some(d)) = (over, &mut self.disk) {
+            d.renamed(ino);
         }
         self.dir_mut(from_dir, now)?.remove(from);
         self.dir_mut(to_dir, now)?.insert(to.to_vec(), ino);
@@ -653,7 +729,7 @@ impl<P: Page> Fs<P> {
         Ok(())
     }
 
-    fn file(&self, ino: Ino) -> Result<(&BTreeMap<u64, Slot<P>>, u64), Errno> {
+    fn file(&self, ino: Ino) -> Result<(&Pages<P>, u64), Errno> {
         let i = self.get(ino)?;
         match &i.data {
             Data::File(p) => Ok((p, i.st.size)),
@@ -662,16 +738,26 @@ impl<P: Page> Fs<P> {
         }
     }
 
-    pub fn read(&self, ino: Ino, off: u64, out: &mut [u8]) -> Result<usize, Errno> {
-        let (pages, size) = self.file(ino)?;
+    /// Fewer bytes than there are, or AWAY for none, if the next page is
+    /// not in memory.
+    pub fn read(&mut self, ino: Ino, off: u64, out: &mut [u8]) -> Result<usize, Errno> {
+        let size = self.file(ino)?.1;
+        let Some(Inode { data: Data::File(pages), .. }) = self.inodes.get_mut(&ino) else { return Err(EINVAL) };
         let n = (size.saturating_sub(off)).min(out.len() as u64) as usize;
         let mut done = 0;
         while done < n {
             let at = off + done as u64;
             let o = (at % PAGE) as usize;
             let k = (PAGE as usize - o).min(n - done);
-            match pages.get(&(at / PAGE)) {
-                Some(s) => s.page.read(o, &mut out[done..done + k]),
+            match pages.get_mut(&(at / PAGE)) {
+                Some(s) => match &s.page {
+                    Some(p) => {
+                        s.used = true;
+                        p.read(o, &mut out[done..done + k]);
+                    }
+                    None if done > 0 => return Ok(done),
+                    None => return Err(AWAY),
+                },
                 None => out[done..done + k].fill(0),
             }
             done += k;
@@ -680,21 +766,47 @@ impl<P: Page> Fs<P> {
     }
 
     /// Page `index` for writing: made if it is not there, the file's own if
-    /// a snapshot shares it. The file's size does not change.
-    fn own_page(&mut self, ino: Ino, index: u64) -> Result<P, Errno> {
+    /// a snapshot shares it. The file's size does not change. `whole`: all
+    /// of it will be written.
+    fn own_page(&mut self, ino: Ino, index: u64, whole: bool) -> Result<P, Errno> {
         let i = self.inodes.get_mut(&ino).ok_or(ENOENT)?;
         let Data::File(pages) = &mut i.data else { return Err(EINVAL) };
         if let Some(s) = pages.get_mut(&index) {
-            if s.cow {
-                s.page = s.page.copy().ok_or(ENOSPC)?;
-                s.cow = false;
+            s.used = true;
+            match &s.page {
+                Some(p) if s.cow => {
+                    s.page = Some(if whole { P::zeroed() } else { p.copy() }.ok_or(ENOSPC)?);
+                    s.cow = false;
+                }
+                Some(_) => {}
+                None if whole => {
+                    s.page = Some(P::zeroed().ok_or(ENOSPC)?);
+                    s.cow = false;
+                    if let Some(d) = &mut self.disk {
+                        d.resident += 1;
+                    }
+                }
+                None => return Err(AWAY),
             }
-            return Ok(s.page.clone());
+            return Ok(s.page.clone().unwrap());
         }
         let p = P::zeroed().ok_or(ENOSPC)?;
-        pages.insert(index, Slot { page: p.clone(), cow: false });
+        pages.insert(index, Slot { page: Some(p.clone()), at: NONE, cow: false, used: true });
         self.pages += 1;
+        if let Some(d) = &mut self.disk {
+            d.resident += 1;
+            d.changed(ino, index);
+        }
         Ok(p)
+    }
+
+    /// Write into one page.
+    fn put(&mut self, ino: Ino, index: u64, o: usize, data: &[u8]) -> Result<(), Errno> {
+        self.own_page(ino, index, data.len() == PAGE as usize)?.write(o, data);
+        if let Some(d) = &mut self.disk {
+            d.changed(ino, index);
+        }
+        Ok(())
     }
 
     /// The file is about to grow, with a gap up to `to`: what a program
@@ -704,7 +816,7 @@ impl<P: Page> Fs<P> {
         let o = (size % PAGE) as usize;
         if to > size && o != 0 && pages.contains_key(&(size / PAGE)) {
             let zero = [0u8; PAGE as usize];
-            self.own_page(ino, size / PAGE)?.write(o, &zero[o..]);
+            self.put(ino, size / PAGE, o, &zero[o..])?;
         }
         Ok(())
     }
@@ -714,8 +826,13 @@ impl<P: Page> Fs<P> {
         if let Ok(i) = self.get_mut(ino) {
             (i.st.mtime, i.st.ctime) = (now, now);
         }
+        if let Some(d) = &mut self.disk {
+            d.grown(ino);
+        }
     }
 
+    /// AWAY changes nothing; it comes unless all of [`Fs::edges`] (of the
+    /// first byte and the one after the last) are in memory.
     pub fn write(&mut self, ino: Ino, off: u64, data: &[u8], now: i64) -> Result<usize, Errno> {
         self.file(ino)?;
         if data.is_empty() {
@@ -724,6 +841,9 @@ impl<P: Page> Fs<P> {
         if off.checked_add(data.len() as u64).is_none_or(|e| e > SIZE_MAX) {
             return Err(EFBIG);
         }
+        if !self.edges(ino, &[off, off + data.len() as u64]).is_empty() {
+            return Err(AWAY);
+        }
         self.clear_tail(ino, off)?;
         let mut done = 0;
         let mut r = Ok(());
@@ -731,8 +851,8 @@ impl<P: Page> Fs<P> {
             let at = off + done as u64;
             let o = (at % PAGE) as usize;
             let k = (PAGE as usize - o).min(data.len() - done);
-            match self.own_page(ino, at / PAGE) {
-                Ok(p) => p.write(o, &data[done..done + k]),
+            match self.put(ino, at / PAGE, o, &data[done..done + k]) {
+                Ok(()) => {}
                 Err(e) => {
                     r = Err(e);
                     break;
@@ -747,7 +867,9 @@ impl<P: Page> Fs<P> {
         st.size = st.size.max(off + done as u64);
         st.mtime = now;
         st.ctime = now;
-        self.record(Rec::Data { ino, off, data: &data[..done], now });
+        if let Some(d) = &mut self.disk {
+            d.grown(ino);
+        }
         Ok(done)
     }
 
@@ -756,17 +878,20 @@ impl<P: Page> Fs<P> {
         if size > SIZE_MAX {
             return Err(EFBIG);
         }
+        if !self.edges(ino, &[size]).is_empty() {
+            return Err(AWAY);
+        }
         self.clear_tail(ino, size)?;
         if size < old {
             // What is left of the last page is zero if the file grows again.
             let tail = size % PAGE;
             if tail != 0 && self.file(ino)?.0.contains_key(&(size / PAGE)) {
                 let zero = [0u8; PAGE as usize];
-                self.own_page(ino, size / PAGE)?.write(tail as usize, &zero[tail as usize..]);
+                self.put(ino, size / PAGE, tail as usize, &zero[tail as usize..])?;
             }
             if let Data::File(p) = &mut self.get_mut(ino)?.data {
-                let gone = p.split_off(&size.div_ceil(PAGE)).len() as u64;
-                self.pages -= gone;
+                let gone = p.split_off(&size.div_ceil(PAGE));
+                self.lost(ino, gone);
             }
         }
         let st = &mut self.get_mut(ino)?.st;
@@ -781,6 +906,9 @@ impl<P: Page> Fs<P> {
     pub fn punch(&mut self, ino: Ino, off: u64, len: u64, now: i64) -> Result<(), Errno> {
         let (_, size) = self.file(ino)?;
         let end = off.saturating_add(len).min(size);
+        if off < end && !self.edges(ino, &[off, end]).is_empty() {
+            return Err(AWAY);
+        }
         let zero = [0u8; PAGE as usize];
         let mut at = off;
         while at < end {
@@ -789,11 +917,11 @@ impl<P: Page> Fs<P> {
             if self.file(ino)?.0.contains_key(&(at / PAGE)) {
                 if k == PAGE {
                     if let Data::File(p) = &mut self.get_mut(ino)?.data {
-                        p.remove(&(at / PAGE));
+                        let gone = p.remove(&(at / PAGE)).map(|s| (at / PAGE, s)).into_iter().collect();
+                        self.lost(ino, gone);
                     }
-                    self.pages -= 1;
                 } else {
-                    self.own_page(ino, at / PAGE)?.write(o as usize, &zero[..k as usize]);
+                    self.put(ino, at / PAGE, o as usize, &zero[..k as usize])?;
                 }
             }
             at += k;
@@ -807,22 +935,28 @@ impl<P: Page> Fs<P> {
     /// (zeros). `own`: for shared memory, where the page must be the one
     /// `write` changes. Beyond the end of the file: EFAULT (SIGBUS).
     pub fn map(&mut self, ino: Ino, index: u64, own: bool) -> Result<Option<P>, Errno> {
-        let (pages, size) = self.file(ino)?;
+        let size = self.file(ino)?.1;
         if index >= size.div_ceil(PAGE) {
             return Err(EFAULT);
         }
         if own {
-            let p = self.own_page(ino, index)?;
-            if self.log.as_ref().is_some_and(|l| !l.loose.contains_key(&(ino, index))) {
+            let p = self.own_page(ino, index, false)?;
+            if self.disk.as_ref().is_some_and(|l| !l.loose.contains_key(&(ino, index))) {
                 let mut b = [0u8; PAGE as usize];
                 p.read(0, &mut b);
-                if let Some(l) = &mut self.log {
+                if let Some(l) = &mut self.disk {
                     l.loose.insert((ino, index), sum(0, &b));
                 }
             }
             return Ok(Some(p));
         }
-        Ok(pages.get(&index).map(|s| s.page.clone()))
+        match self.slot_mut(ino, index) {
+            None => Ok(None),
+            Some(s) => {
+                s.used = true;
+                s.page.clone().map(Some).ok_or(AWAY)
+            }
+        }
     }
 
     /// lseek's SEEK_DATA and SEEK_HOLE.

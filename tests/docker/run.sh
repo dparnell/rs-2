@@ -5,13 +5,13 @@
 # The VM's directory work/run-pgVERSION keeps the images it has pulled
 # (dk.img). Prints what the script PG.CMD said; pgclient.py's lines last.
 cd "$(dirname "$0")/../.." || exit 1
-v=$1; t=${2:-150}; d=work/run-pg$v; port=$((55400 + v))
+v=$1; t=${2:-150}; d=${RUN:-work/run-pg$v}; port=${PORT:-$((55400 + v))}
 mkdir -p $d
 . tests/docker/disk.sh
-[ -e $d/dk.img ] || disk $d/dk.img "" 900 --hpfs
+[ -e $d/dk.img ] || disk $d/dk.img "" 2000 --hpfs
 disk $d/cmd.img "tests/docker/PG.CMD -> PG.CMD\n" 16
 : > $d/serial.log
-RS2_RUN_DIR=$d cargo xtask run --built --headless --timeout $t --mem 4G --virtio-net --hostfwd tcp:127.0.0.1:$port-:5432 \
+RS2_RUN_DIR=$d cargo xtask run --built --headless --timeout $t --mem ${MEM:-4G} --virtio-net --hostfwd tcp:127.0.0.1:$port-:5432 \
   --virtio-disk $d/dk.img --virtio-disk $d/cmd.img --init "C:\\OS2\\CMD.EXE /C F:\\PG.CMD $v 10.0.2.2:5055" > $d/xtask.txt 2>&1 &
 x=$!
 ( until grep -aq '== ready for outside' $d/serial.log; do kill -0 $x 2>/dev/null || exit 1; sleep 0.5; done

@@ -53,34 +53,55 @@ the way back to user mode go to `linux::` instead of the OS/2 code.
 
 ### Files
 
-A container's file system is in memory (`crates/linux`, tested on the
-host): inodes, hard and symbolic links, owners, modes, sparse files.
+Images, containers and volumes are on an OS/2 drive, in DOCKER's directory.
+Memory has the pages in use, and what is known of the files: inodes, hard and
+symbolic links, owners, modes, which block each page is in (`crates/linux`,
+tested on the host; `kernel/src/linux/volume.rs`).
 
-- An image is a file system the layers' tar files were unpacked into. A
-  container is a snapshot of it: the inodes are copied, the pages shared
-  until written. This takes the place of overlayfs.
+- An image is a file system that the layers' tar files are unpacked into,
+  once: after a restart it is there again. A container is a snapshot of it:
+  the inodes are copied, the image's blocks (and its pages in memory) shared,
+  and what the container changes goes to files of its own in `SCRATCH`. This
+  takes the place of overlayfs.
 - `/proc`, `/dev`, `/sys` (nearly empty) and `/dev/shm` are made for each
-  container.
+  container, in memory, as is any tmpfs.
 - Volumes are file systems of their own, mounted where asked. One without a
-  name lives as long as its container.
+  name is in `SCRATCH` and lives as long as its container.
 
-### Volumes with a name
+### On the disk
 
-`-v pgdata:/var/lib/postgresql/data` is the file `VOLUMES\PGDATA.VOL` in
-DOCKER's directory. The volume's files are in memory while it is used (so it
-has to fit), and the `.VOL` file is a log of the changes
-(`crates/linux/src/log.rs`, `kernel/src/linux/volume.rs`):
+| Directory | What |
+|---|---|
+| `BLOBS` | layers and configurations as they were downloaded |
+| `IMAGES` | unpacked images |
+| `VOLUMES` | volumes with a name (`-v pgdata:/directory`) |
+| `SCRATCH` | what containers have changed, and unnamed volumes; emptied after a restart |
 
-- `fsync`, `fdatasync`, `sync`, `msync` and O_DSYNC append what has changed,
-  with a checksum, and return when the disk has it. A thread does so every
-  second for the rest; a container's end and DosShutdown do too.
-- The first use after a start replays the log. A last record that was not
-  finished when the power failed is dropped: nobody was told it was written.
-- A log over 64 MB and three times what the volume holds is written anew
-  beside the old one, which goes when the new one is on the disk.
+An unpacked image or a volume is a row of files: `PGDATA.001`, `.002`... with
+the pages (1 GB each: HPFS and FAT have no files over 4 GB) and `PGDATA.VOL`,
+a log of everything else (`crates/linux/src/log.rs`).
+
+- A changed page goes to a free block, never over the one it had. Then a
+  record with a checksum goes to the log, and only when the disk has both can
+  the old block be used again.
+- `fsync`, `fdatasync`, `sync`, `msync` and O_DSYNC do that and return when
+  the disk has it. A thread does so every second for the rest; a container's
+  end and DosShutdown do too. In `SCRATCH` nothing is waited for.
+- The first use after a start reads the log. A last record that was not
+  finished when the power failed, or whose pages did not arrive, is dropped:
+  nobody was told it was written.
+- A log over 4 MB and three times what it says is written anew beside the
+  old one, which goes when the new one is on the disk.
+- Pages that are on the disk too leave the memory when it gets short, for
+  OS/2 programs' sake as well, before anything is swapped. More than 32 MB
+  of changes are written out without being asked.
+- On a full disk programs get "No space left on device"; deleting files in
+  the container makes room again.
 
 Put the directory on HPFS or JFS and give it room (`SET DOCKER_ROOT=E:\DOCKER`):
-a PostgreSQL image is about 110 MB packed.
+a PostgreSQL image takes about 110 MB packed and 300 MB unpacked. Volumes from
+before 2026-12-30's change (a single `.VOL` file) are not read; none were in a
+release.
 
 ### Network
 
@@ -126,15 +147,17 @@ images were Docker Hub's, from a registry on the host:
   start, SCRAM logins from outside the VM (`run.sh`). No system call was
   missing.
 - Power failures: QEMU killed while rows are added; every confirmed row was
-  there each time (`crash.sh`), also when the volume's file was being written
+  there each time (`crash.sh`), also when the volume's log was being written
   anew (`churn.sh`).
+- 800 MB on a volume and as much in a container's own files, on a machine
+  with 512 MB; a disk that gets full (`big.sh`). PostgreSQL 17 runs with
+  512 MB too. The drive was HPFS, for `big.sh` also FAT32; JFS is untested.
 
 ## What is not there
 
 - Other images are untested; expect missing system calls.
-- Images (`linux/amd64` only) are unpacked into memory at each start of the
-  machine, and containers are gone after a restart: only named volumes and
-  the downloaded layers stay.
+- Images are `linux/amd64` only. Containers are gone after a restart:
+  images and named volumes stay.
 - OS/2 directories as volumes (`-v C:\DATA:/data`), `docker build`,
   networks, Compose, restart policies, the Docker API socket.
 - IPv6, `io_uring` (PostgreSQL 18 uses it only if told to), limits on

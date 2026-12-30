@@ -11,7 +11,7 @@ disk $d/vol.img "tests/docker/PGVOL.CMD -> PGVOL.CMD\n" 16
 for r in $(seq $rounds); do
   : > $d/serial.log; : > $d/client.txt
   RS2_RUN_DIR=$d cargo xtask run --built --headless --timeout 100 --mem 4G --virtio-net --hostfwd tcp:127.0.0.1:$port-:5432 \
-    --virtio-disk $d/dk.img --virtio-disk $d/vol.img --init "C:\\OS2\\CMD.EXE /C F:\\PGVOL.CMD $v 10.0.2.2:5055" > $d/xtask.txt 2>&1 &
+    --virtio-disk $d/dk.img --virtio-disk $d/vol.img --init "C:\\OS2\\CMD.EXE /C F:\\PGVOL.CMD $v 10.0.2.2:5055 $([ -e $d/known.txt ] || echo new)" > $d/xtask.txt 2>&1 &
   x=$!
   python3 tests/docker/pgclient.py $port pw crash $d/known.txt > $d/client.txt 2>&1 &
   c=$!

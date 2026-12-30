@@ -6,6 +6,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use linux_support::disk::AWAY;
 use linux_support::errno::*;
 use linux_support::fs::{mode, Stat};
 
@@ -13,6 +14,7 @@ use super::poll::{Epoll, IN, OUT, ERR, HUP};
 use super::procfs::{self, PNode};
 use super::sock::Sock;
 use super::tty::Tty;
+use super::volume::Need;
 use super::vfs::{Held, Node, View};
 use super::{ctl::Log, wait_for, Container, Notify, Proc, Res};
 use crate::net::Waiter;
@@ -190,12 +192,31 @@ impl OpenFile {
         match &self.kind {
             Kind::File(h) => {
                 if let Some(o) = at {
-                    return h.fs.fs.lock().read(h.ino, o, out);
+                    return h.fs.read(h.ino, o, out);
                 }
-                let mut p = self.pos.lock();
-                let n = h.fs.fs.lock().read(h.ino, p.at, out)?;
-                p.at += n as u64;
-                Ok(n)
+                let mut done = 0;
+                while done < out.len() {
+                    let r = {
+                        let mut p = self.pos.lock();
+                        let r = h.fs.try_read(h.ino, p.at, &mut out[done..]);
+                        p.at += *r.as_ref().unwrap_or(&0) as u64;
+                        r
+                    };
+                    let e = match r {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            done += n;
+                            continue;
+                        }
+                        Err(Need::Pages(w)) => match h.fs.load(h.ino, &w) {
+                            Ok(()) => continue,
+                            Err(e) => e,
+                        },
+                        Err(Need::Error(e)) => e,
+                    };
+                    return if done > 0 { Ok(done) } else { Err(e) };
+                }
+                Ok(done)
             }
             Kind::Text(_, t) => {
                 let mut p = self.pos.lock();
@@ -285,16 +306,26 @@ impl OpenFile {
             Kind::File(h) => {
                 let now = super::real_ns();
                 if let Some(o) = at {
-                    return h.fs.fs.lock().write(h.ino, o, data, now);
+                    return h.fs.write(h.ino, o, data, now);
                 }
-                let mut p = self.pos.lock();
-                let mut g = h.fs.fs.lock();
-                if self.flags() & O_APPEND != 0 {
-                    p.at = g.stat(h.ino)?.size;
+                h.fs.ease()?;
+                loop {
+                    let want = {
+                        let mut p = self.pos.lock();
+                        let mut g = h.fs.fs.lock();
+                        if self.flags() & O_APPEND != 0 {
+                            p.at = g.stat(h.ino)?.size;
+                        }
+                        match g.write(h.ino, p.at, data, now) {
+                            Err(AWAY) => g.edges(h.ino, &[p.at, p.at + data.len() as u64]),
+                            r => {
+                                p.at += r? as u64;
+                                return r;
+                            }
+                        }
+                    };
+                    h.fs.load(h.ino, &want)?;
                 }
-                let n = g.write(h.ino, p.at, data, now)?;
-                p.at += n as u64;
-                Ok(n)
             }
             Kind::Text(n, _) => procfs_write(n, data),
             Kind::Null | Kind::Zero | Kind::Random => Ok(data.len()),
@@ -628,7 +659,7 @@ pub fn open(v: &View, n: Node, flags: u32, at: Option<(Node, Vec<u8>)>) -> Res<A
                     v.not_read_only(h)?;
                 }
                 if flags & O_TRUNC != 0 && want & 2 != 0 {
-                    h.fs.fs.lock().truncate(h.ino, 0, super::real_ns())?;
+                    h.fs.truncate(h.ino, 0)?;
                 }
                 Kind::File(h.clone())
             }

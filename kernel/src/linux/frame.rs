@@ -33,18 +33,23 @@ fn count(pa: u64) -> &'static AtomicU32 {
     &COUNTS.get().expect("linux::frame::init")[(pa >> 12) as usize]
 }
 
+/// Nothing is left: files' pages that are on the disk too make room.
+fn short() -> bool {
+    super::volume::reclaim(256) + super::volume::reclaim(256) > 0
+}
+
 /// One reference to a page frame; the last one frees it.
 pub struct Frame(u64);
 
 impl Frame {
     pub fn zeroed() -> Option<Frame> {
-        let pa = phys::alloc_user()?;
+        let pa = phys::alloc_user().or_else(|| short().then(phys::alloc_user).flatten())?;
         count(pa).store(1, Ordering::Relaxed);
         Some(Frame(pa))
     }
 
     pub fn copied(&self) -> Option<Frame> {
-        let pa = phys::alloc_user_unzeroed()?;
+        let pa = phys::alloc_user_unzeroed().or_else(|| short().then(phys::alloc_user_unzeroed).flatten())?;
         unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(self.0), phys_to_virt(pa), 4096) };
         count(pa).store(1, Ordering::Relaxed);
         Some(Frame(pa))
@@ -99,8 +104,8 @@ impl linux_support::fs::Page for Frame {
     fn copy(&self) -> Option<Self> {
         self.copied()
     }
-    fn sole(&self) -> bool {
-        count(self.0).load(Ordering::Acquire) == 2
+    fn users(&self) -> u32 {
+        count(self.0).load(Ordering::Acquire)
     }
     fn read(&self, off: usize, out: &mut [u8]) {
         assert!(off + out.len() <= 4096);

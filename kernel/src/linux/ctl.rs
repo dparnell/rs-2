@@ -12,19 +12,19 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
 
+use linux_support::disk::AWAY;
 use linux_support::errno::*;
-use linux_support::fs::{Fs, Who, ROOT};
+use linux_support::fs::{Who, ROOT};
 use linux_support::tar::Unpacker;
 
 use super::file::{Fd, Files, Kind, OpenFile, Pipe, O_RDWR, O_WRONLY};
-use super::frame::Frame;
 use super::signal::{self, Info};
 use super::tty::Tty;
 use super::volume::{self, VOLUMES};
 use super::vfs::{self, Cred, Dirs, FileSys, Held, Node, View};
 use super::{exec, new_proc, new_task, sched, wait_on, Container, NewProc, Notify, Port, Proc, Res, Spec, CONTAINERS};
 use crate::api::{err, Ctx};
-use crate::sync::SpinLock;
+use crate::sync::{Mutex, SpinLock};
 
 const ERROR: u32 = 0x4c00;
 /// Output a container keeps for who reads it later.
@@ -151,8 +151,10 @@ impl Exec {
 struct Image {
     name: String,
     fs: Arc<FileSys>,
-    layer: SpinLock<Unpacker>,
+    layer: Mutex<Unpacker>,
     done: AtomicBool,
+    /// The OS/2 process that unpacks it.
+    by: u32,
 }
 
 static IMAGES: SpinLock<BTreeMap<u32, Arc<Image>>> = SpinLock::new(BTreeMap::new());
@@ -184,6 +186,8 @@ struct Config {
     stop_signal: i32,
     /// (volume, path, read-only, its file)
     volumes: Vec<(String, Vec<u8>, bool, String)>,
+    /// The directory for files that go with the container.
+    scratch: String,
 }
 
 impl Config {
@@ -219,6 +223,7 @@ impl Config {
                     }
                     c.volumes.push((text(n), p.to_vec(), f.next() == Some(b"ro"), text(f.next().unwrap_or(b""))));
                 }
+                14 => c.scratch = text(d),
                 _ => return Err(EINVAL),
             }
         }
@@ -243,8 +248,8 @@ fn create(b: &[u8]) -> Res<u32> {
     if k.hostname.is_empty() {
         k.hostname = format!("rs2-{id}").into_bytes();
     }
-    let own = image.fs.fs.lock().snapshot();
-    let root = FileSys::new(own, "overlay");
+    let opening = volume::OPENING.lock();
+    let root = volume::scratch(&k.scratch, Some(image.fs.clone()))?;
     let mut volumes = Vec::new();
     for (name, path, ro, file) in k.volumes {
         let known = VOLUMES.lock().get(&name).cloned().filter(|_| !name.is_empty());
@@ -252,11 +257,18 @@ fn create(b: &[u8]) -> Res<u32> {
             Some(v) => v,
             None => {
                 // A new volume starts with what the image has there.
-                let (v, fresh) = if file.is_empty() || name.is_empty() { (FileSys::new(Fs::new(), "tmpfs"), true) } else { volume::open(&name, &file)? };
-                if fresh {
-                    copy_tree(&root, &path, &v)?;
-                    v.sync(None)?;
-                }
+                let old = if name.is_empty() { None } else { volume::open(&name, &file, false)? };
+                let v = match old {
+                    Some(v) => v,
+                    None => {
+                        let v = if name.is_empty() { volume::scratch(&k.scratch, None)? } else { volume::create(&name, &file, false)? };
+                        copy_tree(&root, &path, &v)?;
+                        if !name.is_empty() {
+                            v.complete()?;
+                        }
+                        v
+                    }
+                };
                 if !name.is_empty() {
                     VOLUMES.lock().insert(name, v.clone());
                 }
@@ -265,6 +277,7 @@ fn create(b: &[u8]) -> Res<u32> {
         };
         volumes.push((path, v, ro));
     }
+    drop(opening);
     let (mounts, dev) = vfs::furnish(&root, &k.hostname, volumes)?;
     let c = Arc::new_cyclic(|me| Container {
         id,
@@ -337,12 +350,11 @@ fn copy_tree(from: &Arc<FileSys>, path: &[u8], to: &Arc<FileSys>) -> Res<()> {
                 let f = to.fs.lock().create(z, &name, s.mode, s.rdev, who)?;
                 let mut o = 0;
                 while s.mode & mode::FMT == mode::REG && o < s.size {
-                    let n = from.fs.lock().read(i, o, &mut b)?;
+                    let n = from.read(i, o, &mut b)?;
                     if n == 0 {
                         break;
                     }
-                    to.fs.lock().write(f, o, &b[..n], s.mtime)?;
-                    to.ease();
+                    to.write(f, o, &b[..n], s.mtime)?;
                     o += n as u64;
                 }
             }
@@ -590,6 +602,37 @@ fn file(c: u32, path: &[u8]) -> Res<(Arc<Container>, View, Vec<u8>)> {
     Ok((c, v, path.to_vec()))
 }
 
+/// The OS/2 process that calls.
+fn caller() -> u32 {
+    sched::current_opt().and_then(|t| t.process()).map_or(0, |p| p.pid)
+}
+
+impl Image {
+    /// Another process is unpacking it.
+    fn busy(&self) -> bool {
+        !self.done.load(Ordering::Acquire) && self.by != caller() && crate::task::process::by_pid(self.by).is_some()
+    }
+
+    /// No longer in IMAGES, and in no container.
+    fn close(self: Arc<Self>) {
+        let mut i = self;
+        loop {
+            // (Another call may be looking at it.)
+            match Arc::try_unwrap(i) {
+                Ok(i) => return volume::close(i.fs),
+                Err(k) => i = k,
+            }
+            sched::sleep_ms(2);
+        }
+    }
+}
+
+/// A name and a file, with a zero between them.
+fn named(b: &[u8]) -> Res<(String, String)> {
+    let z = b.iter().position(|&c| c == 0).ok_or(EINVAL)?;
+    Ok((text(&b[..z]), text(&b[z + 1..])))
+}
+
 fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
     let word = |v: u32| v.to_le_bytes().to_vec();
     match op {
@@ -598,8 +641,18 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             if !super::frame::init() {
                 return Err(ENOMEM);
             }
+            let (name, file) = named(b)?;
+            let _g = volume::OPENING.lock();
+            let known = IMAGES.lock().iter().find(|(_, i)| i.name == name).map(|(&n, i)| (n, i.clone()));
+            if let Some((n, i)) = known {
+                if i.busy() {
+                    return Err(EBUSY);
+                }
+                IMAGES.lock().remove(&n);
+                i.close();
+            }
             let id = new_id();
-            let i = Image { name: text(b), fs: FileSys::new(Fs::<Frame>::new(), "overlay"), layer: SpinLock::new(Unpacker::new()), done: AtomicBool::new(false) };
+            let i = Image { fs: volume::create(&name, &file, true)?, name, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(false), by: caller() };
             IMAGES.lock().insert(id, Arc::new(i));
             Ok(word(id))
         }
@@ -607,7 +660,11 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             let i = IMAGES.lock().get(&u32_at(b, 0)?).cloned().ok_or(ENOENT)?;
             let mut u = i.layer.lock();
             for d in b[4..].chunks(65536) {
-                u.feed(&mut *i.fs.fs.lock(), d)?;
+                i.fs.ease()?;
+                match u.place() {
+                    Some((f, at)) => i.fs.change(f, &[at], |g| if g.edges(f, &[at]).is_empty() { u.feed(g, d) } else { Err(AWAY) })?,
+                    None => u.feed(&mut i.fs.fs.lock(), d)?,
+                }
             }
             Ok(Vec::new())
         }
@@ -617,17 +674,36 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             if old.complete() { Ok(Vec::new()) } else { Err(EPROTO) }
         }
         4 => {
-            let g = IMAGES.lock();
-            let f = g.iter().find(|(_, i)| i.name.as_bytes() == b && i.done.load(Ordering::Acquire)).map(|(&n, _)| n);
-            Ok(word(f.unwrap_or(0)))
+            if !super::frame::init() {
+                return Err(ENOMEM);
+            }
+            let (name, file) = named(b)?;
+            let known = || IMAGES.lock().iter().find(|(_, i)| i.name == name && i.done.load(Ordering::Acquire)).map(|(&n, _)| n);
+            let _g = volume::OPENING.lock();
+            if let Some(n) = known() {
+                return Ok(word(n));
+            }
+            let Some(fs) = volume::open(&name, &file, true)? else { return Ok(word(0)) };
+            let id = new_id();
+            IMAGES.lock().insert(id, Arc::new(Image { name, fs, layer: Mutex::new(Unpacker::new()), done: AtomicBool::new(true), by: 0 }));
+            Ok(word(id))
         }
         5 => {
-            IMAGES.lock().get(&u32_at(b, 0)?).ok_or(ENOENT)?.done.store(true, Ordering::Release);
+            let i = IMAGES.lock().get(&u32_at(b, 0)?).cloned().ok_or(ENOENT)?;
+            i.fs.complete()?;
+            i.done.store(true, Ordering::Release);
             Ok(Vec::new())
         }
         6 => {
-            let i = IMAGES.lock().remove(&u32_at(b, 0)?);
-            i.map(|_| Vec::new()).ok_or(ENOENT)
+            let _g = volume::OPENING.lock();
+            let (n, i) = IMAGES.lock().iter().find(|(_, i)| i.name.as_bytes() == b).map(|(&n, i)| (n, i.clone())).ok_or(ENOENT)?;
+            // (A container has pages of its image.)
+            if volume::in_use(&i.fs) || i.busy() {
+                return Err(EBUSY);
+            }
+            IMAGES.lock().remove(&n);
+            i.close();
+            Ok(Vec::new())
         }
         7 => create(b).map(word),
         8 => start(u32_at(b, 0)?).map(|_| Vec::new()),
@@ -661,7 +737,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                 let k: Vec<_> = g.keys().filter(|k| k.0 == id).copied().collect();
                 k.iter().filter_map(|k| g.remove(k)).collect()
             };
-            drop(x);
+            drop((x, c));
             volume::trim();
             Ok(Vec::new())
         }
@@ -685,7 +761,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             let n = v.find(&c.root, &path, true)?;
             let h = n.mem()?;
             let mut out = super::buffer(room.min(65536))?;
-            let k = h.fs.fs.lock().read(h.ino, u32_at(b, 4)? as u64 | (u32_at(b, 8)? as u64) << 32, &mut out)?;
+            let k = h.fs.read(h.ino, u32_at(b, 4)? as u64 | (u32_at(b, 8)? as u64) << 32, &mut out)?;
             out.truncate(k);
             Ok(out)
         }
@@ -704,11 +780,10 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
                     Held::new(&d.fs, i)
                 }
             };
-            let mut g = h.fs.fs.lock();
             if off == 0 {
-                g.truncate(h.ino, 0, who.now)?;
+                h.fs.truncate(h.ino, 0)?;
             }
-            g.write(h.ino, off, &b[16 + n..], who.now)?;
+            h.fs.write(h.ino, off, &b[16 + n..], who.now)?;
             Ok(Vec::new())
         }
         // Images in memory: number, name, pages, files.
@@ -742,18 +817,16 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
         // A volume goes, if no container has it.
         21 => {
             volume::trim();
-            let mut g = VOLUMES.lock();
+            let _g = volume::OPENING.lock();
             let n = text(b);
-            match g.get(&n) {
-                None => Err(ENOENT),
-                Some(v) if Arc::strong_count(v) > 1 => Err(EBUSY),
-                Some(_) => {
-                    let v = g.remove(&n);
-                    drop(g);
-                    drop(v);
-                    Ok(Vec::new())
-                }
+            let v = VOLUMES.lock().get(&n).cloned().ok_or(ENOENT)?;
+            VOLUMES.lock().remove(&n);
+            if volume::in_use(&v) {
+                VOLUMES.lock().insert(n, v);
+                return Err(EBUSY);
             }
+            volume::close(v);
+            Ok(Vec::new())
         }
         22 => Ok(VOLUMES.lock().keys().map(|n| format!("{n}\n")).collect::<String>().into_bytes()),
         _ => Err(ENOSYS),

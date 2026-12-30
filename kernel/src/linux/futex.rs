@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use linux_support::disk::AWAY;
 use linux_support::errno::*;
 
 use super::{wait_for, Proc, Res};
@@ -21,17 +22,30 @@ struct Sleeper {
 
 static TABLE: SpinLock<BTreeMap<Key, Vec<Arc<Sleeper>>>> = SpinLock::new(BTreeMap::new());
 
+/// Have the word in memory: with the table locked it cannot be read from a
+/// disk.
+fn here(p: &Proc, at: u64, write: bool) -> Res<()> {
+    p.with_mm(|mm| mm.word(at, write).map(|_| ()))
+}
+
+/// It has gone again since (another thread has unmapped it): as if the word
+/// had changed, which programs try again for.
+fn again(e: Errno) -> Errno {
+    if e == AWAY { EAGAIN } else { e }
+}
+
 /// Sleep while the word is `val`. EAGAIN: it was not.
 pub fn wait(p: &Proc, at: u64, val: u32, bits: u32, deadline: Option<u64>) -> Res<()> {
     if bits == 0 {
         return Err(EINVAL);
     }
     let s = Arc::new(Sleeper { w: Waiter::new(), bits, woken: AtomicBool::new(false) });
+    here(p, at, false)?;
     {
         let mut g = TABLE.lock();
         let mut mm = p.mm.lock();
         let key = mm.futex_key(at)?;
-        if mm.word(at, false)?.load(Ordering::SeqCst) != val {
+        if mm.word(at, false).map_err(again)?.load(Ordering::SeqCst) != val {
             return Err(EAGAIN);
         }
         drop(mm);
@@ -79,6 +93,9 @@ pub fn wake(key: Key, n: u32, bits: u32) -> u32 {
 /// Wake `n` at `a`, move up to `m` of the others to `b`; only if the word
 /// at `a` is `cmp`.
 pub fn requeue(p: &Proc, a: u64, b: u64, n: u32, m: u32, cmp: Option<u32>) -> Res<(u32, u32)> {
+    if cmp.is_some() {
+        here(p, a, false)?;
+    }
     let mut out = Vec::new();
     let r = {
         let mut g = TABLE.lock();
@@ -86,7 +103,7 @@ pub fn requeue(p: &Proc, a: u64, b: u64, n: u32, m: u32, cmp: Option<u32>) -> Re
             let mut mm = p.mm.lock();
             let k = (mm.futex_key(a)?, mm.futex_key(b)?);
             if let Some(c) = cmp {
-                if mm.word(a, false)?.load(Ordering::SeqCst) != c {
+                if mm.word(a, false).map_err(again)?.load(Ordering::SeqCst) != c {
                     return Err(EAGAIN);
                 }
             }
@@ -115,13 +132,14 @@ pub fn requeue(p: &Proc, a: u64, b: u64, n: u32, m: u32, cmp: Option<u32>) -> Re
 
 /// FUTEX_WAKE_OP.
 pub fn wake_op(p: &Proc, a: u64, b: u64, n: u32, m: u32, op: u32) -> Res<u32> {
+    here(p, b, true)?;
     let mut out = Vec::new();
     let k = {
         let mut g = TABLE.lock();
         let (ka, kb, old) = {
             let mut mm = p.mm.lock();
             let (ka, kb) = (mm.futex_key(a)?, mm.futex_key(b)?);
-            let w = mm.word(b, true)?;
+            let w = mm.word(b, true).map_err(again)?;
             let sx = |v: u32| ((v << 20) as i32 >> 20) as u32;
             let mut arg = sx(op >> 12 & 0xfff);
             if op >> 31 != 0 {
