@@ -393,7 +393,9 @@ impl AddressSpace {
                     continue;
                 };
                 if e & PRESENT != 0 && e & SW_COW == 0 {
-                    if e & ACCESSED != 0 && !any {
+                    if e & paging::DIRTY != 0 && self.is_file64(at) {
+                        // A mapped file's page that is not written yet.
+                    } else if e & ACCESSED != 0 && !any {
                         paging::set_entry(self.root, at, e & !ACCESSED);
                         changed = true;
                     } else {
@@ -453,7 +455,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
                 // (One of zeros comes back with the object's own access.)
                 let usual = e & WRITABLE == sp.page_bits(va) & WRITABLE;
                 let data = unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE as usize / 8) };
-                if usual && data.iter().all(|&w| w == 0) {
+                if usual && data.iter().all(|&w| w == 0) || sp.is_file64(va) {
                     frames.push(f);
                 } else {
                     let slot = places[flight.len()];

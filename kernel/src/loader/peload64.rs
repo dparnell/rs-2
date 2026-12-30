@@ -47,11 +47,20 @@ fn load_name(path: &str, dll: &str) -> String {
         }
         return mapped;
     }
-    let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
+    let own = path.to_ascii_uppercase().contains("\\DLL64\\");
+    // The one the process has, wherever it came from (Java's jvm.dll is in
+    // a directory of its own, and java.dll imports it by name).
+    if let Some(m) = super::find_in_process(&mapped).filter(|m| !own && m.format == Format::Pe64) {
+        return if m.specific { m.path.clone() } else { mapped };
+    }
+    let folder = |p: &str| String::from(&p[..p.rfind('\\').map_or(0, |i| i + 1)]);
     let file = if dll.contains('.') { dll.to_string() } else { alloc::format!("{dll}.DLL") };
-    let f = alloc::format!("{dir}{file}");
-    if !dir.is_empty() && !path.to_ascii_uppercase().contains("\\DLL64\\") && crate::fs::exists(&f) {
-        return f;
+    let program = crate::task::sched::current_opt().and_then(|t| t.process()).map(|p| p.exe()).filter(|m| m.format == Format::Pe64);
+    for dir in [Some(folder(path)), program.map(|m| folder(&m.path))].into_iter().flatten() {
+        let f = alloc::format!("{dir}{file}");
+        if !own && !dir.is_empty() && crate::fs::exists(&f) {
+            return f;
+        }
     }
     // Not along the LIBPATH: in the system directory, the Windows
     // directory and along the PATH, as peload does for 32-bit programs.
@@ -82,6 +91,9 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
     }
     let mut img = super::zeroed(m.image_size_below(h.image_size))?;
     m.fill_image(&mut img);
+    // A program's sections of more than 4 MB, which the file system left in
+    // the file (fs::compact_pe).
+    peload::fill_streamed(path, &peload::streamed_sections(path, &m), &mut img)?;
     let size = h.image_size.checked_next_multiple_of(0x1000).ok_or(err::BAD_EXE_FORMAT)?;
     let relocs = m.relocations().map_err(|e| bad("relocations", e))?;
 
@@ -91,7 +103,7 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
         return Err(err::BAD_EXE_FORMAT);
     } else if dll {
         let high = (size as u64 >= super::LARGE).then(|| vm::reserve_shared_high(size)).flatten();
-        high.or_else(|| vm::reserve_shared(size, None)).ok_or(err::NOT_ENOUGH_MEMORY)?
+        high.or_else(|| vm::reserve_shared(size, None)).or_else(|| vm::reserve_shared_high(size)).ok_or(err::NOT_ENOUGH_MEMORY)?
     } else {
         let sp = space.as_deref_mut().ok_or(err::BAD_EXE_FORMAT)?;
         let mut b = vm::ARENA_START;

@@ -455,7 +455,10 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
         crate::println!("RIP is in {name}, object {obj}, offset {off:#x}");
     }
     let mut stack = [0u8; 8 * 128];
-    if p.space.lock().read_bytes64(f.rsp, &mut stack) {
+    // (Less near the stack's top.)
+    let left = (0x1000 - (f.rsp & 0xfff) as usize).min(stack.len());
+    let whole = p.space.lock().read_bytes64(f.rsp, &mut stack);
+    if whole || p.space.lock().read_bytes64(f.rsp, &mut stack[..left]) {
         let mut found = 0;
         for (i, q) in stack.chunks_exact(8).enumerate() {
             let v = u64::from_le_bytes(q.try_into().unwrap());
@@ -465,6 +468,13 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
                 if found == 12 {
                     break;
                 }
+            }
+        }
+        if found == 0 {
+            // Nobody known called it: the words themselves.
+            for (i, q) in stack.chunks_exact(32).take(6).enumerate() {
+                let w = |k: usize| u64::from_le_bytes(q[8 * k..8 * k + 8].try_into().unwrap());
+                crate::println!("  [rsp+{:#x}] {:016x} {:016x} {:016x} {:016x}", i * 32, w(0), w(1), w(2), w(3));
             }
         }
     }

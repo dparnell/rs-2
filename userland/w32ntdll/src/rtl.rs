@@ -11,6 +11,7 @@ unsafe extern "C" {
 
 const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002;
 const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003;
+const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004;
 
 // ---- Interlocked singly linked lists ----
@@ -320,6 +321,8 @@ pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u3
             }
             (48 * cpus).min(if n >= 48 { n / 48 * 48 } else { u32::MAX })
         }
+        // SystemProcessInformation: W32KERN's, which has the process list.
+        5 => return unsafe { Rs2W32SystemProcesses(buf as *mut u8, n, ret) },
         _ => return STATUS_INVALID_INFO_CLASS,
     };
     if !ret.is_null() {
@@ -332,12 +335,67 @@ pub unsafe extern "stdcall" fn NtQuerySystemInformation(class: u32, buf: *mut u3
     0
 }
 
-/// NtQueryInformationProcess, NtQueryInformationThread: nothing known.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn NtQueryInformationProcess(_h: u32, _class: u32, _buf: usize, _n: u32, _ret: usize) -> u32 {
-    STATUS_NOT_IMPLEMENTED
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.Rs2W32SystemProcesses"]
+    fn Rs2W32SystemProcesses(buf: *mut u8, n: u32, ret: *mut u32) -> u32;
+    #[link_name = "W32KERN.Rs2W32ParentProcess"]
+    fn Rs2W32ParentProcess(pid: u32) -> u32;
+    #[link_name = "W32KERN.GetProcessId"]
+    fn GetProcessId(h: u32) -> u32;
+    #[link_name = "W32KERN.GetExitCodeProcess"]
+    fn GetExitCodeProcess(h: u32, code: *mut u32) -> i32;
 }
 
+/// The calling process's PEB, from its TEB.
+fn own_peb() -> usize {
+    let p: usize;
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        core::arch::asm!("mov {}, fs:[0x30]", out(reg) p)
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {}, gs:[0x60]", out(reg) p)
+    };
+    p
+}
+
+/// NtQueryInformationProcess: the basic information (0: exit status, PEB,
+/// affinity, priority, the process's and its parent's id), the debug port
+/// (7) and whether it is a Wow64 process (26), both none. Another
+/// process's PEB is not known: 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQueryInformationProcess(h: u32, class: u32, buf: *mut usize, n: u32, ret: *mut u32) -> u32 {
+    let words = match class {
+        0 => 6,
+        7 | 26 => 1,
+        _ => return STATUS_INVALID_INFO_CLASS,
+    };
+    let len = words * size_of::<usize>();
+    if n as usize != len {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let mut out = [0usize; 6];
+    if class == 0 {
+        let pid = unsafe { GetProcessId(h) };
+        let mut code = 0;
+        if pid == 0 || unsafe { GetExitCodeProcess(h, &mut code) } == 0 {
+            return STATUS_INVALID_HANDLE;
+        }
+        let peb = if h == u32::MAX { own_peb() } else { 0 };
+        let cpus = (1usize << sysinfo(26).clamp(1, 31)) - 1;
+        out = [code as usize, peb, cpus, 8, pid as usize, unsafe { Rs2W32ParentProcess(pid) } as usize];
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr() as *const u8, buf as *mut u8, len);
+        if !ret.is_null() {
+            *ret = len as u32;
+        }
+    }
+    0
+}
+
+/// NtQueryInformationThread: nothing known.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn NtQueryInformationThread(_h: u32, _class: u32, _buf: usize, _n: u32, _ret: usize) -> u32 {
     STATUS_NOT_IMPLEMENTED

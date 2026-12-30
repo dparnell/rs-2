@@ -264,6 +264,14 @@ pub fn result(ov: usize, count: *mut u32, wait: bool) -> i32 {
         0xc000_0120 => OPERATION_ABORTED,
         0xc000_014b => BROKEN_PIPE,
         0x8000_0005 => err::MORE_DATA,
+        // Sockets' (W32SOCK's ovl.rs).
+        0xc000_020d => 64,
+        0xc000_00b5 => 121,
+        0xc000_0236 => 1225,
+        0xc000_023c => 1231,
+        0xc000_023d => 1232,
+        0xc000_0241 => 1236,
+        0xc000_00c4 => 59,
         _ => err::GEN_FAILURE,
     };
     fail(e, FALSE)
@@ -299,8 +307,11 @@ pub extern "stdcall" fn CancelIo(h: u32) -> i32 {
     if crate::dirwatch::cancel(h, 0) {
         return TRUE;
     }
-    let Some(hf) = handles::file(h) else { return if handles::get(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) } };
     let me = crate::sync::GetCurrentThreadId();
+    if crate::pool::cancel_socket(h, 0, me).is_some() {
+        return TRUE;
+    }
+    let Some(hf) = handles::file(h) else { return if handles::get(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) } };
     end(OPERATION_ABORTED, |r| r.hf == hf && r.tid == me);
     TRUE
 }
@@ -310,6 +321,9 @@ pub extern "stdcall" fn CancelIo(h: u32) -> i32 {
 pub extern "stdcall" fn CancelIoEx(h: u32, ov: usize) -> i32 {
     if crate::dirwatch::cancel(h, ov) {
         return TRUE;
+    }
+    if let Some(any) = crate::pool::cancel_socket(h, ov, 0) {
+        return if any { TRUE } else { fail(1168, FALSE) };
     }
     let hf = handles::file(h);
     // ERROR_NOT_FOUND

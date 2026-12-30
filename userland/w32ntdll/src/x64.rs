@@ -219,6 +219,47 @@ pub unsafe extern "stdcall" fn RtlPcToFileHeader(pc: usize, base: *mut usize) ->
     b
 }
 
+/// RtlImageNtHeader(base): the PE header of an image in memory
+/// (GraalVM's programs find their sections with it).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlImageNtHeader(base: usize) -> usize {
+    if base == 0 || base & 0xffff != 0 {
+        return 0;
+    }
+    unsafe {
+        if (base as *const u16).read() != 0x5a4d {
+            return 0;
+        }
+        let at = ((base + 0x3c) as *const u32).read() as usize;
+        if at >= 0x1000 || ((base + at) as *const u32).read_unaligned() != 0x4550 {
+            return 0;
+        }
+        base + at
+    }
+}
+
+/// RtlAddressInSectionTable(headers, base, rva): where `rva`'s data is in
+/// a PE file mapped at `base` as it is on disk.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlAddressInSectionTable(headers: usize, base: usize, rva: u32) -> usize {
+    let s = unsafe { RtlImageRvaToSection(headers, base, rva) };
+    if s == 0 {
+        return 0;
+    }
+    let [at, raw] = [12, 20].map(|o| unsafe { ((s + o) as *const u32).read_unaligned() });
+    base + (rva - at) as usize + raw as usize
+}
+
+/// RtlImageRvaToSection(headers, base, rva): the header of its section.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlImageRvaToSection(headers: usize, _base: usize, rva: u32) -> usize {
+    let [n, opt] = [6, 20].map(|o| unsafe { ((headers + o) as *const u16).read_unaligned() } as usize);
+    (0..n).map(|i| headers + 24 + opt + i * 40).find(|s| {
+        let [at, size] = [12, 16].map(|o| unsafe { ((s + o) as *const u32).read_unaligned() });
+        rva.checked_sub(at).is_some_and(|d| d < size)
+    }).unwrap_or(0)
+}
+
 /// The function table entry for `pc`: the image, the entry's address and
 /// the entry.
 fn function_at(pc: usize) -> Option<(usize, usize, Function)> {

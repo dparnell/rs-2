@@ -67,6 +67,7 @@ mod time;
 mod toolhelp;
 mod version;
 mod vista;
+mod win8;
 mod waitaddr;
 #[cfg(target_arch = "x86")]
 mod thunks;
@@ -370,7 +371,9 @@ impl Lock {
         while self.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spins += 1;
             if spins > 64 {
-                unsafe { os2::DosSleep(0) };
+                // (DosSleep(0) gives way only to threads of at least this
+                // one's priority: the owner may be below that.)
+                unsafe { os2::DosSleep((spins > 256) as u32) };
             }
             core::hint::spin_loop();
         }

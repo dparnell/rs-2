@@ -118,6 +118,10 @@ extern "C" fn called(id: u32) -> u64 {
     }
     let value = table::VALUES[table::RET[id] as usize];
     let args = table::ARGS[id] as u32 * 4;
+    // DBGHELP's version, which programs read without a look at the
+    // pointer (Java's crash reports): API_VERSION's major, minor, revision.
+    static IMAGEHLP: [u16; 4] = [4, 0, 5, 0];
+    let value = if args == 0 && name(id) == "DBGHELP.ImagehlpApiVersion" { IMAGEHLP.as_ptr() as usize as u32 } else { value };
     (args as u64) << 32 | value as u64
 }
 

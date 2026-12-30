@@ -525,3 +525,208 @@ pub unsafe extern "stdcall" fn if_indextoname(index: u32, out: *mut u8) -> *mut 
         None => core::ptr::null_mut(),
     }
 }
+
+// ---- Vista's tables ----
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.LocalAlloc"]
+    fn LocalAlloc(flags: u32, n: usize) -> usize;
+    #[link_name = "W32KERN.LocalFree"]
+    fn LocalFree(p: usize) -> usize;
+}
+
+const IF_ROW2: usize = 1352;
+const UNICAST_ROW: usize = 80;
+
+/// NET_LUID: the type of the interface and its number.
+fn luid(f: &Iface) -> u64 {
+    (f.kind() as u64) << 48 | (f.index as u64) << 24
+}
+
+fn wr64(p: usize, o: usize, v: u64) {
+    wr32(p, o, v as u32);
+    wr32(p, o + 4, (v >> 32) as u32);
+}
+
+/// MIB_IF_ROW2.
+fn if_row2(p: usize, f: &Iface) {
+    clear(p, IF_ROW2);
+    wr64(p, 0, luid(f));
+    wr32(p, 8, f.index);
+    wr32(p, 12, 0x7252_5332);
+    wr32(p, 24, f.index);
+    put_w(p, 28, &f.name);
+    let d = f.descr();
+    put_w(p, 542, &d);
+    if !f.loopback() {
+        wr32(p, 1056, 6);
+        put(p, 1060, &f.i.mac);
+        put(p, 1092, &f.i.mac);
+    }
+    wr32(p, 1124, f.i.mtu);
+    wr32(p, 1128, f.kind());
+    // NdisMedium802_3, NdisMediumLoopback; NET_IF_ACCESS_BROADCAST or
+    // _LOOPBACK.
+    wr32(p, 1136, if f.loopback() { 17 } else { 0 });
+    wr32(p, 1140, if f.loopback() { 0 } else { 14 });
+    wr32(p, 1144, if f.loopback() { 1 } else { 2 });
+    // HardwareInterface, ConnectorPresent.
+    unsafe { *((p + 1152) as *mut u8) = if f.loopback() { 0 } else { 5 } };
+    // IfOperStatusUp or Down, administratively up, connected or not.
+    wr32(p, 1156, if f.up() { 1 } else { 2 });
+    wr32(p, 1160, 1);
+    wr32(p, 1164, if f.up() { 1 } else { 2 });
+    wr32(p, 1184, 1);
+    wr64(p, 1192, 1_000_000_000);
+    wr64(p, 1200, 1_000_000_000);
+    wr64(p, 1208, f.i.rx_bytes as u64);
+    wr64(p, 1216, f.i.rx_packets as u64);
+    wr64(p, 1280, f.i.tx_bytes as u64);
+    wr64(p, 1288, f.i.tx_packets as u64);
+}
+
+/// A table of `n` rows of `size` bytes from FreeMibTable's memory.
+fn mib_table(out: *mut usize, n: usize, size: usize) -> Result<usize, u32> {
+    if out.is_null() {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let t = unsafe { LocalAlloc(0x40, 8 + size * n.max(1)) };
+    if t == 0 {
+        return Err(8);
+    }
+    wr32(t, 0, n as u32);
+    unsafe { *out = t };
+    Ok(t + 8)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIfTable2(out: *mut usize) -> u32 {
+    let v = ifaces();
+    match mib_table(out, v.len(), IF_ROW2) {
+        Ok(t) => {
+            v.iter().enumerate().for_each(|(k, f)| if_row2(t + k * IF_ROW2, f));
+            NO_ERROR
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIfTable2Ex(_level: u32, out: *mut usize) -> u32 {
+    GetIfTable2(out)
+}
+
+/// GetIfEntry2(row): by its LUID or index.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIfEntry2(row: usize) -> u32 {
+    if row == 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let l = unsafe { (row as *const u64).read_unaligned() };
+    let i = unsafe { ((row + 8) as *const u32).read_unaligned() };
+    match ifaces().iter().find(|f| if l != 0 { luid(f) == l } else { f.index == i }) {
+        Some(f) => {
+            if_row2(row, f);
+            NO_ERROR
+        }
+        None => 2,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FreeMibTable(t: usize) {
+    if t != 0 {
+        unsafe { LocalFree(t) };
+    }
+}
+
+/// GetUnicastIpAddressTable(family, &table): IPv4's.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetUnicastIpAddressTable(family: u32, out: *mut usize) -> u32 {
+    let mut v = Vec::new();
+    if family == 0 || family == 2 {
+        for f in ifaces() {
+            for a in f.addrs() {
+                v.push((luid(&f), f.index, a));
+            }
+        }
+    }
+    let t = match mib_table(out, v.len(), UNICAST_ROW) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    for (k, (l, index, (a, mask))) in v.into_iter().enumerate() {
+        let p = t + k * UNICAST_ROW;
+        wr16(p, 0, 2);
+        put(p, 4, &a);
+        wr64(p, 32, l);
+        wr32(p, 40, index);
+        // Set by hand, for ever, no duplicate found.
+        wr32(p, 44, 1);
+        wr32(p, 48, 1);
+        wr32(p, 52, u32::MAX);
+        wr32(p, 56, u32::MAX);
+        unsafe { *((p + 60) as *mut u8) = u32::from_be_bytes(mask).leading_ones() as u8 };
+        wr32(p, 64, 4);
+    }
+    NO_ERROR
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetAnycastIpAddressTable(_family: u32, out: *mut usize) -> u32 {
+    mib_table(out, 0, 72).map_or_else(|e| e, |_| NO_ERROR)
+}
+
+/// "ethernet_1", "loopback_2": the names of the interface's kind and
+/// number.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ConvertInterfaceLuidToNameW(l: *const u64, name: usize, len: usize) -> u32 {
+    if l.is_null() || name == 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let l = unsafe { l.read_unaligned() };
+    let Some(f) = ifaces().into_iter().find(|f| luid(f) == l) else { return ERROR_INVALID_PARAMETER };
+    let mut n = alloc::format!("{}_{}", if f.loopback() { "loopback" } else { "ethernet" }, f.index).into_bytes();
+    n.push(0);
+    if n.len() > len {
+        return 8;
+    }
+    put_w(name, 0, &n);
+    NO_ERROR
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ConvertInterfaceNameToLuidW(name: *const u16, l: *mut u64) -> u32 {
+    if l.is_null() || name.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut n = 0u32;
+    let mut p = name;
+    let mut digits = false;
+    // (The number after the last '_'.)
+    while let c @ 1.. = unsafe { *p } {
+        if c == b'_' as u16 {
+            (n, digits) = (0, true);
+        } else if digits && (48..58).contains(&c) {
+            n = n.wrapping_mul(10).wrapping_add(c as u32 - 48);
+        }
+        p = unsafe { p.add(1) };
+    }
+    match ifaces().iter().find(|f| f.index == n) {
+        Some(f) => {
+            unsafe { l.write_unaligned(luid(f)) };
+            NO_ERROR
+        }
+        None => 123,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ConvertLengthToIpv4Mask(n: u32, mask: *mut u32) -> u32 {
+    if n > 32 || mask.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let m = if n == 0 { 0 } else { u32::MAX << (32 - n) };
+    unsafe { *mask = m.to_be() };
+    NO_ERROR
+}

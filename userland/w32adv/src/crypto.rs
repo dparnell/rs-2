@@ -1132,3 +1132,9 @@ pub unsafe extern "stdcall" fn CryptVerifySignatureW(h: usize, sig: *const u8, l
 pub unsafe extern "stdcall" fn BCryptGenRandom(_alg: usize, buf: *mut u8, len: u32, _flags: u32) -> u32 {
     if unsafe { CryptGenRandom(0, len, buf) } == FALSE { 0xc000_000d } else { 0 }
 }
+
+/// BCRYPTPRIMITIVES' ProcessPrng, where Rust's programs get random bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ProcessPrng(buf: *mut u8, len: usize) -> i32 {
+    unsafe { CryptGenRandom(0, len as u32, buf) }
+}

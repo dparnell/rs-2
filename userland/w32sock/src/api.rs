@@ -27,17 +27,36 @@ fn s32(s: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn socket(af: i32, ty: i32, proto: i32) -> usize {
+    if af == crate::unix::AF_UNIX {
+        let s = crate::unix::socket(ty, proto);
+        return if s < 0 { handle(INVALID_SOCKET) } else { s as usize };
+    }
     let s = ret(sock::socket(af, ty, proto));
     if s < 0 { handle(INVALID_SOCKET) } else { s as usize }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn bind(s: u32, addr: *const u8, len: i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::bind(s, addr, len) };
+    }
     ret(unsafe { sock::bind(s32(s), addr, len) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn connect(s: u32, addr: *const u8, len: i32) -> i32 {
+    let unix;
+    let (addr, len) = if crate::unix::is(s) {
+        match unsafe { crate::unix::target(s, addr, len) } {
+            Ok(a) => {
+                unix = a;
+                (unix.as_ptr(), 16)
+            }
+            Err(e) => return fail(e),
+        }
+    } else {
+        (addr, len)
+    };
     let r = ret(unsafe { sock::connect(s32(s), addr, len) });
     if r < 0 && WSAGetLastError() == WSAEINPROGRESS {
         // A non-blocking connect: FD_CONNECT when it is done. (Windows'
@@ -62,10 +81,18 @@ pub extern "stdcall" fn listen(s: u32, backlog: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> usize {
-    let r = ret(unsafe { sock::accept(ABI, s32(s), addr, len) });
+    let local = crate::unix::is(s);
+    let r = if local {
+        ret(unsafe { sock::accept(ABI, s32(s), null_mut(), null_mut()) })
+    } else {
+        ret(unsafe { sock::accept(ABI, s32(s), addr, len) })
+    };
     crate::events::rearm(s, crate::events::FD_ACCEPT);
     if r < 0 {
         return handle(INVALID_SOCKET);
+    }
+    if local {
+        unsafe { crate::unix::accepted(s, r as u32, addr, len) };
     }
     // A socket accepted from one with WSAAsyncSelect has the same.
     crate::events::inherit(s, r as u32);
@@ -74,7 +101,9 @@ pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> u
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn closesocket(s: u32) -> i32 {
+    crate::ovl::closing(s);
     crate::events::forget(s);
+    crate::unix::forget(s);
     ret(sock::soclose(s32(s)))
 }
 
@@ -122,11 +151,17 @@ pub unsafe extern "stdcall" fn recvfrom(s: u32, buf: *mut u8, len: i32, flags: i
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getpeername(s: u32, addr: *mut u8, len: *mut i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::name(s, true, addr, len) };
+    }
     ret(unsafe { sock::getname(ABI, s32(s), true, addr, len) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getsockname(s: u32, addr: *mut u8, len: *mut i32) -> i32 {
+    if crate::unix::is(s) {
+        return unsafe { crate::unix::name(s, false, addr, len) };
+    }
     ret(unsafe { sock::getname(ABI, s32(s), false, addr, len) })
 }
 
@@ -367,31 +402,6 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
         return 0;
     }
     total = total.wrapping_add(tail_n);
-    if ov != 0 {
-        wrw(ov, 0, 0);
-        wrw(ov, W, total as usize);
-        let ev = rd32(ov, 2 * W + 8);
-        if ev != 0 {
-            unsafe { crate::SetEvent(ev & !1) };
-        }
-    }
+    crate::ovl::at_once(s, ov, total);
     1
-}
-
-/// AcceptEx: overlapped accepts are not done; the caller uses accept.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AcceptEx(_listen: u32, _s: u32, _buf: usize, _n: u32, _local: u32, _remote: u32, _got: usize, _ov: usize) -> i32 {
-    crate::set_error(10045); // WSAEOPNOTSUPP
-    0
-}
-
-/// GetAcceptExSockaddrs, of an AcceptEx that never was: none.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetAcceptExSockaddrs(_buf: usize, _n: u32, _local: u32, _remote: u32, l: *mut usize, ln: *mut i32, r: *mut usize, rn: *mut i32) {
-    unsafe {
-        *l = 0;
-        *ln = 0;
-        *r = 0;
-        *rn = 0;
-    }
 }

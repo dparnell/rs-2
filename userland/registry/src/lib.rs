@@ -125,6 +125,7 @@ fn ready() -> bool {
         seed_msxml(Hive::System);
         seed_webbrowser(Hive::System);
         seed_classes(Hive::System, &[(b"{00BB2763-6A77-11D0-A535-00C04FD7D062}", b"Microsoft AutoComplete")], b"shell32.dll", b"Apartment");
+        seed_classes(Hive::System, &[(b"{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}", b"File Open Dialog"), (b"{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}", b"File Save Dialog")], b"shell32.dll", b"Apartment");
         seed_fonts();
         seed_no_ie_check();
         seed_protocols();

@@ -579,6 +579,42 @@ pub extern "stdcall" fn RegLoadKeyA(_key: u32, _sub: usize, _file: usize) -> u32
     1314
 }
 
+/// RegLoadAppKey(file, out, sam, options, reserved): a hive of the
+/// program's own. Its keys are kept in the registry, below HKCU by the
+/// file's name, and the file is made empty if there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegLoadAppKeyW(file: *const u16, out: *mut usize, sam: u32, _options: u32, _reserved: u32) -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.CreateFileW"]
+        fn CreateFileW(name: *const u16, access: u32, share: u32, sa: usize, how: u32, attrs: u32, template: u32) -> u32;
+        #[link_name = "W32KERN.CloseHandle"]
+        fn CloseHandle(h: u32) -> i32;
+    }
+    if file.is_null() || out.is_null() {
+        return err::INVALID_PARAMETER;
+    }
+    // GENERIC_READ, all sharing, OPEN_ALWAYS.
+    let h = unsafe { CreateFileW(file, 0x8000_0000, 7, 0, 4, 0x80, 0) };
+    if h == u32::MAX {
+        return 3; // ERROR_PATH_NOT_FOUND
+    }
+    unsafe { CloseHandle(h) };
+    let mut key: alloc::vec::Vec<u16> = "Software\\rs2\\AppHives\\".encode_utf16().collect();
+    key.extend(unsafe { wstr(file) }.iter().map(|&c| if c == b'\\' as u16 { b'/' as u16 } else { c }));
+    key.push(0);
+    unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr() as usize, 0, 0, 0, sam, 0, out as usize, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegLoadAppKeyA(file: *const u8, out: *mut usize, sam: u32, options: u32, reserved: u32) -> u32 {
+    if file.is_null() {
+        return err::INVALID_PARAMETER;
+    }
+    let mut w: alloc::vec::Vec<u16> = crate::to_wide(unsafe { cstr(file) });
+    w.push(0);
+    unsafe { RegLoadAppKeyW(w.as_ptr(), out, sam, options, reserved) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegLoadKeyW(_key: u32, _sub: usize, _file: usize) -> u32 {
     1314

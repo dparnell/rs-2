@@ -121,6 +121,8 @@ pub struct FileLocks {
     /// Number of watches (some may be of open files that are gone).
     watched: AtomicUsize,
     watches: SpinLock<Vec<Watch>>,
+    /// Objects in memory that are this file (vmfile.rs), in any process.
+    pub mapped: core::sync::atomic::AtomicU32,
 }
 
 struct Watch {
@@ -159,7 +161,7 @@ pub fn for_file(key: &str) -> Arc<FileLocks> {
     if let Some(f) = m.get(key).and_then(Weak::upgrade) {
         return f;
     }
-    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()), watched: AtomicUsize::new(0), watches: SpinLock::new(Vec::new()) });
+    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()), watched: AtomicUsize::new(0), watches: SpinLock::new(Vec::new()), mapped: core::sync::atomic::AtomicU32::new(0) });
     m.insert(String::from(key), Arc::downgrade(&f));
     f
 }

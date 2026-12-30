@@ -76,7 +76,7 @@ mod high {
     }
     /// What is this large goes there at once: below, there is hardly room
     /// for it, and the program's DLLs and stacks need that.
-    pub const LARGE: usize = 0x1000_0000;
+    pub const LARGE: usize = 0x100_0000;
     pub fn reserve(addr: usize, size: usize, flags: u32) -> Option<usize> {
         let mut p = 0;
         (unsafe { Rs2W64Reserve(&mut p, addr, size, flags) } == 0).then_some(p)
@@ -147,8 +147,10 @@ pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u3
     let none = prot & 0xff == PAGE_NOACCESS;
     if ty & MEM_RESERVE != 0 || addr == 0 {
         let commit = if ty & MEM_COMMIT != 0 { PAG_COMMIT } else { 0 };
+        // (Above 4 GB a reservation can say that it has no access.)
+        let high_flags = if none && commit == 0 { 0 } else { flags | commit };
         let a = if addr == 0 && size >= high::LARGE {
-            let Some(p) = high::reserve(0, size, flags | commit) else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
+            let Some(p) = high::reserve(0, size, high_flags) else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
             p
         } else if addr == 0 {
             let mut p: *mut u8 = core::ptr::null_mut();
@@ -158,8 +160,13 @@ pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u3
             if rc != 0 && any != 0 {
                 rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit) };
             }
+            // (A 64-bit program has more room, if need be above 4 GB.)
+            #[cfg(target_arch = "x86_64")]
             if rc != 0 {
-                let Some(p) = high::reserve(0, size, flags | commit) else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
+                rc = unsafe { os2::DosAllocMem(&mut p, size as u32, flags | commit | os2::OBJ_ANY) };
+            }
+            if rc != 0 {
+                let Some(p) = high::reserve(0, size, high_flags) else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
                 p
             } else {
                 p as usize
@@ -171,7 +178,7 @@ pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u3
             let ok = if end as u64 <= u32::MAX as u64 {
                 unsafe { crate::Rs2W32AllocAt(base as u32, len as u32, flags | commit) == 0 }
             } else {
-                high::reserve(base, len, flags | commit).is_some()
+                high::reserve(base, len, high_flags).is_some()
             };
             if !ok {
                 return fail(err::INVALID_ADDRESS, 0);
@@ -192,7 +199,8 @@ pub extern "stdcall" fn VirtualAlloc(addr: usize, size: usize, ty: u32, prot: u3
         if f & PAG_FREE != 0 {
             return fail(err::INVALID_ADDRESS, 0);
         }
-        let n = (n as usize).min(end - p).max(0x1000) as u32;
+        // (A run is told as at most 4 GB less a page.)
+        let n = (n as usize).min(end - p).min(0xffff_f000).max(0x1000) as u32;
         let rc = if f & PAG_COMMIT != 0 {
             unsafe { os2::DosSetMem(p as *mut u8, n, flags) }
         } else {
@@ -232,7 +240,7 @@ pub extern "stdcall" fn VirtualFree(addr: usize, size: usize, ty: u32) -> i32 {
         let mut p = start;
         while p < start + len {
             let Some((n, f)) = query(p) else { break };
-            let n = (n as usize).min(start + len - p) as u32;
+            let n = (n as usize).min(start + len - p).min(0xffff_f000) as u32;
             if f & PAG_COMMIT != 0 {
                 unsafe { os2::DosSetMem(p as *mut u8, n, PAG_DECOMMIT) };
             }
@@ -262,20 +270,6 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicI
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if let Some([size, flags, base, at_base]) = high::query(addr & !0xfff) {
-        let (flags, free) = (flags as u32, flags as u32 & PAG_FREE != 0);
-        let commit = flags & PAG_COMMIT != 0;
-        *m = MemoryBasicInformation {
-            base: addr & !0xfff,
-            allocation_base: base,
-            allocation_protect: if free { 0 } else { win_prot(at_base as u32) },
-            region_size: size,
-            state: if free { MEM_FREE } else if commit { MEM_COMMIT } else { MEM_RESERVE },
-            protect: if free { PAGE_NOACCESS } else if commit { win_prot(flags) } else { 0 },
-            ty: if free { 0 } else { MEM_PRIVATE },
-        };
-        return core::mem::size_of::<MemoryBasicInformation>();
-    }
     if !describe(addr, m, &query, &|base| u32::try_from(base).is_ok_and(|b| crate::debug::pe_image(crate::process::GetCurrentProcessId(), b))) {
         return fail(err::INVALID_PARAMETER, 0);
     }
@@ -286,6 +280,34 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicI
 /// process or another); `image` tells a PE image's base.
 pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usize) -> Option<(u32, u32)>, image: &dyn Fn(usize) -> bool) -> bool {
     let page = addr & !0xfff;
+    // (Only this process's: other ones' calls take 32-bit addresses.)
+    #[cfg(target_arch = "x86_64")]
+    if let Some([size, flags, base, first]) = high::query(page) {
+        let free = flags as u32 & PAG_FREE != 0;
+        let committed = !free && flags as u32 & PAG_COMMIT != 0;
+        m.base = page;
+        m.region_size = size;
+        m.allocation_base = base;
+        m.allocation_protect = if free { 0 } else { win_prot(first as u32) };
+        m.state = if free { MEM_FREE } else if committed { MEM_COMMIT } else { MEM_RESERVE };
+        m.protect = if free { PAGE_NOACCESS } else if committed { win_prot(flags as u32) } else { 0 };
+        m.ty = if free { 0 } else { MEM_PRIVATE };
+        // A file's view is a part of the kernel's object.
+        if let Some((base, end, write)) = crate::mapping::high_view(page) {
+            let of = |p: u32| match p {
+                PAGE_READWRITE | 0x40 if !write => PAGE_READONLY,
+                0x40 => PAGE_READWRITE,
+                0x20 => PAGE_READONLY,
+                p => p,
+            };
+            m.region_size = m.region_size.min(end - page);
+            m.allocation_base = base;
+            m.allocation_protect = of(m.allocation_protect);
+            m.protect = of(m.protect);
+            m.ty = 0x4_0000; // MEM_MAPPED
+        }
+        return true;
+    }
     let Some((size, flags)) = query(page) else { return false };
     m.base = page;
     m.region_size = size as usize;
@@ -317,16 +339,14 @@ pub unsafe extern "stdcall" fn VirtualProtect(addr: usize, size: usize, prot: u3
     if !old.is_null() {
         unsafe { *old = win_prot(f) };
     }
+    if prot & 0xff == PAGE_NOACCESS {
+        return if unsafe { Rs2W32NoAccess(start, end - start) } == 0 { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) };
+    }
     // A system DLL's code: the process gets its own copy to patch.
     if f & (PAG_WRITE | PAG_EXECUTE) == PAG_EXECUTE && start as u64 <= u32::MAX as u64 && unsafe { Rs2W32PatchCode(start as u32, (end - start) as u32, (os2_prot(prot) & PAG_WRITE != 0) as u32) } == 0 {
         return TRUE;
     }
-    let ok = if prot & 0xff == PAGE_NOACCESS {
-        unsafe { Rs2W32NoAccess(start, end - start) == 0 }
-    } else {
-        set_mem(start, end, os2_prot(prot))
-    };
-    if ok { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) }
+    if set_mem(start, end, os2_prot(prot)) { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) }
 }
 
 unsafe extern "C" {

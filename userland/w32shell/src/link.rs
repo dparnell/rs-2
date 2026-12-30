@@ -169,6 +169,8 @@ unsafe impl Sync for Factory {}
 static FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize };
 /// AutoComplete's.
 static AC_FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize };
+/// The file dialogs' (Open, Save As).
+static FD_FACTORY: [Factory; 2] = [Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize }, Factory { vtbl: VTBL_CF.0.as_ptr() as *const usize }];
 
 fn new_link() -> *mut Link {
     Box::into_raw(Box::new(Link {
@@ -461,6 +463,9 @@ pub extern "stdcall" fn Rs2CfCreateInstance(this: usize, outer: usize, riid: usi
     if this == &AC_FACTORY as *const Factory as usize {
         return crate::autocomp::Rs2AcQuery(&crate::autocomp::OBJECT as *const _ as usize, riid, out);
     }
+    if let Some(i) = FD_FACTORY.iter().position(|f| f as *const Factory as usize == this) {
+        return crate::filedlg::create(i == 1, riid, out);
+    }
     let l = new_link() as usize;
     let r = query(l, riid, out);
     release(l);
@@ -471,7 +476,8 @@ pub extern "stdcall" fn Rs2CfLockServer(_this: usize, _lock: i32) -> u32 {
     S_OK
 }
 
-/// DllGetClassObject: the ShellLink and AutoComplete classes' factories.
+/// DllGetClassObject: the factories of ShellLink, AutoComplete and the
+/// file dialogs.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DllGetClassObject(clsid: usize, riid: usize, out: *mut usize) -> u32 {
     if out.is_null() {
@@ -481,6 +487,8 @@ pub extern "stdcall" fn DllGetClassObject(clsid: usize, riid: usize, out: *mut u
     let f = match guid(clsid) {
         CLSID_SHELLLINK => &FACTORY,
         crate::autocomp::CLSID_AUTOCOMPLETE => &AC_FACTORY,
+        crate::filedlg::CLSID_OPEN => &FD_FACTORY[0],
+        crate::filedlg::CLSID_SAVE => &FD_FACTORY[1],
         _ => return CLASS_E_CLASSNOTAVAILABLE,
     };
     Rs2CfQuery(f as *const Factory as usize, riid, out)

@@ -147,6 +147,37 @@ static void files(void)
         }
         check(found, "NtQueryDirectoryFile lists the file");
     }
+    {
+        typedef LONG (NTAPI *qproc)(HANDLE, ULONG, void *, ULONG, ULONG *);
+        typedef LONG (NTAPI *qsys)(ULONG, void *, ULONG, ULONG *);
+        HMODULE nt = GetModuleHandleA("NTDLL");
+        qproc qp = (qproc)(void *)GetProcAddress(nt, "ZwQueryInformationProcess");
+        qsys qs = (qsys)(void *)GetProcAddress(nt, "ZwQuerySystemInformation");
+        ULONG_PTR b[6] = {0};
+        ULONG got = 0;
+        int self = 0, names = 0;
+        char *list;
+        check(qp && qp(GetCurrentProcess(), 0, b, sizeof b, &got) == 0 && got == sizeof b && b[1] && b[4] == GetCurrentProcessId() && b[5], "ZwQueryInformationProcess: the PEB, the process's and its parent's id");
+        check(qs && qs(5, 0, 0, &got) == (LONG)0xC0000004 && got > 0, "ZwQuerySystemInformation says how much room the processes take");
+        list = malloc(got + 65536);
+        if (qs && qs(5, list, got + 65536, &got) == 0) {
+            char *p = list;
+            for (;;) {
+                /* ImageName at 56, then the priority and the two ids */
+                USHORT len = *(USHORT *)(p + 56);
+                WCHAR *name = *(WCHAR **)(p + 56 + sizeof(void *));
+                ULONG_PTR *id = (ULONG_PTR *)(p + (sizeof(void *) == 8 ? 80 : 68));
+                if (id[0] == GetCurrentProcessId())
+                    self = id[1] == b[5] && *(ULONG *)(p + 4) >= 1 && len >= 10 && !wcsnicmp(name, L"KERN", 4);
+                names += len != 0;
+                if (!*(ULONG *)p)
+                    break;
+                p += *(ULONG *)p;
+            }
+        }
+        check(self && names > 1, "... and lists them with their names and parents");
+        free(list);
+    }
     CloseHandle(d);
     check(SetFileInformationByHandle(h, FileDispositionInfo, &del, sizeof del), "SetFileInformationByHandle: delete at close");
     CloseHandle(h);
@@ -588,6 +619,126 @@ static void watch(void)
     check(RemoveDirectoryA(base), "... and the directory goes");
 }
 
+/* Writing at the end: FILE_APPEND_DATA alone, and the offset of all ones. */
+static void append(void)
+{
+    char p[MAX_PATH], b[32] = "";
+    DWORD n = 0;
+    GetTempPathA(sizeof p - 16, p);
+    lstrcatA(p, "append.tmp");
+    put(p, "one ");
+    HANDLE h = CreateFileA(p, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ, 0, OPEN_ALWAYS, 0, 0);
+    check(h != INVALID_HANDLE_VALUE, "a file open for appending only");
+    check(WriteFile(h, "two ", 4, &n, 0) && n == 4, "... written");
+    SetFilePointer(h, 0, 0, FILE_BEGIN);
+    WriteFile(h, "three ", 6, &n, 0);
+    CloseHandle(h);
+    h = CreateFileA(p, GENERIC_WRITE | GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    OVERLAPPED o = { 0 };
+    o.Offset = o.OffsetHigh = 0xffffffff;
+    WriteFile(h, "four", 4, &n, &o);
+    SetFilePointer(h, 0, 0, FILE_BEGIN);
+    ReadFile(h, b, sizeof b - 1, &n, 0);
+    CloseHandle(h);
+    check(!strcmp(b, "one two three four"), "... each at the end, as with the offset -1");
+    DeleteFileA(p);
+}
+
+/* Memory in many pieces, then DLLs: none is put where the program has
+ * memory of its own. */
+static DWORD WINAPI one_more(void *p)
+{
+    return InterlockedIncrement((LONG *)p) != 0;
+}
+
+static void crowded(void)
+{
+    enum { N = 6000 };
+    static DWORD *m[N];
+    static const char *dll[] = { "WINMM", "ODBC32", "MSXML3", "GDIPLUS", "DBGHELP", "WININET", "RICHED20", "MSI", "WINDOWSCODECS" };
+    int n = 0, bad = 0, got = 0;
+    for (; n < N && (m[n] = VirtualAlloc(0, 0x11000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)); n++)
+        m[n][0] = m[n][0x4000] = n;
+    for (int i = 0; i < (int)(sizeof dll / sizeof *dll); i++)
+        got += LoadLibraryA(dll[i]) != 0;
+#ifdef _WIN64
+    static HANDLE t[60];
+    LONG ran = 0;
+    int threads = 0;
+    for (int i = 0; i < 60; i++)
+        threads += (t[i] = CreateThread(0, 0, one_more, &ran, CREATE_SUSPENDED, 0)) != 0;
+    for (int i = 0; i < 60; i++)
+        if (t[i]) {
+            ResumeThread(t[i]);
+            WaitForSingleObject(t[i], INFINITE);
+            CloseHandle(t[i]);
+        }
+    check(threads == 60 && ran == 60, "60 threads more, with the memory below 1 GB full");
+#endif
+    for (int i = 0; i < n; i++) {
+        bad += m[i][0] != (DWORD)i || m[i][0x4000] != (DWORD)i;
+        VirtualFree(m[i], 0, MEM_RELEASE);
+    }
+    printf("kern32: %d pieces of memory, %d DLLs loaded\n", n, got);
+    check(!bad, "the DLLs left the program's memory alone");
+#ifdef _WIN64
+    check(got >= 6, "... and were loaded all the same");
+#endif
+}
+
+/* A DLL with thread-local data, loaded when another thread is there: that
+ * one has a block of its own too. */
+static HANDLE tls_go;
+static int *(*tls_value)(void);
+static DWORD WINAPI tls_thread(void *p)
+{
+    WaitForSingleObject(tls_go, INFINITE);
+    int *v = tls_value();
+    if (v) {
+        *(int *)p = *v;
+        *v = 1;
+    }
+    return 0;
+}
+/* SEM_FAILCRITICALERRORS: an empty CD drive gives an error, no pop-up (which
+   would wait for a key). */
+static void error_mode(void)
+{
+    char d[] = "A:\\";
+    UINT was = SetErrorMode(SEM_FAILCRITICALERRORS);
+    int n = 0, asked = 0;
+    check(GetErrorMode() == SEM_FAILCRITICALERRORS, "SetErrorMode");
+    for (n = 0; n < 26; n++) {
+        d[0] = 'A' + n;
+        if (GetDriveTypeA(d) == DRIVE_CDROM) {
+            GetFileAttributesA(d);
+            asked++;
+        }
+    }
+    printf("error_mode: %d CD drives asked\n", asked);
+    check(SetErrorMode(was) == SEM_FAILCRITICALERRORS, "... and back");
+}
+
+static void late_tls(void)
+{
+    int seen = 0;
+    tls_go = CreateEventA(0, TRUE, FALSE, 0);
+    HANDLE t = CreateThread(0, 0, tls_thread, &seen, 0, 0);
+    Sleep(50);
+    HMODULE m = LoadLibraryA(sizeof(void *) == 8 ? "TLS64.DLL" : "TLS32.DLL");
+    tls_value = (int *(*)(void))(void *)GetProcAddress(m, "TlsValue");
+    check(m && tls_value, "a DLL with thread-local data");
+    if (!tls_value)
+        return;
+    int *v = tls_value();
+    check(v && *v == 1234, "... the loading thread's");
+    SetEvent(tls_go);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    check(seen == 1234, "... and that of a thread that was there before");
+    check(v && *v == 1234, "... each its own");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "child"))
@@ -611,6 +762,10 @@ int main(int argc, char **argv)
     others();
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
     dialog();
+    late_tls();
+    error_mode();
+    append();
+    crowded();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }

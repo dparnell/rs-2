@@ -1136,12 +1136,19 @@ of it goes straight through; what differs:
   sent once and again only after the call that re-enables it (accept,
   recv, a send that would block), as Windows does. A socket accepted
   from a watched one is watched the same way.
-- Winsock 2: WSASocket, WSASend/WSARecv(From/To) with WSABUFs (an
-  OVERLAPPED is completed at once and its event set), the WSA events
+- Winsock 2: WSASocket, WSASend/WSARecv(From/To) with WSABUFs
+  (several go out as one segment or datagram), the WSA events
   (manual-reset events; WSAWaitForMultipleEvents is
   WaitForMultipleObjectsEx), WSAIoctl's FIONBIO/FIONREAD/SIOCATMARK,
-  WSAAddressToString/WSAStringToAddress. No AcceptEx or other extension
-  functions, no IPv6.
+  WSAAddressToString/WSAStringToAddress.
+- With an OVERLAPPED (ovl.rs) WSARecv(From), WSASend(To), AcceptEx,
+  ConnectEx and DisconnectEx (WSAIoctl gives them) end at once or are
+  pending, and tell of their end by the event, a packet to the socket's
+  completion port or a completion routine; CancelIo and CancelIoEx work.
+  One thread of the DLL waits for all of them (afd.rs, with NTDLL's socket
+  polls). SOCKETs are never multiples of 4, which KERNEL32's handles are.
+  No WSARecvMsg, no FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, and ReadFile and
+  WriteFile do not take sockets.
 - Programs import Winsock 1.1's calls by ordinal: W32SOCK keeps
   WSOCK32's and WS2_32's numbers for them (exports.extra). What it lacks
   is W32STUB's stubs, for GetProcAddress too (Indy loads every function
@@ -1195,6 +1202,10 @@ W32SHELL.DLL is SHELL32:
   or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
   drop from other programs (none comes), the notification area and
   change notifications accept what they are given.
+- Vista's file dialogs (filedlg.rs): IFileOpenDialog, IFileSaveDialog and
+  IFileDialogEvents stand on COMDLG32's dialogs, with folders to choose
+  (FOS_PICKFOLDERS), another text on the OK button, IShellItem and
+  IShellItemArray for what was chosen. FDLG32 and FDLG64 test them.
 - SHBrowseForFolder is a modal window (browse.rs) with the caller's
   title, a status line (BIF_STATUSTEXT), OK and Cancel and a tree of
   folders, My Computer's drives and their folders read as they are

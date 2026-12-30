@@ -29,3 +29,23 @@ RtlAddVectoredExceptionHandler @35
 RtlRemoveVectoredExceptionHandler @36
 RtlAddVectoredContinueHandler @37
 RtlRemoveVectoredContinueHandler @38
+; NtX's other names.
+ZwAccessCheck=__w32t_NtAccessCheck @60
+ZwAdjustPrivilegesToken=__w32t_NtAdjustPrivilegesToken @61
+ZwCancelIoFile=__w32t_NtCancelIoFile @62
+ZwCancelIoFileEx=__w32t_NtCancelIoFileEx @63
+ZwClose=__w32t_NtClose @64
+ZwCreateFile=__w32t_NtCreateFile @65
+ZwCreateKeyedEvent=__w32t_NtCreateKeyedEvent @66
+ZwDeviceIoControlFile=__w32t_NtDeviceIoControlFile @67
+ZwOpenProcessToken=__w32t_NtOpenProcessToken @68
+ZwOpenThreadToken=__w32t_NtOpenThreadToken @69
+ZwQueryDirectoryFile=__w32t_NtQueryDirectoryFile @70
+ZwQueryInformationProcess=__w32t_NtQueryInformationProcess @71
+ZwQueryInformationThread=__w32t_NtQueryInformationThread @72
+ZwQuerySystemInformation=__w32t_NtQuerySystemInformation @73
+ZwReadFile=__w32t_NtReadFile @74
+ZwReleaseKeyedEvent=__w32t_NtReleaseKeyedEvent @75
+ZwShutdownSystem=__w32t_NtShutdownSystem @76
+ZwWaitForKeyedEvent=__w32t_NtWaitForKeyedEvent @77
+ZwWriteFile=__w32t_NtWriteFile @78

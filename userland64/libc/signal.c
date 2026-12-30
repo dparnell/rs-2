@@ -18,7 +18,7 @@ static int focus;
 static volatile int child_pending;   /* a SIGCHLD that is blocked */
 static volatile int handled;         /* handlers run (sigsuspend) */
 
-extern APIRET Rs2ChildSignal(ULONG on) __asm__("RS2API.729");
+extern APIRET Rs2ChildSignal(ULONG on) __asm__("RS2API.735");
 #define XCPT_RS2_CHILD 0x4001F002
 #define BIT(sig) (1UL << (sig))
 

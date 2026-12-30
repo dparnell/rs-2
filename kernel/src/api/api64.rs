@@ -108,6 +108,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (433, 0b1),        // Rs2W32Modules(pBuf, cMax)
     (434, 0b1),        // Rs2W32AllocAt(addr, cb, fl)
     (435, 0b1),        // Rs2W32DebugRaise(pRecord)
+    (30, 0b101),       // Rs2QueryProcessInfo(pBuf, cb, pcbNeeded)
     (436, 0b10_0000),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
     (437, 0b1110),     // Rs2W32QueryMemEx(pid, addr, pcb, pFlag)
     (438, 0b110),      // Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)
@@ -155,8 +156,13 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (726, 0),          // Rs2InterruptThread(tid)
     (727, 0),          // Rs2SetExceptionStack(end)
     (728, 0),          // Rs2SignalThread(tid)
-    (729, 0),          // Rs2ChildSignal(on)
+    (729, 0),          // Rs2MapFile(ppv, hf, off, cb, fl)
+    (730, 0),          // Rs2SyncFile(pv, cb)
+    (731, 0),          // Rs2UnmapFile(pv, cb)
     (732, 0),          // Rs2FsChanges(pseq, buf, cb, pcb, ms)
+    (733, 0b100),      // Rs2SockAcceptInto(s, into, peer)
+    (734, 0b10),       // Rs2SockConnectEx(s, addr, cb)
+    (735, 0),          // Rs2ChildSignal(on)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -628,6 +634,10 @@ fn dos_get_info_blocks64(c: &mut Ctx) -> u32 {
 }
 
 
+/// What is a big block in a Win64 program: its C library's heap asks for
+/// anything smaller in pieces of a megabyte.
+const BIG_BLOCK: u32 = 256 * 1024;
+
 /// DosAllocMem(ppb, cb, fl) from 64-bit code: with OBJ_ANY in the 64-bit
 /// arena above 4 GB (vm64.rs), else in the private arena below 512 MB, as
 /// for 32-bit code without OBJ_ANY. The pointer is written as 64 bits.
@@ -645,9 +655,31 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     let r = if win64 && high_heaps() {
         c.space().alloc64(cb as u64, flags & !(pag::OBJ_ANY | pag::OBJ_TILE))
     } else if win64 {
-        // Windows programs' memory stays below 4 GB for now: their DLLs
-        // pass much of it to code that knows no other (docs/WIN64.md).
-        c.space().alloc(cb, flags, SegKind::Data, None).map(|b| b as u64)
+        // Windows programs' memory stays below 4 GB while there is room:
+        // PM reads much of it (docs/WIN64.md). OBJ_ANY: from 512 MB up
+        // first, and above 4 GB when all below is taken. Big blocks go
+        // where the big stacks are, above all that 32-bit programs and
+        // DLLs use: IntelliJ has some 700 buffers of 1 MB, and with those
+        // below 1 GB no DLL found room any more, in any process.
+        let any = flags & pag::OBJ_ANY != 0;
+        let low = flags & !pag::OBJ_ANY;
+        let mut s = c.space();
+        let mut r = Err(vm::VmError::NoMemory);
+        if cb >= BIG_BLOCK && flags & pag::OBJ_TILE == 0 {
+            r = s.alloc_above(cb, low).map(|b| b as u64);
+        }
+        if any && r.is_err() {
+            r = s.alloc_high(cb, low).or_else(|_| s.alloc_stack64(cb, low)).map(|b| b as u64);
+        }
+        if r.is_err() {
+            // (Tiles asked for, or nothing left above: all of the low arena.)
+            let all = any || flags & pag::OBJ_TILE != 0;
+            r = if all { s.alloc(cb, low, SegKind::Data, None) } else { s.alloc_low64(cb, low) }.map(|b| b as u64);
+        }
+        if any && r.is_err() {
+            r = s.alloc64(cb as u64, low);
+        }
+        r
     } else if flags & pag::OBJ_ANY != 0 && c.process.is64() {
         c.space().alloc64(cb as u64, flags & !pag::OBJ_ANY)
     } else {
@@ -754,6 +786,38 @@ pub fn vm_discard(c: &mut Ctx) -> u32 {
     r.map_or_else(|e| e.code(), |()| 0)
 }
 
+/// Rs2MapFile(ppv, hf, off, cb, fl), RS2API 729: a view of a file above
+/// 4 GB (vmfile.rs). `off` is a multiple of 64 KB. `fl`: 1 = it will be
+/// written to, 2 = a private copy.
+pub fn map_file(c: &mut Ctx) -> u32 {
+    if !c.process.is64() || c.arg(4) & !3 != 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let Some(crate::fs::Handle::File(f)) = super::file::get(c, c.arg(1)) else { return err::INVALID_HANDLE };
+    let (off, cb) = (c.arg64(2), c.arg64(3));
+    match crate::vmfile::map(&c.process, f, off, cb, c.arg(4)) {
+        Ok(at) => {
+            if !c.uwrite(c.uptr(0), &at.to_le_bytes()) {
+                let _ = crate::vmfile::unmap(&c.process, at, cb);
+                return err::INVALID_ADDRESS;
+            }
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+/// Rs2SyncFile(pv, cb), RS2API 730: write what was changed there to the
+/// file.
+pub fn sync_file(c: &mut Ctx) -> u32 {
+    crate::vmfile::sync(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
+}
+
+/// Rs2UnmapFile(pv, cb), RS2API 731: the view goes.
+pub fn unmap_file(c: &mut Ctx) -> u32 {
+    crate::vmfile::unmap(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
+}
+
 /// Rs2InterruptThread(tid), RS2API 726: another thread of the process gets
 /// the exception XCPT_RS2_INTERRUPT in its 64-bit code, wherever that is.
 /// A wait goes on; the exception comes after it. Several requests before
@@ -804,7 +868,7 @@ pub fn set_exception_stack(c: &mut Ctx) -> u32 {
     0
 }
 
-/// Rs2ChildSignal(on), RS2API 729: from now on thread 1 gets the exception
+/// Rs2ChildSignal(on), RS2API 735: from now on thread 1 gets the exception
 /// XCPT_RS2_CHILD when a child process ends whose result DosWaitChild can
 /// collect, and a wait of it ends with ERROR_INTERRUPT (SIGCHLD).
 pub fn child_signal(c: &mut Ctx) -> u32 {

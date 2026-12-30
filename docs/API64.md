@@ -192,7 +192,7 @@ Rs2SignalThread(TID tid)`, is Rs2InterruptThread that also ends a wait of
 the thread (ERROR_INTERRUPT), as pthread_kill does. SBCL finds its stack overflows
 that way (docs/LISP.md).
 
-RS2API 729, `ULONG Rs2ChildSignal(ULONG on)`: with `on` not 0, thread 1
+RS2API 735, `ULONG Rs2ChildSignal(ULONG on)`: with `on` not 0, thread 1
 gets the exception XCPT_RS2_CHILD (0x4001F002) whenever a child ends whose
 result DosWaitChild can collect, and a wait of it ends with
 ERROR_INTERRUPT (but not DosExecPgm's for a synchronous program). The C
@@ -257,6 +257,8 @@ private arena, those of 1 MB and more between VIRTUALADDRESSLIMIT and 4 GB) and,
   | 723 | `Rs2VmUnmap(void *p, size_t cb)`: frees those pages, of any objects; the rest of an object stays as objects of their own |
   | 724 | `Rs2VmProtect(void *p, size_t cb, ULONG prot)`: the pages keep their contents; ERROR_INVALID_ADDRESS if some are free. Below 4 GB too |
   | 725 | `Rs2VmDiscard(void *p, size_t cb)`: gives the frames back; the pages are zero when next touched |
+  | 729-732 | mapped files and changes in directories, for Windows programs ([WIN64.md](WIN64.md#mapped-files)) |
+  | 733, 734 | a connection accepted into an existing socket, a connect that never waits, for Winsock (`kernel/src/api/sockets.rs`) |
 
   User pages can always be executed (PAG_EXECUTE is kept but not
   enforced).

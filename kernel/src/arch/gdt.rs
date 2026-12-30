@@ -14,6 +14,7 @@
 //! | `0x5B`   | user flat 32-bit code |
 //! | `0x6B`   | user 64-bit code (64-bit programs, docs/API64.md) |
 //! | `0x150B` | thread information block (`FS` of 32-bit code) |
+//! | `0x1513` | the TEB of a Win64 program's thread (its `GS`) |
 //!
 //! Entries from `FIRST_DYNAMIC` up are handed out for global selectors such
 //! as the 16-bit info segments.
@@ -33,6 +34,7 @@ pub const USER_CS: u16 = 0x5b;
 /// 64-bit user code (long mode): 64-bit processes (docs/API64.md).
 pub const USER_CS64: u16 = 0x6b;
 pub const TIB_SEL: u16 = 0x150b;
+pub const TEB_SEL: u16 = 0x1513;
 
 pub const ENTRIES: usize = 8192;
 pub const FIRST_DYNAMIC: usize = 0x2c0;
@@ -219,6 +221,12 @@ pub fn set_tib_base(base: u32, limit: u32) {
         descriptor(base, limit, PRESENT | DPL3 | CODE_DATA | WRITABLE | ACCESSED, flags::BIG);
 }
 
+/// Set the base of the TEB selector, likewise.
+pub fn set_teb_base(base: u32) {
+    use access::*;
+    gdt()[TEB_SEL as usize / 8] = descriptor(base, 0xffff, PRESENT | DPL3 | CODE_DATA | WRITABLE | ACCESSED, 0);
+}
+
 /// Kernel stack used when an interrupt arrives from user mode (this CPU).
 pub fn set_kernel_stack(rsp0: u64) {
     let t = unsafe { *crate::smp::this().tss.get() };
@@ -311,6 +319,7 @@ pub fn init() {
         flags::LONG | flags::GRANULARITY,
     );
     set_tib_base(0, 0xfff);
+    set_teb_base(0);
 
     unsafe {
         let tss = &mut *boot_tss();

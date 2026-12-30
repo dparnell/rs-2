@@ -204,42 +204,56 @@ fn refresh() -> Vec<Mod> {
     new
 }
 
-/// The running thread's TLS blocks: one per module with a TLS directory,
-/// a copy of its template (TEB+0x2C points to the array).
-fn tls_alloc_thread() {
-    let templates: Vec<pe::Tls> = {
-        let _g = MODS.lock();
-        tls_templates().clone()
-    };
+/// The TEBs of the process's Win32 threads. (A TEB stays mapped when its
+/// thread has ended: the next thread with its ID gets it, zeroed.)
+static mut TEBS: Vec<usize> = Vec::new();
+
+#[allow(static_mut_refs)]
+fn tebs() -> &'static mut Vec<usize> {
+    unsafe { &mut TEBS }
+}
+
+/// The TLS blocks of the running thread and of all the others: one per
+/// module with a TLS directory, a copy of its template (TEB+0x2C, or 0x58,
+/// points to the array). The others too, as in Windows: a DLL loaded
+/// later is called on threads that were there before it.
+fn tls_alloc_threads() {
+    let _g = MODS.lock();
+    let me = teb() as usize;
+    if !tebs().contains(&me) {
+        tebs().push(me);
+    }
+    let templates = tls_templates();
     if templates.is_empty() {
         return;
     }
-    let old = unsafe { teb_ptr(teb::TLS_POINTER) } as *mut usize;
-    let mut have = 0;
-    if !old.is_null() {
+    for &t in tebs().iter() {
+        let at = (t + teb::TLS_POINTER) as *mut usize;
+        let old = unsafe { at.read_volatile() } as *mut usize;
         // The array's length is kept in the word before it.
-        have = unsafe { old.sub(1).read() };
-    }
-    if have >= templates.len() {
-        return;
-    }
-    let mut arr: Vec<usize> = Vec::with_capacity(templates.len() + 1);
-    arr.push(templates.len());
-    for (i, t) in templates.iter().enumerate() {
-        if i < have {
-            arr.push(unsafe { old.add(i).read() });
+        let have = if old.is_null() { 0 } else { unsafe { old.sub(1).read() } };
+        if have >= templates.len() {
             continue;
         }
-        let size = t.end - t.start + t.zero_fill as usize;
-        // (Aligned for whatever is in it.)
-        let mut b: Vec<u128> = alloc::vec![0u128; size.max(4).div_ceil(16)];
-        unsafe { core::ptr::copy_nonoverlapping(t.start as *const u8, b.as_mut_ptr() as *mut u8, t.end - t.start) };
-        arr.push(b.as_mut_ptr() as usize);
-        core::mem::forget(b);
+        let mut arr: Vec<usize> = Vec::with_capacity(templates.len() + 1);
+        arr.push(templates.len());
+        for (i, t) in templates.iter().enumerate() {
+            if i < have {
+                arr.push(unsafe { old.add(i).read() });
+                continue;
+            }
+            let size = t.end - t.start + t.zero_fill as usize;
+            // (Aligned for whatever is in it.)
+            let mut b: Vec<u128> = alloc::vec![0u128; size.max(4).div_ceil(16)];
+            unsafe { core::ptr::copy_nonoverlapping(t.start as *const u8, b.as_mut_ptr() as *mut u8, t.end - t.start) };
+            arr.push(b.as_mut_ptr() as usize);
+            core::mem::forget(b);
+        }
+        let p = arr.as_mut_ptr();
+        core::mem::forget(arr);
+        // (The old array stays: its thread may be reading it.)
+        unsafe { at.write_volatile(p.add(1) as usize) };
     }
-    let p = arr.as_mut_ptr();
-    core::mem::forget(arr);
-    unsafe { set_teb_ptr(teb::TLS_POINTER, p.add(1) as usize) };
 }
 
 fn tls_callbacks(m: &Mod, reason: u32) {
@@ -281,7 +295,7 @@ fn attach_new(reserved: u32) -> bool {
         let _g = MODS.lock();
         modules().iter().filter(|m| !m.attached).copied().collect()
     };
-    tls_alloc_thread();
+    tls_alloc_threads();
     let mut ok = true;
     for m in &new {
         // Marked first: a DllMain that loads a DLL comes back here.
@@ -309,7 +323,7 @@ pub extern "C" fn Rs2W32InitModules() -> u32 {
 /// A new thread (W32KERN's thread start): its TLS, DLL_THREAD_ATTACH.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2W32ThreadAttach() {
-    tls_alloc_thread();
+    tls_alloc_threads();
     let ms: Vec<Mod> = {
         let _g = MODS.lock();
         modules().iter().filter(|m| m.attached).copied().collect()
@@ -329,6 +343,9 @@ pub extern "C" fn Rs2W32ThreadDetach() {
     for m in ms.iter().rev() {
         dll_main(m, DLL_THREAD_DETACH, 0);
     }
+    let _g = MODS.lock();
+    let me = teb() as usize;
+    tebs().retain(|&t| t != me);
 }
 
 static DETACHED: AtomicBool = AtomicBool::new(false);
