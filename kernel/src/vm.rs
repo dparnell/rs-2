@@ -308,6 +308,9 @@ pub enum Backing {
     Shared(Arc<SharedMem>),
 }
 
+/// The access bits of `Region::flags`.
+const ACCESS: u32 = pag::READ | pag::WRITE | pag::EXECUTE;
+
 #[derive(Clone)]
 pub struct Region {
     pub base: u32,
@@ -321,9 +324,39 @@ pub struct Region {
     pub seg: SegKind,
     /// Explicit 16-bit segment limit for the first tile (DosAllocSeg).
     pub seg_limit: Option<u32>,
+    /// The access (`pag::READ | WRITE | EXECUTE`) of each page once they
+    /// differ (DosSetMem of some of them); empty: `flags`' for all.
+    access: Vec<u8>,
 }
 
 impl Region {
+    /// The access page `i` has.
+    pub fn access(&self, i: usize) -> u32 {
+        self.access.get(i).map_or(self.flags & ACCESS, |&a| a as u32)
+    }
+
+    /// Give pages `first..=last` the access `to`. `flags` has PAG_WRITE from
+    /// then on if one of them may be written: what `common` goes by.
+    fn set_access(&mut self, first: usize, last: usize, to: u32) -> Result<(), VmError> {
+        let n = (self.size / PAGE) as usize;
+        if first == 0 && last + 1 == n {
+            self.access = Vec::new();
+            self.flags = self.flags & !ACCESS | to;
+            return Ok(());
+        }
+        if self.access.is_empty() {
+            if self.flags & ACCESS == to {
+                return Ok(());
+            }
+            self.access.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
+        }
+        // (Pages the object got since have the object's.)
+        self.access.resize(n, (self.flags & ACCESS) as u8);
+        self.access[first..=last].fill(to as u8);
+        self.flags |= to & pag::WRITE;
+        Ok(())
+    }
+
     pub fn end(&self) -> u32 {
         self.base + self.size
     }
@@ -637,6 +670,7 @@ impl AddressSpace {
             backing: Backing::Shared(gate),
             seg: SegKind::Code16,
             seg_limit: None,
+            access: Vec::new(),
         });
     }
 
@@ -780,6 +814,7 @@ impl AddressSpace {
             backing: Backing::Private,
             seg: SegKind::None,
             seg_limit: None,
+            access: Vec::new(),
         });
         Ok(())
     }
@@ -925,6 +960,7 @@ impl AddressSpace {
             backing: Backing::Private,
             seg,
             seg_limit: None,
+            access: Vec::new(),
         });
         Ok(base)
     }
@@ -960,6 +996,7 @@ impl AddressSpace {
             backing: Backing::Private,
             seg,
             seg_limit: None,
+            access: Vec::new(),
         });
         Ok(base)
     }
@@ -980,6 +1017,7 @@ impl AddressSpace {
             backing: Backing::Shared(obj),
             seg,
             seg_limit: None,
+            access: Vec::new(),
         });
     }
 
@@ -1120,7 +1158,7 @@ impl AddressSpace {
             }
         }
         if flags & (pag::READ | pag::WRITE | pag::EXECUTE) != 0 && flags & pag::DECOMMIT == 0 {
-            r.flags = (r.flags & !7) | (flags & 7);
+            r.set_access(first as usize, last as usize, flags & ACCESS)?;
             // Re-protect present pages.
             for i in first..=last {
                 let va = (r.base + i * PAGE) as u64;
@@ -1241,8 +1279,9 @@ impl AddressSpace {
             return self.page_bits64(va);
         }
         let Some(r) = self.region(va as u32) else { return 0 };
-        match r.page_state(((va as u32 - r.base) / PAGE) as usize) {
-            PageState::Committed if r.flags & pag::WRITE != 0 => USER | WRITABLE,
+        let i = ((va as u32 - r.base) / PAGE) as usize;
+        match r.page_state(i) {
+            PageState::Committed if r.access(i) & pag::WRITE != 0 => USER | WRITABLE,
             PageState::Committed => USER,
             _ => 0,
         }
@@ -1333,9 +1372,7 @@ impl AddressSpace {
         }
     }
 
-    /// mprotect of committed pages: `set_mem` gives its access to the pages
-    /// of the object that nobody has touched too, this to the range alone
-    /// (whose pages are made present, so that they have their own).
+    /// mprotect of committed pages.
     pub fn protect(&mut self, addr: u32, size: u32, prot: u32) -> Result<(), VmError> {
         let at = addr & !(PAGE - 1);
         let n = size.checked_add(addr - at + PAGE - 1).ok_or(VmError::InvalidAddress)? & !(PAGE - 1);
@@ -1343,18 +1380,7 @@ impl AddressSpace {
             return Ok(());
         }
         self.set_no_access(at, n, prot == 0)?;
-        if prot == 0 {
-            return Ok(());
-        }
-        let before = self.region(at).ok_or(VmError::InvalidAddress)?.flags;
-        if before & 7 != prot && !self.populate(at, n) {
-            return Err(VmError::NoMemory);
-        }
-        self.set_mem(at, n, prot)?;
-        if let Some(r) = self.region_mut(at) {
-            r.flags = before;
-        }
-        Ok(())
+        if prot == 0 { Ok(()) } else { self.set_mem(at, n, prot) }
     }
 
     /// Bring the page containing `addr` in. `write` requests write access.
@@ -1403,11 +1429,9 @@ impl AddressSpace {
             PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
-        if r.flags & (pag::READ | pag::WRITE | pag::EXECUTE) == 0 {
+        if r.access(i) == 0 {
             return Fault::Protection;
         }
-        // (The object's access is that of its last DosSetMem, perhaps for
-        // another part of it: a page that was touched has its own.)
         if let Some(e) = paging::entry(root, va) {
             if e & PRESENT != 0 {
                 // Present but faulted: a protection problem.
@@ -1417,7 +1441,7 @@ impl AddressSpace {
                 return Fault::Swapped;
             }
         }
-        if write && r.flags & pag::WRITE == 0 {
+        if write && r.access(i) & pag::WRITE == 0 {
             return Fault::Protection;
         }
         let frame = match &r.backing {
@@ -1426,7 +1450,7 @@ impl AddressSpace {
         };
         let Some(frame) = frame else { return Fault::NoMemory };
         let mut flags = USER;
-        if r.flags & pag::WRITE != 0 {
+        if r.access(i) & pag::WRITE != 0 {
             flags |= WRITABLE;
         }
         if !paging::map(root, va, frame, flags) {
@@ -1584,7 +1608,7 @@ impl AddressSpace {
         }
         let Some(r) = self.region_mut(va).filter(|r| matches!(r.backing, Backing::Private)) else { return false };
         let i = ((va - r.base) / PAGE) as usize;
-        let writable = r.flags & pag::WRITE != 0;
+        let writable = r.access(i) & pag::WRITE != 0;
         if r.page_state(i) == PageState::Reserved {
             r.set_page_state(i, PageState::Committed);
         }
@@ -1601,7 +1625,7 @@ impl AddressSpace {
         if e & PRESENT == 0 && !crate::swap::is_swapped(e) {
             if let Some(r) = self.region_mut(va as u32).filter(|r| matches!(r.backing, Backing::Private)) {
                 let i = ((va as u32 - r.base) / PAGE) as usize;
-                let writable = r.flags & pag::WRITE != 0;
+                let writable = r.access(i) & pag::WRITE != 0;
                 if let Some(frame) = phys::alloc_user_unzeroed() {
                     if r.page_state(i) == PageState::Reserved {
                         r.set_page_state(i, PageState::Committed);
@@ -1690,7 +1714,7 @@ impl AddressSpace {
                 return false;
             };
             let mut flags = USER;
-            if r.flags & pag::WRITE != 0 {
+            if r.access(i) & pag::WRITE != 0 {
                 flags |= WRITABLE;
             }
             if !paging::map(root, va, frame, flags) {
@@ -1744,13 +1768,14 @@ impl AddressSpace {
             return Some(((next - addr).min(max.max(PAGE)), pag::FREE));
         };
         let first = ((addr - r.base) / PAGE) as usize;
-        let st = r.page_state(first);
+        let of = |i: usize| (r.page_state(i), r.access(i));
+        let (st, access) = of(first);
         let mut n = 1;
         let total = (r.size / PAGE) as usize;
-        while first + n < total && r.page_state(first + n) == st && (n as u32 + 1) * PAGE <= max {
+        while first + n < total && of(first + n) == (st, access) && (n as u32 + 1) * PAGE <= max {
             n += 1;
         }
-        let mut flags = r.flags & (pag::READ | pag::WRITE | pag::EXECUTE);
+        let mut flags = access;
         match st {
             PageState::Committed => flags |= pag::COMMIT,
             PageState::Guard => flags |= pag::COMMIT | pag::GUARD,
@@ -1786,6 +1811,7 @@ impl AddressSpace {
             backing: Backing::Private,
             seg: SegKind::None,
             seg_limit: None,
+            access: Vec::new(),
         });
         self.ldt[(tile >> 16) as usize] = seg_descriptor(base, limit.min(0xffff), kind, pag::READ);
         Ok(tile_selector(tile))
@@ -1881,6 +1907,7 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
         backing: Backing::Shared(obj),
         seg: SegKind::Data,
         seg_limit: None,
+        access: Vec::new(),
     });
     Ok(base + (addr - first))
 }

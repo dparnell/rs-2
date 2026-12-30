@@ -67,7 +67,7 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
                         device: true,
                         arena: true,
                     });
-                    let prot = sp.region(pb).map_or(pag::READ, |r| r.flags & (pag::READ | pag::WRITE | pag::EXECUTE));
+                    let prot = sp.region(pb).map_or(pag::READ, |r| r.access(((pb - r.base) / vm::PAGE) as usize));
                     let kind = match (fl & SEL_CODE != 0, fl & SEL_USE32 != 0) {
                         (true, true) => SegKind::Code32,
                         (true, false) => SegKind::Code16,

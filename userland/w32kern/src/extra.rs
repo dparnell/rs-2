@@ -238,28 +238,14 @@ fn module_ex(flags: u32, name: *const u8, out: *mut usize) -> i32 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     let h = if flags & 4 != 0 {
-        // (Nothing lies above 4 GB.)
-        let addr = u32::try_from(name as usize).unwrap_or(0);
-        let mut best = 0u32;
-        for (base, _) in crate::process::pe_modules() {
-            if base <= addr && base > best {
-                best = base;
-            }
-        }
-        // Within that module's image (its SizeOfImage), else none of them.
-        if best != 0 {
-            let pe = best + unsafe { ((best + 0x3c) as *const u32).read() };
-            if addr - best >= unsafe { ((pe + 0x50) as *const u32).read() } {
-                best = 0;
-            }
-        }
+        let mut best = crate::mem::image_of(name as usize).unwrap_or(0) as u32;
         // (A 64-bit program reads the headers at what it gets, as Chromium's
         // stack sampler does, and an OS/2 module's handle is not a base.)
         if best == 0 && cfg!(target_arch = "x86") {
             // An OS/2 module's code (W32 DLLs): its handle.
             let (mut hmod, mut obj, mut off) = (0u32, 0u32, 0u32);
             let mut nm = [0u8; 260];
-            if unsafe { DosQueryModFromEIP(&mut hmod, &mut obj, 260, nm.as_mut_ptr(), &mut off, addr) } == 0 {
+            if unsafe { DosQueryModFromEIP(&mut hmod, &mut obj, 260, nm.as_mut_ptr(), &mut off, name as u32) } == 0 {
                 best = hmod;
             }
         }
