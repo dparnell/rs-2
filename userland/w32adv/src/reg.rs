@@ -295,6 +295,29 @@ fn write_shell_folders() {
         return;
     }
     let get = unsafe { core::mem::transmute::<usize, unsafe extern "stdcall" fn(usize, u32, usize, u32, *mut u8) -> u32>(f) };
+    // Once for all processes since the system started, if they have the same
+    // directories: a hundred calls, which took a minute of the time the
+    // helpers of a browser need to start.
+    let mut stamp = alloc::format!("{:x}", boot_id()).into_bytes();
+    for csidl in [0x1a, 0x1c, 0x05, 0x23] {
+        let mut buf = [0u8; 260];
+        unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) };
+        stamp.push(b';');
+        stamp.extend(buf.iter().take_while(|&&c| c != 0));
+    }
+    let mut own = EXPLORER.to_vec();
+    own.extend_from_slice(b"Rs2 Folders\0");
+    let mut k = 0u32;
+    unsafe {
+        if r_RegCreateKeyExA(HKEY_CURRENT_USER, own.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) != err::SUCCESS {
+            return;
+        }
+        let (mut old, mut n) = ([0u8; 1100], 1100u32);
+        if r_RegQueryValueExA(k, b"\0".as_ptr() as usize, 0, 0, old.as_mut_ptr() as usize, &mut n as *mut u32 as usize) == err::SUCCESS && old[..n as usize] == stamp[..] {
+            r_RegCloseKey(k);
+            return;
+        }
+    }
     let write = |root: u32, list: &[(&[u8], u32)]| {
         for key in [&b"Shell Folders"[..], b"User Shell Folders"] {
             let mut name = EXPLORER.to_vec();
@@ -318,6 +341,10 @@ fn write_shell_folders() {
     };
     write(HKEY_CURRENT_USER, &USER_FOLDERS);
     write(HKEY_LOCAL_MACHINE, &COMMON_FOLDERS);
+    unsafe {
+        r_RegSetValueExA(k, b"\0".as_ptr() as usize, 0, 3, stamp.as_ptr() as usize, stamp.len() as u32);
+        r_RegCloseKey(k);
+    }
 }
 
 // ---- The system's environment ----
@@ -395,14 +422,8 @@ fn write_contracts() {
     unsafe { r_RegCloseKey(k) };
 }
 
-/// BootId, which every start of Windows raises: boost::interprocess tells
-/// its shared memory's files of before the last start by it. Here: when the
-/// system's first process started, in seconds since 1970.
-fn write_boot_id() {
-    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
+/// When the system's first process started, in seconds since 1970.
+fn boot_id() -> u32 {
     unsafe extern "stdcall" {
         #[link_name = "W32KERN.OpenProcess"]
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> usize;
@@ -417,7 +438,18 @@ fn write_boot_id() {
         GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]);
         CloseHandle(h);
     }
-    let id = (t[0] / 10_000_000).saturating_sub(11_644_473_600) as u32;
+    (t[0] / 10_000_000).saturating_sub(11_644_473_600) as u32
+}
+
+/// BootId, which every start of Windows raises: boost::interprocess tells
+/// its shared memory's files of before the last start by it. Here: when the
+/// system's first process started, in seconds since 1970.
+fn write_boot_id() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let id = boot_id();
     let name = b"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\0";
     let mut k = 0u32;
     unsafe {
