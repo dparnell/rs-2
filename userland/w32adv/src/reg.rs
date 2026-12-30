@@ -395,7 +395,44 @@ fn write_contracts() {
     unsafe { r_RegCloseKey(k) };
 }
 
+/// BootId, which every start of Windows raises: boost::interprocess tells
+/// its shared memory's files of before the last start by it. Here: when the
+/// system's first process started, in seconds since 1970.
+fn write_boot_id() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.OpenProcess"]
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> usize;
+        #[link_name = "W32KERN.GetProcessTimes"]
+        fn GetProcessTimes(h: usize, start: *mut u64, end: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        #[link_name = "W32KERN.CloseHandle"]
+        fn CloseHandle(h: usize) -> i32;
+    }
+    let mut t = [0u64; 4];
+    unsafe {
+        let h = OpenProcess(0x1000, 0, 1);
+        GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]);
+        CloseHandle(h);
+    }
+    let id = (t[0] / 10_000_000).saturating_sub(11_644_473_600) as u32;
+    let name = b"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\0";
+    let mut k = 0u32;
+    unsafe {
+        if r_RegCreateKeyExA(HKEY_LOCAL_MACHINE, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) == err::SUCCESS {
+            r_RegSetValueExA(k, b"BootId\0".as_ptr() as usize, 0, 4, &id as *const u32 as usize, 4);
+            r_RegCloseKey(k);
+        }
+    }
+}
+
 fn before_open(sub: &[u8]) {
+    let ends = |tail: &[u8]| sub.len() > tail.len() && sub[sub.len() - tail.len()..].eq_ignore_ascii_case(tail);
+    if ends(b"\\PrefetchParameters") {
+        write_boot_id();
+    }
     let tail = b"\\WellKnownContracts";
     if sub.len() > tail.len() && sub[sub.len() - tail.len()..].eq_ignore_ascii_case(tail) {
         write_contracts();
