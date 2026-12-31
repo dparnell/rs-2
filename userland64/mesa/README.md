@@ -66,7 +66,9 @@ and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
     Linux, static libraries only, linked by cc64), `src/rs2rust` the few C
     library functions that std wants and LIBC64.DLL lacks, and build.sh
     installs bindgen and cbindgen into `work/mesa/tools`. Presents import
-    PM's back buffer as anv's do
+    PM's back buffer as anv's do, and flip to scan-out memory. OpenGL on
+    them is Zink in EGL.DLL, through VULKAN.DLL or NVKVK.DLL
+    (`RS2_ZINK=1`: on any Vulkan driver; `RS2_NO_ZINK=1`: never)
 
 LLVM: build.sh has userland64/llvm/build.sh build the libraries it needs
 into `work/mesa/llvm` (MESA_LLVM_DIR) and hands them to Meson as the `llvm`

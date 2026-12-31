@@ -1,16 +1,17 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: stages 1, 3, 4 and 5 of 6. On an RTX 5070 Laptop Vulkan programs
-run on the card through Mesa's NVK and draw in PM windows (2026-12-31, see
-[Results](#results)), with `nvgsp` on the kernel command line. OpenGL does
-not use the card yet, the firmware's framebuffer stays the screen, and no
-RTX 40 has been tried.
+Status: all stages but 2. On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
+OpenGL 4.6 (Zink on it) run on the card, in PM windows and full screen with
+page flips, and the card's own output can be the screen (2026-12-31, see
+[Results](#results)), with `nvgsp` on the kernel command line. No RTX 40 has
+been tried, and **no monitor has been attached to the card yet**: see
+[what that leaves open](#not-tried-without-a-monitor).
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
 The aim is Vulkan through Mesa's NVK and OpenGL through Zink on it, in PM
 windows, the way Intel, VMware and virtio graphics work here
-([GPU.md](GPU.md)). The firmware's framebuffer stays the screen at first.
+([GPU.md](GPU.md)).
 
 ## The approach
 
@@ -101,8 +102,9 @@ After that both are the same: message queues, then GSP-RM's objects.
    sync objects) on RS2API 710-712, a fourth kind of GPU in the 3D class,
    NVK with its Rust compiler as NVKVK.DLL. GSP-RM stays up. See
    [Programs](#programs).
-6. **OpenGL and the screen**: Zink for EGL.DLL, page flips and display
-   modes through GSP-RM.
+6. **OpenGL and the screen** (built, run on GB206 without a monitor): Zink
+   in EGL.DLL, the card's outputs and display modes through GSP-RM, page
+   flips. See [OpenGL](#opengl) and [The screen](#the-screen).
 
 Not known yet: whether starting GSP-RM disturbs the firmware's framebuffer
 when the same card drives the screen. That is why it is started only on
@@ -144,6 +146,54 @@ What `modules/nvgpu/src/card.rs` does:
   (`SCREEN_BO`, as on Intel). Without that (`RS2_VK_NO_DIRECT=1`) the
   frame goes through host memory and PM draws it.
 
+## OpenGL
+
+EGL.DLL has Mesa's Zink, which draws with Vulkan, and takes it when the
+kernel has an NVIDIA GPU. `RS2_NO_ZINK=1` keeps to llvmpipe; `RS2_ZINK=1`
+takes Zink on any Vulkan driver, for tests without the card (lavapipe).
+PGL programs (32-bit OS/2), OPENGL32 and WGL programs go the same way. A
+frame is presented by NVK's window code, as a Vulkan program's is, so
+`RS2_VK_NO_FLIP=1` and `RS2_VK_NO_DIRECT=1` work on OpenGL programs too, and
+`RS2_IRIS_*` do nothing.
+
+## The screen
+
+`modules/nvgpu/src/screen.rs`; what the display engine is told is in
+`crates/nvhw/src/evo.rs`, monitors' descriptions in `mode.rs`.
+
+- **When.** With `nvgsp`, if the firmware's framebuffer lies in this card's
+  memory or there is none; otherwise only with `nvdisplay`. The first output
+  with a monitor is used, one screen. `nvdisplay=1920x1080` sends that
+  signal through the first HDMI/DVI output with nothing attached (tests; the
+  VM's own display driver has to be off: `rs2nomod=BGA.KMD`).
+- **Pictures.** The kernel and PM draw in system memory. What changed is
+  copied to video memory by a channel of the driver's own (thread
+  "nvscreen"), and window 0 of head 0 shows that.
+- **Modes.** The monitor gets one signal, the best it says it can take. A
+  smaller desktop is scaled to it by the card, its shape kept. EDID with
+  CTA-861 and DisplayID timings is read. HDMI goes up to 340 MHz, DVI to
+  165 MHz.
+- **Pointer.** The hardware's. Its channel has room for one position at a
+  time and the kernel gives one every tick, moved or not: only a new one is
+  written, and only if there is room. One too many made GSP-RM report error
+  56 over and over.
+- **Page flips.** SCANOUT (0x84) shows a frame of a full-screen program's
+  own video memory from the next refresh on; the call returns once the frame
+  before is on the screen. NVK gives its window code memory for that when
+  the kernel can flip.
+- **Waiting** for a frame is sleeping, never only yielding: a program's
+  thread is in the kernel with interrupts off, and with nothing else to run
+  the kernel's clock lost more than half its ticks.
+
+### Not tried without a monitor
+
+A picture on a real monitor; reading an EDID and choosing from it;
+DisplayPort (link training) and built-in panels; HDMI's extra packets;
+taking over from the firmware's framebuffer on a PC that rs2 runs on
+directly. Not built: HDMI above 340 MHz (4K at 60 Hz without 4:2:0),
+compression, DisplayPort hubs, sound over HDMI, several screens, and
+noticing a monitor attached later: it must be there when rs2 starts.
+
 ## Ending it
 
 GSP-RM is firmware that runs on when rs2 is gone. `kmod::before_power_off`
@@ -154,6 +204,9 @@ from its reset (Linux: "not ready 65535ms after FLR; giving up"). Minutes
 later the laptop's USB hung and it had to be switched off by force. That
 the one led to the other is likely, not proven. After a trap in rs2's
 kernel GSP-RM still runs on.
+
+All channels have to be gone first, the display's and the driver's own. With
+the screen's copy channel still there GSP-RM never answered.
 
 ## Results
 
@@ -218,6 +271,19 @@ GPU (NVK GB206)", Vulkan 1.4):
 | VKDEMO64 /SELFTEST /FULL | 0 failures; 100 presents in 34 to 38 ms |
 | WGPUTEST /SELFTEST | 0 failures: compute, drawing, a window |
 
+OpenGL on the same card ("zink Vulkan 1.4(NVIDIA GeForce RTX 5070 Laptop GPU
+(NVK GB206))", OpenGL 4.6, OpenGL ES 3.1), and the card's own output as the
+screen (HDMI signal, nothing attached):
+
+| | |
+|---|---|
+| PGLTEST, GL32, GLDEMO64 /SELFTEST | 0 failures; 100 swaps in a window in 20 to 22 ms |
+| GLDEMO64 /BENCH, cube, cubes, fill | 2739, 813, 2027 fps on QEMU's screen; 2186, 855, 1713 fps on the card's, 1920x1080 |
+| 120 flips at 1920x1080, 60 Hz | 16.6667 ms each, by the card's clock |
+| Checksums of the output | the same picture gives the same one, also after 1024x768 and back; the pointer changes it and leaves no trace |
+| VKDEMO64, GLDEMO64 /SELFTEST /FULL | 0 failures, 110 page flips each; 100 frames in 1651 to 1671 ms |
+| At the end | GSP-RM ended, WPR2 free |
+
 ## Testing
 
 No emulator has these GPUs and VMware Workstation does not pass one
@@ -238,6 +304,12 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
   /C RS2\GPUT64.EXE /WAIT /VK & RS2\VKDEMO64.EXE /SELFTEST & OS2\SETBOOT.EXE
   /B"`. `VKDEMO64 /SCENE` is something to look at, and `RS2_SHOT=FILE` has
   the script save the VM's screen.
+- The screen: `nvgsp nvcopy nvdisplay=1920x1080 rs2nomod=BGA.KMD`. With
+  `nvcopy` the screen's trial runs first: 120 flips timed by the card's
+  clock, two pictures, 1024x768 scaled, the pointer. Each picture is
+  compared by the checksum the card makes of what leaves the output. Then
+  `VKDEMO64 /SELFTEST /FULL` and `GLDEMO64 /SELFTEST /FULL`: the log says how
+  many page flips each program had. The VM's window shows nothing of it.
 - Copies: the same with `nvgsp nvcopy`, and `nvfault` for a page fault.
 - On a card in a virtual machine: `tools/nvidia/passthrough.sh`, below.
 

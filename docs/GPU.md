@@ -1085,8 +1085,9 @@ Linux's i915 alone is several hundred thousand lines. Two routes:
 First target: Intel Gen9 (Skylake HD 520), the Surface Pro 4's GPU
 ([SURFACE-PRO-4.md](SURFACE-PRO-4.md)). Gen9 submits work through
 execlists without GuC firmware, and Mesa's iris and anv support it.
-NVIDIA (RTX 40 and 50, with Mesa's NVK): Vulkan runs on an RTX 5070 since
-December 2026, on request: [NVIDIA.md](NVIDIA.md). AMD (amdgpu) is not started.
+NVIDIA (RTX 40 and 50, with Mesa's NVK, and Zink for OpenGL): both run on an
+RTX 5070, with page flips, since December 2026, on request:
+[NVIDIA.md](NVIDIA.md). AMD (amdgpu) is not started.
 
 Modesetting comes with it: the native driver also replaces the firmware
 framebuffer (GOP) for the screens and PM, with mode switching and
