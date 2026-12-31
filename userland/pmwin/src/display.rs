@@ -206,8 +206,8 @@ fn apply(info: DisplayInfo) {
         if t == st().desk.pinned || (x, y, cx, cy) == (0, 0, ow, oh) {
             WinSetWindowPos(t, 0, 0, 0, w, h, 0x0003);
         } else if style & ws::MAXIMIZED != 0 && st().frames.contains_key(&t) {
-            let b = crate::frame::border(crate::frame::fcf(t));
-            WinSetWindowPos(t, 0, -b, -b, w + 2 * b, h + 2 * b, 0x0003);
+            let (bx, by) = crate::frame::border_of(t);
+            WinSetWindowPos(t, 0, -bx, -by, w + 2 * bx, h + 2 * by, 0x0003);
         } else if style & ws::MINIMIZED == 0 {
             // At least 64 pixels of it on the screen, its top edge (the
             // title bar) below the top of the screen.

@@ -1855,12 +1855,29 @@ extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     // TF_RIGHT 4, TF_BOTTOM 8, all of them to move).
     if msg == WM_TRACKFRAME {
         if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying).map(|w| w.hwnd) {
+            // TF_SETPOINTERPOS: the keyboard (Move and Size of the system
+            // menu), PM's own loop.
+            if mp1 & 0x10 != 0 {
+                send(h, W_ENTERSIZEMOVE, 0, 0);
+                let r = call_pm_proc(old, pmh, msg, mp1, mp2);
+                if wnd(h).is_some() {
+                    send(h, W_EXITSIZEMOVE, 0, 0);
+                }
+                return r;
+            }
             let tf = mp1 & 0xf;
             track_frame(h, if tf == 0xf { 0 } else { tf });
             return 1;
         }
     }
     let r = call_pm_proc(old, pmh, msg, mp1, mp2);
+    // TRACKINFO's ptlMinTrackSize and ptlMaxTrackSize.
+    if msg == WM_QUERYTRACKINFO && r != 0 && mp2 != 0 {
+        if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying).map(|w| w.hwnd).filter(|&h| !is_iconic(h)) {
+            let [min, max] = track_limits(h);
+            unsafe { ((mp2 as usize + 56) as *mut [i32; 4]).write_unaligned([min.0, min.1, max.0, max.1]) };
+        }
+    }
     if msg == WM_FORMATFRAME && mp1 != 0 {
         if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying && w.style & WS_CHILD == 0).map(|w| w.hwnd) {
             nc_format(pmh, h, unsafe { core::slice::from_raw_parts_mut(mp1 as usize as *mut Swp, r as usize) });
@@ -4288,6 +4305,14 @@ pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
                 0xf000 if (1..=8).contains(&(wp & 0xf)) => {
                     if wnd(h).is_some_and(|w| w.style & WS_THICKFRAME != 0) {
                         track_frame(h, [1, 4, 2, 3, 6, 8, 9, 12][(wp & 0xf) - 1]);
+                    }
+                }
+                // With the keyboard: PM's own loop (WM_TRACKFRAME,
+                // TF_SETPOINTERPOS; TF_MOVE).
+                0xf000 | 0xf010 if f != 0 && !is_zoomed(h) => {
+                    let sizes = wp & 0xfff0 == 0xf000;
+                    if !sizes || !is_iconic(h) && wnd(h).is_some_and(|w| w.style & WS_THICKFRAME != 0) {
+                        unsafe { WinSendMsg(f, WM_TRACKFRAME, if sizes { 0x10 } else { 0x1f }, 0) };
                     }
                 }
                 0xf060 => {

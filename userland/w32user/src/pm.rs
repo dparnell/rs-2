@@ -456,6 +456,7 @@ pub const WM_MENUEND: u32 = 0x0035;
 pub const WM_FORMATFRAME: u32 = 0x0041;
 pub const WM_UPDATEFRAME: u32 = 0x0042;
 pub const WM_TRACKFRAME: u32 = 0x0045;
+pub const WM_QUERYTRACKINFO: u32 = 0x004c;
 pub const WM_BUTTON1UP: u32 = 0x0072;
 pub const FID_SYSMENU: u32 = 0x8002;
 pub const FID_TITLEBAR: u32 = 0x8003;

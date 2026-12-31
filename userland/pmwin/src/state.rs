@@ -110,6 +110,8 @@ pub struct Frame {
     /// A frame inside another window (an MDI document): the focus is in
     /// it, so it was sent WM_ACTIVATE (IBM's frame flag 2).
     pub child_active: bool,
+    /// The sizing border's width and height, when set (WM_SETBORDERSIZE).
+    pub size_border: Option<(i32, i32)>,
 }
 
 /// A minimized frame's state before minimizing.
@@ -131,6 +133,10 @@ pub struct Drag {
     pub orig: (i32, i32, i32, i32),
     /// Edges being moved (1 left, 2 right, 4 bottom, 8 top); 0 = move.
     pub edges: u8,
+    /// How far it may go (WM_QUERYTRACKINFO).
+    pub limits: pmwin::track::Limits,
+    /// The button (1, 2: button 2) whose release ends it.
+    pub button: u8,
     /// The window's program places it (Rs2WinStartDrag): only the pointer
     /// is followed here.
     pub program: bool,
@@ -179,6 +185,8 @@ pub struct State {
     /// A drag its program follows has ended: the window, and where the
     /// button came up.
     pub drag_up: Option<(u32, Point)>,
+    /// The outline shown for a drag (access.rs): x, y, cx, cy.
+    pub outline: Option<(i32, i32, i32, i32)>,
     pub pointer: Point,
     pub buttons: u8,
     /// Pointer image save-under: position and pixels, when drawn.
@@ -349,6 +357,7 @@ pub fn init(surface: Surface, colors256: bool) {
         sysmodal: 0,
         drag: None,
         drag_up: None,
+        outline: None,
         pointer: Point::new(surface.width / 2, surface.height / 2),
         buttons: 0,
         ptr_saved: None,

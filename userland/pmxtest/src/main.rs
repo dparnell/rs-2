@@ -13,7 +13,7 @@
 //! those with a Win32 DDEML server, DDESRV32, `PMXTEST DDEW16` with a
 //! Windows 3.x one, DDESRV16, `PMXTEST AVIO`
 //! the AVIO ones, `PMXTEST PS` those of presentation spaces, ps.rs), `PMXTEST
-//! REG` makes the registry checks only; `PMXTEST RECORD` waits for three keys or clicks (typed by `xtask run --type`)
+//! REG` makes the registry checks only, `PMXTEST TRACK` those of moving and sizing with the mouse (track.rs); `PMXTEST RECORD` waits for three keys or clicks (typed by `xtask run --type`)
 //! and reports what the journal record hook saw.
 
 #![no_std]
@@ -39,6 +39,7 @@ mod pres;
 mod ps;
 mod reg;
 mod regx;
+mod track;
 mod win16;
 
 use pm::*;
@@ -318,6 +319,8 @@ fn main(s: &Startup) -> u32 {
     }
     if args.starts_with(b"RECORD") {
         hooks::record(hab, client);
+    } else if args.starts_with(b"TRACK") {
+        track::mouse(hab);
     } else if args.starts_with(b"PS") {
         ps::ps_checks(hab, client);
     } else if args.starts_with(b"AVIO") {
@@ -347,6 +350,7 @@ fn main(s: &Startup) -> u32 {
         win16::win16_checks(hab);
         owatcom::owatcom_checks(hab, hmq, client);
         paint::paint_checks(hab);
+        track::checks(hab);
     }
     unsafe {
         WinDestroyWindow(frame);

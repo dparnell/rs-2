@@ -326,8 +326,8 @@ pub fn server_alttab(f: u32) {
 
 /// The outline on the screen while a frame is moved or sized with the
 /// System object's "Full window drag" off (IBM's default): the window
-/// follows only when the button goes up.
-static mut OUTLINE: Option<(i32, i32, i32, i32)> = None;
+/// follows only when the button goes up. `State::outline` is where it is,
+/// for the PM server and the programs alike.
 
 /// Whether frames move and size as the pointer goes (else an outline).
 pub fn full_drag() -> bool {
@@ -359,17 +359,16 @@ fn invert_outline(r: (i32, i32, i32, i32)) {
 
 /// Show the outline at `r` (screen coordinates; None: take it away).
 pub fn outline(r: Option<(i32, i32, i32, i32)>) {
-    let cur = unsafe { &mut *core::ptr::addr_of_mut!(OUTLINE) };
-    if *cur == r {
+    if st().outline == r {
         return;
     }
-    if let Some(old) = cur.take() {
+    if let Some(old) = st().outline.take() {
         invert_outline(old);
     }
     if let Some(new) = r {
         invert_outline(new);
     }
-    *cur = r;
+    st().outline = r;
 }
 
 // ---- Asynchronous focus change ----

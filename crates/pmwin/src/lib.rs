@@ -15,6 +15,7 @@ pub mod mle;
 pub mod notebook;
 mod queue;
 pub mod minimize;
+pub mod track;
 pub mod appicons;
 pub mod hwicons;
 pub mod mmicons;

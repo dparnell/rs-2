@@ -376,6 +376,17 @@ static void mouse_checks(void)
     GetWindowRect(h, &r);
     check("a standard frame: no smaller than the limits", r.left == 240 && r.top == 190 && r.right == 540 && r.bottom == 390, r.right, r.bottom);
     check("a standard frame: WM_SIZING, the corner", sizings > 0 && sizing_side == WMSZ_BOTTOMRIGHT, sizings, sizing_side);
+    /* The keyboard: SC_SIZE, the right edge and three steps in; SC_MOVE
+     * and Esc. */
+    entered = left_ = 0;
+    ready("sizekeys");
+    SendMessageA(h, WM_SYSCOMMAND, SC_SIZE, 0);
+    GetWindowRect(h, &r);
+    check("SC_SIZE with the keys: up to the limit", r.left == 240 && r.right == 564 && r.bottom == 390 && entered == 1 && left_ == 1, r.right, entered);
+    ready("movekeys");
+    SendMessageA(h, WM_SYSCOMMAND, SC_MOVE, 0);
+    GetWindowRect(h, &r);
+    check("SC_MOVE with the keys, Esc", r.left == 240 && r.right == 564 && left_ == 2, r.left, left_);
     DestroyWindow(h);
 }
 

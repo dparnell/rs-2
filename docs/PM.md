@@ -1152,9 +1152,25 @@ The GPI covers:
   the mouse and place its window itself, `Rs2WinSetFrameFlags(hwnd, fcf)`
   (9047) gives a frame another border and other buttons.
 - A press on a title bar or a sizing border sends the frame WM_TRACKFRAME
-  (TF_MOVE, or the edges), as IBM's does; the frame's own procedure then
-  has the PM server's input thread move or size it. WM_QUERYTRACKINFO is
-  not sent: PM programs' own limits do not hold yet.
+  (TF_MOVE, or the edges). As IBM's FrameTrack (PMMERGE, studied in
+  Ghidra) the frame asks itself for the limits (WM_QUERYTRACKINFO:
+  ptlMinTrackSize, ptlMaxTrackSize, rclBoundary, TF_GRID; FALSE: it stays)
+  and moves or is sized until the button is up, while the program's
+  messages go on; Esc puts it back. The answer comes when it is over, with
+  the frame in its new place, so a program without a title bar or a border
+  can send WM_TRACKFRAME from its client's WM_BUTTON1DOWN. The PM server's
+  input thread does the moving (`frame::track`), so a slow program's
+  window follows too. The geometry is `crates/pmwin/src/track.rs`.
+- Move and Size of the system menu (Alt+F7, Alt+F8: SC_MOVE, SC_SIZE) send
+  WM_TRACKFRAME with TF_SETPOINTERPOS: the arrow keys, Enter or a click,
+  Esc. IBM's moves the pointer along; rs2's stays where it is.
+- A frame's border is its answer to WM_QUERYBORDERSIZE (a subclassed frame
+  may say 0) for its layout, its painting and its maximized place;
+  WM_SETBORDERSIZE sets a sizing border's, the client keeping its size.
+  FS_SIZEBORDER, FS_DLGBORDER and FS_BORDER in QWL_STYLE take effect at
+  the next WM_UPDATEFRAME.
+- Tests: PMXTEST (track.rs), `tools/scripts/frametest.py PMXTEST` with the
+  mouse. Not done: moving a maximized frame, TF_VALIDATETRACKRECT.
 - `WinTranslateAccel` sends WM_TRANSLATEACCEL up the parent chain only
   while the parents belong to the same process. The message's mp1 is
   a pointer to the caller's QMSG, which another process cannot read.

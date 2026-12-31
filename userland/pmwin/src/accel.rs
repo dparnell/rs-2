@@ -149,6 +149,12 @@ pub fn translate(m: &mut QMsg) -> bool {
     if m.hwnd == 0 || !st().desk.exists(m.hwnd) {
         return false;
     }
+    // While a rectangle or a frame is tracked, keys are the tracking's
+    // (IBM's AccelFEnableTranslate).
+    let q = st().my_queue();
+    if st().queues.get(&q).and_then(|q| q.modal.last()).is_some_and(|m| matches!(m.0, "WinTrackRect" | crate::frame::TRACKING)) {
+        return false;
+    }
     let mut copy = *m;
     if crate::msg::send(m.hwnd, WM_TRANSLATEACCEL, &mut copy as *mut QMsg as u32, 0) == 0 {
         return false;

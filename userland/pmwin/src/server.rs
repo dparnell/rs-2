@@ -502,8 +502,7 @@ fn ghost(h: u32) {
         let (icon, title) = (frame::icon(h), frame::title_of(h));
         frame::draw_minimized(&mut c, icon, &title, s.active == h);
     } else if s.frames.contains_key(&h) {
-        let f = frame::fcf(h);
-        frame::draw_frame(&mut c, f, s.active == h);
+        frame::draw_frame(&mut c, frame::border_of(h), s.active == h);
     } else {
         let r = c.rect();
         c.fill(r, color::sys(color::SYSCLR_DIALOGBACKGROUND));

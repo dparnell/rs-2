@@ -1463,7 +1463,10 @@ fn word_set(h: u32, index: i32, v: u32, bytes: u32) -> bool {
         return true;
     }
     match index {
-        -2 => w.style = v,
+        -2 => {
+            let was = core::mem::replace(&mut w.style, v);
+            frame::style_changed(h, was, v);
+        }
         -1 => {
             w.id = v;
             // A window put into a frame that has no client, and given the

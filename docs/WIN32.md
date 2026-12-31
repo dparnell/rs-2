@@ -3200,8 +3200,12 @@ area. Since 2026-12-31 W32USER does as Windows does:
   window drag an outline follows and the window goes there at the end;
   SPI_GETDRAGFULLWINDOWS and SPI_SETDRAGFULLWINDOWS are PM's setting.
   Windows 3.x programs hear neither WM_SIZING nor WM_MOVING.
+- SC_MOVE and SC_SIZE without the mouse, and the system menu's Move and
+  Size, are PM's own loop with the arrow keys: WM_GETMINMAXINFO's limits
+  hold and WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE come, WM_SIZING and
+  WM_MOVING do not.
 
-Not done: the limits when a program sizes its window itself, Esc to cancel, dragging a maximized window, HTMINBUTTON, HTMAXBUTTON and
+Not done: the limits when a program sizes its window itself, Esc to cancel a drag with the mouse, dragging a maximized window, HTMINBUTTON, HTMAXBUTTON and
 HTCLOSE in DefWindowProc (programs with buttons of their own handle them),
 and WM_NCPAINT for a strip a framed window's program keeps (PM paints it).
 DWM's calls still say that there is no composition, so no shadows.

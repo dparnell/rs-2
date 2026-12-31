@@ -3,6 +3,7 @@
 //! around the client. Moving and sizing with the mouse.
 
 use gpi::{Point, Rect};
+use pmwin::track::{self, tf_edges, tf_flags, Limits};
 use pmwin::{ws, HWND_DESKTOP};
 
 use crate::ctl::{self, *};
@@ -53,8 +54,17 @@ pub const SC_TASKMANAGER: u32 = 0x8011;
 pub const SC_HIDE: u32 = 0x802a;
 
 const WM_ACTIVATE: u32 = 0x000d;
-/// The frame is to be moved or sized with the mouse (mp1: TF_ flags).
+pub const WM_SETBORDERSIZE: u32 = 0x0044;
+/// The frame is to be moved or sized (mp1: TF_ flags).
 pub const WM_TRACKFRAME: u32 = 0x0045;
+pub const WM_QUERYTRACKINFO: u32 = 0x004c;
+pub const WM_QUERYBORDERSIZE: u32 = 0x004d;
+/// TF_SETPOINTERPOS: with the keyboard; TF_GRID, TF_ALLINBOUNDARY.
+const TF_SETPOINTERPOS: u32 = 0x0010;
+const TF_GRID: u32 = 0x0020;
+const TF_ALLINBOUNDARY: u32 = 0x0080;
+/// The modal loop a frame is moved and sized in (`state::modal_begin`).
+pub const TRACKING: &str = "WM_TRACKFRAME";
 pub const WM_MINMAXFRAME: u32 = 0x0046;
 pub const WM_SETICON: u32 = 0x0047;
 pub const WM_QUERYICON: u32 = 0x0048;
@@ -106,6 +116,87 @@ pub fn border(fcf: u32) -> i32 {
     } else {
         0
     }
+}
+
+/// A frame's border (width, height), its own answer to
+/// WM_QUERYBORDERSIZE, not asking a subclassed one.
+pub fn border_of(h: u32) -> (i32, i32) {
+    let Some(f) = st().frames.get(&h) else { return (0, 0) };
+    let b = border(f.fcf);
+    f.size_border.filter(|_| f.fcf & FCF_SIZEBORDER != 0).unwrap_or((b, b))
+}
+
+/// A frame's border as IBM's frame gets it: WM_QUERYBORDERSIZE (mp1 = a
+/// WPOINT) to itself, so a program that subclassed the frame can have
+/// another one, or none. Only a frame of the calling thread is asked.
+fn asked_border(h: u32) -> (i32, i32) {
+    let s = st();
+    let own = s.desk.get(h).is_none_or(|w| w.proc_ == frame_entry as *const () as u32);
+    let b = border_of(h);
+    if own || s.is_server() || s.queue_of(h) != s.my_queue() {
+        return b;
+    }
+    let mut p = [b.0, b.1];
+    if send(h, WM_QUERYBORDERSIZE, p.as_mut_ptr() as u32, 0) == 0 {
+        return b;
+    }
+    // (A WPOINT's fields are SHORTs, each with another for padding.)
+    ((p[0] as i16 as i32).max(0), (p[1] as i16 as i32).max(0))
+}
+
+/// The FS_ bits of a frame's style for its create flags.
+fn fs_border(fcf: u32) -> u32 {
+    [(FCF_SIZEBORDER, FS_SIZEBORDER), (FCF_DLGBORDER, FS_DLGBORDER), (FCF_BORDER, FS_BORDER)].into_iter().filter(|b| fcf & b.0 != 0).fold(0, |a, b| a | b.1)
+}
+
+fn set_fs_border(h: u32, fcf: u32) {
+    if let Some(w) = st().desk.get_mut(h) {
+        w.style = w.style & !(FS_SIZEBORDER | FS_DLGBORDER | FS_BORDER) | fs_border(fcf);
+    }
+}
+
+/// A program changed a window's style: a frame's border goes by the FS_
+/// bits (seen at the next WM_UPDATEFRAME, as on OS/2).
+pub fn style_changed(h: u32, was: u32, now: u32) {
+    const FS: u32 = FS_SIZEBORDER | FS_DLGBORDER | FS_BORDER;
+    if (was ^ now) & FS == 0 {
+        return;
+    }
+    if let Some(f) = st().frames.get_mut(&h) {
+        f.fcf &= !(FCF_SIZEBORDER | FCF_DLGBORDER | FCF_BORDER);
+        for (fs, fcf) in [(FS_SIZEBORDER, FCF_SIZEBORDER), (FS_DLGBORDER, FCF_DLGBORDER), (FS_BORDER, FCF_BORDER)] {
+            if now & fs != 0 {
+                f.fcf |= fcf;
+            }
+        }
+    }
+}
+
+/// WM_SETBORDERSIZE (mp1, mp2: width and height, at least a thin
+/// border's): the sizing border's; the frame grows or shrinks around its
+/// client. FALSE for a frame without a sizing border.
+fn set_border_size(h: u32, cx: i32, cy: i32) -> u32 {
+    let thin = border(FCF_BORDER);
+    let new = (cx.max(thin), cy.max(thin));
+    let Some(f) = st().frames.get_mut(&h) else { return 0 };
+    let b = border(FCF_SIZEBORDER);
+    let old = f.size_border.unwrap_or((b, b));
+    if old == new {
+        return 1;
+    }
+    f.size_border = Some(new);
+    if f.fcf & FCF_SIZEBORDER == 0 {
+        return 0;
+    }
+    let (dx, dy) = (new.0 - old.0, new.1 - old.1);
+    if let Some(m) = f.min.as_mut() {
+        let (x, y, w, t) = m.pos;
+        m.pos = (x - dx, y - dy, w + 2 * dx, t + 2 * dy);
+    } else if let Some((x, y, w, t)) = st().desk.get(h).map(|w| (w.x, w.y, w.cx, w.cy)) {
+        WinSetWindowPos(h, 0, x - dx, y - dy, w + 2 * dx, t + 2 * dy, 0x0003);
+        ctl::invalidate(h);
+    }
+    1
 }
 
 /// Create a frame window with its controls (and no client).
@@ -177,7 +268,8 @@ fn setup(frame: u32, fcd: u32) {
     if style & FS_TASKLIST != 0 {
         fcf |= FCF_TASKLIST;
     }
-    st().frames.insert(frame, Frame { fcf, client: 0, accel: 0, focus_save: 0, restore: None, icon: 0, min: None, icon_pos: None, help: 0, shell_pos: false, child_active: false });
+    st().frames.insert(frame, Frame { fcf, client: 0, accel: 0, focus_save: 0, restore: None, icon: 0, min: None, icon_pos: None, help: 0, shell_pos: false, child_active: false, size_border: None });
+    set_fs_border(frame, fcf);
     if fcf & FCF_ICON != 0 {
         let i = crate::pointer::WinLoadPointer(1, hmod, id);
         if let Some(f) = st().frames.get_mut(&frame) {
@@ -255,13 +347,13 @@ fn format(frame: u32) -> (alloc::vec::Vec<(u32, Rect)>, Rect) {
     let s = st();
     let mut out = alloc::vec::Vec::new();
     let Some(f) = s.frames.get(&frame) else { return (out, Rect::default()) };
-    let fcf = f.fcf;
+    let _ = f;
     // The client is the child FID_CLIENT (its ID may be set after it was
     // made, as the Open Class library does).
     let client = WinWindowFromID(frame, FID_CLIENT);
     let (cx, cy) = s.desk.get(frame).map_or((0, 0), |w| (w.cx, w.cy));
-    let b = border(fcf);
-    let (l, mut bot, mut r, mut top) = (b, b, cx - b, cy - b);
+    let (bx, by) = asked_border(frame);
+    let (l, mut bot, mut r, mut top) = (bx, by, cx - bx, cy - by);
     let sys = WinWindowFromID(frame, FID_SYSMENU);
     let title = WinWindowFromID(frame, FID_TITLEBAR);
     let minmax = WinWindowFromID(frame, FID_MINMAX);
@@ -382,8 +474,8 @@ pub fn layout(frame: u32) {
 /// What the frame controls take from each side of a frame (left,
 /// bottom, right, top), as `layout` places them.
 pub fn insets(frame: u32) -> (i32, i32, i32, i32) {
-    let b = border(fcf(frame));
-    let (mut bot, mut r, mut top) = (b, b, b);
+    let (b, by) = asked_border(frame);
+    let (mut bot, mut r, mut top) = (by, b, by);
     if [FID_SYSMENU, FID_TITLEBAR, FID_MINMAX].into_iter().any(|id| WinWindowFromID(frame, id) != 0) {
         top += title_h();
     }
@@ -482,21 +574,21 @@ pub fn client_rect(frame: u32) -> Rect {
         Some(w) => Rect::new(w.x, w.y, w.x + w.cx, w.y + w.cy),
         None => {
             let (cx, cy) = ctl::size(frame);
-            let b = border(fcf(frame));
-            Rect::new(b, b, cx - b, cy - b)
+            let (bx, by) = asked_border(frame);
+            Rect::new(bx, by, cx - bx, cy - by)
         }
     }
 }
 
 fn paint(h: u32) {
-    let f = fcf(h);
     let active = st().active == h;
     if is_minimized(h) {
         let (icon, title) = (icon(h), title_of(h));
         draw::paint(h, |c: &mut Canvas| draw_minimized(c, icon, &title, active));
         return;
     }
-    draw::paint(h, |c: &mut Canvas| draw_frame(c, f, active));
+    let b = asked_border(h);
+    draw::paint(h, |c: &mut Canvas| draw_frame(c, b, active));
 }
 
 /// The frame's icon (0: none).
@@ -731,17 +823,16 @@ pub fn restore(h: u32) {
 }
 
 /// The frame's background and border.
-pub fn draw_frame(c: &mut Canvas, f: u32, active: bool) {
+pub fn draw_frame(c: &mut Canvas, (bx, by): (i32, i32), active: bool) {
     let r = c.rect();
     c.fill(r, draw::dialog_bg());
-    let b = border(f);
-    if b > 0 {
+    if bx > 0 && by > 0 {
         c.frame(r, if active { draw::DARK } else { draw::shadow() });
     }
-    if b > 1 {
+    if bx > 1 && by > 1 {
         let i = Rect::new(r.left + 1, r.bottom + 1, r.right - 1, r.top - 1);
         c.raised(i);
-        let k = Rect::new(r.left + b - 1, r.bottom + b - 1, r.right - b + 1, r.top - b + 1);
+        let k = Rect::new(r.left + bx - 1, r.bottom + by - 1, r.right - bx + 1, r.top - by + 1);
         c.sunken(k);
     }
 }
@@ -814,8 +905,8 @@ pub extern "C" fn WinSetDesktopWorkArea(_desk: u32, r: *const i32) -> u32 {
         .collect();
     let (x, y, cx, cy) = work_area();
     for f in maxed {
-        let b = border(fcf(f));
-        WinSetWindowPos(f, 0, x - b, y - b, cx + 2 * b, cy + 2 * b, 0x0003);
+        let (bx, by) = asked_border(f);
+        WinSetWindowPos(f, 0, x - bx, y - by, cx + 2 * bx, cy + 2 * by, 0x0003);
     }
     1
 }
@@ -858,10 +949,10 @@ pub extern "C" fn WinGetMaxPosition(h: u32, pswp: *mut u32) -> u32 {
     if pswp.is_null() || !st().desk.exists(h) {
         return 0;
     }
-    let b = if st().frames.contains_key(&h) { border(fcf(h)) } else { 0 };
+    let (bx, by) = asked_border(h);
     let parent = ctl::parent(h);
     let (x, y, cx, cy) = if parent == HWND_DESKTOP || parent == 0 { work_area() } else { (0, 0, ctl::size(parent).0, ctl::size(parent).1) };
-    put_swp(pswp, h, (x - b, y - b, cx + 2 * b, cy + 2 * b));
+    put_swp(pswp, h, (x - bx, y - by, cx + 2 * bx, cy + 2 * by));
     1
 }
 
@@ -889,7 +980,7 @@ pub extern "C" fn WinCreateFrameControls(h: u32, fcd: *const u8, title: *const u
     let (fcf, hmod, id) = unsafe { ((fcd.add(2) as *const u32).read_unaligned(), (fcd.add(6) as *const u16).read_unaligned() as u32, (fcd.add(8) as *const u16).read_unaligned() as u32) };
     let title = ctl::cstr(title);
     if !st().frames.contains_key(&h) {
-        st().frames.insert(h, Frame { fcf, client: 0, accel: 0, focus_save: 0, restore: None, icon: 0, min: None, icon_pos: None, help: 0, shell_pos: false, child_active: false });
+        st().frames.insert(h, Frame { fcf, client: 0, accel: 0, focus_save: 0, restore: None, icon: 0, min: None, icon_pos: None, help: 0, shell_pos: false, child_active: false, size_border: None });
     } else if let Some(f) = st().frames.get_mut(&h) {
         f.fcf |= fcf;
     }
@@ -923,7 +1014,7 @@ pub extern "C" fn Rs2WinStartDrag(h: u32, pptl: *mut crate::gpiapi::PointL) -> u
     }
     let ptr = s.pointer;
     let p = s.my_queue_mut().map_or(ptr, |q| q.msg_pos);
-    s.drag = Some(Drag { hwnd: h, start: p, orig: (0, 0, 0, 0), edges: 0, program: true });
+    s.drag = Some(Drag { hwnd: h, start: p, orig: (0, 0, 0, 0), edges: 0, limits: Limits::NONE, button: 1, program: true });
     s.drag_up = None;
     s.capture = h;
     unsafe { pptl.write_unaligned(crate::gpiapi::PointL { x: p.x, y: p.y }) };
@@ -965,16 +1056,6 @@ pub extern "C" fn Rs2WinDragOutline(prcl: *const crate::gpiapi::RectL) -> u32 {
     1
 }
 
-/// WM_TRACKFRAME's TF_ flags (TF_LEFT 1, TF_TOP 2, TF_RIGHT 4, TF_BOTTOM
-/// 8; all: TF_MOVE) for start_drag's edges, and back.
-fn tf_flags(e: u8) -> u32 {
-    if e == 0 { 0xf } else { (e & 1 | e >> 2 & 2 | e << 1 & 4 | e << 1 & 8) as u32 }
-}
-fn tf_edges(tf: u32) -> u8 {
-    let tf = tf as u8 & 0xf;
-    if tf == 0xf { 0 } else { tf & 1 | (tf & 2) << 2 | (tf & 4) >> 1 | (tf & 8) >> 1 }
-}
-
 /// Rs2WinSetFrameFlags(hwnd, fcf) (PMWIN 9047, rs2's own): give a frame
 /// the border and buttons of other create flags, and the title bar,
 /// system menu and buttons it lacks (a Windows program changed its
@@ -992,6 +1073,7 @@ pub extern "C" fn Rs2WinSetFrameFlags(h: u32, flags: u32) -> u32 {
     if was == now {
         return 1;
     }
+    set_fs_border(h, now);
     let mut make = 0;
     if now & FCF_TITLEBAR != 0 && WinWindowFromID(h, FID_TITLEBAR) == 0 {
         make |= FCF_TITLEBAR;
@@ -1053,7 +1135,7 @@ pub fn maximize(h: u32, on: bool) {
     let s = st();
     let Some(w) = s.desk.get(h) else { return };
     let cur = (w.x, w.y, w.cx, w.cy);
-    let b = border(fcf(h));
+    let (bx, by) = asked_border(h);
     // A frame inside another window fills that window.
     let child = is_child_frame(h);
     let (wx, wy, sw, sh) = if child { (0, 0, ctl::size(ctl::parent(h)).0, ctl::size(ctl::parent(h)).1) } else { work_area() };
@@ -1063,7 +1145,7 @@ pub fn maximize(h: u32, on: bool) {
         if f.restore.is_none() {
             f.restore = Some(cur);
         }
-        (wx - b, wy - b, sw + 2 * b, sh + 2 * b)
+        (wx - bx, wy - by, sw + 2 * bx, sh + 2 * by)
     } else {
         match f.restore.take() {
             Some(r) => r,
@@ -1110,7 +1192,7 @@ pub fn start_drag_at(h: u32, edges: u8, p: Point) {
     if w.style & ws::MAXIMIZED != 0 {
         return;
     }
-    s.drag = Some(Drag { hwnd: h, start: p, orig: (w.x, w.y, w.cx, w.cy), edges, program: false });
+    s.drag = Some(Drag { hwnd: h, start: p, orig: (w.x, w.y, w.cx, w.cy), edges, limits: default_limits(h), button: 1, program: false });
     s.capture = h;
     // The tracking catches up with where the pointer is now.
     let (now, buttons) = (s.pointer, s.buttons);
@@ -1132,52 +1214,302 @@ pub fn track(p: Point, buttons: u8) {
         }
         return;
     }
-    let (dx, dy) = (p.x - d.start.x, p.y - d.start.y);
-    let (mut x, mut y, mut cx, mut cy) = d.orig;
-    if buttons & 1 == 0 {
-        s.drag = None;
-        s.capture = 0;
+    let up = buttons & d.button == 0;
+    let (x, y, cx, cy) = d.orig;
+    let r = track::step(Rect::new(x, y, x + cx, y + cy), e, (p.x - d.start.x, p.y - d.start.y), &d.limits);
+    show_tracked(h, r, up);
+    if up {
+        // Only now: the program's loop (track_frame) goes on with the
+        // window in its place.
+        end_drag(h);
+        post(h, 0, 0, 0);
     }
-    if e == 0 {
-        x += dx;
-        y += dy;
-    } else {
-        let (minw, minh) = (120, title_h() + 2 * border(fcf(h)) + 8);
-        if e & 1 != 0 {
-            let ncx = (cx - dx).max(minw);
-            x += cx - ncx;
-            cx = ncx;
-        }
-        if e & 2 != 0 {
-            cx = (cx + dx).max(minw);
-        }
-        if e & 4 != 0 {
-            let ncy = (cy - dy).max(minh);
-            y += cy - ncy;
-            cy = ncy;
-        }
-        if e & 8 != 0 {
-            cy = (cy + dy).max(minh);
-        }
-    }
-    // Without full window drag (the System object's Input page) an
-    // outline follows the pointer and the window moves at the end.
+}
+
+/// Put a frame being moved or sized at `r` (its parent's coordinates).
+/// Without full window drag (the System object's Input page) an outline
+/// goes there and the window follows at the end.
+fn show_tracked(h: u32, r: Rect, end: bool) {
     if !crate::access::full_drag() {
-        if buttons & 1 != 0 {
+        if !end {
             let parent = st().desk.get(h).map_or(HWND_DESKTOP, |w| w.parent);
             let o = st().desk.origin(parent);
-            crate::access::outline(Some((x + o.x, y + o.y, cx, cy)));
+            crate::access::outline(Some((r.left + o.x, r.bottom + o.y, r.width(), r.height())));
             return;
         }
         crate::access::outline(None);
     }
-    WinSetWindowPos(h, 0, x, y, cx, cy, 0x0003);
+    let now = st().desk.get(h).map(|w| (w.x, w.y, w.cx, w.cy));
+    if now.is_some_and(|n| n != (r.left, r.bottom, r.width(), r.height())) {
+        WinSetWindowPos(h, 0, r.left, r.bottom, r.width(), r.height(), 0x0003);
+    }
+}
+
+fn end_drag(h: u32) {
+    let s = st();
+    if s.drag.as_ref().is_some_and(|d| d.hwnd == h) {
+        s.drag = None;
+        if s.capture == h {
+            s.capture = 0;
+        }
+    }
+}
+
+/// How far IBM's frame lets itself be sized (FrameQueryTrackInfo): with
+/// a sizing border, 16 characters and the title bar at least.
+fn min_track(h: u32, b: (i32, i32)) -> (i32, i32) {
+    if fcf(h) & FCF_SIZEBORDER != 0 && !is_minimized(h) {
+        (16 * crate::scale::px(8) + 2 * b.0, title_h() + 2 * b.1 - border(FCF_BORDER))
+    } else {
+        (0, 0)
+    }
+}
+
+fn default_limits(h: u32) -> Limits {
+    Limits { min: min_track(h, border_of(h)), ..Limits::NONE }
+}
+
+/// WM_QUERYTRACKINFO (mp1 = TF_ flags, mp2 = PTRACKINFO: cxBorder,
+/// cyBorder, cxGrid, cyGrid, cxKeyboard, cyKeyboard, rclTrack,
+/// rclBoundary, ptlMinTrackSize, ptlMaxTrackSize, fs), sent before the
+/// frame is moved or sized: a program that subclassed the frame changes
+/// the answer to give it other limits, FALSE keeps it where it is.
+fn query_track_info(h: u32, tf: u32, pti: *mut [i32; 19]) -> u32 {
+    if pti.is_null() || !st().desk.exists(h) {
+        return 0;
+    }
+    let min = is_minimized(h);
+    let b = asked_border(h);
+    let thin = border(FCF_BORDER);
+    let line = if min { (0, 0) } else { (b.0.max(thin), b.1.max(thin)) };
+    let (minw, minh) = min_track(h, line);
+    let s = st();
+    let ptr = s.pointer;
+    let p = s.my_queue_mut().map_or(ptr, |q| q.msg_pos);
+    let o = s.desk.origin(h);
+    let Some((x, y, cx, cy, parent)) = s.desk.get(h).map(|w| (w.x, w.y, w.cx, w.cy, w.parent)) else { return 0 };
+    let (pw, ph) = ctl::size(parent);
+    let mut bound = [0, 0, pw, ph];
+    let mut fs = tf;
+    // With the mouse the boundary is where the pointer can go.
+    if tf & (TF_SETPOINTERPOS | 0x100) == 0 {
+        let (px, py) = (p.x - o.x, p.y - o.y);
+        bound = [-px, -py, pw + cx - px, ph + cy - py];
+        fs |= TF_ALLINBOUNDARY;
+    }
+    let ti = [
+        line.0, line.1, 8, 8, crate::scale::px(8), draw::font().height, x, y, x + cx, y + cy, bound[0], bound[1], bound[2], bound[3], minw, minh, 0x7fff, 0x7fff,
+        fs as i32,
+    ];
+    unsafe { pti.write_unaligned(ti) };
+    1
+}
+
+/// The pointer over, or moving, some edges (none: moving it all).
+fn edge_pointer(e: u8, none: u32) -> u32 {
+    use pmwin::sysptr::*;
+    match e {
+        0 => none,
+        1 | 2 => SPTR_SIZEWE,
+        4 | 8 => SPTR_SIZENS,
+        5 | 10 => SPTR_SIZENESW,
+        _ => SPTR_SIZENWSE,
+    }
+}
+
+/// WM_TRACKFRAME (mp1 = TF_ flags), as IBM's FrameTrack: move the frame
+/// (TF_MOVE) or some of its edges with the mouse until the button is up,
+/// or with the arrow keys (TF_SETPOINTERPOS) until Enter or a click,
+/// messages going on meanwhile; Esc puts it back. A program sends it for
+/// a frame without a title bar or a border of PM's. TRUE when it was
+/// moved or sized: the frame is in its new place then.
+fn track_frame(h: u32, tf: u32) -> u32 {
+    let s = st();
+    if s.drag.is_some() || s.desk.get(h).is_none_or(|w| w.style & ws::MAXIMIZED != 0) {
+        return 0;
+    }
+    if s.is_server() {
+        start_drag(h, tf_edges(tf));
+        return 1;
+    }
+    let keys = tf & TF_SETPOINTERPOS != 0;
+    let button = if s.buttons & 1 != 0 { 1 } else { s.buttons & 2 };
+    if !keys && button == 0 {
+        // Released already (the thread came late to the press).
+        return 0;
+    }
+    let ptr = s.pointer;
+    let start = s.my_queue_mut().map_or(ptr, |q| q.msg_pos);
+    let mut ti = [0i32; 19];
+    if send(h, WM_QUERYTRACKINFO, tf, ti.as_mut_ptr() as u32) == 0 || !st().desk.exists(h) {
+        return 0;
+    }
+    let from = Rect::new(ti[6], ti[7], ti[8], ti[9]);
+    let fs = ti[18] as u32;
+    let bound = Rect::new(ti[10], ti[11], ti[12], ti[13]);
+    let limits = Limits {
+        min: (ti[14], ti[15]),
+        max: (ti[16], ti[17]),
+        bound: Some(if fs & TF_ALLINBOUNDARY != 0 { bound } else { Limits::partly(bound, (from.width(), from.height()), (ti[0], ti[1])) }),
+        grid: (fs & TF_GRID != 0).then_some((ti[2], ti[3])),
+    };
+    // Its new place is the active one (not with Ctrl, as on OS/2).
+    if !keys && crate::input::WinGetKeyState(HWND_DESKTOP, 0x0a) & 0x8000 == 0 {
+        win::WinSetActiveWindow(HWND_DESKTOP, h);
+    }
+    let was = st().desk.get(h).map(|w| Rect::new(w.x, w.y, w.x + w.cx, w.y + w.cy));
+    crate::state::modal_begin(TRACKING, h);
+    let done = if keys {
+        track_keys(h, from, fs, &limits, (ti[4].max(1), ti[5].max(1)))
+    } else {
+        track_mouse(h, from, tf_edges(fs), limits, start, button)
+    };
+    crate::state::modal_end();
+    if !done {
+        if let Some(r) = was.filter(|_| st().desk.exists(h)) {
+            show_tracked(h, r, true);
+        }
+        crate::access::outline(None);
+    }
+    (done && st().desk.exists(h)) as u32
+}
+
+/// The next message while a frame is tracked, those that are not the
+/// tracking's dispatched by the caller; None at WM_QUIT (put back).
+fn track_message() -> Option<crate::state::QMsg> {
+    let mut m = crate::state::QMsg::default();
+    loop {
+        if crate::msg::WinGetMsg(1, &mut m, 0, 0, 0) == 0 {
+            crate::msg::WinPostQueueMsg(st().my_queue(), win::WM_QUIT, m.mp1, m.mp2);
+            return None;
+        }
+        if !crate::hooks::msg_filter(&mut m, crate::hooks::MSGF_TRACK) {
+            return Some(m);
+        }
+    }
+}
+
+/// The PM server's input thread has the frame follow the pointer; here
+/// the program's messages go on, and Esc and Enter end it.
+fn track_mouse(h: u32, from: Rect, edges: u8, limits: Limits, start: Point, button: u8) -> bool {
+    let s = st();
+    let (now, buttons) = (s.pointer, s.buttons);
+    s.drag = Some(Drag { hwnd: h, start, orig: (from.left, from.bottom, from.width(), from.height()), edges, limits, button, program: false });
+    s.capture = h;
+    // The tracking catches up with where the pointer is now.
+    if now != start || buttons & button == 0 {
+        track(now, buttons);
+    }
+    while st().drag.as_ref().is_some_and(|d| d.hwnd == h) {
+        let Some(m) = track_message() else {
+            end_drag(h);
+            return false;
+        };
+        if m.msg != WM_CHAR {
+            crate::msg::WinDispatchMsg(1, &m);
+            continue;
+        }
+        let k = Key::from(m.mp1, m.mp2);
+        if !k.up() && k.vk == VK_ESC && st().drag.is_some() {
+            end_drag(h);
+            return false;
+        }
+    }
+    true
+}
+
+/// The arrow keys move the frame, or first choose the edge and then move
+/// it; the pointer moves it too.
+fn track_keys(h: u32, from: Rect, fs: u32, limits: &Limits, key: (i32, i32)) -> bool {
+    use pmwin::track::{BOTTOM, LEFT, RIGHT, TOP};
+    let moving = fs & 0xf == 0xf;
+    let mut edges = tf_edges(fs);
+    let mut d = (0, 0);
+    let mut at: Option<(i32, i32)> = None;
+    let mut cur = from;
+    st().capture = h;
+    let end = loop {
+        if !st().desk.exists(h) {
+            return false;
+        }
+        if st().capture != h {
+            break true;
+        }
+        let Some(m) = track_message() else { break false };
+        match m.msg {
+            win::WM_MOUSEMOVE => {
+                crate::pointer::set_system(edge_pointer(edges, if moving { pmwin::sysptr::SPTR_MOVE } else { pmwin::sysptr::SPTR_SIZE }));
+                if let Some((x, y)) = at.replace((m.x, m.y)).filter(|_| moving || edges != 0) {
+                    d = (d.0 + m.x - x, d.1 + m.y - y);
+                }
+            }
+            WM_BUTTON1DOWN => {}
+            win::WM_BUTTON1UP => break true,
+            WM_CHAR => {
+                let k = Key::from(m.mp1, m.mp2);
+                if k.up() {
+                    continue;
+                }
+                let (across, dir) = match k.vk {
+                    VK_LEFT => (true, -1),
+                    VK_RIGHT => (true, 1),
+                    VK_UP => (false, 1),
+                    VK_DOWN => (false, -1),
+                    VK_NEWLINE | VK_ENTER => break true,
+                    VK_ESC => break false,
+                    _ => continue,
+                };
+                let (low, high) = if across { (LEFT, RIGHT) } else { (BOTTOM, TOP) };
+                if !moving && edges & (low | high) == 0 {
+                    edges |= if dir < 0 { low } else { high };
+                    continue;
+                }
+                if across {
+                    d.0 += dir * key.0;
+                } else {
+                    d.1 += dir * key.1;
+                }
+            }
+            _ => {
+                crate::msg::WinDispatchMsg(1, &m);
+                continue;
+            }
+        }
+        if !moving && edges == 0 {
+            continue;
+        }
+        let r = track::step(from, edges, d, limits);
+        if r != cur {
+            cur = r;
+            show_tracked(h, r, false);
+        }
+        // Not further than it went, so the way back begins at once (but
+        // for a grid's rest).
+        if limits.grid.is_none() {
+            d = (
+                if moving || edges & LEFT != 0 { r.left - from.left } else { r.right - from.right },
+                if moving || edges & BOTTOM != 0 { r.bottom - from.bottom } else { r.top - from.top },
+            );
+        }
+    };
+    if st().capture == h {
+        st().capture = 0;
+    }
+    if end {
+        show_tracked(h, cur, true);
+    }
+    end
 }
 
 /// Which edges of a sizing border a point (frame coordinates) is on.
 pub fn edges_at(h: u32, p: Point) -> u8 {
     let (cx, cy) = ctl::size(h);
-    let k = border(fcf(h)) + 12;
+    let (bx, by) = border_of(h);
+    // (IBM's FrameSizeCtlHitTest: on the border, the corners longer.)
+    if p.x >= bx && p.x < cx - bx && p.y >= by && p.y < cy - by {
+        return 0;
+    }
+    let k = bx.max(by) + 12;
     let mut e = 0;
     if p.x < k {
         e |= 1;
@@ -1247,10 +1579,7 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             1
         }
         WM_QUERYICON => icon(h),
-        WM_TRACKFRAME => {
-            start_drag(h, tf_edges(mp1));
-            1
-        }
+        WM_TRACKFRAME => track_frame(h, mp1 & 0xffff),
         WM_MINMAXFRAME => 0,
         WM_CHAR if is_minimized(h) => {
             let k = Key::from(mp1, mp2);
@@ -1280,15 +1609,8 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
         0x0072..=win::WM_BUTTON3DBLCLK => 0,
         crate::win::WM_MOUSEMOVE => {
-            use pmwin::sysptr::*;
             let e = if fcf(h) & FCF_SIZEBORDER != 0 && ctl::style(h) & (ws::MAXIMIZED | ws::MINIMIZED) == 0 { edges_at(h, ctl::mouse_pos(mp1)) } else { 0 };
-            crate::pointer::set_system(match e {
-                0 => SPTR_ARROW,
-                1 | 2 => SPTR_SIZEWE,
-                4 | 8 => SPTR_SIZENS,
-                5 | 10 => SPTR_SIZENESW,
-                _ => SPTR_SIZENWSE,
-            });
+            crate::pointer::set_system(edge_pointer(e, pmwin::sysptr::SPTR_ARROW));
             1
         }
         WM_ACTIVATE => {
@@ -1309,8 +1631,23 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
         WM_UPDATEFRAME => {
             layout(h);
+            // (mp1: the FCF_ flags of what changed.)
+            if mp1 & (FCF_SIZEBORDER | FCF_DLGBORDER | FCF_BORDER) != 0 {
+                sysmenu_state(h);
+                ctl::invalidate(h);
+            }
             0
         }
+        WM_SETBORDERSIZE => set_border_size(h, mp1 as i32, mp2 as i32),
+        WM_QUERYBORDERSIZE => {
+            if mp1 == 0 {
+                return 0;
+            }
+            let (cx, cy) = border_of(h);
+            unsafe { (mp1 as *mut [i32; 2]).write_unaligned([cx, cy]) };
+            1
+        }
+        WM_QUERYTRACKINFO => query_track_info(h, mp1 & 0xffff, mp2 as *mut [i32; 19]),
         // A frame given the focus passes it on to the window that had it
         // last (QWL_HWNDFOCUSSAVE), else to its client.
         crate::win::WM_SETFOCUS if mp2 & 0xffff != 0 => {
@@ -1354,6 +1691,13 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                 SC_HIDE => hide(h),
                 SC_APPMENU => menu::start_bar(WinWindowFromID(h, FID_MENU)),
                 SC_SYSMENU => menu::start_bar(WinWindowFromID(h, FID_SYSMENU)),
+                // With the keyboard, as IBM's FrameSysCommand.
+                SC_MOVE if ctl::style(h) & ws::MAXIMIZED == 0 => {
+                    send(h, WM_TRACKFRAME, TF_SETPOINTERPOS | tf_flags(0), 0);
+                }
+                SC_SIZE if ctl::style(h) & (ws::MAXIMIZED | ws::MINIMIZED) == 0 && fcf(h) & FCF_SIZEBORDER != 0 => {
+                    send(h, WM_TRACKFRAME, TF_SETPOINTERPOS, 0);
+                }
                 _ => {}
             }
             0

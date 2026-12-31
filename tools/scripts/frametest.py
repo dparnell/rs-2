@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """FRAME32 (or FRAME64) in a VM with the mouse driven over QMP: drags of
 a title bar and a border the program draws itself, and double clicks
-(docs/WIN32.md, "Windows without a frame"). Needs `cargo xtask build`.
+(docs/WIN32.md, "Windows without a frame"); PMXTEST: the same with a PM
+program (docs/PM.md, "Moving and sizing"). Needs `cargo xtask build`.
 
-usage: python3 -I tools/scripts/frametest.py [FRAME32|FRAME64]
-The run's files are in work/run-frame32 (serial.log, title.png...);
+usage: python3 -I tools/scripts/frametest.py [FRAME32|FRAME64|PMXTEST]
+The run's files are in work/run-mouse-frame32 (serial.log, title.png...);
 ends with 0 when every check passed."""
 import json, os, re, signal, socket, subprocess, sys, tempfile, time
 
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 prog = sys.argv[1] if len(sys.argv) > 1 else 'FRAME32'
-run = f'{root}/work/run-{prog.lower()}'
+run = f'{root}/work/run-mouse-{prog.lower()}'
 os.makedirs(run, exist_ok=True)
 log = run + '/serial.log'
 if os.path.exists(log):
     os.remove(log)
 vm = subprocess.Popen(['cargo', 'xtask', 'run', '--built', '--headless', '--usb-tablet', '--timeout', '110',
-                       '--init', f'RS2\\{prog}.EXE MOUSE'], cwd=root, env=dict(os.environ, RS2_RUN_DIR=run),
+                       '--init', f'RS2\\{prog}.EXE ' + ('TRACK' if prog == 'PMXTEST' else 'MOUSE')], cwd=root, env=dict(os.environ, RS2_RUN_DIR=run),
                       stdout=open(run + '/xtask.log', 'w'), stderr=subprocess.STDOUT, start_new_session=True)
 qmp = None
 
@@ -62,7 +63,18 @@ def button(down):
     time.sleep(.1)
 
 
-def drag(x, y, to_x, to_y):
+def keys(*names):
+    for n in names:
+        for d in (True, False):
+            q('input-send-event', events=[{'type': 'key', 'data': {'down': d, 'key': {'type': 'qcode', 'data': n}}}])
+            time.sleep(.1)
+
+
+def esc():
+    keys('esc')
+
+
+def drag(x, y, to_x, to_y, held=lambda: None):
     move(x - 5, y)
     move(x, y)
     button(True)
@@ -70,6 +82,7 @@ def drag(x, y, to_x, to_y):
     for i in range(1, 6):
         move(x + (to_x - x) * i // 5, y + (to_y - y) * i // 5)
     time.sleep(.2)
+    held()
     button(False)
 
 
@@ -90,6 +103,16 @@ STEPS = {
     'outline': lambda: drag(400, 160, 420, 180),
     'title2': lambda: drag(400, 165, 440, 205),
     'corner': lambda: drag(638, 488, 500, 350),
+    'sizekeys': lambda: keys('right', 'right', 'right', 'right', 'ret'),
+    'movekeys': lambda: keys('left', 'left', 'esc'),
+    # PMXTEST (its y goes up from 768).
+    'pmove': lambda: drag(300, 368, 380, 328),
+    'psize': lambda: drag(600, 368, 900, 368),
+    'pesc': lambda: drag(400, 368, 460, 300, esc),
+    'poutline': lambda: drag(400, 368, 360, 388),
+    'pescline': lambda: drag(400, 368, 460, 300, esc),
+    'pcorner': lambda: drag(598, 566, 300, 350),
+    'ptitle': lambda: drag(340, 278, 400, 308),
     'double': lambda: double(400, 190),
     'again': lambda: double(400, 10),
 }
@@ -97,9 +120,9 @@ done, text, start = set(), '', time.time()
 while vm.poll() is None and time.time() - start < 125:
     time.sleep(.2)
     text = open(log, 'rb').read().decode('latin1') if os.path.exists(log) else ''
-    if 'frame32 done' in text or 'PANIC' in text:
+    if ' done: ' in text or 'PANIC' in text:
         break
-    for name in re.findall(r'frame32 ready: (\w+)', text):
+    for name in re.findall(r'(?:frame32|pmxtest) ready: (\w+)', text):
         if name not in done:
             done.add(name)
             width, height = size()
@@ -108,6 +131,6 @@ while vm.poll() is None and time.time() - start < 125:
 if vm.poll() is None:
     os.killpg(vm.pid, signal.SIGTERM)
     vm.wait()
-lines = re.findall(r'frame32 (?:FAILED|done).*', text)
+lines = re.findall(r'(?:frame32 (?:FAILED|done)|FAIL |pmxtest done).*', text)
 print(f'{prog}, {time.time() - start:.0f} s:', *(lines or ['no result, see ' + log]), sep='\n')
 sys.exit(not re.search(r'done: 0 failure', text))
