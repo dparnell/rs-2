@@ -626,13 +626,24 @@ colours and code analysis, saving, a JDK added from disk, building a Java
 project and running it with its output in the Run window, debugging it (a
 breakpoint, the stack and variables, a step, resuming), the terminal (a
 prompt, `dir` with a long listing, a Java program, Ctrl+C, another window
-size, `exit`), leaving the IDE with Alt+F4.
+size, `exit`), leaving the IDE with Alt+F4, and the built-in browser: the
+preview beside a Markdown file with its links, and an HTML page with a
+script and SVG (View, Open in Browser, IDE Browser).
 
 **The terminal** needs one setting: Settings, Tools, Terminal, Shell path:
 `cmd.exe`. IntelliJ's own choice on Windows is always `powershell.exe`,
 which rs2 does not have, and the tab then stays empty. (The drop-down
 beside the tabs offers only shells it finds on the PATH inside
 `%SystemRoot%`, so not rs2's CMD.)
+
+**The built-in browser** is Chromium 150 (JCEF) in processes of its own
+(`cef_server.exe`), which hand the IDE their pictures through shared
+memory. The IDE gives it a time to start, too short for an emulated
+processor: there add
+`-Dide.browser.jcef.out-of-process.startup_test.timeout_sec=900` with Help,
+Edit Custom VM Options. In QEMU without hardware virtualization a preview
+comes some 17 minutes after the IDE's start. With it open, 1.9 of 6 GB of
+memory were free.
 
 What it needed of rs2, for other programs of this size:
 
@@ -647,7 +658,11 @@ What it needed of rs2, for other programs of this size:
 - a DLL's thread-local data in threads that were there before it;
 - pseudo consoles ("The console" in [WIN32.md](WIN32.md)) for the terminal,
   and for its emulator (libghostty-vt, written in Zig) NTDLL's own memory
-  and file calls and C99's float functions.
+  and file calls and C99's float functions;
+- for Chromium, a DLL of 260 MB in ten processes without ten copies (a
+  DLL's own data, in [ARCHITECTURE.md](ARCHITECTURE.md)), shared memory
+  that stays until a process is gone, DirectWrite, and connect as Windows
+  does it.
 
 Running it in QEMU without hardware virtualization: use
 `-accel tcg,thread=single`. With one host thread for each processor QEMU
@@ -663,8 +678,9 @@ Known gaps:
   Direct3D 11, and its GPU process ends and leaves the work to the
   processor. It asks KERNEL32.DLL's version resource which Windows it is
   on, and rs2 answers a Chromium with Windows 10's; it refuses 7.
-- The background program for JetBrains accounts (jetbrainsd) starts but
-  does not answer the IDE, which gives up after ten tries.
+- The background program for JetBrains accounts (jetbrainsd) runs and
+  answers its launcher. The IDE's first question to it failed with a socket
+  error; no later one is in the log, so whether the two talk is not known.
 - Nothing that needs a JetBrains account or a subscription was tried, and
   no Git, Maven or Gradle.
 
