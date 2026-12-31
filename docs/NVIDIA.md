@@ -144,6 +144,8 @@ from the [stick](#in-a-virtual-machine-with-the-real-card), Secure Boot on,
 | Copies, and a page fault on purpose | pass; the fault stops its own channel only |
 | GPUT64 /VK, VKDEMO64 and GLDEMO64 /SELFTEST | 94 checks pass, 0 failures; "zink Vulkan 1.4 (NVIDIA GeForce RTX 4050 Laptop GPU (NVK AD107))" |
 | VKDEMO64 /SCENE | 100 frames in 1456 ms at 1144 x 690 |
+| The screen's trial, nothing attached | passed at 1920x1080: 120 flips of 16666666 ns, checksums |
+| A 4K monitor on HDMI (AORUS FO32U2P) | found by GSP-RM, EDID read; 3840x2160 at 30 Hz, the trial passed; VKDEMO64 /SCENE /FULL 297 page flips. The HDMI port hangs on the NVIDIA GPU, the built-in panels on Intel's |
 
 What the card showed that the sources did not say:
 
@@ -151,6 +153,9 @@ What the card showed that the sources did not say:
   registers give `badf5620` until the driver has reset it.
 - Sleeping returns at once while rs2 shuts down, so a wait that counts its
   sleeps is over in no time. FWSEC then seemed not to end. Waits go by the clock.
+- The core channel's update that gives the windows to their heads must not take
+  a window along (GSP-RM: error 56, method 0x200, code 0x25). It goes first, on
+  its own, as in NVIDIA's driver and nouveau.
 
 ## Stages
 
@@ -264,7 +269,7 @@ frame is presented by NVK's window code, as a Vulkan program's is, so
 
 ### Open about the screen
 
-Not tried: a monitor on HDMI (its EDID, HDMI's extra packets), built-in
+Not tried: built-in
 panels, and taking over from the firmware's framebuffer on a PC that rs2 runs
 on directly. Not built: HDMI above 340 MHz (4K at 60 Hz without 4:2:0),
 compression, DisplayPort hubs, sound over HDMI, several screens, and
