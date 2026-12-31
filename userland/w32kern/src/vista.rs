@@ -466,6 +466,10 @@ pub unsafe extern "stdcall" fn SetFileInformationByHandle(h: u32, class: u32, bu
                 if crate::file::set_doomed(h, *buf != 0) { TRUE } else { fail(err::INVALID_HANDLE, FALSE) }
             }
             5 if size >= 8 => TRUE,
+            // FileDispositionInfoEx: FILE_DISPOSITION_FLAG_DELETE is bit 0.
+            21 if size >= 4 => {
+                if crate::file::set_doomed(h, *buf & 1 != 0) { TRUE } else { fail(err::INVALID_HANDLE, FALSE) }
+            }
             6 if size >= 8 => {
                 let end = (buf as *const i64).read_unaligned();
                 let mut was = 0i64;

@@ -47,6 +47,24 @@ struct Request {
     done: u32,
     ov: usize,
     tid: u32,
+    /// ReadFileEx's or WriteFileEx's completion routine: called in thread
+    /// `tid`'s alertable wait; the OVERLAPPED's hEvent is the program's.
+    routine: usize,
+}
+
+impl Request {
+    /// Ended after it was pending: tell of it.
+    fn finish(&self, rc: u32) {
+        if self.routine == 0 {
+            return unsafe { overlapped_done(self.hf, self.ov, rc, self.done) };
+        }
+        let p = self.ov as *mut usize;
+        unsafe {
+            p.add(1).write(self.done as usize);
+            p.write_volatile(status_of(rc));
+        }
+        crate::sync::queue_completion_for(self.tid, self.routine, win_error(rc), self.done, self.ov);
+    }
 }
 
 /// The OS/2 handles of such pipes, and what is pending for them.
@@ -121,6 +139,34 @@ fn attempt(r: &mut Request) -> Option<u32> {
     }
 }
 
+/// ReadFileEx and WriteFileEx: TRUE once the transfer has begun, its end
+/// told by the routine alone.
+pub fn with_routine(write: bool, hf: u32, buf: usize, n: u32, ov: usize, routine: usize) -> i32 {
+    let what = if write { What::Write } else { What::Read };
+    let mut r = Request { hf, what, buf, n, done: 0, ov, tid: crate::sync::GetCurrentThreadId(), routine };
+    let ended = PENDING.with(|v| {
+        if !v.iter().any(|x| x.hf == hf && x.what == what) {
+            if let Some(rc) = attempt(&mut r) {
+                return Some((rc, r));
+            }
+        }
+        unsafe {
+            (ov as *mut usize).add(1).write(0);
+            (ov as *mut usize).write_volatile(STATUS_PENDING);
+        }
+        v.push(r);
+        None
+    });
+    if let Some((rc, r)) = ended {
+        if rc != 0 && rc != err::MORE_DATA {
+            return fail(win_error(rc), FALSE);
+        }
+        r.finish(rc);
+    }
+    crate::set_error(0);
+    TRUE
+}
+
 /// A new request: TRUE or its error when it ends at once.
 fn submit(mut r: Request, count: *mut u32) -> i32 {
     let (hf, ov) = (r.hf, r.ov);
@@ -135,7 +181,7 @@ fn submit(mut r: Request, count: *mut u32) -> i32 {
             p.add(1).write(0);
             p.write_volatile(STATUS_PENDING);
             let ev = p.add(OV_EVENT).read() as u32 & !1;
-            if ev != 0 {
+            if ev != 0 && r.routine == 0 {
                 crate::sync::ResetEvent(ev);
             }
         }
@@ -159,7 +205,7 @@ fn end(rc: u32, f: impl Fn(&Request) -> bool) -> bool {
         }
     });
     for r in &gone {
-        unsafe { overlapped_done(r.hf, r.ov, rc, r.done) };
+        r.finish(rc);
     }
     !gone.is_empty()
 }
@@ -189,7 +235,7 @@ extern "stdcall" fn retry(sem: usize) -> u32 {
                 None
             });
             let Some((r, rc)) = next else { break };
-            unsafe { overlapped_done(r.hf, r.ov, rc, r.done) };
+            r.finish(rc);
             // (Requests may have gone from before it.)
             from = 0;
         }
@@ -202,7 +248,7 @@ fn waiting(what: What, hf: u32, buf: usize, n: u32, count: *mut u32) -> i32 {
     let ev = crate::sync::CreateEventA(0, 1, 0, core::ptr::null());
     ov[OV_EVENT] = ev;
     let p = ov.as_mut_ptr() as usize;
-    let mut r = submit(Request { hf, what, buf, n, done: 0, ov: p, tid: crate::sync::GetCurrentThreadId() }, count);
+    let mut r = submit(Request { hf, what, buf, n, done: 0, ov: p, tid: crate::sync::GetCurrentThreadId(), routine: 0 }, count);
     if r == FALSE && crate::last_error() == IO_PENDING {
         r = result(p, count, true);
     }
@@ -219,7 +265,7 @@ fn request(what: What, hf: u32, buf: usize, n: u32, count: *mut u32, ov: usize) 
     if ov == 0 {
         return waiting(what, hf, buf, n, count);
     }
-    submit(Request { hf, what, buf, n, done: 0, ov, tid: crate::sync::GetCurrentThreadId() }, count)
+    submit(Request { hf, what, buf, n, done: 0, ov, tid: crate::sync::GetCurrentThreadId(), routine: 0 }, count)
 }
 
 pub fn read(hf: u32, buf: *mut u8, n: u32, count: *mut u32, ov: usize) -> i32 {

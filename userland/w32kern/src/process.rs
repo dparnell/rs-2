@@ -942,6 +942,9 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     if b.starts_with(b"API-MS-WIN-CRT-") {
         return Some(b"W32CRT");
     }
+    if b.starts_with(b"API-MS-WIN-CORE-WINRT-") {
+        return Some(b"W32OLE");
+    }
     if b.starts_with(b"API-MS-WIN-CORE-") {
         return Some(b"W32KERN");
     }
@@ -953,7 +956,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
         // IDispatch while converting an SLTG library here).
-        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
+        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" | b"COMBASE" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),

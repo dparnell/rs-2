@@ -64,6 +64,13 @@ DLLS = [
     ("NDDEAPI", "nddeapi"),
     ("BCRYPT", "bcrypt"), ("DWMAPI", "dwmapi"), ("PROPSYS", "propsys"),
     ("NCRYPT", "ncrypt"), ("WINSCARD", "winscard"), ("DBGENG", "dbgeng"),
+    # What programs of today import (Rust's with egui and wgpu: docs/WIN64.md,
+    # "ArtCraft"). COMBASE has the Windows Runtime's functions (the loader
+    # takes api-ms-win-core-winrt-* for it); WINDOWS is what is left of
+    # "windows.data.pdf.dll" as a module name.
+    ("UIAUTOMATIONCORE", "uiautomationcore"), ("DXGI", "dxgi"), ("D3D11", "d3d11"),
+    ("D2D1", "d2d1"), ("DWRITE", "dwrite"), ("PRNTVPT", "prntvpt"), ("SHCORE", "shcore"),
+    ("COMBASE", "runtimeobject"), ("WINDOWS", "windows.data.pdf"),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,
@@ -163,6 +170,12 @@ def fail_value(dll, name, ty):
     # (IE 5's IERNONCE stops at each failure with a message box).
     if name in ("DllRegisterServer", "DllUnregisterServer", "DllInstall"):
         return 0
+    # No program is a packaged one: APPMODEL_ERROR_NO_PACKAGE (0 says it is).
+    if re.fullmatch(r"GetCurrent(Package\w+|ApplicationUserModelId)", name):
+        return 15700
+    # REGDB_E_CLASSNOTREG, as Windows before 8 has none of the classes.
+    if name in ("RoGetActivationFactory", "RoActivateInstance"):
+        return 0x80040154
     if ty == "HRESULT":
         return E_NOTIMPL
     if ty == "NTSTATUS":

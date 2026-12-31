@@ -333,11 +333,17 @@ unsafe fn with_completion(ov: *mut u32, done: u32, f: impl FnOnce(*mut u32) -> i
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: usize) -> i32 {
+    if let Some(hf) = handles::file(h).filter(|&hf| crate::overlapped::is(hf) && !ov.is_null()) {
+        return crate::overlapped::with_routine(false, hf, buf as usize, n, ov as usize, done);
+    }
     unsafe { with_completion(ov, done as u32, |got| ReadFile(h, buf, n, got, ov as usize)) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: usize) -> i32 {
+    if let Some(hf) = handles::file(h).filter(|&hf| crate::overlapped::is(hf) && !ov.is_null()) {
+        return crate::overlapped::with_routine(true, hf, buf as usize, n, ov as usize, done);
+    }
     unsafe { with_completion(ov, done as u32, |got| WriteFile(h, buf, n, got, ov as usize)) }
 }
 

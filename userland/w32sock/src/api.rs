@@ -101,6 +101,9 @@ pub unsafe extern "stdcall" fn accept(s: u32, addr: *mut u8, len: *mut i32) -> u
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn closesocket(s: u32) -> i32 {
+    if crate::dup::close(s) {
+        return 0;
+    }
     crate::ovl::closing(s);
     crate::events::forget(s);
     crate::unix::forget(s);

@@ -3263,7 +3263,8 @@ pub extern "stdcall" fn CopyIcon(h: u32) -> usize {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateIcon(_hi: usize, w: i32, h: i32, planes: u32, bpp: u32, and: *const u8, xor: *const u8) -> usize {
-    crate::handle(crate::icon::create(w, h, planes as u16, bpp as u16, and, xor) as u32)
+    // (BYTEs: on x64 the rest of their registers is anything.)
+    crate::handle(crate::icon::create(w, h, planes as u8 as u16, bpp as u8 as u16, and, xor) as u32)
 }
 
 /// CreateIconIndirect(ICONINFO: fIcon, xHotspot, yHotspot, hbmMask,

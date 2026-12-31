@@ -568,7 +568,12 @@ pub(super) fn stub(imports: &mut Imports, dll: &str, name: &str, load: Load) -> 
             imports.index(super::STUB_DLL).ok_or(err::PROC_NOT_FOUND)?
         }
     };
-    imports.target(i, ImportBy::Name(&alloc::format!("{}.{name}", super::module_name(dll))))
+    let dll = super::module_name(super::api_set(dll));
+    match imports.target(i, ImportBy::Name(&alloc::format!("{dll}.{name}"))) {
+        // COMBASE has most of OLE32's functions too.
+        Err(_) if dll == "COMBASE" => imports.target(i, ImportBy::Name(&alloc::format!("OLE32.{name}"))),
+        t => t,
+    }
 }
 
 /// How W32STUB or W32CRT is loaded: the 32- or the 64-bit one.

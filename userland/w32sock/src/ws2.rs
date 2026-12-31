@@ -11,12 +11,18 @@ const WSA_INVALID_EVENT: usize = 0;
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xc800_0006;
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASocketA(af: i32, ty: i32, proto: i32, _info: usize, _g: u32, _flags: u32) -> usize {
+pub extern "stdcall" fn WSASocketA(af: i32, ty: i32, proto: i32, info: usize, _g: u32, _flags: u32) -> usize {
+    if let Some(s) = crate::dup::socket(info) {
+        return s;
+    }
     api::socket(af, ty, proto)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WSASocketW(af: i32, ty: i32, proto: i32, _info: usize, _g: u32, _flags: u32) -> usize {
+pub extern "stdcall" fn WSASocketW(af: i32, ty: i32, proto: i32, info: usize, _g: u32, _flags: u32) -> usize {
+    if let Some(s) = crate::dup::socket(info) {
+        return s;
+    }
     api::socket(af, ty, proto)
 }
 
