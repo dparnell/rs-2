@@ -65,13 +65,13 @@ pub unsafe extern "C" fn Rs2W32StubDll(name: *const u8) -> u32 {
 /// null.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2W32StubDllName(i: u32) -> *const u8 {
-    static NAMES: [[u8; 16]; 64] = {
-        let mut out = [[0u8; 16]; 64];
+    static NAMES: [[u8; 24]; 96] = {
+        let mut out = [[0u8; 24]; 96];
         let mut i = 0;
-        while i < table::STUB_DLLS.len() && i < 64 {
+        while i < table::STUB_DLLS.len() && i < 96 {
             let b = table::STUB_DLLS[i].as_bytes();
             let mut j = 0;
-            while j < b.len() && j < 15 {
+            while j < b.len() && j < 23 {
                 out[i][j] = b[j];
                 j += 1;
             }

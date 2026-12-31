@@ -1415,6 +1415,17 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DDRAW", STUB_DLL),
     ("DSOUND", STUB_DLL),
     ("DINPUT", STUB_DLL),
+    // (windows.data.pdf.dll is WINDOWS as a module name.)
+    ("UIAUTOMATIONCORE", STUB_DLL),
+    ("DXGI", STUB_DLL),
+    ("D3D11", STUB_DLL),
+    ("D2D1", STUB_DLL),
+    ("DWRITE", STUB_DLL),
+    ("PRNTVPT", STUB_DLL),
+    ("SHCORE", STUB_DLL),
+    ("WINDOWS", STUB_DLL),
+    // COM, and the Windows Runtime (whose functions are stubs).
+    ("COMBASE", "W32OLE"),
 ];
 
 /// W32STUB, the Win32 layer's polite stubs: "DLL.Function" for every
@@ -1434,10 +1445,23 @@ pub fn prefer_installed(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The DLL behind an API set that is not W32CRT's or W32KERN's (the
+/// Windows Runtime's, the shell's), else `name` itself.
+pub fn api_set(name: &str) -> &str {
+    let has = |p: &str| name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+    if has("api-ms-win-core-winrt-") {
+        "COMBASE"
+    } else if has("api-ms-win-shcore-") {
+        "SHCORE"
+    } else {
+        name
+    }
+}
+
 /// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
 /// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
-    let m = module_name(name);
+    let m = module_name(api_set(name));
     m.starts_with("API-MS-WIN-CRT-") || m.starts_with("API-MS-WIN-CORE-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
 }
 
@@ -1446,7 +1470,7 @@ pub fn win32_system(name: &str) -> bool {
 /// W32CRT, KERNEL32's, `api-ms-win-core-*`, W32KERN), else the module
 /// name.
 pub fn win32_import(name: &str) -> String {
-    let m = module_name(name);
+    let m = module_name(api_set(name));
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
     }

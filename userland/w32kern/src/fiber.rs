@@ -148,6 +148,11 @@ pub extern "stdcall" fn ConvertThreadToFiberEx(param: usize, _flags: u32) -> usi
 }
 
 #[unsafe(no_mangle)]
+pub extern "stdcall" fn IsThreadAFiber() -> i32 {
+    (teb_ptr(TEB_FIBER) >= 0x10000) as i32
+}
+
+#[unsafe(no_mangle)]
 pub extern "stdcall" fn ConvertFiberToThread() -> i32 {
     let p = teb_ptr(TEB_FIBER);
     if p < 0x10000 {

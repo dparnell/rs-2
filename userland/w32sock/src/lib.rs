@@ -34,6 +34,7 @@ extern crate os2;
 mod afd;
 mod api;
 mod db;
+mod dup;
 mod events;
 mod iphlp;
 mod ovl;
