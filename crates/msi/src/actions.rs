@@ -1713,6 +1713,7 @@ fn remove_existing(se: &mut Session, host: &mut dyn Host) -> u32 {
             host.log(&format!("RemoveExistingProducts: {} (registration only)", p));
             let up = host.reg_get(HKLM, &format!("{}\\{}", PRODUCTS, p), "UpgradeCode").map_or(String::new(), |v| v.text());
             unadvertise(host, &p, &up);
+            host.reg_delete_value(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &p);
             host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, p));
             if se.views {

@@ -576,6 +576,7 @@ fn x64_package() {
         ("CostFinalize", 1000),
         ("InstallValidate", 1400),
         ("InstallInitialize", 1500),
+        ("RemoveExistingProducts", 1550),
         ("ProcessComponents", 1600),
         ("RemoveRegistryValues", 2600),
         ("RemoveShortcuts", 3200),
@@ -633,7 +634,16 @@ fn x64_package() {
             };
         }
     };
+    // An older version is registered: it is found and its registration goes.
+    let old = "{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F60}";
+    let code = "{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F68}";
+    for (k, n, v) in [(format!("{}\\{old}", actions::PRODUCTS), "VersionString", "1.0.0"), (format!("{}\\{old}", actions::PRODUCTS), "UpgradeCode", code), (format!("{}\\{code}", actions::UPGRADE_CODES), old, "")] {
+        h.reg.insert((host::HKLM, k.to_lowercase(), n.to_lowercase()), host::RegVal::Sz(v.into()));
+    }
     assert_eq!(run(&mut h, &[]), 0, "log {:?}", h.log);
+    let left: Vec<_> = h.reg.keys().filter(|k| k.1.contains(&old.to_lowercase()) || k.2.contains(&old.to_lowercase())).collect();
+    assert!(left.is_empty(), "left of the old version: {left:?}");
+    h.log.clear();
     let exe = out.join("C/Program Files/T64/T64.EXE");
     let txt = out.join("C/Program Files (x86)/T64/NOTE.TXT");
     let lnk = out.join("C/DESKTOP/Start Menu/Programs/x64 Test/T64.lnk");
