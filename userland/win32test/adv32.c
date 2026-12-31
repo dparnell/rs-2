@@ -160,6 +160,36 @@ static void security(void)
         && use == SidTypeUser && n == strlen(name));
     check("TokenElevation", GetTokenInformation(t, TokenElevation, &el, sizeof el, &ret) && el.TokenIsElevated);
     {
+        /* A token lowered to medium integrity, and a process with it (as
+         * JetBrains' jetbrainsd starts itself). */
+        static BYTE lb[64];
+        TOKEN_MANDATORY_LABEL *l = (TOKEN_MANDATORY_LABEL *)lb;
+        SID_IDENTIFIER_AUTHORITY sa = { { 0, 0, 0, 0, 0, 16 } };
+        TOKEN_MANDATORY_LABEL m = { { 0, SE_GROUP_INTEGRITY } };
+        HANDLE low = 0;
+        WCHAR me[MAX_PATH], cmd[MAX_PATH + 20];
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi = { 0 };
+        DWORD code = 0;
+        check("TokenIntegrityLevel: high", GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x3000);
+        AllocateAndInitializeSid(&sa, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &m.Label.Sid);
+        check("... of a token made medium", DuplicateTokenEx(t, MAXIMUM_ALLOWED, 0, SecurityImpersonation, TokenPrimary, &low)
+            && SetTokenInformation(low, TokenIntegrityLevel, &m, sizeof m + GetLengthSid(m.Label.Sid))
+            && GetTokenInformation(low, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x2000);
+        check("... and not the other", GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x3000);
+        GetModuleFileNameW(0, me, MAX_PATH);
+        wsprintfW(cmd, L"\"%s\" integrity", me);
+        if (CreateProcessWithTokenW(low, 0, me, cmd, 0, 0, 0, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 20000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+        check("CreateProcessWithTokenW: the program and what it starts have it", code == 0x22);
+        FreeSid(m.Label.Sid);
+        CloseHandle(low);
+    }
+    {
         /* The groups of a user logged on at the screen: MAPI looks for
          * INTERACTIVE, else it takes itself for a service. */
         static BYTE gbuf[512];
@@ -6672,8 +6702,34 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
     X(ext_clip); X(queue_status); X(polygon_fill); X(icon_sizes); X(services); X(logon); \
     X(msxml); X(msxml_late); X(msxml_xslt); X(msxml_errors); X(msxml_valid); X(oracle_needs);
 
+/* Its integrity level >> 12, and in the upper digit its child's. */
+static int integrity_child(int more)
+{
+    BYTE lb[64];
+    char me[MAX_PATH], cmd[MAX_PATH + 20];
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    HANDLE t;
+    DWORD ret, r, c = 0;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t);
+    if (!GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret))
+        return 0;
+    r = *GetSidSubAuthority(((TOKEN_MANDATORY_LABEL *)lb)->Label.Sid, 0) >> 12;
+    if (!more || GetEnvironmentVariableA("RS2_INTEGRITY", cmd, 20))
+        return r;
+    GetModuleFileNameA(0, me, MAX_PATH);
+    wsprintfA(cmd, "\"%s\" integrity2", me);
+    if (CreateProcessA(me, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 20000);
+        GetExitCodeProcess(pi.hProcess, &c);
+    }
+    return r | c << 4;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strncmp(argv[1], "integrity", 9))
+        return integrity_child(!argv[1][9]);
     char b[80];
     if (argc > 1 && strcmp(argv[1], "comserver") == 0)
         return comserver();

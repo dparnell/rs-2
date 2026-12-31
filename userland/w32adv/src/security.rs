@@ -65,7 +65,26 @@ pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: 
         return FALSE;
     }
     unsafe { *h = t };
+    // (The handle's value may have been another token's.)
+    LEVELS.with(|v| v.retain(|e| e.0 != t as u32));
     TRUE
+}
+
+/// The tokens whose integrity level was set (SetTokenInformation), and it:
+/// all that tokens differ in. A process made with one has the level.
+static LEVELS: crate::Global<Vec<(u32, u32)>> = crate::Global::new(Vec::new());
+
+fn level(token: u32) -> u32 {
+    LEVELS.with(|v| v.iter().find(|e| e.0 == token).map(|e| e.1)).unwrap_or_else(|| unsafe { Rs2W32Integrity() })
+}
+
+unsafe fn duplicate(token: u32, h: *mut usize) -> i32 {
+    let had = LEVELS.with(|v| v.iter().find(|e| e.0 == token).map(|e| e.1));
+    let r = unsafe { OpenProcessToken(0, 0, h) };
+    if let (TRUE, Some(l)) = (r, had) {
+        LEVELS.with(|v| v.push((unsafe { *h } as u32, l)));
+    }
+    r
 }
 
 /// Whether the thread impersonates (the TEB's IsImpersonating; RPCRT4's
@@ -94,13 +113,13 @@ pub extern "stdcall" fn SetThreadToken(thread: usize, token: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DuplicateToken(_token: u32, _level: u32, h: *mut usize) -> i32 {
-    unsafe { OpenProcessToken(0, 0, h) }
+pub unsafe extern "stdcall" fn DuplicateToken(token: u32, _level: u32, h: *mut usize) -> i32 {
+    unsafe { duplicate(token, h) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn DuplicateTokenEx(_token: u32, _access: u32, _attrs: usize, _level: u32, _ty: u32, h: *mut usize) -> i32 {
-    unsafe { OpenProcessToken(0, 0, h) }
+pub unsafe extern "stdcall" fn DuplicateTokenEx(token: u32, _access: u32, _attrs: usize, _level: u32, _ty: u32, h: *mut usize) -> i32 {
+    unsafe { duplicate(token, h) }
 }
 
 #[unsafe(no_mangle)]
@@ -114,7 +133,26 @@ pub extern "stdcall" fn RevertToSelf() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetTokenInformation(_token: u32, _class: u32, _buf: usize, _len: u32) -> i32 {
+pub extern "stdcall" fn SetTokenInformation(token: u32, class: u32, buf: usize, len: u32) -> i32 {
+    // TokenIntegrityLevel: a TOKEN_MANDATORY_LABEL with S-1-16-n. One can
+    // only be lowered.
+    if class == 25 {
+        if buf == 0 || (len as usize) < size_of::<usize>() {
+            return fail(err::INVALID_PARAMETER, FALSE);
+        }
+        let sid = unsafe { (buf as *const *const u8).read_unaligned() };
+        if sid.is_null() || unsafe { *sid.add(7) != 16 || *sid.add(1) != 1 } {
+            return fail(1337, FALSE); // ERROR_INVALID_SID
+        }
+        let to = unsafe { (sid.add(8) as *const u32).read_unaligned() };
+        if to > level(token) {
+            return fail(1314, FALSE); // ERROR_PRIVILEGE_NOT_HELD
+        }
+        LEVELS.with(|v| {
+            v.retain(|e| e.0 != token);
+            v.push((token, to));
+        });
+    }
     TRUE
 }
 
@@ -170,7 +208,7 @@ const SID0: u32 = u32::MAX;
 const SE_GROUP_DEFAULT: u32 = 7; // mandatory, enabled by default, enabled
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetTokenInformation(_token: u32, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetTokenInformation(token: u32, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> i32 {
     unsafe {
         match class {
             // TokenUser: SID_AND_ATTRIBUTES.
@@ -198,9 +236,20 @@ pub unsafe extern "stdcall" fn GetTokenInformation(_token: u32, class: u32, buf:
             10 => with_sids(buf, len, ret, &[1, 0, 0x1_0000, 0, u32::MAX - 100, 0x7fff_ffff, 1, 0, 0, 0, 4, 0, 1, 0], &[]),
             // TokenRestrictedSids: none; TokenSessionId.
             11 | 12 => with_sids(buf, len, ret, &[0], &[]),
-            // TokenElevationType: TokenElevationTypeDefault; TokenElevation: yes.
+            // TokenElevationType: TokenElevationTypeDefault (there is no
+            // other token to go to: TokenLinkedToken,
+            // ERROR_NO_SUCH_LOGON_SESSION); TokenElevation: unless lowered.
             18 => with_sids(buf, len, ret, &[1], &[]),
-            20 => with_sids(buf, len, ret, &[1], &[]),
+            19 => fail(1312, FALSE),
+            20 => with_sids(buf, len, ret, &[(level(token) >= 0x3000) as u32], &[]),
+            // TokenVirtualizationEnabled, TokenUIAccess, TokenIsAppContainer.
+            24 | 26 | 29 => with_sids(buf, len, ret, &[0], &[]),
+            // TokenIntegrityLevel: S-1-16-n, SE_GROUP_INTEGRITY.
+            25 => {
+                let mut sid = [1u8, 1, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0];
+                sid[8..].copy_from_slice(&level(token).to_le_bytes());
+                with_sids(buf, len, ret, &[SID0, 0x20], &[&sid])
+            }
             _ => fail(err::INVALID_PARAMETER, FALSE),
         }
     }
@@ -997,25 +1046,38 @@ pub extern "stdcall" fn AbortSystemShutdownW(_machine: usize) -> i32 {
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateProcessA"]
     fn k_CreateProcessA(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
+    #[link_name = "W32KERN.Rs2W32Integrity"]
+    fn Rs2W32Integrity() -> u32;
+    #[link_name = "W32KERN.Rs2W32NextIntegrity"]
+    fn Rs2W32NextIntegrity(level: u32);
     #[link_name = "W32KERN.CreateProcessW"]
     fn k_CreateProcessW(app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32;
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessAsUserA(_token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
-    unsafe { k_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
+pub unsafe extern "stdcall" fn CreateProcessAsUserA(token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
+    unsafe {
+        Rs2W32NextIntegrity(level(token));
+        k_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi)
+    }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessAsUserW(_token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
-    unsafe { k_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
+pub unsafe extern "stdcall" fn CreateProcessAsUserW(token: u32, app: usize, cmd: usize, pa: usize, ta: usize, inherit: i32, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
+    unsafe {
+        Rs2W32NextIntegrity(level(token));
+        k_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi)
+    }
 }
 
 /// CreateProcessWithTokenW(token, logon flags, program, command line,
 /// flags, environment, directory, startup, process): there is one user.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessWithTokenW(_token: u32, _logon: u32, app: usize, cmd: usize, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
-    unsafe { k_CreateProcessW(app, cmd, 0, 0, 0, flags, env, dir, si, pi) }
+pub unsafe extern "stdcall" fn CreateProcessWithTokenW(token: u32, _logon: u32, app: usize, cmd: usize, flags: u32, env: usize, dir: usize, si: usize, pi: usize) -> i32 {
+    unsafe {
+        Rs2W32NextIntegrity(level(token));
+        k_CreateProcessW(app, cmd, 0, 0, 0, flags, env, dir, si, pi)
+    }
 }
 
 /// CreateWellKnownSid: the well-known SIDs that need no domain (Everyone,

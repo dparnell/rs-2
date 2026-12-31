@@ -31,13 +31,39 @@ struct Proc {
     show: u32,
     /// What the parent said of the handles inherited (handles::VAR).
     handles: Vec<u8>,
+    /// The process's integrity level (S-1-16-n), and what the thread `.0`
+    /// asked the next child to have.
+    integrity: u32,
+    next_integrity: Option<(u32, u32)>,
+}
+
+/// S-1-16-12288, high: the one user is an administrator, and nothing asks
+/// before a program is one too.
+pub const HIGH_INTEGRITY: u32 = 0x3000;
+
+/// The variable that carries another integrity level to a child (which does
+/// not see it).
+const INTEGRITY_VAR: &[u8] = b"RS2_INTEGRITY";
+
+/// Rs2W32Integrity(), for W32ADV's tokens: the process's integrity level.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Integrity() -> u32 {
+    P.with(|x| x.integrity)
+}
+
+/// Rs2W32NextIntegrity(level): of the process this thread makes next
+/// (CreateProcessWithTokenW).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32NextIntegrity(level: u32) {
+    let me = crate::sync::GetCurrentThreadId();
+    P.with(|x| x.next_integrity = Some((me, level)));
 }
 
 pub fn given_handles() -> Vec<u8> {
     P.with(|x| core::mem::take(&mut x.handles))
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new() });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new(), integrity: HIGH_INTEGRITY, next_integrity: None });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -107,6 +133,7 @@ pub fn init() {
         e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
     });
     let given = env.iter().position(|e| key_of(e) == handles::VAR).map(|i| env.remove(i));
+    let integrity = env.iter().position(|e| key_of(e) == INTEGRITY_VAR).map(|i| env.remove(i)).and_then(|e| core::str::from_utf8(&e[INTEGRITY_VAR.len() + 1..]).ok()?.parse().ok());
     // CONFIG.SYS's TZ is in OS/2's form, which Microsoft's C runtimes read
     // as nonsense ("AEST-10..." as UTC). Windows sets none: they ask
     // GetTimeZoneInformation then. OS/2 programs started from here get it.
@@ -153,6 +180,7 @@ pub fn init() {
         x.env = env;
         x.tz = tz;
         x.pid = pib.pid;
+        x.integrity = integrity.unwrap_or(HIGH_INTEGRITY);
         x.handles = given.map_or(Vec::new(), |e| e[handles::VAR.len() + 1..].to_vec());
     });
 }
@@ -726,6 +754,12 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     if is_cmd {
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, *b"RS2_WINCMD=1\0");
+    }
+    let me = crate::sync::GetCurrentThreadId();
+    let level = P.with(|x| x.next_integrity.take_if(|n| n.0 == me).map_or(x.integrity, |n| n.1));
+    if level != HIGH_INTEGRITY {
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, [INTEGRITY_VAR, b"=", alloc::format!("{level}\0").as_bytes()].concat());
     }
     if unsafe { si_flags(si) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
