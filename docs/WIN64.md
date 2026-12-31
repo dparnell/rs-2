@@ -645,6 +645,19 @@ Edit Custom VM Options. In QEMU without hardware virtualization a preview
 comes some 17 minutes after the IDE's start. With it open, 1.9 of 6 GB of
 memory were free.
 
+It finds rs2's sound devices (WASAPI). Checked with the same Chromium
+outside the IDE: a page's 440 Hz tone is in QEMU's recording, with gaps,
+because the emulated processor is late with it. In the IDE itself no sound
+was heard in QEMU: Chromium waits 10 seconds for the sound device and then
+plays to none, and there it always took longer.
+
+**Leaving with a terminal open**: the IDE first asks how many programs the
+terminal's console has (AttachConsole and GetConsoleProcessList, in a small
+Java program of its own). It waits 5 seconds for the answer, a fixed time,
+and if it is late the IDE stays open. In QEMU without hardware
+virtualization it is late: close the terminal's tab first. With the time
+made longer in a test copy, the IDE ended as it should.
+
 What it needed of rs2, for other programs of this size:
 
 - memory: the sections "Memory above 4 GB", "Mapped files" and "Programs
