@@ -9,7 +9,8 @@
 //! - browse.rs: SHBrowseForFolder;
 //! - exec.rs: ShellExecute(Ex), SHFileOperation, drag and drop (nothing
 //!   is dragged here), and the small calls;
-//! - cpl.rs: Control_RunDLL, which opens a Control Panel applet (.cpl).
+//! - cpl.rs: Control_RunDLL, which opens a Control Panel applet (.cpl);
+//! - userenv.rs: USERENV, the user's profile and environment.
 //!
 //! Strings: paths are the code page's bytes (OS/2's), as the A calls take
 //! them; the W calls convert (code page 1252). What W32SHELL lacks is
@@ -33,6 +34,7 @@ mod info;
 mod link;
 mod notify;
 mod pidl;
+mod userenv;
 #[cfg(target_arch = "x86")]
 mod thunks;
 

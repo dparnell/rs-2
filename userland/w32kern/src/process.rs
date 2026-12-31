@@ -1050,7 +1050,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"ODBCCP32" => Some(b"W32ODBCP"),
         b"MSI" => Some(b"W32MSI"),
         b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
-        b"SHELL32" | b"SHFOLDER" => Some(b"W32SHELL"),
+        b"SHELL32" | b"SHFOLDER" | b"USERENV" => Some(b"W32SHELL"),
         b"RICHED32" | b"RICHED20" | b"MSFTEDIT" => Some(b"W32RICH"),
         b"MSXML" | b"MSXML2" | b"MSXML3" | b"MSXML6" => Some(b"W32XML"),
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),

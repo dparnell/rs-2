@@ -15,6 +15,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <userenv.h>
 #include <fcntl.h>
 #include <io.h>
 #include <stdio.h>
@@ -803,6 +804,29 @@ static void overlapped(void)
     WSACleanup();
 }
 
+/* ---- USERENV ---- */
+
+static void profile(void)
+{
+    WCHAR b[300] = L"", e[300] = L"";
+    char a[300] = "";
+    DWORD n = 0, m = 300, t = 9;
+    WCHAR *env = 0, *q;
+    check(!GetUserProfileDirectoryW(0, 0, &n) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n > 3, "GetUserProfileDirectory: the room it needs");
+    check(GetUserProfileDirectoryW(0, b, &n) && (DWORD)lstrlenW(b) == n - 1, "... is enough");
+    check(GetFileAttributesW(b) != INVALID_FILE_ATTRIBUTES, "... for a folder that is there");
+    n--;
+    check(!GetUserProfileDirectoryW(0, b, &n) && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "... and one less is not");
+    check(GetUserProfileDirectoryA(0, a, &m) && m == n && a[0] == b[0], "... the A call");
+    check(GetProfileType(&t) && t == 0, "GetProfileType");
+    check(CreateEnvironmentBlock((void **)&env, 0, FALSE) && env, "CreateEnvironmentBlock");
+    for (q = env; q && *q && _wcsnicmp(q, L"PATH=", 5); q += lstrlenW(q) + 1)
+        ;
+    GetEnvironmentVariableW(L"PATH", e, 300);
+    check(q && *q && !wcsncmp(q + 5, e, 20), "... has the PATH");
+    check(DestroyEnvironmentBlock(env), "... and goes");
+}
+
 int main(int argc, char **argv)
 {
     peb();
@@ -815,6 +839,7 @@ int main(int argc, char **argv)
     controls();
     jumps();
     ustreams();
+    profile();
     printf("lib32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }

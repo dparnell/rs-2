@@ -141,7 +141,7 @@ pub fn alloc_list(items: &[Item]) -> *mut u8 {
 
 // ---- Paths ----
 
-fn env(name: &[u8]) -> Option<Vec<u8>> {
+pub fn env(name: &[u8]) -> Option<Vec<u8>> {
     let mut b = [0u8; 300];
     let n = unsafe { GetEnvironmentVariableA(z(name).as_ptr(), b.as_mut_ptr(), 300) } as usize;
     (n > 0 && n < 300).then(|| b[..n].to_vec())

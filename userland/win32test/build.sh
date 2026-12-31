@@ -94,7 +94,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
     # LIB32: Winsock, SHELL32, SHLWAPI and COMCTL32 where Win64 differs.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG32.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock -luserenv
     # KERN32: the Vista and later calls, overlapped pipes, inherited handles.
     i686-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS32.DLL" "$dir/tlsdll.c"
     # BIG32: a program with sections of more than 4 MB.
@@ -156,7 +156,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG64.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
-    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock -luserenv
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS64.DLL" "$dir/tlsdll.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/BIG64.EXE" "$dir/bigexe.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/PTY64.EXE" "$dir/pty32.c"

@@ -1333,6 +1333,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHELL32", "W32SHELL"),
     // SHGetFolderPath's own DLL from before SHELL32 had it (.NET uses it).
     ("SHFOLDER", "W32SHELL"),
+    ("USERENV", "W32SHELL"),
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),
@@ -1417,7 +1418,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WININET", STUB_DLL),
     ("UXTHEME", STUB_DLL),
     ("NETAPI32", STUB_DLL),
-    ("USERENV", STUB_DLL),
     ("SECUR32", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
