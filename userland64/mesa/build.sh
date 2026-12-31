@@ -154,7 +154,7 @@ BINDGEN_EXTRA_CLANG_ARGS="$("$root/userland64/c/cc64.sh" --flags C) -idirafter $
 export PATH LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
 build=$dir/build
 options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled
-    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga,iris
+    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga,iris,zink
     -Dvulkan-drivers=swrast,virtio,intel,nouveau -Dmesa-clc=system -Dprecomp-compiler=system -Dintel-rt=disabled
     -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
     -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=enabled -Dvideo-codecs=

@@ -1724,7 +1724,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     glClear(GL_COLOR_BUFFER_BIT);
     triangle(0, 0, 0.5f);
     glFlush();
-    checkv("single-buffered drawing", pixel(20, 20) == 0x000080, pixel(20, 20));
+    /* 127.5 of 255: NVIDIA's GPUs round it down. */
+    checkv("single-buffered drawing", pixel(20, 20) == 0x000080 || pixel(20, 20) == 0x00007f, pixel(20, 20));
     check("wglMakeCurrent(NULL, NULL)", wglMakeCurrent(NULL, NULL) && wglGetCurrentContext() == NULL);
     check("wglDeleteContext", wglDeleteContext(ctx2));
 
