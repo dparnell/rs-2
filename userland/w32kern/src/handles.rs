@@ -439,6 +439,22 @@ pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i
     TRUE
 }
 
+/// Rs2W32FileAccess(h), for NTDLL's NtQueryObject: the access a file was
+/// opened with (FILE_GENERIC_READ and WRITE, as OS/2's open mode has it);
+/// 0: not an open file.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32FileAccess(h: u32) -> u32 {
+    let mut mode = 0;
+    match file(h) {
+        Some(hf) if unsafe { os2::DosQueryFHState(hf, &mut mode) } == 0 => match mode & 7 {
+            0 => 0x0012_0089,
+            1 => 0x0012_0116,
+            _ => 0x0012_019f,
+        },
+        _ => 0,
+    }
+}
+
 /// Rs2W32HandleType(h), for NTDLL's NtQueryObject: the object's type as a
 /// number (ntreg.rs has the names); 0: no such handle.
 #[unsafe(no_mangle)]

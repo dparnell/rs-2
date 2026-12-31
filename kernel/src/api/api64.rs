@@ -172,6 +172,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (736, 0b10),       // Rs2PtyOpen(size, psid)
     (737, 0b1000),     // Rs2DupFileHandle(pidFrom, hf, pidTo, phfNew)
     (738, 0),          // Rs2MapShared(ppv, addr, cb, prot)
+    (739, 0),          // Rs2MemBase(pid, addr)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

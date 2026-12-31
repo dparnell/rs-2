@@ -161,24 +161,17 @@ fn section_prot(a: usize) -> Option<(u32, usize)> {
     (next != usize::MAX).then_some((PAGE_READONLY, next))
 }
 
-/// The base of the allocation `a` is in: down page by page to PAG_BASE.
-fn allocation_base(a: usize) -> Option<usize> {
-    allocation_base_in(a, &query)
+unsafe extern "C" {
+    #[link_name = "RS2API.739"]
+    fn Rs2MemBase(pid: u32, addr: u32) -> u32;
 }
 
-fn allocation_base_in(a: usize, query: &dyn Fn(usize) -> Option<(u32, u32)>) -> Option<usize> {
-    let mut p = a & !0xfff;
-    for _ in 0..0x10_0000 {
-        let (_, f) = query(p)?;
-        if f & PAG_FREE != 0 {
-            return None;
-        }
-        if f & PAG_BASE != 0 {
-            return Some(p);
-        }
-        p = p.checked_sub(0x1000)?;
+/// The base of the allocation `a` is in, in process `pid` (0: this one).
+fn allocation_base(pid: u32, a: usize) -> Option<usize> {
+    match unsafe { Rs2MemBase(pid, u32::try_from(a).ok()?) } {
+        0 => None,
+        b => Some(b as usize),
     }
-    None
 }
 
 #[unsafe(no_mangle)]
@@ -274,7 +267,7 @@ pub extern "stdcall" fn VirtualFree(addr: usize, size: usize, ty: u32) -> i32 {
     if ty & MEM_DECOMMIT != 0 {
         let start = addr & !0xfff;
         let len = if size == 0 {
-            let Some(b) = allocation_base(addr) else { return fail(err::INVALID_ADDRESS, FALSE) };
+            let Some(b) = allocation_base(0, addr) else { return fail(err::INVALID_ADDRESS, FALSE) };
             let Some((n, _)) = query(b) else { return fail(err::INVALID_ADDRESS, FALSE) };
             b + n as usize - start
         } else {
@@ -313,7 +306,7 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicI
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if !describe(addr, m, &query, &|base| u32::try_from(base).is_ok_and(|b| crate::debug::pe_image(crate::process::GetCurrentProcessId(), b))) {
+    if !describe(0, addr, m, &query, &|base| u32::try_from(base).is_ok_and(|b| crate::debug::pe_image(crate::process::GetCurrentProcessId(), b))) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     if m.ty == MEM_IMAGE
@@ -327,8 +320,8 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicI
 }
 
 /// MEMORY_BASIC_INFORMATION for `addr` from `query` (DosQueryMem, of this
-/// process or another); `image` tells a PE image's base.
-pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usize) -> Option<(u32, u32)>, image: &dyn Fn(usize) -> bool) -> bool {
+/// process, 0, or another); `image` tells a PE image's base.
+pub fn describe(pid: u32, addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usize) -> Option<(u32, u32)>, image: &dyn Fn(usize) -> bool) -> bool {
     let page = addr & !0xfff;
     // (Only this process's: other ones' calls take 32-bit addresses.)
     #[cfg(target_arch = "x86_64")]
@@ -368,7 +361,7 @@ pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usiz
         m.protect = PAGE_NOACCESS;
         m.ty = 0;
     } else {
-        let base = allocation_base_in(page, query).unwrap_or(page);
+        let base = allocation_base(pid, page).unwrap_or(page);
         m.allocation_base = base;
         m.allocation_protect = query(base).map_or(PAGE_READWRITE, |(_, f)| win_prot(f));
         m.state = if flags & PAG_COMMIT != 0 { MEM_COMMIT } else { MEM_RESERVE };

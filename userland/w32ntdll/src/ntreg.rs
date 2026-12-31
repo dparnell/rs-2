@@ -298,8 +298,25 @@ pub unsafe extern "stdcall" fn NtQueryObject(h: u32, class: u32, buf: *mut u8, l
         }
         core::ptr::write_bytes(buf, 0, all);
         if class == 0 {
-            // The access granted, the handles and pointers to it.
-            (buf as *mut [u32; 4]).write_unaligned([0, 0x001f_01ff, 1, 1]);
+            // The access granted, the handles and pointers to it. (A file's
+            // must be right: Chromium stops itself rather than pass one it
+            // may write to as one only to read.)
+            static ACCESS: AtomicUsize = AtomicUsize::new(0);
+            let f = lookup(&ACCESS, b"W32KERN\0", b"Rs2W32FileAccess\0");
+            let file = match f {
+                0 => 0,
+                f => core::mem::transmute::<usize, unsafe extern "stdcall" fn(u32) -> u32>(f)(h),
+            };
+            let access = match ty {
+                "File" if file != 0 => file,
+                "Section" => 0x000f_001f,
+                "Event" | "Semaphore" | "IoCompletion" => 0x001f_0003,
+                "Mutant" => 0x001f_0001,
+                "Process" | "Thread" => 0x001f_ffff,
+                "Key" => 0x000f_003f,
+                _ => 0x001f_01ff,
+            };
+            (buf as *mut [u32; 4]).write_unaligned([0, access, 1, 1]);
         } else if class == 2 {
             let at = buf.add(head) as *mut u16;
             core::ptr::copy_nonoverlapping(w.as_ptr(), at, w.len());

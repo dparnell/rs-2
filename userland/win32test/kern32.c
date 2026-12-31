@@ -296,6 +296,131 @@ static int child(char **v)
     return r;
 }
 
+/* ---- Memory that processes share, what VirtualQuery tells of a program
+ * (what Chromium's processes need, docs/WIN64.md) ---- */
+
+typedef LONG (WINAPI *NTQO)(HANDLE, int, void *, ULONG, ULONG *);
+typedef LONG (WINAPI *NTQS)(HANDLE, int, void *, ULONG, ULONG *);
+
+static DWORD granted(HANDLE h)
+{
+    DWORD v[14] = { 0 };
+    NTQO q = (NTQO)(void *)GetProcAddress(GetModuleHandleA("NTDLL"), "NtQueryObject");
+    return q && q(h, 0, v, sizeof v, 0) == 0 ? v[1] : 0;
+}
+
+/* The child: maps the parent's file by its name. */
+static int other_view(void)
+{
+    char name[MAX_PATH] = "";
+    HANDLE f, m;
+    volatile LONG *p;
+    int r = 0, i;
+    GetEnvironmentVariableA("KSFILE", name, sizeof name);
+    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    m = CreateFileMappingA(f, 0, PAGE_READWRITE, 0, 0, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    if (!p)
+        return 100;
+    if (p[0] == 0x1234)
+        r |= 1;
+    p[1] = 0x5678;
+    InterlockedIncrement((LONG *)&p[2]);
+    /* The parent answers in the memory alone. */
+    for (i = 0; i < 1000 && p[3] != 77; i++)
+        Sleep(10);
+    if (p[3] == 77)
+        r |= 2;
+    return r;
+}
+
+static DWORD WINAPI answer(void *arg)
+{
+    volatile LONG *p = arg;
+    int i;
+    for (i = 0; i < 1500 && p[2] != 1; i++)
+        Sleep(10);
+    p[3] = 77;
+    return p[2] == 1;
+}
+
+static const int constant[2048] = { 1 };
+static int variable[2048] = { 1 };
+
+static void shared(void)
+{
+    char dir[MAX_PATH], name[MAX_PATH];
+    HANDLE f, g, m, t, s;
+    volatile LONG *p, *q;
+    LONG v[1024];
+    DWORD n, r, code = 0;
+    MEMORY_BASIC_INFORMATION b;
+    char *me = (char *)GetModuleHandleA(0);
+    struct { LONG now, max; } sem = { 0 };
+    NTQS qs = (NTQS)(void *)GetProcAddress(GetModuleHandleA("NTDLL"), "NtQuerySemaphore");
+
+    GetTempPathA(sizeof dir, dir);
+    GetTempFileNameA(dir, "ksh", 0, name);
+    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS, 0, 0);
+    g = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    check((granted(f) & 0x120116) == 0x120116 && granted(g) == 0x120089, "NtQueryObject: the access of files to write and to read");
+    m = CreateFileMappingA(f, 0, PAGE_READWRITE, 0, 65536, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    p[0] = 0x1234;
+    /* (32-bit programs' views of a file are copies: mapping.rs.) */
+    if (sizeof(void *) == 4)
+        goto copies;
+    SetEnvironmentVariableA("KSFILE", name);
+    t = CreateThread(0, 0, answer, (void *)p, 0, 0);
+    r = run("view", FALSE);
+    WaitForSingleObject(t, 20000);
+    GetExitCodeThread(t, &code);
+    CloseHandle(t);
+    check(r == 3, "another process's view of a file has what this one wrote, and what it writes later");
+    if (r != 3)
+        printf("kern32 (the child's code: %lu)\n", r);
+    check(code == 1 && p[1] == 0x5678, "... and this one has what that wrote");
+    n = 0;
+    check(ReadFile(g, v, sizeof v, &n, 0) && n == sizeof v && v[0] == 0x1234 && v[1] == 0x5678 && v[3] == 77, "... and so does ReadFile");
+    v[0] = 99;
+    SetFilePointer(f, 8192, 0, FILE_BEGIN);
+    check(WriteFile(f, v, 4, &n, 0) && p[2048] == 99, "... and WriteFile writes to the view");
+copies:
+    UnmapViewOfFile((void *)p);
+    CloseHandle(m);
+    CloseHandle(g);
+    CloseHandle(f);
+    DeleteFileA(name);
+
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    q = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    p[5] = 41;
+    check(q && q[5] == 41, "two views of the same memory");
+    if (sizeof(void *) == 8)
+        check(p != q, "... have addresses of their own");
+    UnmapViewOfFile((void *)p);
+    check(q[5] == 41, "... and one stays when the other goes");
+    UnmapViewOfFile((void *)q);
+    CloseHandle(m);
+
+    memset(&b, 0, sizeof b);
+    VirtualQuery(&constant[1024], &b, sizeof b);
+    check(b.AllocationBase == me && b.Type == MEM_IMAGE && b.Protect == PAGE_READONLY, "VirtualQuery: a program's constants");
+    VirtualQuery(&variable[1024], &b, sizeof b);
+    check(b.AllocationBase == me && (b.Protect == PAGE_READWRITE || b.Protect == PAGE_WRITECOPY), "... its variables");
+    VirtualQuery((void *)(ULONG_PTR)shared, &b, sizeof b);
+    check(b.AllocationBase == me && b.Protect == PAGE_EXECUTE_READ, "... its code");
+
+    s = CreateSemaphoreA(0, 3, 9, 0);
+    check(qs && qs(s, 0, &sem, sizeof sem, 0) == 0 && sem.now == 3 && sem.max == 9, "NtQuerySemaphore");
+    CloseHandle(s);
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    r = run("break", FALSE);
+    /* (Windows: 0x80000003; here every such end is an access violation's.) */
+    check(r >= 0x80000000, "a breakpoint nobody handles ends the program");
+}
+
 /* ---- The heap ---- */
 
 static volatile LONG spoiled;
@@ -747,6 +872,13 @@ int main(int argc, char **argv)
         WNDCLASSA wc;
         return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
     }
+    if (argc == 3 && !strcmp(argv[2], "view"))
+        return other_view();
+    if (argc == 3 && !strcmp(argv[2], "break")) {
+        SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+        __asm__ volatile("int3; ud2");
+        return 5;
+    }
     if (argc == 3 && !strcmp(argv[2], "write")) {
         char p[300] = "";
         GetEnvironmentVariableA("KWFILE", p, sizeof p);
@@ -758,6 +890,7 @@ int main(int argc, char **argv)
     watch();
     pipes();
     inherit();
+    shared();
     heap();
     others();
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");

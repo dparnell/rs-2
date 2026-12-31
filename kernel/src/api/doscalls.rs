@@ -295,6 +295,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 735) => super::api64::child_signal,
         (8, 736) => super::pty::open,
         (8, 738) => super::api64::map_shared,
+        (8, 739) => super::win32::mem_base,
         (8, 737) => super::file::rs2_dup_file_handle,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,

@@ -318,31 +318,41 @@ fn write_shell_folders() {
             return;
         }
     }
-    let write = |root: u32, list: &[(&[u8], u32)]| {
-        for key in [&b"Shell Folders"[..], b"User Shell Folders"] {
-            let mut name = EXPLORER.to_vec();
-            name.extend_from_slice(key);
-            name.push(0);
-            let mut k = 0u32;
-            if unsafe { r_RegCreateKeyExA(root, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) } != err::SUCCESS {
-                continue;
+    // The directories first (finding them may write too), then the values
+    // as one transaction: a commit for each took most of the time.
+    use alloc::vec::Vec;
+    let dirs = |list: &[(&[u8], u32)]| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut v = Vec::new();
+        for &(value, csidl) in list {
+            let mut buf = [0u8; 260];
+            if unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) } == 0 {
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(259);
+                buf[259] = 0;
+                v.push(([value, b"\0"].concat(), buf[..=n].to_vec()));
             }
-            for &(value, csidl) in list {
-                let mut buf = [0u8; 260];
-                if unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) } != 0 {
+        }
+        v
+    };
+    let all = [(HKEY_CURRENT_USER, dirs(&USER_FOLDERS)), (HKEY_LOCAL_MACHINE, dirs(&COMMON_FOLDERS))];
+    unsafe { r_Rs2RegBatch(1) };
+    for (root, list) in &all {
+        for key in [&b"Shell Folders\0"[..], b"User Shell Folders\0"] {
+            let name = [&EXPLORER[..], key].concat();
+            let mut k = 0u32;
+            unsafe {
+                if r_RegCreateKeyExA(*root, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) != err::SUCCESS {
                     continue;
                 }
-                let n = buf.iter().position(|&c| c == 0).unwrap_or(259);
-                let v = [value, b"\0"].concat();
-                unsafe { r_RegSetValueExA(k, v.as_ptr() as usize, 0, 1, buf.as_ptr() as usize, n as u32 + 1) };
+                for (value, dir) in list {
+                    r_RegSetValueExA(k, value.as_ptr() as usize, 0, 1, dir.as_ptr() as usize, dir.len() as u32);
+                }
+                r_RegCloseKey(k);
             }
-            unsafe { r_RegCloseKey(k) };
         }
-    };
-    write(HKEY_CURRENT_USER, &USER_FOLDERS);
-    write(HKEY_LOCAL_MACHINE, &COMMON_FOLDERS);
+    }
     unsafe {
         r_RegSetValueExA(k, b"\0".as_ptr() as usize, 0, 3, stamp.as_ptr() as usize, stamp.len() as u32);
+        r_Rs2RegBatch(0);
         r_RegCloseKey(k);
     }
 }
