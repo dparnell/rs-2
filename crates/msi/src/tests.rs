@@ -509,7 +509,7 @@ fn stored_cab(files: &[(&str, &[u8])]) -> Vec<u8> {
 /// shortcut) and a 32-bit one (a file, the same registry value).
 ///
 /// MSI_X64_OUT=T64.MSI saves the package; MSI_X64_FILE=X.EXE is the
-/// program it installs as "C:\Program Files\T64\T64.EXE" (else a text).
+/// program it installs as "C:\Program Files\Maker\T64\T64.EXE" (else a text).
 #[test]
 fn x64_package() {
     let prog = std::env::var("MSI_X64_FILE").map(|p| std::fs::read(p).unwrap()).unwrap_or_else(|_| b"not a program\r\n".repeat(5000));
@@ -539,7 +539,8 @@ fn x64_package() {
     table(&mut db, "Directory", "`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL", "`Directory`", &[
         "'TARGETDIR', '', 'SourceDir'",
         "'ProgramFiles64Folder', 'TARGETDIR', '.'",
-        "'INSTALLDIR', 'ProgramFiles64Folder', 'T64'",
+        "'MakerFolder', 'ProgramFiles64Folder', 'Maker'",
+        "'INSTALLDIR', 'MakerFolder', 'T64'",
         "'ProgramFilesFolder', 'TARGETDIR', '.'",
         "'DIR32', 'ProgramFilesFolder', 'T64'",
         "'ProgramMenuFolder', 'TARGETDIR', '.'",
@@ -644,16 +645,16 @@ fn x64_package() {
     let left: Vec<_> = h.reg.keys().filter(|k| k.1.contains(&old.to_lowercase()) || k.2.contains(&old.to_lowercase())).collect();
     assert!(left.is_empty(), "left of the old version: {left:?}");
     h.log.clear();
-    let exe = out.join("C/Program Files/T64/T64.EXE");
+    let exe = out.join("C/Program Files/Maker/T64/T64.EXE");
     let txt = out.join("C/Program Files (x86)/T64/NOTE.TXT");
     let lnk = out.join("C/DESKTOP/Start Menu/Programs/x64 Test/T64.lnk");
     assert!(std::fs::read(&exe).unwrap() == prog);
     assert_eq!(std::fs::read(&txt).unwrap(), note);
-    assert_eq!(shlink_parse(&std::fs::read(&lnk).unwrap()).0, "C:\\Program Files\\T64\\T64.EXE");
+    assert_eq!(shlink_parse(&std::fs::read(&lnk).unwrap()).0, "C:\\Program Files\\Maker\\T64\\T64.EXE");
     let val = |h: &TestHost, root: u32, n: &str| h.reg.get(&(root, "software\\rs2\\t64".into(), n.into())).map(|v| v.text());
     let (r64, r32) = (host::HKLM | host::VIEW64, host::HKLM | host::VIEW32);
     assert_eq!(val(&h, r64, "view").as_deref(), Some("64"));
-    assert_eq!(val(&h, r64, "program").as_deref(), Some("C:\\Program Files\\T64\\T64.EXE"));
+    assert_eq!(val(&h, r64, "program").as_deref(), Some("C:\\Program Files\\Maker\\T64\\T64.EXE"));
     assert_eq!(val(&h, r32, "view").as_deref(), Some("32"));
     // Add/Remove Programs: an x64 package's entry is in the installer's own view.
     let un = |h: &TestHost| h.reg.keys().filter(|k| k.1.contains("\\uninstall\\")).map(|k| k.0).collect::<std::collections::BTreeSet<_>>();
@@ -669,6 +670,7 @@ fn x64_package() {
     assert!(h.log.iter().any(|l| l.contains("installed, skipped")) && !h.log.iter().any(|l| l.contains("OLDER =")), "found itself: {:?}", h.log);
     assert!(!h.reg.keys().any(|k| k.1.contains("classes\\installer")), "{:?}", h.reg.keys().filter(|k| k.1.contains("installer")).collect::<Vec<_>>());
     assert!(!exe.exists() && !txt.exists() && !lnk.exists(), "log {:?}", h.log);
+    assert!(!exe.parent().unwrap().parent().unwrap().exists() && !txt.parent().unwrap().exists() && out.join("C/Program Files").exists(), "folders, log {:?}", h.log);
     assert_eq!((val(&h, r64, "view"), val(&h, r32, "view")), (None, None));
     assert!(un(&h).is_empty());
     std::fs::remove_dir_all(&out).ok();
