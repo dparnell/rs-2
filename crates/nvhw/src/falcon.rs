@@ -314,17 +314,21 @@ impl Falcon {
 
     /// Everything on it ends; the Falcon core waits for a program.
     pub fn reset(self, io: &impl Regs) -> Outcome<()> {
-        let cpu = self.r(io, CPU);
-        if is_error(cpu) {
-            return fault("the Falcon's registers are closed", cpu);
+        // SEC2 is still held in reset when a laptop's card starts: only its
+        // mailboxes answer then (seen on an AD107: badf5620).
+        if !is_error(self.r(io, CPU)) {
+            self.select(io)?;
+            self.mask(io, INTERFACES, 3, 0);
+            self.w(io, 0x014, !0);
         }
-        self.select(io)?;
-        self.mask(io, INTERFACES, 3, 0);
-        self.w(io, 0x014, !0);
         self.reset_engine(io)?;
         self.reset_engine(io)?;
         self.select(io)?;
         self.scrubbed(io)?;
+        let cpu = self.r(io, CPU);
+        if is_error(cpu) {
+            return fault("the Falcon's registers are closed", cpu);
+        }
         self.w(io, DEBUG, io.r(crate::chip::BOOT_0));
         Ok(())
     }
