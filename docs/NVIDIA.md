@@ -145,7 +145,7 @@ from the [stick](#in-a-virtual-machine-with-the-real-card), Secure Boot on,
 | GPUT64 /VK, VKDEMO64 and GLDEMO64 /SELFTEST | 94 checks pass, 0 failures; "zink Vulkan 1.4 (NVIDIA GeForce RTX 4050 Laptop GPU (NVK AD107))" |
 | VKDEMO64 /SCENE | 100 frames in 1456 ms at 1144 x 690 |
 | The screen's trial, nothing attached | passed at 1920x1080: 120 flips of 16666666 ns, checksums |
-| A 4K monitor on HDMI (AORUS FO32U2P) | found by GSP-RM, EDID read; 3840x2160 at 30 Hz, the trial passed; VKDEMO64 /SCENE /FULL 297 page flips. The HDMI port hangs on the NVIDIA GPU, the built-in panels on Intel's |
+| A 4K monitor on HDMI (AORUS FO32U2P) | found by GSP-RM, EDID read; 3840x2160 at 30 Hz, the trial passed; VKDEMO64 /SCENE /FULL 297 page flips. Seen on the monitor. The HDMI port hangs on the NVIDIA GPU, the built-in panels on Intel's |
 
 What the card showed that the sources did not say:
 
