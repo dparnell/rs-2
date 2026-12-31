@@ -38,6 +38,11 @@ pub const IDLE_CLASS: u8 = 0xff;
 pub struct PerCpu {
     /// Address of this block (read through `gs:[0]`).
     self_ptr: UnsafeCell<*const PerCpu>,
+    /// For the `syscall` entry, which gets no stack from the CPU: the
+    /// running thread's kernel stack (as TSS.RSP0) and room for the
+    /// user's RSP.
+    pub syscall_stack: AtomicU64,
+    pub syscall_scratch: AtomicU64,
     pub apic_id: AtomicU32,
     pub online: AtomicBool,
     /// Spin locks held on this CPU.
@@ -91,10 +96,16 @@ pub struct PerCpu {
 
 unsafe impl Sync for PerCpu {}
 
+/// Offsets for the assembly in arch::idt.
+pub const SYSCALL_STACK: usize = core::mem::offset_of!(PerCpu, syscall_stack);
+pub const SYSCALL_SCRATCH: usize = core::mem::offset_of!(PerCpu, syscall_scratch);
+
 impl PerCpu {
     const fn new() -> PerCpu {
         PerCpu {
             self_ptr: UnsafeCell::new(core::ptr::null()),
+            syscall_stack: AtomicU64::new(0),
+            syscall_scratch: AtomicU64::new(0),
             apic_id: AtomicU32::new(0),
             online: AtomicBool::new(false),
             held_locks: AtomicU32::new(0),
@@ -587,6 +598,7 @@ extern "C" fn ap_main(c: &'static PerCpu) -> ! {
     set_gs(c);
     arch::gdt::init_ap(c);
     arch::idt::load();
+    arch::idt::init_syscall();
     unsafe {
         // Caches on and WP set, as on the BSP; flush whatever the
         // no-fill mode left behind before turning them on.

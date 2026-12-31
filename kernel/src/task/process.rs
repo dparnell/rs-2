@@ -371,6 +371,147 @@ pub struct ExecParams<'a> {
     pub traced: bool,
 }
 
+/// What a new process object is made from.
+struct Made {
+    pid: u32,
+    ppid: u32,
+    space: AddressSpace,
+    exe: Arc<Module>,
+    handles: Vec<Option<Handle>>,
+    env: u32,
+    cmdline: u32,
+    info: u32,
+    cwd: (u8, [String; 26]),
+    parent: Option<Arc<Process>>,
+    session: u32,
+    detached: bool,
+    traced: bool,
+    w32: u32,
+    w64: u32,
+}
+
+fn make(m: Made) -> Arc<Process> {
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    let proc = Arc::new(Process {
+        pid: m.pid,
+        ppid: m.ppid,
+        cr3: m.space.root,
+        ldt_base: m.space.ldt.as_ptr() as u64,
+        cpus: m.space.cpus.clone(),
+        cpu: Arc::new(AtomicU64::new(0)),
+        started: crate::rtc::mono_scaled(1_000_000),
+        started_utc: crate::rtc::utc_ms(),
+        tlm: crate::sync::Once::new(),
+        space: SpinLock::new(m.space),
+        module: SpinLock::new(m.exe),
+        threads: SpinLock::new(Vec::new()),
+        next_tid: AtomicU32::new(1),
+        handles: SpinLock::new(m.handles),
+        noinherit: SpinLock::new(alloc::collections::BTreeSet::new()),
+        env: m.env,
+        cmdline: m.cmdline,
+        info: m.info,
+        cwd: SpinLock::new(m.cwd),
+        exit: SpinLock::new(None),
+        exit_waiters: WaitQueue::new(),
+        finished: AtomicBool::new(false),
+        child_waiters: WaitQueue::new(),
+        thread_waiters: WaitQueue::new(),
+        critsec: SpinLock::new((0, 0)),
+        inited: SpinLock::new(Vec::new()),
+        ext_libpath: SpinLock::new(match &m.parent {
+            Some(q) => q.ext_libpath.lock().clone(),
+            None => (String::new(), String::new(), false),
+        }),
+        verify: AtomicU32::new(m.parent.as_ref().map_or(0, |q| q.verify.load(Ordering::Relaxed))),
+        exitlist: SpinLock::new(Vec::new()),
+        exitlist_tid: AtomicU32::new(0),
+        exitlist_next: core::sync::atomic::AtomicBool::new(false),
+        terms_started: core::sync::atomic::AtomicBool::new(false),
+        detached: core::sync::atomic::AtomicBool::new(m.detached),
+        abandoned: core::sync::atomic::AtomicBool::new(false),
+        background: core::sync::atomic::AtomicBool::new(false),
+        io_map: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+        io_maps: SpinLock::new(Vec::new()),
+        start_control: AtomicU32::new(0),
+        loaded: SpinLock::new(Vec::new()),
+        searches: SpinLock::new(alloc::collections::BTreeMap::new()),
+        lvb: SpinLock::new(0),
+        session: AtomicU32::new(m.session),
+        signals: SpinLock::new([(0, 0); 8]),
+        pending_signal: SpinLock::new(None),
+        child_signal: AtomicBool::new(false),
+        child_ended: AtomicBool::new(false),
+        sig_held: AtomicU32::new(0),
+        sig_focus: AtomicU32::new(0),
+        tls_used: SpinLock::new([0; TLS_DWORDS64 / 64]),
+        max_fh: AtomicU32::new(match &m.parent {
+            Some(q) => q.max_fh.load(Ordering::Relaxed),
+            None => 20,
+        }),
+        win16_int: AtomicU32::new(0),
+        win16_debugger: AtomicU32::new(0),
+        debugged: core::sync::atomic::AtomicBool::new(m.traced),
+        dregs: [const { AtomicU64::new(0) }; 4],
+        dr7: AtomicU32::new(0),
+        w32: AtomicU32::new(m.w32),
+        w32_dispatch: AtomicU32::new(0),
+        w64: AtomicU32::new(m.w64),
+        host64: AtomicBool::new(false),
+    });
+    AddressSpace::settle(&proc.space);
+    proc
+}
+
+/// A process for a Linux program (docs/LINUX.md): an object for the
+/// scheduler, the process list and the accounts, without threads yet and
+/// with nothing of OS/2 in its (bare) address space.
+pub fn foreign(space: AddressSpace, name: &str, path: &str) -> Arc<Process> {
+    let p = make(Made {
+        pid: NEXT_PID.fetch_add(1, Ordering::Relaxed),
+        // (Its Linux parent is linux::Proc's.)
+        ppid: u32::MAX,
+        space,
+        exe: Module::foreign(name.into(), path.into()),
+        handles: Vec::new(),
+        env: 0,
+        cmdline: 0,
+        info: 0,
+        cwd: (2, Default::default()),
+        parent: None,
+        session: 0,
+        detached: true,
+        traced: false,
+        w32: 0,
+        w64: 0,
+    });
+    p.background.store(true, Ordering::Relaxed);
+    PROCESSES.lock().push(p.clone());
+    p
+}
+
+impl Process {
+    /// List a Linux process's new thread (not yet started). One created
+    /// while the process is ending ends too.
+    pub fn add_foreign_thread(self: &Arc<Self>, frame: TrapFrame) -> Arc<Thread> {
+        let mut ts = self.threads.lock();
+        let t = Thread::new_user(self, self.next_tid.fetch_add(1, Ordering::Relaxed), frame);
+        if self.exit.lock().is_some() {
+            t.request_exit();
+        }
+        // (Ended ones are nobody's to collect.)
+        ts.retain(|t| t.state() != super::thread::State::Dead);
+        ts.push(t.clone());
+        t
+    }
+
+    /// execve: the process runs another program.
+    pub fn set_foreign_exe(&self, name: &str, path: &str) {
+        let old = core::mem::replace(&mut *self.module.lock(), Module::foreign(name.into(), path.into()));
+        drop(old);
+    }
+}
+
 pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
     // Until the process is listed (its modules count as in use from then).
     let _loading = loader::lock();
@@ -583,75 +724,23 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         Some(q) => q.cwd.lock().clone(),
         None => (2, Default::default()),
     };
-    LIVE.fetch_add(1, Ordering::Relaxed);
-    let proc = Arc::new(Process {
+    let proc = make(Made {
         pid,
         ppid,
-        cr3: space.root,
-        ldt_base: space.ldt.as_ptr() as u64,
-        cpus: space.cpus.clone(),
-        cpu: Arc::new(AtomicU64::new(0)),
-        started: crate::rtc::mono_scaled(1_000_000),
-        started_utc: crate::rtc::utc_ms(),
-        tlm: crate::sync::Once::new(),
-        space: SpinLock::new(space),
-        module: SpinLock::new(exe.clone()),
-        threads: SpinLock::new(Vec::new()),
-        next_tid: AtomicU32::new(1),
-        handles: SpinLock::new(handles),
-        noinherit: SpinLock::new(alloc::collections::BTreeSet::new()),
+        space,
+        exe: exe.clone(),
+        handles,
         env,
         cmdline: env + cmd_off,
         info,
-        cwd: SpinLock::new(cwd),
-        exit: SpinLock::new(None),
-        exit_waiters: WaitQueue::new(),
-        finished: AtomicBool::new(false),
-        child_waiters: WaitQueue::new(),
-        thread_waiters: WaitQueue::new(),
-        critsec: SpinLock::new((0, 0)),
-        inited: SpinLock::new(Vec::new()),
-        ext_libpath: SpinLock::new(match &p.parent {
-            Some(q) => q.ext_libpath.lock().clone(),
-            None => (String::new(), String::new(), false),
-        }),
-        verify: AtomicU32::new(p.parent.as_ref().map_or(0, |q| q.verify.load(Ordering::Relaxed))),
-        exitlist: SpinLock::new(Vec::new()),
-        exitlist_tid: AtomicU32::new(0),
-        exitlist_next: core::sync::atomic::AtomicBool::new(false),
-        terms_started: core::sync::atomic::AtomicBool::new(false),
-        detached: core::sync::atomic::AtomicBool::new(p.detached),
-        abandoned: core::sync::atomic::AtomicBool::new(false),
-        background: core::sync::atomic::AtomicBool::new(false),
-        io_map: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
-        io_maps: SpinLock::new(Vec::new()),
-        start_control: AtomicU32::new(0),
-        loaded: SpinLock::new(Vec::new()),
-        searches: SpinLock::new(alloc::collections::BTreeMap::new()),
-        lvb: SpinLock::new(0),
-        session: AtomicU32::new(p.session),
-        signals: SpinLock::new([(0, 0); 8]),
-        pending_signal: SpinLock::new(None),
-        child_signal: AtomicBool::new(false),
-        child_ended: AtomicBool::new(false),
-        sig_held: AtomicU32::new(0),
-        sig_focus: AtomicU32::new(0),
-        tls_used: SpinLock::new([0; TLS_DWORDS64 / 64]),
-        max_fh: AtomicU32::new(match &p.parent {
-            Some(q) => q.max_fh.load(Ordering::Relaxed),
-            None => 20,
-        }),
-        win16_int: AtomicU32::new(0),
-        win16_debugger: AtomicU32::new(0),
-        debugged: core::sync::atomic::AtomicBool::new(p.traced),
-        dregs: [const { AtomicU64::new(0) }; 4],
-        dr7: AtomicU32::new(0),
-        w32: AtomicU32::new(w32),
-        w32_dispatch: AtomicU32::new(0),
-        w64: AtomicU32::new(w64),
-        host64: AtomicBool::new(false),
+        cwd,
+        parent: p.parent.clone(),
+        session: p.session,
+        detached: p.detached,
+        traced: p.traced,
+        w32,
+        w64,
     });
-    AddressSpace::settle(&proc.space);
     let stack_bottom = if is64 && !is_w64 { stack_flat - STACK64 } else if is_w32 || is_w64 { w32_stack.1 } else { stack_flat.saturating_sub(start.stack.flat.min(0x10000).max(0x1000)) };
     let t = proc.new_thread(frame, stack_bottom, stack_flat)?;
     if is_w64 {
@@ -1031,6 +1120,7 @@ impl Process {
 
     /// The last thread is gone: everything else the process had.
     fn finish(self: &Arc<Self>) {
+        crate::linux::process_ended(self);
         // First: a driver's device must stop before its memory is freed.
         crate::drvproc::process_ended(self);
         crate::fs::redirproc::process_ended(self);

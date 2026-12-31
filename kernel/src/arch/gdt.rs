@@ -232,6 +232,7 @@ pub fn set_kernel_stack(rsp0: u64) {
     let t = unsafe { *crate::smp::this().tss.get() };
     let t = if t.is_null() { boot_tss() } else { t };
     unsafe { (*t).rsp[0] = rsp0 };
+    crate::smp::this().syscall_stack.store(rsp0, core::sync::atomic::Ordering::Relaxed);
 }
 
 pub const IST_DOUBLE_FAULT: u8 = 1;

@@ -272,6 +272,10 @@ pub fn resolve_user_fault(addr: u64, error: u64, wait: bool) -> bool {
     }
     let Some(t) = sched::current_opt() else { return false };
     let Some(p) = t.process() else { return false };
+    // (linux::mm never has the kernel touch user addresses.)
+    if t.linux.get().is_some() {
+        return false;
+    }
     if addr > u32::MAX as u64 && !crate::vm64::in_arena(addr) {
         return false;
     }
@@ -313,6 +317,9 @@ pub fn timer_tick(_f: &mut TrapFrame) {
 /// must terminate instead (the caller then calls `sched::exit_current`
 /// without holding references).
 pub fn before_user_return(f: &mut TrapFrame) -> bool {
+    if let Some(end) = crate::linux::leave(f) {
+        return end;
+    }
     // The selectors are checked however the first part ends: a program
     // must not get to ring 0, or stop the kernel, with a CS it returns to
     // while it is being ended.

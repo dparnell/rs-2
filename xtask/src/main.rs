@@ -1976,6 +1976,7 @@ const STD_PROGRAMS64: &[(&str, &str)] = &[
     ("stdtrlib", "RS2\\DLL64\\STDTRLIB.DLL"),
     ("js64", "OS2\\APPS\\JS64.EXE"),
     ("pmjs64", "OS2\\APPS\\PMJS64.EXE"),
+    ("container", "OS2\\APPS\\CONTAINE.EXE"),
 ];
 
 /// WGPUTEST (WebGPU on VULKAN.DLL), built when userland64/mesa/build.sh has

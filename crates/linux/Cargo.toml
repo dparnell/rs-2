@@ -1,0 +1,9 @@
+[package]
+name = "linux"
+description = "no_std parts of rs2's Linux support: ELF headers, tar layers and the containers' in-memory file system"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

@@ -269,6 +269,9 @@ fn kick() {
 /// Wait until there are free frames for programs again: from the disk cache,
 /// else from the swapper. False: there is nothing left to free. Sleeps.
 pub fn wait_for_memory() -> bool {
+    if crate::linux::volume::reclaim(1024) > 0 {
+        return true;
+    }
     if !active() {
         return crate::fs::cache::reclaim(1024) > 0;
     }
@@ -550,6 +553,7 @@ fn swapper() {
             continue;
         }
         let target = (low + low / 2).max(want);
+        crate::linux::volume::reclaim(target - free);
         crate::fs::cache::trim(target - free);
         // A round clears the "accessed" bits, the next one frees what has
         // not been used meanwhile. With no result the one after it takes

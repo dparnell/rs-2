@@ -192,6 +192,20 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 [Sublime Text](docs/WIN64.md#sublime-text-4) and
 [IntelliJ IDEA](docs/WIN64.md#intellij-idea).
 
+### Linux containers
+
+The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel
+answers Linux's system calls itself, without a virtual machine
+([docs/LINUX.md](docs/LINUX.md)).
+
+| Image | State | What was tested |
+|-------|-------|-----------------|
+| hello-world | works | Pulled from Docker Hub and run |
+| alpine | works | The shell with its jobs, pipes and tools, `vi` on `-it` |
+| postgres:17-alpine, postgres:18-alpine | works | A new database, queries, pgbench, stop and start, clients from other machines, data on a volume through power failures |
+
+No other image was tried.
+
 ## Building
 
 ### Requirements
@@ -554,7 +568,7 @@ line, or NETWORK= in CONFIG.SYS, change that); `cargo xtask run --net` or
 | `kernel/` | the kernel |
 | `boot/` | UEFI loader |
 | `boot-bios/` | BIOS loader (MBR code, real-mode stage, the rest in Rust) |
-| `crates/` | shared libraries: executable formats, FAT, exFAT, HPFS, JFS, NTFS, ext2/3/4, 9P and FUSE clients, installer unpacking, boot hand-off |
+| `crates/` | shared libraries: executable formats, FAT, exFAT, HPFS, JFS, NTFS, ext2/3/4, 9P and FUSE clients, Linux containers' files, installer unpacking, boot hand-off |
 | `userland/` | OS/2 programs in Rust (CMD, utilities, installer, tests), and the Windows DLLs |
 | `userland-win64/` | the Windows DLLs' builds for 64-bit programs |
 | `tools/` | `elf2lx`, `lxdump`, Ghidra scripts, analysis scripts |

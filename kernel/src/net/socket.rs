@@ -892,6 +892,26 @@ pub fn list() -> Vec<(tcpip::stack::SocketInfo, u32, u32)> {
         .collect()
 }
 
+/// What can be done with the socket without waiting (None: it is closed).
+pub fn ready(pid: u32, s: u32) -> Option<Ready> {
+    let h = get(pid, s).ok()?;
+    stack_h(&h, |st, _| st.ready(h.id)).ok()?.ok()
+}
+
+/// Register `w` for changes of the socket, or (not `on`) end that.
+pub fn watch(pid: u32, s: u32, w: &alloc::sync::Arc<super::Waiter>, on: bool) {
+    if let Ok(h) = get(pid, s) {
+        if on { super::subscribe(&[h.id], w) } else { super::unsubscribe(&[h.id], w) }
+    }
+}
+
+/// End all [`watch`]es of a socket that is about to be closed.
+pub fn unwatch_all(pid: u32, s: u32) {
+    if let Ok(h) = get(pid, s) {
+        super::forget(h.id);
+    }
+}
+
 /// Sockets a process has open.
 pub fn count(pid: u32) -> usize {
     TABLES.lock().get(&pid).map_or(0, |t| t.map.len())

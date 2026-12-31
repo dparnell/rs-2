@@ -297,6 +297,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 738) => super::api64::map_shared,
         (8, 739) => super::win32::mem_base,
         (8, 737) => super::file::rs2_dup_file_handle,
+        (8, 740) => crate::linux::rs2_linux,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,
