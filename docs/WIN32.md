@@ -1804,8 +1804,11 @@ ProcessMessage for progress, records, views).
 | Cabinets | `crates/cab` (no_std, host tests) | the CAB format: folders, files, MSZIP (crates/inflate) and LZX; for the installer, and later CABINET.DLL's FDI |
 | The database | `crates/msi` (no_std, host tests) | the compound file (OLE structured storage, read; substorages are transforms and nested packages); the string pool and tables; transforms (`_Tables`-relative, per-row masks); the SQL of MsiDatabaseOpenView (SELECT with WHERE, ORDER BY, joins of two tables; INSERT, UPDATE, DELETE on the in-memory tables; CREATE TABLE TEMPORARY); records and MsiFormatRecord's formatted strings; summary information |
 | The engine | `crates/msi` | properties (the package's, the command line's, the system's: VersionNT, WindowsFolder...), conditions, directories (source and target, the short\|long names), features and components (install states from ADDLOCAL, levels, conditions), costing (sizes only), the sequence tables, the standard actions, deferred actions run in order with CustomActionData; the host (files, registry, processes, UI) is a trait |
-| MSI.DLL | `userland/w32msi` (W32MSI.DLL) | the API (handles, A and W, Wine's ordinals), the host over W32KERN and W32ADV, custom actions (DLL ones from Binary in-process, EXE ones as processes, type 51 properties, type 19 errors, script ones refused), the internal UI (the Dialog/Control tables on W32USER) and the external UI callbacks, the installed-products list under HKLM\...\Installer and Uninstall |
+| MSI.DLL | `userland/w32msi` (W32MSI.DLL) | the API (handles, A and W, Wine's ordinals), the host over W32KERN and W32ADV, custom actions (DLL ones from Binary in-process, EXE ones as processes, type 51 properties, type 19 errors, script ones refused), the internal UI (the Dialog/Control tables on W32USER) and the external UI callbacks, the installed-products list under HKLM\...\Installer and Uninstall; Windows' own Installer\Products and Installer\UpgradeCodes keys (packed GUIDs), only written, for programs that look there |
 | MSIEXEC.EXE | `userland/w32msi` | /i /x /a /q[n\|b\|r\|f] /l*v PROPERTY=VALUE |
+
+A new version of a product takes the old one's registration away, not its
+files: those the new version no longer has stay (RemoveExistingProducts).
 
 Not planned: patches (.msp), advertisement, rollback (an install that
 fails leaves what it did), services, COM+ and ODBC actions (logged and
@@ -1823,7 +1826,7 @@ registry keys go to the 64-bit view and the others' to the 32-bit one
     cd crates/msi
     MSI_X64_OUT=T64.MSI MSI_X64_FILE=HELLO64.EXE cargo test x64_package
 
-(absolute paths; the file becomes `C:\Program Files\T64\T64.EXE`).
+(absolute paths; the file becomes `C:\Program Files\Maker\T64\T64.EXE`).
 
 **Status (December 2026).** The JDK's package installs with MSIEXEC
 (`MSIEXEC /i jdk1.8.0_191.msi /qn /l*v LOG INSTALLDIR=E:\JDK8\`, about
@@ -2524,8 +2527,16 @@ What had to be there, beyond single functions:
 - **Versions**: every Win32 program sees Windows XP SP3.
 - **Signatures**: the setups check their packages. CRYPT32 and WINTRUST
   (crates/authenticode) verify Authenticode on programs, cabinets and MSI
-  files against Microsoft's two roots and whatever is in the registry's
-  stores; revocation is not looked at. ADVAPI32's CryptoAPI is
+  files against Microsoft's roots and whatever is in the registry's
+  stores. The roots are built in (crates/authenticode/roots): the two
+  older ones and, since 2026-12-31, "Microsoft Identity Verification Root
+  Certificate Authority 2020", which programs signed with Microsoft's
+  Trusted Signing need. RFC 3161 time stamps count. When the program asks
+  WinVerifyTrust for revocation, the lists are fetched and checked; with
+  no list to be had the answer is 0x800B010E
+  (CERT_E_REVOCATION_FAILURE), where Windows' defaults may let it pass.
+  The time-stamp signer's own chain is not checked for revocation.
+  ADVAPI32's CryptoAPI is
   crates/cryptoapi (RSA, SHA-2, AES, DES, 3DES, RC2, RC4).
 - **Web servers' certificates**: when a program asks
   CertGetCertificateChain for a chain for server authentication, Mozilla's
@@ -3242,6 +3253,12 @@ looks W32KERN up when it is there and makes OS/2's calls otherwise.
   program's. The codecs are MDM's (docs/MMPM.md): Microsoft Video 1, RLE
   and Ultimotion play, Cinepak and Indeo are refused.
 - **Timers**: a thread for each timeSetEvent.
+- **WASAPI** (MMDEVAPI.DLL, wasapi.rs; Win32 and Win64): one output and one
+  input device, IAudioClient and IAudioClient2 in shared mode with events
+  or polling, the clock and the stream's volume. The mix format is 48 kHz
+  stereo float. Not there: exclusive mode, loopback, IAudioClient3,
+  sessions, IAudioEndpointVolume. `WASAPI32.EXE` and `WASAPI64.EXE` check
+  it, `mmcheck.py out.wav mm32 wasapi` what was played.
 
 `SET W32MMTRACE=1` writes the MCI calls to the serial port.
 

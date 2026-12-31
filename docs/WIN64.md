@@ -647,10 +647,11 @@ Known gaps:
 ## ArtCraft
 
 [ArtCraft](https://getartcraft.com/)'s programs are written in Rust with
-egui, winit and wgpu. Tried on 2026-12-31: the launcher 0.21.3 and
-GridCraft 0.20.0 (a spreadsheet), the x64 portable zips. Both start,
-draw, take input and end properly. They run from a folder; nothing is
-installed.
+egui, winit and wgpu. Tried on 2026-12-31: the launcher 0.21.3 (the x64
+portable zip) and all 18 official apps, from their x64 zips or packages.
+All of them start and draw. The launcher downloads, checks, installs,
+opens and changes the version of apps. How much of each app was tried is
+below.
 
 wgpu wants Direct3D 12 or OpenGL. The programs try one after the other
 and end with "software OpenGL": W32GL, which is Mesa's llvmpipe. A
@@ -663,8 +664,23 @@ Checked:
   command line, the question before closing, saving then.
 - The launcher: the list of apps and of fonts (over HTTPS, with the
   server's certificate checked), the search, the settings, its own close
-  button. **Installing an app or a font was not tried**, nor the
-  other apps (PhotoCraft, VectorCraft, FilmCraft, ...).
+  button.
+- The launcher's Install, Open, "Choose version" (0.4.0 back to 0.3.0 with
+  its helper program, which runs "as administrator", and forward again)
+  and Uninstall, on a system installed on JFS. Installing a font was not
+  tried, nor the community's apps.
+- The other apps only as far as their first window: AniCraft, CADCraft,
+  Craft Anything, DeckCraft, DesignCraft, EffectCraft, FigCraft,
+  FilmCraft, LightCraft, MaterialCraft, PDFCraft, PhotoCraft, SoundCraft,
+  StencilCraft, TextureCraft, VectorCraft, WordCraft. FilmCraft's music
+  is heard. PhotoCraft and FilmCraft put pictures together on the
+  processor: their own choice with software OpenGL.
+
+An installation takes one to three minutes in QEMU on a Mac: the launcher
+draws its moving bar with llvmpipe on the same four emulated processors.
+`MSIEX64 /i` alone is much faster: five VMs side by side installed and
+removed all 18 packages in under three minutes, and nothing was left
+(`C:\Program Files`, the Start menu).
 
 What they needed, all of it for any program built with these crates:
 
@@ -685,6 +701,20 @@ What they needed, all of it for any program built with these crates:
   when the time is over.
 - **CRYPT32** for web servers: WIN32.md, "Web servers' certificates".
 - ImpersonateAnonymousToken (the clipboard crate, arboard, calls it).
+- **OpenGL chosen for them**: a Win64 program gets `WGPU_BACKEND=gl` unless
+  CONFIG.SYS or the command line sets it. Without it some of the apps gave
+  up at Direct3D.
+- **Programs of 100 to 400 MB** are loaded above 512 MB; below, they left
+  no room for PM's shared memory.
+- **WASAPI** (cpal): WIN32.md, "Sound".
+- **Signatures**: the launcher installs nothing whose Authenticode
+  signature WinVerifyTrust does not accept, with time stamp and
+  revocation: WIN32.md, "Signatures".
+- **Windows Installer's keys**: before it changes a version the launcher
+  looks in `HKLM\SOFTWARE\Classes\Installer` for who the app is installed
+  for. W32MSI writes `Products` and `UpgradeCodes` there.
+- PathCchStripPrefix, GetTimeZoneInformationForYear, GetUserProfileDirectory
+  and USERPROFILE, about fifty of C99's mathematical functions.
 
 RUST32 and RUST64 (`userland/win32test/rust32.c`) check these.
 
@@ -697,7 +727,10 @@ Open:
   styles after the window is made.
 - On a FAT drive C: the programs cannot make their folders with long names
   under \WIN32 ("Flatpak apps won't see version choices" in the
-  launcher's log). An HPFS or JFS drive was not tried.
+  launcher's log), and installing fails. Use JFS.
+- A second start of CADCraft does not find the first (it listens on an
+  AF_UNIX socket, which rs2 has not).
+- The launcher's desktop notifications fail (Windows Runtime).
 - Input methods, screen readers (UI Automation) and the monitor's own DPI
   are stubs.
 
