@@ -357,6 +357,7 @@ int main(void)
     icon();
     timeouts();
     files();
+    CHECK(ImpersonateAnonymousToken(GetCurrentThread()) && RevertToSelf(), "ImpersonateAnonymousToken");
     certificates();
     timers();
     printf("RUST: %d failed\n", failed);

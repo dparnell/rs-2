@@ -2527,6 +2527,18 @@ What had to be there, beyond single functions:
   files against Microsoft's two roots and whatever is in the registry's
   stores; revocation is not looked at. ADVAPI32's CryptoAPI is
   crates/cryptoapi (RSA, SHA-2, AES, DES, 3DES, RC2, RC4).
+- **Web servers' certificates**: when a program asks
+  CertGetCertificateChain for a chain for server authentication, Mozilla's
+  roots count too (the webpki-roots crate, data under the
+  [CDLA-Permissive-2.0](licenses/CDLA-Permissive-2.0.txt)) and whatever is
+  in the registry's ROOT stores. They are not in the ROOT store a program
+  opens, and no signature of code is trusted by them. Such a chain is
+  checked strictly (crates/authenticode, web.rs): RSA or ECDSA (P-256,
+  P-384) with SHA-2, authorities marked as such, their depth, the dates,
+  the usage. CertVerifyCertificateChainPolicy (SSL) compares the server's
+  name with the certificate's. Refused although Windows takes them: an
+  authority with name constraints, SHA-1. **Revocation is not looked at.**
+  The roots are as old as the build.
 - **Security descriptors** (sd.rs) are kept and given back, absolute,
   self-relative and as SDDL; nothing enforces them. ImpersonateSelf,
   token statistics and IsWellKnownSid answer for the one user.

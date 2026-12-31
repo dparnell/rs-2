@@ -45,7 +45,7 @@ programs unmodified, natively, on 64-bit PCs.
   32-bit and 64-bit Windows programs (PE, PE32+) run natively as OS/2
   processes on rs2's own Windows DLLs, written in Rust: Delphi 1.0 and 7,
   Office 2000 and Visual Studio 2010 among them, and in 64 bits so far
-  7-Zip, PuTTY, Sublime Text 4 and IntelliJ IDEA ([docs/WIN64.md](docs/WIN64.md)). See
+  7-Zip, PuTTY, Sublime Text 4, IntelliJ IDEA and ArtCraft's GridCraft ([docs/WIN64.md](docs/WIN64.md)). See
   [Tested programs](#tested-programs) and
   [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
@@ -185,12 +185,15 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
 | Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). A file another program changes is loaded again and the side bar follows. Not tried: installing packages, build systems, printing. Python's `asyncio` does not load |
 | IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping); needs 6 GB of memory. The terminal and the built-in browser do not work. Not tried: Git, Gradle, Maven, anything that needs an account |
+| ArtCraft GridCraft 0.20.0 (x64, the portable zip) | works | Typing, formulas, the clipboard, undo, the Open and Save As dialogs, saving and opening .xlsx. Slow: software OpenGL. Not tried: charts, printing, import and export of other formats |
+| ArtCraft Launcher 0.21.3 (x64, the portable zip) | partly | The lists of apps and fonts, the search, the settings. Not tried: installing an app or a font |
 
 These, and SBCL ([docs/LISP.md](docs/LISP.md)), are the only 64-bit Windows
 programs of others tried so far; the rest is checked with rs2's own test
 programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
-[Sublime Text](docs/WIN64.md#sublime-text-4) and
-[IntelliJ IDEA](docs/WIN64.md#intellij-idea).
+[Sublime Text](docs/WIN64.md#sublime-text-4),
+[IntelliJ IDEA](docs/WIN64.md#intellij-idea) and
+[ArtCraft](docs/WIN64.md#artcraft).
 
 ## Building
 

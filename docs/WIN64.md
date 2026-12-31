@@ -644,6 +644,63 @@ Known gaps:
 - Nothing that needs a JetBrains account or a subscription was tried, and
   no Git, Maven or Gradle.
 
+## ArtCraft
+
+[ArtCraft](https://getartcraft.com/)'s programs are written in Rust with
+egui, winit and wgpu. Tried on 2026-12-31: the launcher 0.21.3 and
+GridCraft 0.20.0 (a spreadsheet), the x64 portable zips. Both start,
+draw, take input and end properly. They run from a folder; nothing is
+installed.
+
+wgpu wants Direct3D 12 or OpenGL. The programs try one after the other
+and end with "software OpenGL": W32GL, which is Mesa's llvmpipe. A
+window's first picture takes about 20 seconds in QEMU.
+
+Checked:
+
+- GridCraft: typing, a formula, bold, copy and paste, undo and redo, the
+  File pages, Save As and Open (COMDLG32's dialogs), a workbook on the
+  command line, the question before closing, saving then.
+- The launcher: the list of apps and of fonts (over HTTPS, with the
+  server's certificate checked), the search, the settings, its own close
+  button. **Installing an app or a font was not tried**, nor the
+  other apps (PhotoCraft, VectorCraft, FilmCraft, ...).
+
+What they needed, all of it for any program built with these crates:
+
+- Stub DLLs for DXGI, D3D11, D2D1, UIAUTOMATIONCORE, SHCORE and the
+  Windows Runtime: the import table names them, and the programs go on
+  when the calls fail.
+- **DWRITE** (W32DWRIT.DLL): the font collection only: families, faces,
+  names, files and font tables, from \PSFONTS and \WIN32\FONTS. No text
+  layout, no drawing. `SET W32WIC=1` traces it.
+- **RedrawWindow(RDW_INTERNALPAINT)**: a WM_PAINT with nothing invalid,
+  once the queue is empty. winit's loop is made of them. BeginPaint sends
+  no WM_ERASEBKGND then, or its hidden window would paint for ever.
+- **WM_CHAR** comes next after TranslateMessage, before all input that
+  waits. winit looks for it right after WM_KEYDOWN.
+- **Waitable timers** share one thread. Rust's `sleep` sets one each time;
+  with a thread for each the launcher reached the limit of 1020.
+- **Sockets**: SO_RCVTIMEO and SO_SNDTIMEO in milliseconds, WSAETIMEDOUT
+  when the time is over.
+- **CRYPT32** for web servers: WIN32.md, "Web servers' certificates".
+- ImpersonateAnonymousToken (the clipboard crate, arboard, calls it).
+
+RUST32 and RUST64 (`userland/win32test/rust32.c`) check these.
+
+Open:
+
+- Keys typed fast right after Enter, or as a cell's first ones, can get
+  lost in GridCraft. They reach the program in order (RUST64 checks it);
+  they then belong to one slow picture, and it seems to take only the first.
+- The title bars have no minimize and maximize buttons: winit sets these
+  styles after the window is made.
+- On a FAT drive C: the programs cannot make their folders with long names
+  under \WIN32 ("Flatpak apps won't see version choices" in the
+  launcher's log). An HPFS or JFS drive was not tried.
+- Input methods, screen readers (UI Automation) and the monitor's own DPI
+  are stubs.
+
 ## Risks
 
 - **Unwinding** is unforgiving: one wrong unwind code shows as a crash

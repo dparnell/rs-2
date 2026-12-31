@@ -108,6 +108,17 @@ pub extern "stdcall" fn ImpersonateSelf(_level: u32) -> i32 {
     impersonate(true)
 }
 
+/// ImpersonateAnonymousToken(thread): there is one user, so nothing to
+/// lose by it (Rust's clipboard crate, arboard, empties the clipboard
+/// as nobody).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImpersonateAnonymousToken(thread: usize) -> i32 {
+    if thread == 0 {
+        return fail(6, FALSE); // ERROR_INVALID_HANDLE
+    }
+    impersonate(true)
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RevertToSelf() -> i32 {
     impersonate(false)
