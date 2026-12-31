@@ -93,3 +93,30 @@ fn web_chains() {
     }
     assert!(!web::is_for(&made, "Test web root"), "no alternative names");
 }
+
+/// Code signed with a certificate good to 2027, and RFC 3161 time stamps
+/// (of 2026) of that signature and of another (made with OpenSSL).
+#[test]
+fn time_tokens() {
+    let root = Cert::parse(include_bytes!("../tests-data/time/root.cer")).unwrap();
+    let roots = [root];
+    let code = Signed::parse(include_bytes!("../tests-data/time/code.p7")).unwrap();
+    let with = |token: &[u8]| {
+        let mut s = code.clone();
+        s.signers[0].unsigned.push((TIME_TOKEN.to_vec(), alloc::vec![token.to_vec()]));
+        s
+    };
+    let good = include_bytes!("../tests-data/time/good.tst");
+    assert_eq!(trusted(&code, &roots, NOW).unwrap_err(), Trust::Expired);
+    let v = trusted(&with(good), &roots, NOW).unwrap();
+    assert!(v.time.is_some_and(|t| t < NOW && t > NOW - 5 * 366 * 864_000_000_000));
+    // Another signature's; one by a clock nobody here trusts; a changed
+    // time; none.
+    assert_eq!(trusted(&with(include_bytes!("../tests-data/time/other.tst")), &roots, NOW).unwrap_err(), Trust::Expired);
+    assert_eq!(trusted(&with(include_bytes!("../tests-data/time/stranger.tst")), &roots, NOW).unwrap_err(), Trust::Expired);
+    let at = good.windows(6).position(|w| w[..2] == [0x18, 15] && w[2..] == *b"2026").unwrap();
+    let mut bad = good.to_vec();
+    bad[at + 5] = b'5';
+    assert_eq!(trusted(&with(&bad), &roots, NOW).unwrap_err(), Trust::Expired);
+    assert_eq!(trusted(&with(&good[..good.len() / 2]), &roots, NOW).unwrap_err(), Trust::Expired);
+}

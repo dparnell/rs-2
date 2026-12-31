@@ -35,6 +35,8 @@ pub struct Found {
     ranges: Vec<(u64, u64)>,
     /// An installer package's streams, hashed whole.
     package: bool,
+    /// The package's MsiDigitalSignatureEx: the hash of its directory.
+    directory: Option<Vec<u8>>,
 }
 
 fn get(s: &mut dyn Source, off: u64, n: usize) -> Option<Vec<u8>> {
@@ -84,7 +86,7 @@ fn program(s: &mut dyn Source, head: &[u8]) -> Option<Found> {
     }
     let dir = pe + dir as u64;
     let ranges = vec![(0, sum), (sum + 4, dir), (dir + 8, at), (at + len, s.size())];
-    Some(Found { pkcs7: c.get(8..n)?.to_vec(), ranges, package: false })
+    Some(Found { pkcs7: c.get(8..n)?.to_vec(), ranges, package: false, directory: None })
 }
 
 fn cabinet(s: &mut dyn Source, h: &[u8]) -> Option<Found> {
@@ -97,7 +99,7 @@ fn cabinet(s: &mut dyn Source, h: &[u8]) -> Option<Found> {
     if at < 60 || len == 0 {
         return None;
     }
-    Some(Found { pkcs7: get(s, at, len as usize)?, ranges: vec![(0, 4), (8, 34), (56, at)], package: false })
+    Some(Found { pkcs7: get(s, at, len as usize)?, ranges: vec![(0, 4), (8, 34), (56, at)], package: false, directory: None })
 }
 
 const SIGNATURE: &str = "\u{5}DigitalSignature";
@@ -118,20 +120,24 @@ fn whole(s: &mut dyn Source) -> Option<cfb::Storage> {
 fn package(s: &mut dyn Source) -> Option<Found> {
     let st = whole(s)?;
     let pkcs7 = st.streams.get(SIGNATURE)?.clone();
-    // (A signature that also covers the directory's details is not
-    // checked here.)
-    if st.streams.contains_key(SIGNATURE_EX) {
-        return None;
-    }
-    Some(Found { pkcs7, ranges: vec![], package: true })
+    Some(Found { pkcs7, ranges: vec![], package: true, directory: st.streams.get(SIGNATURE_EX).cloned() })
 }
 
-/// The streams in the order of their names' bytes, then the class.
-fn hash_storage(st: &cfb::Storage, top: bool, h: &mut crate::Hasher) {
-    let bytes = |n: &str| n.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+fn bytes(n: &str) -> Vec<u8> {
+    n.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// What is in a storage, but the signature, in the order of the names'
+/// bytes.
+fn names(st: &cfb::Storage, top: bool) -> Vec<(Vec<u8>, String)> {
     let mut names: Vec<(Vec<u8>, String)> = st.streams.keys().chain(st.storages.keys()).filter(|n| !top || *n != SIGNATURE && *n != SIGNATURE_EX).map(|n| (bytes(n), n.clone())).collect();
     names.sort();
-    for (_, n) in names {
+    names
+}
+
+/// The streams, then the class.
+fn hash_storage(st: &cfb::Storage, top: bool, h: &mut crate::Hasher) {
+    for (_, n) in names(st, top) {
         if let Some(d) = st.streams.get(&n) {
             h.update(d);
         } else if let Some(sub) = st.storages.get(&n) {
@@ -141,11 +147,41 @@ fn hash_storage(st: &cfb::Storage, top: bool, h: &mut crate::Hasher) {
     h.update(&st.clsid);
 }
 
+/// The directory's entries: names, classes or sizes, state bits, times
+/// (what MsiDigitalSignatureEx is the hash of). `own`: the storage's name
+/// and details; the root has only its class and state bits.
+fn hash_directory(st: &cfb::Storage, own: Option<(&[u8], &[u8; 20])>, h: &mut crate::Hasher) {
+    h.update(own.map_or(&[][..], |o| o.0));
+    h.update(&st.clsid);
+    h.update(own.map_or(&st.state[..], |o| &o.1[..]));
+    for (name, n) in names(st, own.is_none()) {
+        let Some(d) = st.details.get(&n) else { continue };
+        if let Some(s) = st.streams.get(&n) {
+            h.update(&name);
+            h.update(&(s.len() as u32).to_le_bytes());
+            h.update(d);
+        } else if let Some(sub) = st.storages.get(&n) {
+            hash_directory(sub, Some((&name, d)), h);
+        }
+    }
+}
+
 impl Found {
+    /// The hash of what is signed (None: it cannot be read, or the
+    /// directory is not what was signed).
     pub fn digest(&self, s: &mut dyn Source, hash: Hash) -> Option<Vec<u8>> {
         let mut h = hash.start();
         if self.package {
-            hash_storage(&whole(s)?, true, &mut h);
+            let st = whole(s)?;
+            if let Some(d) = &self.directory {
+                let mut x = hash.start();
+                hash_directory(&st, None, &mut x);
+                if x.finish() != *d {
+                    return None;
+                }
+                h.update(d);
+            }
+            hash_storage(&st, true, &mut h);
             return Some(h.finish());
         }
         let mut buf = vec![0u8; 0x1_0000];
