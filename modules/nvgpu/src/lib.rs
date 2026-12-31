@@ -5,6 +5,9 @@
 //! one bit put back at once when the VBIOS is hidden ([`flash`]); the
 //! screen stays the firmware's.
 //!
+//! `nvgsp` on the kernel command line also starts GSP-RM on a Blackwell
+//! card and ends it again ([`gsp`]).
+//!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
 //! module loads (no emulator has one of these GPUs). `nonvgpu` on the kernel command line, or `rs2nomod=NVGPU.KMD`, leaves
 //! the card alone.
@@ -13,6 +16,9 @@
 
 extern crate alloc;
 
+mod gsp;
+
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use nvhw::chip::{self, BootPath, Family};
@@ -38,13 +44,22 @@ const MEMORY: u16 = 2;
 const ROM_SHADOW: u8 = 0x50;
 
 #[derive(Clone, Copy)]
-struct Mmio(*const u8);
+struct Mmio(*mut u8);
+
+// SAFETY: a mapping of registers, good on every thread.
+unsafe impl Send for Mmio {}
 
 impl Mmio {
     fn r(&self, reg: u32) -> u32 {
         debug_assert!(u64::from(reg) < BAR0_SIZE && reg & 3 == 0);
         // SAFETY: `reg` is a dword inside the mapping of BAR 0.
         unsafe { self.0.add(reg as usize).cast::<u32>().read_volatile() }
+    }
+
+    fn w(&self, reg: u32, v: u32) {
+        debug_assert!(u64::from(reg) < BAR0_SIZE && reg & 3 == 0);
+        // SAFETY: as above.
+        unsafe { self.0.add(reg as usize).cast::<u32>().write_volatile(v) }
     }
 }
 
@@ -87,7 +102,7 @@ fn made_up(name: &str, boot42: u32, mb: u32) {
         progif: 0,
         _reserved: 0,
     });
-    let ok = look(&d, name, Mmio(bar.as_ptr().cast()));
+    let ok = look(&d, name, Mmio(bar.as_mut_ptr().cast()));
     log!("nvgputest: {name} {}", if ok { "recognised" } else { "FAILED" });
 }
 
@@ -111,7 +126,23 @@ fn probe(d: &pci::Device) -> bool {
     if !known && command & MEMORY == 0 {
         d.write16(4, command);
     }
+    if known && rs2_ddk::kernel::cmdline_has("nvgsp") {
+        start(d, name, io);
+    }
     known
+}
+
+/// GSP-RM, on its own thread: the firmware files come later than this.
+fn start(d: &pci::Device, name: String, io: Mmio) {
+    let blackwell = chip::identify(io.r(chip::BOOT_42)).is_some_and(|c| c.family == Family::Blackwell);
+    if !blackwell {
+        return log!("nvgpu {name}: nvgsp is for Blackwell only so far");
+    }
+    let d = pci::Device(d.0);
+    let mb = io.r(layout::USABLE_FB_MB);
+    if !rs2_ddk::thread::spawn("nvgsp", move || gsp::run(d, name, io, mb)) {
+        log!("nvgpu: no thread for GSP-RM");
+    }
 }
 
 fn look(d: &pci::Device, name: &str, io: Mmio) -> bool {
