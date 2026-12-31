@@ -86,6 +86,15 @@ pub const W_NCCALCSIZE: u16 = 0x0083;
 pub const W_NCHITTEST: u16 = 0x0084;
 pub const W_NCPAINT: u16 = 0x0085;
 pub const W_NCACTIVATE: u16 = 0x0086;
+const W_NCMOUSEMOVE: u16 = 0x00a0;
+const W_NCLBUTTONDOWN: u16 = 0x00a1;
+const W_NCLBUTTONDBLCLK: u16 = 0x00a3;
+const W_NCMBUTTONDBLCLK: u16 = 0x00a9;
+const W_ENTERSIZEMOVE: u16 = 0x0231;
+const W_EXITSIZEMOVE: u16 = 0x0232;
+/// WM_NCHITTEST's answers.
+const HTCLIENT: usize = 1;
+const HTCAPTION: usize = 2;
 pub const W_GETDLGCODE: u16 = 0x0087;
 pub const W_KEYDOWN: u16 = 0x0100;
 pub const W_KEYUP: u16 = 0x0101;
@@ -263,6 +272,11 @@ pub struct Wnd {
     /// BorderWidth, bevels and tool window edges. The window then has a
     /// `Win32Frame` that sends WM_NCPAINT.
     pub ncx: Option<[i32; 4]>,
+    /// The first WM_NCCALCSIZE, between WM_NCCREATE and WM_CREATE: the
+    /// program hears of no size yet.
+    pub nc_create: bool,
+    /// WM_NCCALCSIZE is being asked (a frame's formatting).
+    pub nc_busy: bool,
 }
 
 /// A PM message being handled as a Windows message.
@@ -1253,6 +1267,8 @@ pub fn create(c: &Create) -> u16 {
         destroying: false,
         rgn: None,
         ncx: None,
+        nc_create: false,
+        nc_busy: false,
     }));
     if !child && parent != 0 {
         let of = wnd(top_level(parent)).map_or(0, |w| w.frame);
@@ -1331,7 +1347,13 @@ pub fn create(c: &Create) -> u16 {
         }
     }
     let ok = deliver(hwnd, W_NCCREATE, 0, csp, wide_args) != 0 && {
+        if let Some(w) = wnd(hwnd) {
+            w.nc_create = true;
+        }
         nc_calc_size(hwnd);
+        if let Some(w) = wnd(hwnd) {
+            w.nc_create = false;
+        }
         wnd(hwnd).is_some()
     } && deliver(hwnd, W_CREATE, 0, csp, wide_args) as i32 != -1;
     if !ok || wnd(hwnd).is_none() {
@@ -1391,8 +1413,23 @@ pub fn std_insets(h: u16) -> [i32; 4] {
 /// window: what the program takes off beyond the standard parts becomes
 /// `ncx`, and a window without a `Win32Frame` gets one.
 pub fn nc_calc_size(h: u16) {
-    let Some(framed) = wnd(h).map(|w| w.framed) else { return };
+    if wnd(h).is_some_and(|w| !w.framed && !w.nc_create && w.style & WS_CHILD == 0 && (w.style & WS_CAPTION == WS_CAPTION || w.style & (WS_THICKFRAME | WS_DLGFRAME) != 0)) {
+        make_framed(h);
+    }
+    let Some((framed, child, f)) = wnd(h).map(|w| (w.framed, w.style & WS_CHILD != 0, w.frame)) else { return };
     if framed {
+        // A PM frame asks when it is formatted (nc_format). An MDI child
+        // is as PM has it.
+        if !child {
+            if let Some(w) = wnd(h).filter(|w| !w.nc_create) {
+                let fcf = frame_flags(w.style, w.exstyle, w.parent != 0);
+                unsafe { Rs2WinSetFrameFlags(f, fcf) };
+            }
+            unsafe {
+                WinSendMsg(f, WM_UPDATEFRAME, 0, 0);
+                WinInvalidateRect(f, core::ptr::null(), 0);
+            }
+        }
         return;
     }
     let wr = window_rect(h);
@@ -1416,6 +1453,214 @@ pub fn nc_calc_size(h: u16) {
     layout_frame(h);
     if let Some(f) = wnd(h).map(|w| w.frame) {
         unsafe { WinInvalidateRect(f, core::ptr::null(), 0) };
+    }
+}
+
+/// NCCALCSIZE_PARAMS.
+#[repr(C)]
+struct NcCalcSize {
+    r: [[i32; 4]; 3],
+    pos: usize,
+}
+
+/// A PM frame has placed its controls and its client (WM_FORMATFRAME's
+/// SWPs): the window's style and its WM_NCCALCSIZE have the last word. A
+/// program that draws its own title bar keeps the caption's style and
+/// leaves the whole window to the client; the controls the client covers
+/// are hidden (the frame shows them again when it no longer does).
+fn nc_format(pmh: u32, h: u16, swps: &mut [Swp]) {
+    let Some((client, style, first)) = wnd(h).filter(|w| !w.nc_busy).map(|w| (w.client, w.style, w.nc_create)) else { return };
+    let ctl = |id| unsafe { WinWindowFromID(pmh, id) };
+    let (title, sys, minmax, menu, vs) = (ctl(FID_TITLEBAR), ctl(FID_SYSMENU), ctl(FID_MINMAX), ctl(FID_MENU), ctl(FID_VERTSCROLL));
+    let hide = |s: &mut Swp| s.fl = s.fl & !SWP_SHOW | SWP_HIDE;
+    if style & WS_CAPTION != WS_CAPTION {
+        // The caption's style was taken away: what is below moves up.
+        let bar = swps.iter().filter(|s| s.hwnd != 0 && [title, sys, minmax].contains(&s.hwnd)).map(|s| s.cy).max().unwrap_or(0);
+        for s in swps.iter_mut().filter(|s| s.hwnd != 0) {
+            if [title, sys, minmax].contains(&s.hwnd) {
+                hide(s);
+            } else if s.hwnd == menu {
+                s.y += bar;
+            } else if s.hwnd == client || s.hwnd == vs {
+                s.cy += bar;
+            }
+        }
+    } else if style & WS_SYSMENU == 0 && sys != 0 {
+        let cx = swps.iter().find(|s| s.hwnd == sys).map_or(0, |s| s.cx);
+        for s in swps.iter_mut() {
+            if s.hwnd == sys {
+                hide(s);
+            } else if s.hwnd == title {
+                s.x -= cx;
+                s.cx += cx;
+            }
+        }
+    }
+    let Some(c) = swps.iter().position(|s| s.hwnd == client) else { return };
+    let mut now = Swp::default();
+    unsafe { WinQueryWindowPos(pmh, &mut now) };
+    let (cx, cy) = (now.cx, now.cy);
+    if cx <= 0 || cy <= 0 {
+        return;
+    }
+    let wr = window_rect(h);
+    let mut pos = windowpos(h, 0, wr[0], wr[1], cx, cy, 0);
+    let old = screen_rect(client);
+    let mut p = NcCalcSize { r: [wr, wr, old], pos: &raw mut pos as usize };
+    let std = std_insets(h);
+    if let Some(w) = wnd(h) {
+        w.nc_busy = true;
+    }
+    send(h, W_NCCALCSIZE, !first as usize, &raw mut p as usize);
+    let Some(w) = wnd(h) else { return };
+    w.nc_busy = false;
+    let r = p.r[0];
+    let got = [r[0] - wr[0], r[1] - wr[1], wr[2] - r[2], wr[3] - r[3]];
+    if got == std {
+        return;
+    }
+    if crate::tracing() {
+        trace(format_args!("W32 NCCALCSIZE {h:#x}: frame insets {got:?}, the standard {std:?}"));
+    }
+    // A side the program left alone is as PM has it.
+    let s = swps[c];
+    let pm = [s.x, cy - s.y - s.cy, cx - s.x - s.cx, s.y];
+    let at = [0, 1, 2, 3].map(|i| if got[i] == std[i] { pm[i] } else { got[i] });
+    let (w, ht) = ((cx - at[0] - at[2]).max(0), (cy - at[1] - at[3]).max(0));
+    let s = &mut swps[c];
+    (s.x, s.y, s.cx, s.cy) = (at[0], at[3], w, ht);
+    let s = *s;
+    for o in swps.iter_mut().filter(|o| o.hwnd != 0 && o.hwnd != client) {
+        let over = |a: i32, an: i32, b: i32, bn: i32| ((a + an).min(b + bn) - a.max(b)).max(0);
+        if over(o.x, o.cx, s.x, s.cx) * 2 > o.cx && over(o.y, o.cy, s.y, s.cy) * 2 > o.cy {
+            hide(o);
+        }
+    }
+}
+
+/// Give a top-level window made without a PM frame one, its style now
+/// having a caption or a sizing border (SDL's and GLFW's windows that get
+/// their decorations back): the client moves into it.
+fn make_framed(h: u16) {
+    let Some(w) = wnd(h).filter(|w| w.vsb.is_none() && w.hsb.is_none() && w.tid == tid()) else { return };
+    let (client, old, parent, visible, topmost) = (w.client, w.frame, w.parent, w.style & WS_VISIBLE != 0, w.exstyle & WS_EX_TOPMOST != 0);
+    let mut fcf = frame_flags(w.style, w.exstyle, parent != 0);
+    let text = z(&crate::kern::to_pm(&w.text));
+    let mut swp = Swp::default();
+    unsafe { WinQueryWindowPos(old, &mut swp) };
+    let active = unsafe { WinQueryActiveWindow(HWND_DESKTOP) } == old;
+    let focus = focus();
+    let f = unsafe { WinCreateStdWindow(HWND_DESKTOP, 0, &mut fcf, core::ptr::null(), text.as_ptr(), 0, 0, 0, core::ptr::null_mut()) };
+    if f == 0 {
+        return;
+    }
+    let was = unsafe { WinSubclassWindow(f, pm_proc(std_frame_proc)) };
+    STD_FRAME_PROC.store(was, core::sync::atomic::Ordering::Relaxed);
+    w.frame = f;
+    w.framed = true;
+    w.nc = 0;
+    w.ncx = None;
+    unsafe {
+        crate::pm::WinSetWindowBits(client, crate::pm::QWL_STYLE, 0, crate::pm::NOACTIVATE);
+        WinSetParent(client, f, 0);
+        WinSetOwner(client, f);
+        WinSetWindowUShort(client, QWS_ID, FID_CLIENT as u16);
+        if parent != 0 {
+            WinSetOwner(f, wnd(top_level(parent)).map_or(0, |w| w.frame));
+        }
+        if old != client {
+            WinDestroyWindow(old);
+        }
+        if topmost {
+            Rs2WinSetTopmost(f, 1);
+        }
+        WinSetWindowPos(f, HWND_TOP, swp.x, swp.y, swp.cx, swp.cy, SWP_MOVE | SWP_SIZE | SWP_ZORDER | if visible { SWP_SHOW } else { 0 });
+        if active {
+            WinSetActiveWindow(HWND_DESKTOP, f);
+            if focus == h {
+                WinSetFocus(HWND_DESKTOP, client);
+            }
+        }
+    }
+}
+
+/// DefWindowProc's WM_NCHITTEST: where a screen point is in a window
+/// with a PM frame. (The client only is asked about the mouse; programs
+/// ask for the rest themselves.)
+fn nc_hit(h: u16, lp: usize) -> usize {
+    let Some((f, client, style)) = wnd(h).filter(|w| w.framed && w.style & WS_CHILD == 0).map(|w| (w.frame, w.client, w.style)) else { return HTCLIENT };
+    let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    let inside = |r: [i32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+    let (c, r) = (screen_rect(client), screen_rect(f));
+    if inside(c) {
+        return HTCLIENT;
+    }
+    if !inside(r) {
+        return 0; // HTNOWHERE
+    }
+    let b = frame_insets(style & !WS_CAPTION | style & WS_DLGFRAME, 0, false).0.max(1);
+    let near = |k: i32| [x < r[0] + k, y < r[1] + k, x >= r[2] - k, y >= r[3] - k];
+    let e = near(b);
+    if e.contains(&true) {
+        if style & WS_THICKFRAME == 0 {
+            return 18; // HTBORDER
+        }
+        let [left, top, right, bottom] = near(b + 12);
+        return match (left, top, right, bottom) {
+            (true, true, ..) => 13,
+            (_, true, true, _) => 14,
+            (true, .., true) => 16,
+            (.., true, true) => 17,
+            (true, ..) => 10,
+            (_, _, true, _) => 11,
+            (_, true, ..) => 12,
+            _ => 15,
+        };
+    }
+    if y >= c[1] {
+        return 18;
+    }
+    let menu = unsafe { WinWindowFromID(f, FID_MENU) };
+    if menu != 0 && inside(screen_rect(menu)) { 5 } else { HTCAPTION }
+}
+
+/// WM_SYSCOMMAND's SC_MOVE and SC_SIZE from the mouse (WM_NCLBUTTONDOWN
+/// in a title bar or a border of the program's own): PM moves or sizes
+/// the window until the button is up, messages going on meanwhile, as in
+/// Windows' own loop. The release is not seen by the program, which hears
+/// WM_EXITSIZEMOVE.
+fn track_frame(h: u16, edges: u32) {
+    let Some(f) = wnd(h).map(|w| w.frame) else { return };
+    if is_iconic(h) || is_zoomed(h) {
+        return;
+    }
+    if unsafe { WinQueryCapture(HWND_DESKTOP) } != 0 {
+        release_capture();
+    }
+    if unsafe { Rs2WinStartDrag(f, edges) } == 0 {
+        return;
+    }
+    send(h, W_ENTERSIZEMOVE, 0, 0);
+    let mut quit = None;
+    while wnd(h).is_some() && unsafe { WinQueryCapture(HWND_DESKTOP) } == f {
+        match get_message(0, 0, 0, Some(1)) {
+            Some(m) if m.msg == W_QUIT as u32 => {
+                quit = Some(m.wp);
+                break;
+            }
+            Some(m) => {
+                dispatch(&m, false);
+            }
+            None => {
+                crate::kern::wait(|| unsafe { os2::DosSleep(5) });
+            }
+        }
+    }
+    if wnd(h).is_some() {
+        send(h, W_EXITSIZEMOVE, 0, 0);
+    }
+    if let Some(code) = quit {
+        crate::user32::PostQuitMessage(code as i32);
     }
 }
 
@@ -1515,6 +1760,11 @@ extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     }
     // WM_QUERYTRACKINFO (0x4e): a window's minimum size (WM_GETMINMAXINFO).
     let r = call_pm_proc(old, pmh, msg, mp1, mp2);
+    if msg == WM_FORMATFRAME && mp1 != 0 {
+        if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying && w.style & WS_CHILD == 0).map(|w| w.hwnd) {
+            nc_format(pmh, h, unsafe { core::slice::from_raw_parts_mut(mp1 as usize as *mut Swp, r as usize) });
+        }
+    }
     if msg == 0x004e {
         if let Some(h) = by_frame(pmh).filter(|w| w.created).map(|w| w.hwnd) {
             min_max_info(h, mp2);
@@ -1857,13 +2107,15 @@ fn deepest_at(h: u16, sx: i32, sy: i32) -> u16 {
 
 /// The window a mouse message goes to: `h`, or the first window under it
 /// or parent of it that does not answer WM_NCHITTEST with HTTRANSPARENT
-/// (-1); `lp` in that window's client coordinates.
-fn hit_target(h: u16, lp: usize) -> (u16, usize) {
+/// (-1); `lp` in that window's client coordinates, and its answer.
+fn hit_target(h: u16, lp: usize) -> (u16, usize, i32) {
     let (sx, sy) = to_screen(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
     let mut t = enabled_ancestor(h).unwrap_or(h);
+    let mut hit = HTCLIENT as i32;
     for _ in 0..16 {
         let at = (sy as u16 as u32) << 16 | sx as u16 as u32;
-        if send(t, W_NCHITTEST, 0, at as usize) as i32 != -1 {
+        hit = send(t, W_NCHITTEST, 0, at as usize) as i32;
+        if hit != -1 {
             break;
         }
         // HTTRANSPARENT: the window under it there, a sibling lower in
@@ -1879,10 +2131,10 @@ fn hit_target(h: u16, lp: usize) -> (u16, usize) {
         }
     }
     if t == h {
-        return (h, (lp as u32) as usize);
+        return (h, (lp as u32) as usize, hit);
     }
     let (x, y) = to_client(t, sx, sy);
-    (t, ((y as u16 as u32) << 16 | x as u16 as u32) as usize)
+    (t, ((y as u16 as u32) << 16 | x as u16 as u32) as usize, hit)
 }
 
 /// WM_PARENTNOTIFY for a button pressed in a child window: each parent up
@@ -3354,7 +3606,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             let sy = screen_size().1;
             return Some(Msg { hwnd: 0, msg: W_QUIT as u32, wp: q.mp1 as usize, lp: 0, time: q.time, x: q.x, y: sy - 1 - q.y });
         }
-        let Some((mut hwnd, msg, wp, mut lp)) = win_message(&q) else {
+        let Some((mut hwnd, mut msg, mut wp, mut lp)) = win_message(&q) else {
             if crate::kern::foreign(&q) {
                 continue;
             }
@@ -3372,6 +3624,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             unsafe { WinDispatchMsg(hab, &q) };
             continue;
         };
+        let mut hit = HTCLIENT as i32;
         if (0x200..=0x20d).contains(&msg) {
             // The window with the capture has the mouse, whatever PM
             // addressed the message to when it was queued: a release
@@ -3396,11 +3649,15 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 }
                 hwnd = cap;
             } else {
-                (hwnd, lp) = hit_target(hwnd, lp);
+                (hwnd, lp, hit) = hit_target(hwnd, lp);
             }
         }
+        // A place the window says is its title bar, border or button
+        // (HTCAPTION to HTHELP) has the WM_NC form of the mouse messages.
+        let nc = (2..=21).contains(&hit) && (0x200..=0x209).contains(&msg);
+        let said = if nc { (msg as u32 - 0x160) << 16 | hit as u32 } else { (msg as u32) << 16 | 1 };
         if msg == W_MOUSEMOVE || (0x201..=0x209).contains(&msg) {
-            send(hwnd, W_SETCURSOR, hwnd as usize, ((msg as u32) << 16 | 1) as usize);
+            send(hwnd, W_SETCURSOR, hwnd as usize, said as usize);
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
             // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
@@ -3417,7 +3674,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             // on it activates nothing, as on Windows.
             let child_of_desktop = wnd(top).is_some_and(|w| w.style & WS_CHILD != 0);
             if top != active && top != 0 && !child_of_desktop {
-                let r = send(hwnd, W_MOUSEACTIVATE, top as usize, ((msg as u32) << 16 | 1) as usize);
+                let r = send(hwnd, W_MOUSEACTIVATE, top as usize, said as usize);
                 u().no_activate = (r == 3 || r == 4).then_some(hwnd);
                 if r < 3 {
                     if let Some(f) = wnd(top).map(|w| w.frame) {
@@ -3427,10 +3684,14 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if r == 2 || r == 4 {
                     continue;
                 }
-            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as usize, ((msg as u32) << 16 | 1) as usize), 2 | 4) {
+            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as usize, said as usize), 2 | 4) {
                 continue;
             }
             parent_notify_click(hwnd, msg, lp);
+        }
+        if nc {
+            let (x, y) = to_screen(hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32);
+            (msg, wp, lp) = (msg - 0x160, hit as usize, ((y as u16 as u32) << 16 | x as u16 as u32) as usize);
         }
         // WH_KEYBOARD hooks may take a key (virtual key, key data).
         if (0x100..=0x105).contains(&msg) && crate::hook::key(wp, lp) {
@@ -3632,12 +3893,15 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             let mut swp = Swp::default();
             unsafe { WinQueryWindowPos(f, &mut swp) };
             let kind = if swp.fl & SWP_MINIMIZE != 0 { 1 } else if swp.fl & SWP_MAXIMIZE != 0 { 2 } else { 0 };
-            send_inflight(h, W_SIZE, kind, ((cy as u32) << 16 | cx as u32) as usize, q);
+            // (Not before WM_CREATE.)
+            if !wnd(h).is_some_and(|w| w.nc_create) {
+                send_inflight(h, W_SIZE, kind, ((cy as u32) << 16 | cx as u32) as usize, q);
+            }
             0
         }
         WM_MOVE => {
             let o = client_origin(h);
-            if wnd(h).is_some_and(|w| w.moved_to != Some(o)) {
+            if wnd(h).is_some_and(|w| w.moved_to != Some(o) && !w.nc_create) {
                 if let Some(w) = wnd(h) {
                     w.moved_to = Some(o);
                 }
@@ -3703,7 +3967,23 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
 pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
     let inflight = u().inflight.iter().rev().find(|f| f.hwnd == h && f.msg == m).copied();
     match m {
-        W_NCHITTEST => return 1,
+        W_NCHITTEST => return nc_hit(h, lp),
+        // The mouse in a title bar or border of the program's own.
+        W_NCLBUTTONDOWN => {
+            match wp {
+                HTCAPTION => send(h, W_SYSCOMMAND, 0xf010 | HTCAPTION, lp),
+                10..=17 => send(h, W_SYSCOMMAND, 0xf000 | (wp - 9), lp),
+                _ => 0,
+            };
+            return 0;
+        }
+        W_NCLBUTTONDBLCLK => {
+            if wp == HTCAPTION && wnd(h).is_some_and(|w| w.style & WS_MAXIMIZEBOX != 0) {
+                send(h, W_SYSCOMMAND, if is_zoomed(h) { 0xf120 } else { 0xf030 }, lp);
+            }
+            return 0;
+        }
+        W_NCMOUSEMOVE..=W_NCMBUTTONDBLCLK => return 0,
         W_NCCREATE => {
             // The window text, from CREATESTRUCT's lpszName.
             let name = crate::rdw(lp, crate::at(36, 56));
@@ -3776,7 +4056,17 @@ pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
             if let Some(p) = wnd(h).filter(|w| w.style & WS_CHILD != 0).map(|w| w.parent) {
                 return send(p, W_SETCURSOR, wp, lp);
             }
-            return 0;
+            // The program's own border and title bar.
+            let id = match lp & 0xffff {
+                13 | 17 => 32642,
+                14 | 16 => 32643,
+                10 | 11 => 32644,
+                12 | 15 => 32645,
+                2..=21 => 32512,
+                _ => return 0,
+            };
+            set_cursor(crate::icon::cursor_handle(id));
+            return 1;
         }
         // A child asks its parent first; else MA_ACTIVATE.
         W_MOUSEACTIVATE => {
@@ -3834,6 +4124,13 @@ pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
         W_SYSCOMMAND => {
             let f = wnd(top_level(h)).map_or(0, |w| w.frame);
             match wp & 0xfff0 {
+                // (The low bits: from the mouse, and the edge.)
+                0xf010 if wp & 0xf != 0 => track_frame(h, 0),
+                0xf000 if (1..=8).contains(&(wp & 0xf)) => {
+                    if wnd(h).is_some_and(|w| w.style & WS_THICKFRAME != 0) {
+                        track_frame(h, [1, 2, 8, 9, 10, 4, 5, 6][(wp & 0xf) - 1]);
+                    }
+                }
                 0xf060 => {
                     send(h, W_CLOSE, 0, 0);
                 }

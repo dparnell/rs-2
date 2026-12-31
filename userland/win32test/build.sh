@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | bigexe.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -67,6 +67,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/GDIP32.EXE" "$dir/gdip64.c" -lgdiplus -lwindowscodecs -lole32 -luuid -lgdi32
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
+    # FRAME32: windows that draw their own title bar.
+    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/FRAME32.EXE" "$dir/frame32.c"
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GL32.EXE" "$dir/gl32.c" -lopengl32 -lglu32 -lwinspool
     # KEYLOG32: logs the keyboard messages it gets (lost keys, shortcuts).
@@ -178,6 +180,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSI64.EXE" "$dir/msi32.c" -lmsi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSIEX64.EXE" "$dir/msiexec.c" -lmsi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MM64.EXE" "$dir/mm32.c" -lwinmm -lgdi32
+    x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/FRAME64.EXE" "$dir/frame32.c"
     # GUI64: GUI32 for x64.
     (cd "$dir" && x86_64-w64-mingw32-windres gui32.rc -o obj/gui64res.o)
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI64.EXE" "$dir/gui32.c" "$dir/obj/gui64res.o" -lcomdlg32 -lwinspool -lcomctl32

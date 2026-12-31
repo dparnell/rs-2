@@ -896,6 +896,68 @@ pub extern "C" fn WinCreateFrameControls(h: u32, fcd: *const u8, title: *const u
     1
 }
 
+/// Rs2WinStartDrag(hwnd, edges) (PMWIN 9046, rs2's own): with button 1
+/// down, move a window (edges 0) or size it (1 left, 2 right, 4 bottom,
+/// 8 top) until the button is up, as its title bar and sizing border do:
+/// a Windows program's own title bar (W32USER). FALSE when the button is
+/// up already or the window is maximized; the window has the capture
+/// while it lasts.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinStartDrag(h: u32, edges: u32) -> u32 {
+    if h == HWND_DESKTOP || !st().desk.exists(h) {
+        return 0;
+    }
+    start_drag(h, edges as u8 & 0xf);
+    st().drag.as_ref().is_some_and(|d| d.hwnd == h) as u32
+}
+
+/// Rs2WinSetFrameFlags(hwnd, fcf) (PMWIN 9047, rs2's own): give a frame
+/// the border and buttons of other create flags, and the title bar,
+/// system menu and buttons it lacks (a Windows program changed its
+/// window's style). A title bar and a system menu no longer asked for
+/// stay, for the frame's owner to leave out of WM_FORMATFRAME: the
+/// program's changes to the system menu are kept so.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinSetFrameFlags(h: u32, flags: u32) -> u32 {
+    const BUTTONS: u32 = FCF_MINBUTTON | FCF_MAXBUTTON;
+    const MASK: u32 = FCF_TITLEBAR | FCF_SYSMENU | BUTTONS | FCF_SIZEBORDER | FCF_DLGBORDER | FCF_BORDER;
+    let Some(f) = st().frames.get_mut(&h) else { return 0 };
+    let was = f.fcf;
+    let now = was & !MASK | flags & MASK;
+    f.fcf = now;
+    if was == now {
+        return 1;
+    }
+    let mut make = 0;
+    if now & FCF_TITLEBAR != 0 && WinWindowFromID(h, FID_TITLEBAR) == 0 {
+        make |= FCF_TITLEBAR;
+    }
+    if now & FCF_SYSMENU != 0 && WinWindowFromID(h, FID_SYSMENU) == 0 {
+        make |= FCF_SYSMENU | now & FCF_SIZEBORDER;
+    }
+    let mm = WinWindowFromID(h, FID_MINMAX);
+    if (was ^ now) & BUTTONS != 0 || mm == 0 {
+        if mm != 0 {
+            win::WinDestroyWindow(mm);
+        }
+        make |= now & BUTTONS;
+    }
+    if make != 0 {
+        let title = st().desk.get(h).map_or(alloc::vec::Vec::new(), |w| w.text.clone());
+        create_controls(h, make, &title, 0, 0);
+        let mm = WinWindowFromID(h, FID_MINMAX);
+        if mm != 0 && ctl::style(h) & ws::MAXIMIZED != 0 {
+            menu::replace_id(mm, SC_MAXIMIZE, SC_RESTORE);
+        }
+        let t = WinWindowFromID(h, FID_TITLEBAR);
+        if t != 0 {
+            send(t, TBM_SETHILITE, (st().active == h) as u32, 0);
+        }
+    }
+    sysmenu_state(h);
+    1
+}
+
 const TID_FLASHWINDOW: u32 = 0xfffd;
 
 /// WinFlashWindow(hwnd, fFlash): the frame's title bar flashes (turns

@@ -85,6 +85,12 @@ unsafe extern "C" {
     /// rs2's own: a Windows window region (PMWIN 9035).
     #[link_name = "PMWIN.9035"]
     pub fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32;
+    /// rs2's own: move or size a window with the mouse (PMWIN 9046), and
+    /// change a frame's border and buttons (9047).
+    #[link_name = "PMWIN.9046"]
+    pub fn Rs2WinStartDrag(h: u32, edges: u32) -> u32;
+    #[link_name = "PMWIN.9047"]
+    pub fn Rs2WinSetFrameFlags(h: u32, fcf: u32) -> u32;
     /// rs2's own: milliseconds since the last input (PMWIN 9031).
     #[link_name = "PMWIN.9031"]
     pub fn Rs2QueryIdleTime() -> u32;
@@ -440,8 +446,12 @@ pub const WM_HSCROLL: u32 = 0x0032;
 pub const WM_INITMENU: u32 = 0x0033;
 pub const WM_MENUSELECT: u32 = 0x0034;
 pub const WM_MENUEND: u32 = 0x0035;
+pub const WM_FORMATFRAME: u32 = 0x0041;
 pub const WM_UPDATEFRAME: u32 = 0x0042;
 pub const WM_BUTTON1UP: u32 = 0x0072;
+pub const FID_SYSMENU: u32 = 0x8002;
+pub const FID_TITLEBAR: u32 = 0x8003;
+pub const FID_MINMAX: u32 = 0x8004;
 pub const FID_MENU: u32 = 0x8005;
 pub const FID_VERTSCROLL: u32 = 0x8006;
 pub const FID_HORZSCROLL: u32 = 0x8007;
@@ -458,8 +468,8 @@ pub const FCF_SYSMENU: u32 = 0x0002;
 pub const FCF_SIZEBORDER: u32 = 0x0008;
 pub const FCF_MINBUTTON: u32 = 0x0010;
 pub const FCF_MAXBUTTON: u32 = 0x0020;
-pub const FCF_BORDER: u32 = 0x0100;
-pub const FCF_DLGBORDER: u32 = 0x0200;
+pub const FCF_DLGBORDER: u32 = 0x0100;
+pub const FCF_BORDER: u32 = 0x0200;
 pub const FCF_TASKLIST: u32 = 0x0800;
 pub const FCF_NOBYTEALIGN: u32 = 0x1000;
 

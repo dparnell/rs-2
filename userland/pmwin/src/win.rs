@@ -1464,7 +1464,18 @@ fn word_set(h: u32, index: i32, v: u32, bytes: u32) -> bool {
     }
     match index {
         -2 => w.style = v,
-        -1 => w.id = v,
+        -1 => {
+            w.id = v;
+            // A window put into a frame that has no client, and given the
+            // client's ID, is its client (W32USER's windows whose style
+            // gets a caption).
+            let parent = w.parent;
+            if v & 0xffff == frame::FID_CLIENT {
+                if let Some(f) = st().frames.get_mut(&parent).filter(|f| f.client == 0) {
+                    f.client = h;
+                }
+            }
+        }
         i if i >= 0 => {
             let (wi, sh) = (i as usize / 4, (i % 4) as u32 * 8);
             if wi + 1 >= w.words.len() + 1 && wi >= w.words.len() {
