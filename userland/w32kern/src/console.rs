@@ -326,6 +326,42 @@ pub extern "stdcall" fn GetLargestConsoleWindowSize(_h: u32) -> u32 {
     c as u32 | (r as u32) << 16
 }
 
+/// CONSOLE_FONT_INFO: the font's number, its cell. rs2's text windows
+/// have one font as far as a program is concerned, 8 by 16.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrentConsoleFont(h: u32, _largest: i32, info: *mut u32) -> i32 {
+    if console_handle(h).is_none() {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    unsafe {
+        *info = 0;
+        *info.add(1) = 8 | 16 << 16;
+    }
+    TRUE
+}
+
+/// CONSOLE_FONT_INFOEX (84 bytes): then the family (a TrueType one of
+/// fixed width: Git writes UTF-8 only to such), the weight, the name.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrentConsoleFontEx(h: u32, largest: i32, info: *mut u32) -> i32 {
+    if info.is_null() || unsafe { *info } != 84 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    if unsafe { GetCurrentConsoleFont(h, largest, info.add(1)) } == 0 {
+        return FALSE;
+    }
+    unsafe {
+        *info.add(3) = 0x36; // FF_MODERN | TMPF_TRUETYPE | TMPF_VECTOR
+        *info.add(4) = 400;
+        let face = info.add(5).cast::<u16>();
+        core::ptr::write_bytes(face, 0, 32);
+        for (i, c) in "Lucida Console".encode_utf16().enumerate() {
+            *face.add(i) = c;
+        }
+    }
+    TRUE
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetConsoleTextAttribute(h: u32, attr: u16) -> i32 {
     if console_handle(h).is_none() {

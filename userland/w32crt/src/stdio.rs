@@ -601,6 +601,12 @@ pub unsafe extern "C" fn freopen(name: *const u8, mode: *const u8, file: *mut Fi
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wfreopen(name: *const u16, mode: *const u16, file: *mut File) -> *mut File {
+    let (n, m) = unsafe { (crate::z(&crate::narrow(wstr(name))), crate::z(&crate::narrow(wstr(mode)))) };
+    unsafe { freopen(n.as_ptr(), m.as_ptr(), file) }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn tmpfile() -> *mut File {
     let mut dir = [0u8; 260];
     let n = unsafe { crate::k::GetTempPathA(260, dir.as_mut_ptr()) } as usize;

@@ -206,6 +206,113 @@ iswfn!(iswprint, ALPHA | DIGIT | PUNCT | BLANK);
 iswfn!(iswgraph, ALPHA | DIGIT | PUNCT);
 iswfn!(iswcntrl, CONTROL);
 
+/// The same with a locale (UCRT's C++ library, in Gradle's file watcher):
+/// there is one, the C locale's classes for all of Unicode.
+macro_rules! iswfn_l {
+    ($name:ident, $mask:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(c: u32, _l: usize) -> i32 {
+            (wclass(c & 0xffff) & $mask) as i32
+        }
+    };
+}
+
+iswfn_l!(_iswalpha_l, ALPHA);
+iswfn_l!(_iswupper_l, UPPER);
+iswfn_l!(_iswlower_l, LOWER);
+iswfn_l!(_iswdigit_l, DIGIT);
+iswfn_l!(_iswxdigit_l, HEX);
+iswfn_l!(_iswspace_l, SPACE);
+iswfn_l!(_iswpunct_l, PUNCT);
+iswfn_l!(_iswalnum_l, ALPHA | DIGIT);
+iswfn_l!(_iswprint_l, ALPHA | DIGIT | PUNCT | BLANK);
+iswfn_l!(_iswgraph_l, ALPHA | DIGIT | PUNCT);
+iswfn_l!(_iswcntrl_l, CONTROL);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _towupper_l(c: u32, _l: usize) -> u32 {
+    towupper(c)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _towlower_l(c: u32, _l: usize) -> u32 {
+    towlower(c)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _toupper_l(c: i32, _l: usize) -> i32 {
+    toupper(c)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _tolower_l(c: i32, _l: usize) -> i32 {
+    tolower(c)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strcoll_l(a: *const u8, b: *const u8, _l: usize) -> i32 {
+    unsafe { strcoll(a, b) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wcscoll_l(a: *const u16, b: *const u16, _l: usize) -> i32 {
+    unsafe { wcscoll(a, b) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strxfrm_l(d: *mut u8, s: *const u8, n: usize, _l: usize) -> usize {
+    unsafe { strxfrm(d, s, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wcsxfrm_l(d: *mut u16, s: *const u16, n: usize, _l: usize) -> usize {
+    unsafe { crate::vc14::wcsxfrm(d, s, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _mbtowc_l(w: *mut u16, s: *const u8, n: usize, _l: usize) -> i32 {
+    unsafe { mbtowc(w, s, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strtoi64_l(s: *const u8, end: *mut *const u8, base: i32, _l: usize) -> i64 {
+    unsafe { _strtoi64(s, end, base) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strtoui64_l(s: *const u8, end: *mut *const u8, base: i32, _l: usize) -> u64 {
+    unsafe { _strtoui64(s, end, base) }
+}
+
+/// wcrtomb_s(length, buffer, its size, character, state): without a
+/// buffer the state is reset, one byte long.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wcrtomb_s(n: *mut usize, s: *mut u8, size: usize, w: u16, _st: *mut u32) -> i32 {
+    let mut b = [0u8; 8];
+    let r = if s.is_null() { 1 } else { unsafe { wctomb(b.as_mut_ptr(), w) } };
+    let e = if r < 0 {
+        42 // EILSEQ
+    } else if !s.is_null() && r as usize > size {
+        34 // ERANGE
+    } else {
+        0
+    };
+    unsafe {
+        if e == 0 && !s.is_null() {
+            core::ptr::copy_nonoverlapping(b.as_ptr(), s, r as usize);
+        } else if !s.is_null() && size > 0 {
+            *s = 0;
+        }
+        if !n.is_null() {
+            *n = if e == 0 { r as usize } else { usize::MAX };
+        }
+    }
+    if e != 0 {
+        crate::set_errno(e);
+    }
+    e
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn towupper(c: u32) -> u32 {
     match char::from_u32(c & 0xffff) {

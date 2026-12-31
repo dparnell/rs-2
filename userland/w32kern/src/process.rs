@@ -518,6 +518,10 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
                 p.push(b'\\');
             }
             p.extend_from_slice(c);
+            // (The system directory answers for rs2's own programs.)
+            if let Some(f) = system_exe(&p) {
+                return Some(f);
+            }
             if exists(&p) {
                 return Some(crate::file::full_path(&p));
             }
@@ -877,6 +881,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         }
     }
     if rc != 0 {
+        let why = &fail_name[..fail_name.iter().position(|&c| c == 0).unwrap_or(0)];
+        let line = alloc::format!("w32: {} did not start: error {rc} {}\n\0", alloc::string::String::from_utf8_lossy(&path), alloc::string::String::from_utf8_lossy(why));
+        unsafe { crate::misc::OutputDebugStringA(line.as_ptr()) };
         return fail(win_error(rc), FALSE);
     }
     let pid = res.code_terminate;

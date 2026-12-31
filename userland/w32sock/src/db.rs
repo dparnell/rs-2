@@ -199,6 +199,22 @@ pub unsafe extern "stdcall" fn gethostname(buf: *mut u8, len: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetHostNameW(buf: *mut u16, len: i32) -> i32 {
+    if buf.is_null() {
+        return fail(WSAEFAULT);
+    }
+    let n = netdb::hostname();
+    if n.len() + 1 > len.max(0) as usize {
+        return fail(WSAEFAULT);
+    }
+    // (A host's name is ASCII.)
+    for (i, &c) in n.iter().chain(&[0]).enumerate() {
+        unsafe { *buf.add(i) = c as u16 };
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn getservbyname(name: *const u8, proto: *const u8) -> *mut u8 {
     let s = unsafe { netdb::getservbyname(name, proto) };
     if s.is_null() {

@@ -241,6 +241,13 @@ pub unsafe extern "stdcall" fn NtSetInformationFile(h: u32, iosb: *mut usize, bu
     unsafe { done(iosb, r, 0) }
 }
 
+/// NtSetEaFile: no extended attributes (NT's are not OS/2's; Git keeps
+/// Unix modes in them where WSL would look).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtSetEaFile(_h: u32, iosb: *mut usize, _buf: usize, _size: u32) -> u32 {
+    unsafe { done(iosb, 0xc000_004f, 0) } // STATUS_EAS_NOT_SUPPORTED
+}
+
 /// RtlWaitOnAddress(address, compare, size, timeout): the time in 100 ns,
 /// from now if negative, for ever if there is none.
 #[unsafe(no_mangle)]
