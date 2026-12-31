@@ -14,6 +14,10 @@ const LAUNCH: u32 = 0x300;
 const OFFSETS: u32 = 0x400;
 const LINE_LENGTH: u32 = 0x418;
 
+/// The channel's own methods, on every subchannel.
+const MEMORY_OPERATION: u32 = 0x28;
+const CHANNEL_SEMAPHORE: u32 = 0x5c;
+
 #[derive(Default)]
 pub struct Push(pub Vec<u32>);
 
@@ -40,7 +44,20 @@ impl Push {
         // sides plain memory; no compression of what is written.
         self.methods(COPY, LAUNCH, &[2 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 26]);
     }
+
+    /// Once all the channel did before is done and to be seen by the
+    /// processor, write `done` to the 8 bytes at `flag`.
+    pub fn fence(&mut self, flag: u64, done: u64) {
+        // MEMBAR, of the kind that takes system memory in.
+        self.methods(0, MEMORY_OPERATION, &[0, 0, 0, 5 << 27]);
+        // Release, after waiting for the engines, 64 bits.
+        self.methods(0, CHANNEL_SEMAPHORE, &[flag as u32, (flag >> 32) as u32, done as u32, (done >> 32) as u32, 1 | 1 << 20 | 1 << 24]);
+    }
 }
+
+/// [`ring_entry`]'s bit for commands that are read only once those before
+/// them are done ("sync wait").
+pub const NO_PREFETCH: u64 = 1 << 63;
 
 /// The ring's entry for `dwords` commands at `at`.
 pub fn ring_entry(at: u64, dwords: usize) -> Result<u64> {
@@ -64,6 +81,14 @@ mod tests {
         assert_eq!(p.0[7..9], [0x2001_8106, 0x40_0000]);
         assert_eq!(p.0[9..13], [0x2003_8090, 1, 0x10, 7]);
         assert_eq!(p.0[13..], [0x2001_80c0, 0x0400_018e]);
+    }
+
+    #[test]
+    fn fence() {
+        let mut p = Push::default();
+        p.fence(0x80_0000_1008, 0x1_0000_0002);
+        assert_eq!(p.0[..5], [0x2004_000a, 0, 0, 0, 0x2800_0000]);
+        assert_eq!(p.0[5..], [0x2005_0017, 0x1008, 0x80, 2, 1, 0x0110_0001]);
     }
 
     #[test]

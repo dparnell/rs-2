@@ -1,0 +1,19 @@
+#!/bin/sh
+# Meson's Rust compiler for Mesa on rs2 (build.sh): NVK's compiler (NAK) and
+# image layouts (NIL) are in Rust. rustup's std for x86-64 Linux, whose C
+# library is LIBC64.DLL and src/rs2rust in rs2.patch. Only static libraries
+# are made, which cc64 links; a program Meson tries for itself is made empty.
+here=$(cd "$(dirname "$0")" && pwd)
+# (Meson has rustc link with the C compiler.)
+n=$#
+while [ $n -gt 0 ]; do
+    a=$1
+    shift
+    case $a in
+    linker=*) a=linker=$here/rs2norustld ;;
+    link-arg=c | link-arg=cpp) a=link-arg=-rs2 ;;
+    esac
+    set -- "$@" "$a"
+    n=$((n - 1))
+done
+exec rustc --target x86_64-unknown-linux-gnu -C linker-flavor=ld.lld -C relocation-model=pic "$@"

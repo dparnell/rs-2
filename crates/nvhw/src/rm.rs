@@ -21,16 +21,26 @@ pub const ADDRESS_SPACE: u32 = 0x90f1;
 /// Blackwell's (GB20x) channel and copy engine.
 pub const CHANNEL: u32 = 0xca6f;
 pub const COPY: u32 = 0xcab5;
+/// Blackwell's (GB20x) graphics engine: 3D, compute, memory from commands,
+/// and Fermi's 2D.
+pub const THREE_D: u32 = 0xce97;
+pub const COMPUTE: u32 = 0xcec0;
+pub const INLINE: u32 = 0xcd40;
+pub const TWO_D: u32 = 0x902d;
 
 /// Requests, each to the object named.
 pub const ENGINES: u32 = 0x2080_1112; // subdevice
 pub const FAULT_BUFFER_SIZE: u32 = 0x2080_2a08; // subdevice
+pub const PROMOTE_CONTEXT: u32 = 0x2080_012b; // subdevice
+/// To GSP-RM's own subdevice object:
+pub const CONTEXT_BUFFERS: u32 = 0x2080_0a32;
+pub const SHADERS: u32 = 0x2080_0a26;
 pub const BIND: u32 = 0xa06f_0104; // channel
 pub const SCHEDULE: u32 = 0xa06f_0103; // channel
 
 /// `NV2080_ENGINE_TYPE_COPY0` to 9.
 pub const COPY0: u32 = 9;
-const GRAPHICS: u32 = 1;
+pub const GRAPHICS: u32 = 1;
 
 fn dwords(d: &[u32]) -> Vec<u8> {
     d.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -137,6 +147,116 @@ pub fn copy_engine(all: &[Engine]) -> Option<Engine> {
     copy().find(|e| !shared(e)).or_else(|| copy().next()).copied()
 }
 
+/// A copy engine that graphics channels can use too.
+pub fn graphics_copy_engine(all: &[Engine]) -> Option<Engine> {
+    let list = all.iter().find(|e| e.kind == GRAPHICS)?.runlist;
+    all.iter().find(|e| (COPY0..COPY0 + 10).contains(&e.kind) && e.runlist == list).copied()
+}
+
+/// What the graphics engine keeps of a channel, and what all of its
+/// channels share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextBuffer {
+    /// `NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ID_*`.
+    pub id: u16,
+    pub size: u64,
+    pub alignment: u64,
+    /// One for all channels.
+    pub shared: bool,
+    /// GSP-RM fills it (zeroed before).
+    pub fill: bool,
+    pub read_only: bool,
+}
+
+pub const CONTEXT_BUFFERS_SIZE: usize = 8 * 26 * 8;
+
+/// The answer to [`CONTEXT_BUFFERS`]: sizes and alignments by engine
+/// property, of which the first graphics engine's.
+pub fn context_buffers(b: &[u8]) -> Result<Vec<ContextBuffer>> {
+    const MAIN: u16 = 0;
+    const ACCESS: u16 = 10;
+    const FREE_ACCESS: u16 = 11;
+    // Property, buffer, shared, to be filled, read only.
+    const ALL: [(usize, u16, bool, bool, bool); 8] = [
+        (0x00, MAIN, false, true, false),
+        (0x10, 2, false, true, false),  // patches
+        (0x11, 3, true, false, false),  // bundles
+        (0x12, 4, true, false, false),  // page pool
+        (0x13, 5, true, false, false),  // attributes
+        (0x14, 6, true, false, false),  // render target view
+        (0x17, 9, true, true, false),   // context switch events
+        (0x18, ACCESS, true, true, true), // registers programs may write
+    ];
+    let mut out = Vec::new();
+    for (property, id, shared, fill, read_only) in ALL {
+        let mut size = u64::from(rd32(b, property * 8)?);
+        let alignment = u64::from(rd32(b, property * 8 + 4)?);
+        if size == 0 || size == u64::from(u32::MAX) {
+            continue;
+        }
+        if size > 1 << 30 || !(alignment == 0 || alignment.is_power_of_two()) {
+            return Err(Error::BadLayout);
+        }
+        if id == MAIN {
+            // A page for each of the 64 subcontexts' headers.
+            size = size.next_multiple_of(4096) + 64 * 4096;
+        }
+        let one = ContextBuffer { id, size: size.next_multiple_of(4096), alignment: alignment.max(4096), shared, fill, read_only };
+        out.push(one);
+        if id == ACCESS {
+            out.push(ContextBuffer { id: FREE_ACCESS, ..one });
+        }
+    }
+    if out.first().is_none_or(|b| b.id != MAIN) {
+        return Err(Error::NotFound);
+    }
+    Ok(out)
+}
+
+/// One buffer of a channel's graphics context in video memory at `at`,
+/// mapped at `va`; to be filled now or not.
+#[derive(Clone, Copy, Debug)]
+pub struct Promoted {
+    pub id: u16,
+    pub at: u64,
+    pub va: u64,
+    pub size: u64,
+    pub fill: bool,
+}
+
+/// [`PROMOTE_CONTEXT`]'s parameters.
+pub fn promote_params(client: u32, channel: u32, buffers: &[Promoted]) -> Result<Vec<u8>> {
+    if buffers.len() > 16 {
+        return Err(Error::BadLayout);
+    }
+    let mut m = alloc::vec![0; 48 + 16 * 32];
+    put(&mut m, 0, GRAPHICS);
+    put(&mut m, 12, client);
+    put(&mut m, 16, channel);
+    put(&mut m, 40, buffers.len() as u32);
+    for (i, b) in buffers.iter().enumerate() {
+        let e = &mut m[48 + i * 32..];
+        put64(e, 8, b.va);
+        if b.fill {
+            put64(e, 0, b.at);
+            put64(e, 16, b.size);
+            // Video memory, not in the GPU's cache.
+            put(e, 24, 1 << 2);
+        }
+        e[28..30].copy_from_slice(&b.id.to_le_bytes());
+        e[30] = b.fill.into();
+    }
+    Ok(m)
+}
+
+pub const SHADERS_SIZE: usize = 8 * 74 * 4;
+
+/// The answer to [`SHADERS`]: graphics clusters, texture clusters in all.
+pub fn shaders(b: &[u8]) -> Result<(u32, u32)> {
+    let tpcs = (0..12).try_fold(0, |n, i| Ok(n + rd32(b, 4 + 48 + i * 4)?.min(64)))?;
+    Ok((rd32(b, 0)?.count_ones(), tpcs))
+}
+
 /// What a channel is made of.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Channel {
@@ -211,6 +331,16 @@ pub fn doorbell(channel: u32, runlist: u32) -> u32 {
     1 << 30 | (runlist & 0x7f) << 16 | channel & 0xfff
 }
 
+/// The GPU's time in nanoseconds: high part, low part, high part again.
+pub const TIME: [u32; 2] = [0xbb_0080, 0xbb_0084];
+
+/// Written in this order, they make the GPU forget what it has cached of
+/// the page tables of `root`. The last one's top bit is set until it has.
+pub fn forget(root: u64) -> [(u32, u32); 3] {
+    // The table is in system memory; all addresses; every unit.
+    [(0xb8_30a0, (root >> 12 << 4) as u32 | 1 << 1), (0xb8_30a4, (root >> 40) as u32), (0xb8_30b0, 1 << 31 | 1)]
+}
+
 /// What [`CHANNEL_ERROR`] says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelError {
@@ -258,6 +388,37 @@ mod tests {
     }
 
     #[test]
+    fn graphics_context() {
+        let mut b = alloc::vec![0; CONTEXT_BUFFERS_SIZE];
+        for (p, size, align) in [(0, 0x12345, 0x1000), (0x10, 0x2000, 0), (0x13, 0x80_0000, 0x2_0000), (0x14, u32::MAX, 0), (0x18, 0x1001, 0x1000)] {
+            put(&mut b, p * 8, size);
+            put(&mut b, p * 8 + 4, align);
+        }
+        let c = context_buffers(&b).unwrap();
+        assert_eq!(c.iter().map(|b| b.id).collect::<Vec<_>>(), [0, 2, 5, 10, 11]);
+        assert_eq!((c[0].size, c[1].alignment, c[2].alignment, c[4].size), (0x13000 + 0x40000, 0x1000, 0x2_0000, 0x2000));
+        assert!(c[2].shared && !c[2].fill && c[3].read_only && !c[0].shared);
+        put(&mut b, 0, 0);
+        assert_eq!(context_buffers(&b), Err(Error::NotFound));
+        let p = Promoted { id: 11, at: 0x1_0000_2000, va: 0x80_0000_1000, size: 0x2000, fill: true };
+        let m = promote_params(5, 6, &[Promoted { id: 5, fill: false, ..p }, p]).unwrap();
+        assert_eq!((m.len(), rd32(&m, 12), rd32(&m, 16), rd32(&m, 40)), (560, Ok(5), Ok(6), Ok(2)));
+        assert_eq!((rd32(&m, 48), rd32(&m, 56), rd32(&m, 60), rd32(&m, 76)), (Ok(0), Ok(0x1000), Ok(0x80), Ok(5)));
+        assert_eq!((rd32(&m, 80), rd32(&m, 96), rd32(&m, 104), rd32(&m, 108)), (Ok(0x2000), Ok(0x2000), Ok(4), Ok(1 << 16 | 11)));
+        assert!(promote_params(5, 6, &[p; 17]).is_err());
+    }
+
+    #[test]
+    fn small_answers() {
+        let mut b = alloc::vec![0; SHADERS_SIZE];
+        put(&mut b, 0, 0b101);
+        put(&mut b, 52, 7);
+        put(&mut b, 56, 6);
+        assert_eq!(shaders(&b), Ok((2, 13)));
+        assert_eq!(forget(0x123_4567_8000), [(0xb8_30a0, 0x2345_6782), (0xb8_30a4, 1), (0xb8_30b0, 0x8000_0001)]);
+    }
+
+    #[test]
     fn engine_table() {
         let mut b = alloc::vec![0; ENGINES_SIZE];
         put(&mut b, 4, 3);
@@ -271,6 +432,8 @@ mod tests {
         assert_eq!(copy_engine(&e), Some(Engine { kind: 11, runlist: 4 }));
         assert_eq!(copy_engine(&e[..2]), Some(Engine { kind: 9, runlist: 0 }));
         assert_eq!(copy_engine(&e[..1]), None);
+        assert_eq!(graphics_copy_engine(&e), Some(Engine { kind: 9, runlist: 0 }));
+        assert_eq!(graphics_copy_engine(&e[1..]), None);
         put(&mut b, 4, 33);
         assert!(engines(&b).is_err());
     }

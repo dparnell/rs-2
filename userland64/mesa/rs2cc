@@ -50,7 +50,9 @@ while [ "$1" != --rs2cc-end ]; do
     -Wl,--version-script | -Wl,-soname) shift ;;
     -Wl,*) set -- "$@" "$a" ;;
     # The C library is all of these; any other library is not there.
-    -lc | -lm | -lpthread | -ldl | -lrt | -latomic) ;;
+    -lc | -lm | -lpthread | -ldl | -lrt | -latomic | -lutil | -lgcc_s) ;;
+    # (Named for Rust's libraries that use C++.)
+    -lc++) lang=cpp ;;
     -l*) echo "rs2cc: no library ${a#-l}" >&2; exit 1 ;;
     *) ;;
     esac

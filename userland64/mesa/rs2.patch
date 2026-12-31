@@ -116,7 +116,7 @@ index 0000000..25f0ebc
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index 59d30c8..1ad8bb0 100644
+index 59d30c8..8ab48df 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -484,6 +484,8 @@ if _platforms.contains('auto')
@@ -167,7 +167,7 @@ index 59d30c8..1ad8bb0 100644
    # dependencies (such as vk-runtime) linking to it
    dep_libdrm = null_dep
  endif
-+with_rs2drm = with_platform_rs2 and (with_gallium_iris or with_intel_vk)
++with_rs2drm = with_platform_rs2 and (with_gallium_iris or with_intel_vk or with_nouveau_vk)
 +if with_rs2drm
 +  dep_libdrm = declare_dependency(
 +    include_directories : include_directories('src/rs2drm'),
@@ -196,6 +196,17 @@ index 59d30c8..1ad8bb0 100644
    dep_regex = meson.get_compiler('c').find_library('regex', required : false)
    if not dep_regex.found()
      dep_regex = declare_dependency(compile_args : ['-DNO_REGEX'])
+@@ -2154,7 +2165,9 @@ if dep_elf.found()
+ elif with_gallium_radeonsi and with_gfx_compute
+   error('Gallium driver radeonsi requires libelf')
+ elif with_nouveau_vk
+-  error('NVK requires libelf')
++  if not with_platform_rs2
++    error('NVK requires libelf')
++  endif
+ endif
+ 
+ dep_valgrind = dependency('valgrind', required : get_option('valgrind'))
 diff --git a/meson.options b/meson.options
 index beb2837..6294c2b 100644
 --- a/meson.options
@@ -1467,7 +1478,7 @@ index ce294bb..093dc1e 100644
  
 diff --git a/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
 new file mode 100644
-index 0000000..466e34e
+index 0000000..6223201
 --- /dev/null
 +++ b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
 @@ -0,0 +1,203 @@
@@ -1532,15 +1543,14 @@ index 0000000..466e34e
 +   return ok;
 +}
 +
-+static int
-+rs2_intel_available(void)
++static const char *
++rs2_native_dll(void)
 +{
 +   unsigned long h = 0;
 +   if (Rs2GpuOpen(&h))
-+      return 0;
-+   int ok = h >= 0x40000000ul;
++      return NULL;
 +   Rs2GpuClose(h);
-+   return ok;
++   return h >= 0x60000000ul ? "NVKVK" : h >= 0x40000000ul ? "ANVVK" : NULL;
 +}
 +
 +static PFN_vkGetInstanceProcAddr
@@ -1556,8 +1566,9 @@ index 0000000..466e34e
 +         dll = "VNVK";
 +      else if (!strcmp(want, "intel") || !strcmp(want, "anv"))
 +         dll = "ANVVK";
-+   } else if (rs2_intel_available()) {
-+      dll = "ANVVK";
++      else if (!strcmp(want, "nvidia") || !strcmp(want, "nvk"))
++         dll = "NVKVK";
++   } else if ((dll = rs2_native_dll())) {
 +   } else if (rs2_venus_available()) {
 +      dll = "VNVK";
 +   }
@@ -4341,20 +4352,23 @@ index 279d7ec..1579621 100644
  
  
 diff --git a/src/meson.build b/src/meson.build
-index c4dece9..752be8f 100644
+index c4dece9..8eafb88 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -6,6 +6,9 @@ mesa_python_path = [
+@@ -6,6 +6,12 @@ mesa_python_path = [
    join_paths(dir_source_root, 'src/vulkan/util/'),
  ]
  
 +if with_rs2drm
 +  subdir('rs2drm')
 +endif
++if with_platform_rs2 and with_nouveau_vk
++  subdir('rs2rust')
++endif
  subdir('gtest')
  subdir('c11/impl')
  subdir('android_stub')
-@@ -131,7 +134,7 @@ if with_gallium_or_lvp
+@@ -131,7 +137,7 @@ if with_gallium_or_lvp
    subdir('gallium')
  endif
  # These require libgallium (shared_glapi_lib)
@@ -4363,6 +4377,226 @@ index c4dece9..752be8f 100644
    if with_gles1 and not with_glvnd
      subdir('mesa/glapi/es1api')
    endif
+diff --git a/src/nouveau/meson.build b/src/nouveau/meson.build
+index de6d458..b496e89 100644
+--- a/src/nouveau/meson.build
++++ b/src/nouveau/meson.build
+@@ -14,7 +14,11 @@ if with_tools.contains('drm-shim')
+ endif
+ 
+ if with_nouveau_vk
+-  subdir('cubin')
++  if dep_elf.found()
++    subdir('cubin')
++  else
++    idep_nouveau_cubin = null_dep
++  endif
+   subdir('mme')
+   subdir('vulkan')
+ endif
+diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
+index 029ecbd..e9f943d 100644
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -34,8 +34,6 @@ nvk_files = files(
+   'nvk_cmd_pool.c',
+   'nvk_cmd_pool.h',
+   'nvk_cmd_video.c',
+-  'nvk_cubin.c',
+-  'nvk_cubin.h',
+   'nvk_debug.h',
+   'nvk_descriptor_set.h',
+   'nvk_descriptor_set.c',
+@@ -102,6 +100,10 @@ nvk_files = files(
+   'nvkmd/nvkmd.h',
+ )
+ 
++if dep_elf.found()
++  nvk_files += files('nvk_cubin.c', 'nvk_cubin.h')
++endif
++
+ nvkcl_files = files(
+   'cl/nvk_query.cl',
+   'cl/nvk_copy_indirect.cl',
+@@ -294,8 +296,19 @@ libnvk = static_library(
+   gnu_symbol_visibility : 'hidden',
+ )
+ 
++nvk_lib_name = 'vulkan_nouveau'
++nvk_lib_kwargs = {}
++nvk_lib_link_with = []
++if with_platform_rs2
++  nvk_lib_name = 'NVKVK'
++  nvk_lib_kwargs = {'name_prefix' : '', 'name_suffix' : 'DLL'}
++  nvk_lib_link_with = [librs2rust]
++endif
++
+ libvulkan_nouveau = shared_library(
+-  'vulkan_nouveau',
++  nvk_lib_name,
++  kwargs : nvk_lib_kwargs,
++  link_with : nvk_lib_link_with,
+   link_whole : [libnvk],
+   link_args: [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   gnu_symbol_visibility : 'hidden',
+diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
+index ce217ce..24a3f3b 100644
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -10,6 +10,7 @@
+ 
+ #include "vulkan/wsi/wsi_common.h"
+ 
++#include "git_sha1.h"
+ #include "util/build_id.h"
+ #include "util/detect_os.h"
+ #include "util/mesa-blake3.h"
+@@ -35,6 +36,9 @@ static const struct vk_instance_extension_table instance_extensions = {
+    .EXT_surface_maintenance1 = true,
+    .EXT_swapchain_colorspace = true,
+ #endif
++#ifdef VK_USE_PLATFORM_RS2
++   .RS2_pm_surface = true,
++#endif
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+    .KHR_wayland_surface = true,
+ #endif
+@@ -165,6 +169,11 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       nvk_create_drm_physical_device;
+    instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
+ 
++#ifdef __RS2__
++   static const char rs2_build_id[] = "nvk " PACKAGE_VERSION MESA_GIT_SHA1;
++   _mesa_blake3_compute(rs2_build_id, sizeof(rs2_build_id),
++                        instance->driver_build_sha);
++#else
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(nvk_CreateInstance);
+    if (!note) {
+@@ -182,6 +191,7 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+ 
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
+    copy_build_id_to_sha1(instance->driver_build_sha, note);
++#endif
+ 
+    *pInstance = nvk_instance_to_handle(instance);
+    return VK_SUCCESS;
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+index c66a394..5c5376d 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -273,7 +273,9 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
+       .EXT_mesh_shader = info->cls_eng3d >= TURING_A,
++#ifndef __RS2__
+       .EXT_map_memory_placed = true,
++#endif
+       .EXT_memory_budget = true,
+       .EXT_multi_draw = true,
+       .EXT_mutable_descriptor_type = true,
+@@ -336,8 +338,10 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .NV_shader_atomic_float16_vector = info->cls_eng3d >= TURING_A,
+       .NV_shader_sm_builtins = true,
+       .NVX_image_view_handle = info->cls_eng3d >= MAXWELL_A, /* needs true bindless descriptors */
++#ifdef USE_LIBELF
+       .NVX_binary_import = info->cls_eng3d >= MAXWELL_A &&
+          instance->experimental_flags & NVK_EXPERIMENTAL_DLSS,
++#endif
+       .VALVE_mutable_descriptor_type = true,
+    };
+ }
+diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
+index 6bd7d7c..8b3bcc9 100644
+--- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
++++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
+@@ -9,6 +9,12 @@
+ #include "vk_log.h"
+ 
+ #include <sys/mman.h>
++#include <xf86drm.h>
++
++#ifdef __RS2__
++#define mmap(addr, size, prot, flags, fd, handle) rs2drmMap(fd, handle)
++#define munmap(ptr, size) ((void)(ptr))
++#endif
+ 
+ VkResult
+ nvkmd_nouveau_alloc_mem(struct nvkmd_dev *dev,
+diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+index d25455a..aeeffc7 100644
+--- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
++++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+@@ -19,6 +19,12 @@
+ #include "clc597.h"
+ #include "clc697.h"
+ 
++#ifdef __RS2__
++#define open(path, flags) rs2drmOpen(path)
++#define close rs2drmClose
++#define stat(path, st) ((st)->st_rdev = RS2_DRM_RENDER_DEV, 0)
++#endif
++
+ static bool
+ drm_device_is_nouveau(const char *path)
+ {
+@@ -78,7 +84,7 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+    }
+ 
+-   struct stat st;
++   struct stat st = {};
+    if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
+       nouveau_ws_device_destroy(ws_dev);
+       return vk_errorf(log_obj, VK_ERROR_INITIALIZATION_FAILED,
+@@ -97,11 +103,15 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+    pdev->base.debug_flags = debug_flags;
+    pdev->base.dev_info = ws_dev->info;
+    pdev->base.kmd_info = (struct nvkmd_info) {
++#ifndef __RS2__
+       .has_dma_buf = true,
++#endif
+       .has_get_vram_used = nouveau_ws_device_vram_used(ws_dev) != 0,
+       .has_alloc_tiled = nouveau_ws_device_has_tiled_bo(ws_dev),
++#ifndef __RS2__
+       .has_map_fixed = true,
+       .has_overmap = true,
++#endif
+       .has_compression = (ws_dev->nouveau_version >= 0x01000403 &&
+                           ws_dev->info.cls_eng3d >= TURING_A) ||
+                          (ws_dev->nouveau_version >= 0x01000402 &&
+diff --git a/src/nouveau/winsys/nouveau_bo.c b/src/nouveau/winsys/nouveau_bo.c
+index 48f53cb..f7952b3 100644
+--- a/src/nouveau/winsys/nouveau_bo.c
++++ b/src/nouveau/winsys/nouveau_bo.c
+@@ -13,6 +13,11 @@
+ #include "nvidia/classes/cl9097.h"
+ #include "nvidia/classes/clc597.h"
+ 
++#ifdef __RS2__
++#define mmap(addr, size, prot, flags, fd, handle) rs2drmMap(fd, handle)
++#define munmap(ptr, size) ((void)(ptr))
++#endif
++
+ void
+ nouveau_ws_bo_unbind_vma(struct nouveau_ws_device *dev,
+                          uint64_t offset, uint64_t range)
+diff --git a/src/nouveau/winsys/nouveau_device.c b/src/nouveau/winsys/nouveau_device.c
+index 6e430b7..2caeef0 100644
+--- a/src/nouveau/winsys/nouveau_device.c
++++ b/src/nouveau/winsys/nouveau_device.c
+@@ -19,6 +19,11 @@
+ 
+ #include "clc597.h"
+ 
++#ifdef __RS2__
++#define open(path, flags) rs2drmOpen(path)
++#define close rs2drmClose
++#endif
++
+ static const char *
+ name_for_chip(uint32_t dev_id,
+               uint16_t subsystem_id,
 diff --git a/src/rs2drm/meson.build b/src/rs2drm/meson.build
 new file mode 100644
 index 0000000..1f4034a
@@ -4386,10 +4620,10 @@ index 0000000..1f4034a
 +)
 diff --git a/src/rs2drm/xf86drm.h b/src/rs2drm/xf86drm.h
 new file mode 100644
-index 0000000..d61c304
+index 0000000..bbfab7c
 --- /dev/null
 +++ b/src/rs2drm/xf86drm.h
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,189 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -4427,6 +4661,7 @@ index 0000000..d61c304
 +
 +#define DRM_DEVICE_GET_PCI_REVISION (1 << 0)
 +
++#define RS2_DRM_RENDER_DEV makedev(226, 128)
 +#define RS2_DRM_RENDER_NODE DRM_DIR_NAME "/" DRM_RENDER_MINOR_NAME "128"
 +
 +typedef unsigned int drm_magic_t;
@@ -4511,9 +4746,12 @@ index 0000000..d61c304
 +int rs2drmDup(int fd);
 +int rs2drmIsDevice(int fd);
 +int rs2drmScreenBo(int fd, uint32_t stride, uint32_t height, uint32_t *name);
++void *rs2drmMap(int fd, uint64_t handle);
++int rs2drmIsNouveau(int fd);
 +int rs2drmScanout(int fd, uint32_t handle, uint32_t width, uint32_t height,
 +                  uint32_t stride);
 +
++int drmCloseBufferHandle(int fd, uint32_t handle);
 +int drmIoctl(int fd, unsigned long request, void *arg);
 +int drmCommandNone(int fd, unsigned long drmCommandIndex);
 +int drmCommandRead(int fd, unsigned long drmCommandIndex, void *data, unsigned long size);
@@ -4577,15 +4815,16 @@ index 0000000..d61c304
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..a9fe8d6
+index 0000000..102265f
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,868 @@
+@@ -0,0 +1,906 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
 + */
 +#include <errno.h>
++#include <stdbool.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -4593,12 +4832,16 @@ index 0000000..a9fe8d6
 +
 +#include "xf86drm.h"
 +#include "drm-uapi/i915_drm.h"
++#include "drm-uapi/nouveau_drm.h"
 +
 +unsigned int Rs2GpuOpen(unsigned int *phgpu) __asm__("RS2API.710");
 +unsigned int Rs2GpuClose(unsigned int hgpu) __asm__("RS2API.711");
 +unsigned int Rs2GpuIoctl(unsigned int hgpu, unsigned int request, void *arg) __asm__("RS2API.712");
 +
 +#define RS2_HANDLE_BASE 0x40000000u
++#define RS2_NOUVEAU_BASE 0x60000000u
++#define RS2_GEM_MAP 0x85
++#define RS2_PCI_INFO 0x86
 +#define RS2_MIN(a, b) ((a) < (b) ? (a) : (b))
 +#define RS2_GEM_CLOSE 0x80
 +#define RS2_SCREEN_BO 0x81
@@ -4632,6 +4875,8 @@ index 0000000..a9fe8d6
 +   case 12: return EIO;
 +   case 50: return ENODEV;
 +   case 87: return EINVAL;
++   case 112: return ENOSPC;
++   case 55: return ENODEV;
 +   case 170: return EBUSY;
 +   case 640: return ETIME;
 +   default: return EINVAL;
@@ -4835,22 +5080,38 @@ index 0000000..a9fe8d6
 +   return rs2_call(fd, RS2_SYNCOBJ_SIGNAL, &l);
 +}
 +
-+static int
-+rs2_version(struct drm_version *v)
++int
++rs2drmIsNouveau(int fd)
 +{
-+   static const char name[] = "i915", date[] = "20260101", desc[] = "rs2 Intel Gen9";
++   return (unsigned int)fd >= RS2_NOUVEAU_BASE;
++}
++
++void *
++rs2drmMap(int fd, uint64_t handle)
++{
++   uint64_t arg[2] = { handle, 0 };
++   return rs2_call(fd, RS2_GEM_MAP, arg) ? (void *)-1 : (void *)(uintptr_t)arg[1];
++}
++
++static int
++rs2_version(int fd, struct drm_version *v)
++{
++   const bool nv = rs2drmIsNouveau(fd);
++   const char *name = nv ? "nouveau" : "i915";
++   const char *desc = nv ? "rs2 NVIDIA" : "rs2 Intel Gen9";
++   static const char date[] = "20260101";
 +   v->version_major = 1;
-+   v->version_minor = 6;
-+   v->version_patchlevel = 0;
++   v->version_minor = nv ? 4 : 6;
++   v->version_patchlevel = nv ? 1 : 0;
 +   if (v->name && v->name_len)
-+      memcpy(v->name, name, RS2_MIN(v->name_len, sizeof(name) - 1));
++      memcpy(v->name, name, RS2_MIN(v->name_len, strlen(name)));
 +   if (v->date && v->date_len)
 +      memcpy(v->date, date, RS2_MIN(v->date_len, sizeof(date) - 1));
 +   if (v->desc && v->desc_len)
-+      memcpy(v->desc, desc, RS2_MIN(v->desc_len, sizeof(desc) - 1));
-+   v->name_len = sizeof(name) - 1;
++      memcpy(v->desc, desc, RS2_MIN(v->desc_len, strlen(desc)));
++   v->name_len = strlen(name);
 +   v->date_len = sizeof(date) - 1;
-+   v->desc_len = sizeof(desc) - 1;
++   v->desc_len = strlen(desc);
 +   return 0;
 +}
 +
@@ -4871,7 +5132,7 @@ index 0000000..a9fe8d6
 +
 +   switch (request) {
 +   case DRM_IOCTL_VERSION:
-+      return rs2_version(arg);
++      return rs2_version(fd, arg);
 +   case DRM_IOCTL_GEM_CLOSE:
 +      return rs2_call(fd, RS2_GEM_CLOSE, arg);
 +   case DRM_IOCTL_GEM_OPEN:
@@ -5037,6 +5298,13 @@ index 0000000..a9fe8d6
 +}
 +
 +int
++drmCloseBufferHandle(int fd, uint32_t handle)
++{
++   struct drm_gem_close c = { handle, 0 };
++   return drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &c) ? -errno : 0;
++}
++
++int
 +drmCommandNone(int fd, unsigned long index)
 +{
 +   return rs2_call(fd, (unsigned int)index, NULL) ? -errno : 0;
@@ -5073,7 +5341,7 @@ index 0000000..a9fe8d6
 +      return NULL;
 +   struct drm_version dv;
 +   memset(&dv, 0, sizeof(dv));
-+   rs2_version(&dv);
++   rs2_version(fd, &dv);
 +   char *s = (char *)(v + 1);
 +   v->version_major = dv.version_major;
 +   v->version_minor = dv.version_minor;
@@ -5087,7 +5355,7 @@ index 0000000..a9fe8d6
 +   dv.name = v->name;
 +   dv.date = v->date;
 +   dv.desc = v->desc;
-+   rs2_version(&dv);
++   rs2_version(fd, &dv);
 +   return v;
 +}
 +
@@ -5158,9 +5426,16 @@ index 0000000..a9fe8d6
 +rs2_device_from_fd(int fd)
 +{
 +   int devid = 0, rev = 0;
-+   if (rs2_getparam(fd, I915_PARAM_CHIPSET_ID, &devid))
++   uint32_t pci[4] = { 0x8086, 0, 0, 2 << 8 };
++   if (rs2drmIsNouveau(fd)) {
++      if (rs2_call(fd, RS2_PCI_INFO, pci))
++         return NULL;
++      devid = pci[0] >> 16;
++      rev = pci[2];
++   } else if (rs2_getparam(fd, I915_PARAM_CHIPSET_ID, &devid))
 +      return NULL;
-+   rs2_getparam(fd, I915_PARAM_REVISION, &rev);
++   if (!rs2drmIsNouveau(fd))
++      rs2_getparam(fd, I915_PARAM_REVISION, &rev);
 +   struct rs2_device *d = calloc(1, sizeof(*d));
 +   if (!d)
 +      return NULL;
@@ -5170,10 +5445,12 @@ index 0000000..a9fe8d6
 +   d->dev.available_nodes = 1 << DRM_NODE_RENDER;
 +   d->dev.bustype = DRM_BUS_PCI;
 +   d->bus.domain = 0;
-+   d->bus.bus = 0;
-+   d->bus.dev = 2;
-+   d->bus.func = 0;
-+   d->info.vendor_id = 0x8086;
++   d->bus.bus = (uint8_t)(pci[3] >> 16);
++   d->bus.dev = (uint8_t)(pci[3] >> 8);
++   d->bus.func = (uint8_t)pci[3];
++   d->info.vendor_id = (uint16_t)pci[0];
++   d->info.subvendor_id = (uint16_t)pci[1];
++   d->info.subdevice_id = (uint16_t)(pci[1] >> 16);
 +   d->info.device_id = (uint16_t)devid;
 +   d->info.revision_id = (uint8_t)rev;
 +   d->dev.businfo.pci = &d->bus;
@@ -5227,10 +5504,9 @@ index 0000000..a9fe8d6
 +int
 +drmGetDeviceFromDevId(dev_t dev_id, uint32_t flags, drmDevicePtr *device)
 +{
-+   (void)dev_id;
-+   (void)flags;
-+   (void)device;
-+   return -ENODEV;
++   if (dev_id != RS2_DRM_RENDER_DEV)
++      return -ENODEV;
++   return drmGetDevices2(flags, device, 1) == 1 ? 0 : -ENODEV;
 +}
 +
 +void
@@ -5449,6 +5725,249 @@ index 0000000..a9fe8d6
 +   (void)flags;
 +   return -ENOSYS;
 +}
+diff --git a/src/rs2rust/meson.build b/src/rs2rust/meson.build
+new file mode 100644
+index 0000000..d304ac4
+--- /dev/null
++++ b/src/rs2rust/meson.build
+@@ -0,0 +1,9 @@
++# Copyright 2026 rs2 authors
++# SPDX-License-Identifier: MIT
++
++librs2rust = static_library(
++  'rs2rust',
++  'rs2rust.c',
++  include_directories : include_directories('..', '../../include'),
++  gnu_symbol_visibility : 'default',
++)
+diff --git a/src/rs2rust/rs2rust.c b/src/rs2rust/rs2rust.c
+new file mode 100644
+index 0000000..55a9e09
+--- /dev/null
++++ b/src/rs2rust/rs2rust.c
+@@ -0,0 +1,222 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#include <errno.h>
++#include <pthread.h>
++#include <stdarg.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "util/futex.h"
++
++#define EXPORT __attribute__((visibility("default")))
++#define HIDDEN __attribute__((visibility("hidden")))
++
++extern HIDDEN char __tdata_start[], __tdata_end[], __tbss_end[];
++
++EXPORT const uint64_t RS2_MODULE[74] = { 0 };
++
++struct tls_index {
++   unsigned long module, offset;
++};
++
++struct tls_block {
++   void *memory;
++   unsigned rounds;
++};
++
++#define TLS_ALIGN 64
++
++#pragma GCC diagnostic ignored "-Wmissing-prototypes"
++
++static pthread_key_t tls_key;
++static pthread_once_t tls_once = PTHREAD_ONCE_INIT;
++
++static void
++tls_free(void *p)
++{
++   struct tls_block *b = (struct tls_block *)((char *)p - TLS_ALIGN);
++   if (++b->rounds < 3)
++      pthread_setspecific(tls_key, p);
++   else
++      free(b->memory);
++}
++
++static void
++tls_init(void)
++{
++   if (pthread_key_create(&tls_key, tls_free))
++      abort();
++}
++
++HIDDEN void *
++__tls_get_addr(const struct tls_index *ti)
++{
++   pthread_once(&tls_once, tls_init);
++   char *p = pthread_getspecific(tls_key);
++   if (!p) {
++      size_t size = __tbss_end - __tdata_start;
++      char *m = calloc(1, size + 2 * TLS_ALIGN);
++      if (!m)
++         abort();
++      p = (char *)(((uintptr_t)m + 2 * TLS_ALIGN - 1) & ~(uintptr_t)(TLS_ALIGN - 1));
++      ((struct tls_block *)(p - TLS_ALIGN))->memory = m;
++      memcpy(p, __tdata_start, __tdata_end - __tdata_start);
++      if (pthread_setspecific(tls_key, p))
++         abort();
++   }
++   return p + ti->offset;
++}
++
++HIDDEN int *
++__errno_location(void)
++{
++   return &errno;
++}
++
++HIDDEN char **rs2rust_environ __asm__("environ");
++
++static long
++unsupported(void)
++{
++   errno = ENOSYS;
++   return -1;
++}
++
++#define SYS_FUTEX 202
++#define FUTEX_COMMAND 0x7f
++#define FUTEX_WAIT_COMMAND 0
++#define FUTEX_WAKE_COMMAND 1
++#define FUTEX_WAIT_BITSET_COMMAND 9
++
++HIDDEN long
++syscall(long number, ...)
++{
++   if (number != SYS_FUTEX)
++      return unsupported();
++   va_list ap;
++   va_start(ap, number);
++   uint32_t *at = va_arg(ap, uint32_t *);
++   int op = va_arg(ap, int);
++   uint32_t value = va_arg(ap, uint32_t);
++   const struct timespec *until = va_arg(ap, const struct timespec *);
++   va_end(ap);
++   switch (op & FUTEX_COMMAND) {
++   case FUTEX_WAIT_COMMAND:
++      if (until)
++         return unsupported();
++   case FUTEX_WAIT_BITSET_COMMAND: {
++      int r = futex_wait(at, (int32_t)value, until);
++      if (r < 0 && errno == 0)
++         errno = EAGAIN;
++      return r;
++   }
++   case FUTEX_WAKE_COMMAND:
++      return futex_wake(at, (int)value);
++   default:
++      return unsupported();
++   }
++}
++
++HIDDEN int
++dl_iterate_phdr(void *callback, void *data)
++{
++   (void)callback;
++   (void)data;
++   return 0;
++}
++
++HIDDEN const char *
++gnu_get_libc_version(void)
++{
++   return "2.17";
++}
++
++HIDDEN unsigned long
++getauxval(unsigned long type)
++{
++   (void)type;
++   errno = ENOENT;
++   return 0;
++}
++
++HIDDEN int
++__xpg_strerror_r(int error, char *text, size_t size)
++{
++   if (size) {
++      strncpy(text, strerror(error), size - 1);
++      text[size - 1] = 0;
++   }
++   return 0;
++}
++
++HIDDEN int
++pthread_setname_np(void *thread, const char *name)
++{
++   (void)thread;
++   (void)name;
++   return 0;
++}
++
++HIDDEN int
++clock_nanosleep(int clock, int flags, const struct timespec *t, struct timespec *left)
++{
++   if (!flags)
++      return nanosleep(t, left) ? errno : 0;
++   struct timespec now, d;
++   clock_gettime(clock, &now);
++   d.tv_sec = t->tv_sec - now.tv_sec;
++   d.tv_nsec = t->tv_nsec - now.tv_nsec;
++   if (d.tv_nsec < 0) {
++      d.tv_nsec += 1000000000;
++      d.tv_sec--;
++   }
++   if (d.tv_sec < 0)
++      return 0;
++   return nanosleep(&d, NULL) ? errno : 0;
++}
++
++#define UNSUPPORTED(name) \
++   HIDDEN long rs2rust_##name(void) __asm__(#name); \
++   HIDDEN long rs2rust_##name(void) { return unsupported(); }
++#define UNSUPPORTED_RESULT(name) \
++   HIDDEN int rs2rust_##name(void) __asm__(#name); \
++   HIDDEN int rs2rust_##name(void) { return ENOSYS; }
++#define UNSUPPORTED_POINTER(name) \
++   HIDDEN void *rs2rust_##name(void) __asm__(#name); \
++   HIDDEN void *rs2rust_##name(void) { errno = ENOSYS; return NULL; }
++
++UNSUPPORTED(fstat64)
++UNSUPPORTED(open64)
++UNSUPPORTED(chroot)
++UNSUPPORTED(lchown)
++UNSUPPORTED(__res_init)
++UNSUPPORTED(pread64)
++UNSUPPORTED(pwrite64)
++UNSUPPORTED(openat64)
++UNSUPPORTED(setgroups)
++UNSUPPORTED(setgid)
++UNSUPPORTED(setuid)
++UNSUPPORTED(setpgid)
++UNSUPPORTED(waitid)
++UNSUPPORTED(ftruncate64)
++UNSUPPORTED(fdatasync)
++UNSUPPORTED(killpg)
++UNSUPPORTED(fstatat64)
++UNSUPPORTED(lseek64)
++UNSUPPORTED(lstat64)
++UNSUPPORTED(stat64)
++UNSUPPORTED(sched_getaffinity)
++UNSUPPORTED(mmap64)
++UNSUPPORTED(pipe2)
++UNSUPPORTED(splice)
++UNSUPPORTED(sendfile64)
++UNSUPPORTED(sigaltstack)
++UNSUPPORTED_RESULT(posix_spawnattr_setsigdefault)
++UNSUPPORTED_RESULT(pthread_getattr_np)
++UNSUPPORTED_RESULT(pthread_attr_getstack)
++UNSUPPORTED_RESULT(getpwuid_r)
++UNSUPPORTED_POINTER(readdir64)
 diff --git a/src/util/compress.c b/src/util/compress.c
 index 1f4b429..488f38b 100644
 --- a/src/util/compress.c
