@@ -66,8 +66,20 @@ pub unsafe extern "stdcall" fn connect(s: u32, addr: *const u8, len: i32) -> i32
     } else if r == 0 {
         // Done at once (this machine): a watcher is told all the same.
         crate::events::connected(s);
+        // On Windows a non-blocking stream never says so (Chromium's
+        // network process ends if it does): the program waits for
+        // FD_CONNECT or select, and has it at once.
+        if !crate::unix::is(s) && stream(s) && sock::nonblocking(s32(s)) {
+            return fail(WSAEWOULDBLOCK);
+        }
     }
     r
+}
+
+/// Whether a socket is a stream (SO_TYPE 1).
+fn stream(s: u32) -> bool {
+    let (mut t, mut n) = (0i32, 4);
+    (unsafe { sock::getsockopt(s32(s), SOL_SOCKET, 0x1008, &mut t as *mut i32 as *mut u8, &mut n) }) == 0 && t == 1
 }
 
 #[unsafe(no_mangle)]

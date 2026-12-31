@@ -963,7 +963,46 @@ static void winsock(HWND wnd)
     check("WSAEnumNetworkEvents: FD_ACCEPT", WSAEnumNetworkEvents(ls, ev, &ne) == 0 && (ne.lNetworkEvents & FD_ACCEPT) && ne.iErrorCode[FD_ACCEPT_BIT] == 0);
     check("and the event reset", WSAWaitForMultipleEvents(1, &ev, FALSE, 0, FALSE) == WSA_WAIT_TIMEOUT);
     WSACloseEvent(ev);
+    closesocket(accept(ls, NULL, NULL));
     closesocket(c);
+
+    /* A non-blocking connect is never done at once, however near the other
+     * side is; FD_CONNECT follows. */
+    {
+        int i, late = 0, told = 0, writable = 0;
+        WSAEventSelect(ls, NULL, 0);
+        on = 0;
+        ioctlsocket(ls, FIONBIO, &on);
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = inet_addr("127.0.0.1");
+        a.sin_port = port;
+        for (i = 0; i < 50; i++) {
+            ev = WSACreateEvent();
+            c = socket(AF_INET, SOCK_STREAM, 0);
+            WSAEventSelect(c, ev, FD_CONNECT);
+            r = connect(c, (struct sockaddr *)&a, sizeof a);
+            late += r == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK;
+            WSAWaitForMultipleEvents(1, &ev, FALSE, 2000, FALSE);
+            memset(&ne, 0, sizeof ne);
+            told += WSAEnumNetworkEvents(c, ev, &ne) == 0 && (ne.lNetworkEvents & FD_CONNECT) && ne.iErrorCode[FD_CONNECT_BIT] == 0;
+            FD_ZERO(&rd);
+            FD_SET(c, &rd);
+            writable += select(0, NULL, &rd, NULL, &tv) == 1;
+            WSACloseEvent(ev);
+            s = accept(ls, NULL, NULL);
+            closesocket(c);
+            closesocket(s);
+        }
+        checkv("non-blocking connect: WSAEWOULDBLOCK, 50 times", late == 50, late);
+        checkv("then FD_CONNECT", told == 50, told);
+        checkv("and select says writable", writable == 50, writable);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        on = 1;
+        ioctlsocket(u, FIONBIO, &on);
+        check("non-blocking UDP connect: at once", connect(u, (struct sockaddr *)&a, sizeof a) == 0);
+        closesocket(u);
+    }
     closesocket(ls);
 
     check("WSACleanup", WSACleanup() == 0 && WSACleanup() == 0);

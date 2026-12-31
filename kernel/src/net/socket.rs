@@ -633,6 +633,8 @@ pub fn poll(pid: u32, items: &[(PollItem, u8)], timeout_ms: i32) -> Result<Vec<u
 
 // ioctl commands.
 pub const FIONBIO: u32 = 0x8004_667e;
+/// FIONBIO's reading form, rs2's own: 1 for a non-blocking socket.
+pub const FIOGNBIO: u32 = 0x4004_667e;
 pub const FIONREAD: u32 = 0x4004_667f;
 pub const SIOCATMARK: u32 = 0x4004_7307;
 
@@ -642,6 +644,7 @@ pub fn ioctl(pid: u32, s: u32, cmd: u32, arg: u32) -> Result<u32> {
     let h = get(pid, s)?;
     match cmd {
         FIONBIO => update(pid, s, |x| x.nonblock = arg != 0).map(|_| 0),
+        FIOGNBIO => Ok(h.nonblock as u32),
         FIONREAD => Ok(stack_h(&h, |st, _| st.available(h.id))?.map_err(Error::errno)? as u32),
         SIOCATMARK => Ok(stack_h(&h, |st, _| st.at_mark(h.id))?.map_err(Error::errno)? as u32),
         _ => Err(EINVAL),
