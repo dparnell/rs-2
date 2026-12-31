@@ -360,6 +360,20 @@ by itself. Seen on a Framework Laptop 16 with an RTX 5070 (GB206M, 10de:2d58).
 The Linux desktop has to run on another GPU (the processor's own), or the
 work is done over ssh. The card stays with `vfio-pci` until Linux restarts.
 
+**In a window on the Linux desktop**, with the card for 3D only: an image
+with `--cmdline "nvgsp video=1920x1080"` (no `nvdisplay`), and
+
+```
+RS2_SHOW=1 RS2_MEMORY=8G tools/nvidia/passthrough.sh run rs2-nvidia.iso
+```
+
+The screen is then QEMU's own; a frame the card has drawn is copied into it.
+The window cannot be closed: Shut Down in rs2 ends it, and the card's firmware
+before that. Do not kill QEMU, and do not let the PC sleep (`kde-inhibit` is
+used where there is one; closing the lid is not covered). Seen on the RTX 5070
+on 2026-12-31: the desktop, and VKDEMO64 /SCENE at 71 frames a second in
+1720x942. Shut Down from the desktop was tried with the stand-in only.
+
 `passthrough.sh fake ISO` runs the same VM with a stand-in device behind a
 PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
 steps with a card ran the same day.

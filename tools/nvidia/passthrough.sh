@@ -17,7 +17,12 @@
 #
 # RS2_SECONDS: the most the VM runs (60; it stops earlier once rs2 is up).
 # RS2_UNTIL: "up" is when the log has this ("first program started").
-# RS2_SHOW=1: a window, until closed.
+# RS2_SHOW=1: a window on the desktop, until rs2 is shut down in it. It has
+#             no way to be closed: that would end the VM with the card's
+#             firmware running (below). Its size: video=1920x1080 on rs2's
+#             command line.
+#             RS2_MONITOR: where QEMU's monitor is (none), for tests.
+# RS2_MEMORY: the VM's (2G).
 #
 # A card whose firmware (GSP-RM) still runs when the VM ends may not come
 # back from its reset, which has hung the host. So `run` waits for rs2 to
@@ -165,14 +170,21 @@ start() {
     chmod u+w "$tmp/vars.fd"
     # The VM's screen is QEMU's own; the card sits behind a PCI Express port
     # as on a board. The fw_cfg entry leaves room for a 32 GB BAR.
-    set -- qemu-system-x86_64 -machine q35 -m 2G -smp 4 -no-reboot \
+    set -- qemu-system-x86_64 -machine q35 -m "${RS2_MEMORY:-2G}" -smp 4 -no-reboot \
         -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
         -drive "if=pflash,format=raw,file=$tmp/vars.fd" \
         -fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=131072 \
-        -cdrom "$iso" -vga std -serial "file:$log" \
+        -cdrom "$iso" -vga none -device VGA,vgamem_mb=64 -rtc base=localtime -serial "file:$log" \
         -device pcie-root-port,id=rp1,chassis=1,slot=1 "$@"
     : > "$log"
-    if [ "${RS2_SHOW:-0}" = 1 ]; then "$@" -monitor none || die "QEMU failed"; else
+    if [ "${RS2_SHOW:-0}" = 1 ]; then
+        # A tablet: the pointer goes in and out of the window by itself.
+        # Asleep, the PC may lose the card.
+        command -v kde-inhibit > /dev/null && set -- kde-inhibit --power "$@"
+        "$@" -display sdl,window-close=off -monitor "${RS2_MONITOR:-none}" -name rs2 \
+            -device qemu-xhci -device usb-tablet || die "QEMU failed"
+        if firmware_runs "$log"; then echo "passthrough: rs2 did not end the card's firmware; the card may need Linux restarted" >&2; fi
+    else
         # QEMU's monitor on a pair of pipes, for the picture.
         mkfifo "$tmp/monitor.in" "$tmp/monitor.out"
         "$@" -display none -chardev "pipe,id=mon,path=$tmp/monitor" -mon chardev=mon & pid=$!
@@ -231,7 +243,7 @@ take)
     ;;
 fake)
     [ $# -ge 2 ] || die "fake needs the ISO"
-    start "$2" -cpu max -device pci-testdev,bus=rp1,membar=32G
+    start "$2" -accel kvm -accel tcg -cpu max -device pci-testdev,bus=rp1,membar=32G
     ;;
 *) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac
