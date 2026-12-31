@@ -305,13 +305,6 @@ fn read_dib(h: u16, bmi: *const u8, bits: *mut u8, start: i32, scans: i32) -> i3
     got as i32
 }
 
-unsafe extern "stdcall" {
-    #[link_name = "W32KERN.MapViewOfFile"]
-    fn map_view(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize) -> usize;
-    #[link_name = "W32KERN.UnmapViewOfFile"]
-    fn unmap_view(p: usize) -> i32;
-}
-
 /// CreateDIBSection(hdc, bmi, usage, ppvBits, hSection, offset): the bits
 /// are the program's file mapping's from `offset` on, if it gives one
 /// (Chromium's processes hand each other the pages they have drawn so).
@@ -330,7 +323,7 @@ pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage:
     if section != 0 {
         // (A view starts at a multiple of 64 KB. FILE_MAP_WRITE.)
         let skip = offset & 0xffff;
-        view = if offset % 4 == 0 { unsafe { map_view(section, 2, 0, offset - skip, size + skip as usize) } } else { 0 };
+        view = if offset % 4 == 0 { crate::kern::map_view(section, 2, 0, offset - skip, size + skip as usize) } else { 0 };
         if view == 0 {
             return crate::fail(87, 0);
         }
@@ -360,7 +353,7 @@ pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage:
 
 fn free_bits(bits: usize, view: usize) {
     if view != 0 {
-        unsafe { unmap_view(view) };
+        crate::kern::unmap_view(view);
     } else {
         unsafe { os2::DosFreeMem(bits as *mut u8) };
     }
