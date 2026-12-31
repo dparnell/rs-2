@@ -80,9 +80,26 @@ check() {
     if [ $ok = 1 ]; then echo "Ready."; return; fi
     echo
     echo "Kernel command line (press e in GRUB, add to the line that starts with 'linux'):"
-    echo "  intel_iommu=on iommu=pt modprobe.blacklist=nouveau,nova_core,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm$([ $boot = 1 ] && echo ' initcall_blacklist=sysfb_init')"
+    echo "  intel_iommu=on iommu=pt module_blacklist=nouveau,nova_core,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm$([ $boot = 1 ] && echo ' initcall_blacklist=sysfb_init')"
     [ $boot = 0 ] || echo "The NVIDIA card is the first screen: with this it stays black. Use the processor's own graphics, or work over ssh."
     return 1
+}
+
+# Take a device from its driver. Linux waits, without an end, until every
+# program has closed a sound card; the desktop's sound server keeps them open.
+release() {
+    local pid i
+    echo "$1" > "$SYS/$1/driver/unbind" & pid=$!
+    for ((i = 0; i < 30; i++)); do
+        kill -0 $pid 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 $pid 2>/dev/null; then
+        echo "Waiting: programs still use $1 ($(driver "$1")). If it is the card's sound, restart"
+        echo "the desktop's sound server, as yourself in another terminal; this then goes on:"
+        echo "  systemctl --user restart wireplumber pipewire pipewire-pulse"
+    fi
+    wait $pid || die "$1 could not be taken from its driver"
 }
 
 # Give the card and its other functions (sound, USB) to vfio-pci.
@@ -103,7 +120,7 @@ bind() {
     for d in $(group "$1"); do
         [ "$(driver "$d")" = vfio-pci ] && continue
         echo vfio-pci > "$SYS/$d/driver_override"
-        [ ! -e "$SYS/$d/driver" ] || echo "$d" > "$SYS/$d/driver/unbind"
+        [ ! -e "$SYS/$d/driver" ] || release "$d"
         echo "$d" > /sys/bus/pci/drivers_probe
         [ "$(driver "$d")" = vfio-pci ] || die "vfio-pci did not take $d (see: dmesg)"
     done

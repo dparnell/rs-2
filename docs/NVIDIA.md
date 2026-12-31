@@ -121,6 +121,11 @@ the VM. The VM's screen is QEMU's, so the card need not show anything.
 4. `sudo tools/nvidia/passthrough.sh run rs2-nvidia.iso` starts rs2 with the
    card, stops once it is up, and prints the card's lines of the log.
 
+The card's HDMI sound goes with it. The desktop's sound server has it open,
+and Linux waits until it lets go: `run` then says to restart the server
+(`systemctl --user restart wireplumber pipewire pipewire-pulse`) and goes on
+by itself. Seen on a Framework Laptop 16 with an RTX 5070 (GB206M, 10de:2d58).
+
 The Linux desktop has to run on another GPU (the processor's own), or the
 work is done over ssh. The card stays with `vfio-pci` until Linux restarts.
 
