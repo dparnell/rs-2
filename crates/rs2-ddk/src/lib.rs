@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 3;
+pub const DDK_MINOR: u16 = 4;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -427,6 +427,9 @@ pub const GPU3D_INTEL: u32 = 1;
 pub const GPU3D_VMWARE: u32 = 2;
 /// virtio-gpu's 3D (virgl and venus contexts, `api::gpu`).
 pub const GPU3D_VIRGL: u32 = 3;
+/// NVIDIA's GPUs with a GSP (Mesa's NVK through `api::gpu_nouveau`;
+/// DDK 2.4).
+pub const GPU3D_NVIDIA: u32 = 4;
 
 /// [`Gpu3dOps::flags`]: frames can be shown in place of the framebuffer
 /// ([`Gpu3dOps::flip`]).
@@ -453,12 +456,16 @@ pub const GPU3D_Q_VIRGL_CAPSETS: u32 = 33;
 pub const GPU3D_Q_VIRGL_CAPSET: u32 = 34;
 /// What [`Gpu3dOps::flip`] shows now, a u64 (0: the framebuffer).
 pub const GPU3D_Q_FLIPPED: u32 = 48;
+/// [`NvidiaInfo`] (DDK 2.4).
+pub const GPU3D_Q_NVIDIA_INFO: u32 = 64;
+/// Bytes of video memory in use, a u64 (NVIDIA).
+pub const GPU3D_Q_NVIDIA_USED: u32 = 65;
 
 /// [`Gpu3dOps::create`] and `destroy`: a context. Intel: on the address
 /// space a u64 descriptor names; VMware: a DX context (no descriptor);
-/// virgl: [`VirglContext`].
+/// virgl: [`VirglContext`]; NVIDIA (a channel): [`NvidiaContext`].
 pub const GPU3D_O_CONTEXT: u32 = 1;
-/// An address space (Intel; no descriptor).
+/// An address space (Intel, NVIDIA; no descriptor).
 pub const GPU3D_O_VM: u32 = 2;
 /// A memory object over the pages (VMware; the descriptor: u32 bytes).
 pub const GPU3D_O_MOB: u32 = 3;
@@ -468,6 +475,8 @@ pub const GPU3D_O_SURFACE: u32 = 4;
 pub const GPU3D_O_RESOURCE: u32 = 5;
 /// A blob resource (virgl): [`VirglBlob`]; destroyed as a resource.
 pub const GPU3D_O_BLOB: u32 = 6;
+/// Video memory (NVIDIA; the descriptor: u64 bytes).
+pub const GPU3D_O_VIDEO: u32 = 7;
 
 /// [`Gpu3dOps::control`]: pin the clocks up (`id` 1) or not (0) (Intel).
 pub const GPU3D_C_RPS_PIN: u32 = 1;
@@ -489,6 +498,88 @@ pub const GPU3D_C_MAP_BLOB: u32 = 8;
 pub const GPU3D_C_UNMAP_BLOB: u32 = 9;
 /// A fenced transfer of resource `id`: [`VirglTransfer`].
 pub const GPU3D_C_TRANSFER: u32 = 10;
+/// Change what a range of address space `id` shows: [`NvidiaBind`].
+pub const GPU3D_C_NVIDIA_BIND: u32 = 11;
+
+/// [`GPU3D_Q_NVIDIA_INFO`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NvidiaInfo {
+    pub vendor: u16,
+    pub device: u16,
+    pub subvendor: u16,
+    pub subsystem: u16,
+    pub revision: u32,
+    /// Bus << 8 | device << 3 | function.
+    pub bdf: u32,
+    /// As `NV_PMC_BOOT_42` has it: 0x1b6.
+    pub chipset: u32,
+    /// Graphics clusters, texture clusters in all.
+    pub gpcs: u32,
+    pub tpcs: u32,
+    /// The classes of a graphics channel (3D, compute, inline, 2D, copy)
+    /// and of a copy channel (copy); 0: no more.
+    pub graphics: [u32; 6],
+    pub copy: [u32; 2],
+    /// Entries [`Gpu3dOps::submit`] takes at once.
+    pub most_pushes: u32,
+    pub _reserved: u32,
+    /// Bytes of video memory, and of those what programs can have.
+    pub memory: u64,
+    pub usable: u64,
+    /// "GB206", and what NVIDIA sells it as; zero-terminated.
+    pub chip: [u8; 16],
+    pub name: [u8; 64],
+}
+
+/// [`GPU3D_O_CONTEXT`]'s descriptor on NVIDIA.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NvidiaContext {
+    /// Its address space.
+    pub vm: u64,
+    /// `NVIDIA_CONTEXT_*`.
+    pub engine: u32,
+    pub _reserved: u32,
+}
+
+pub const NVIDIA_CONTEXT_GRAPHICS: u32 = 0;
+pub const NVIDIA_CONTEXT_COPY: u32 = 1;
+
+/// [`GPU3D_C_NVIDIA_BIND`]'s argument: at `va`, `len` bytes of (the
+/// first that is not zero) system memory `pages`, or video memory object
+/// `video` from `offset`; else nothing. What was there goes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NvidiaBind {
+    pub va: u64,
+    pub len: u64,
+    pub pages: *const u64,
+    pub n: usize,
+    pub video: u64,
+    pub offset: u64,
+    /// The PTE kind.
+    pub kind: u32,
+    /// Nothing there: reads give 0, and are no error.
+    pub sparse: u32,
+}
+
+/// Programs' addresses in an address space are below this (NVIDIA).
+pub const NVIDIA_USER_END: u64 = 1 << 39;
+
+/// One entry of [`Gpu3dOps::submit`]'s commands on NVIDIA: `len` bytes of
+/// commands at `va` in the channel's address space.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NvidiaPush {
+    pub va: u64,
+    pub len: u32,
+    /// `NVIDIA_PUSH_*`.
+    pub flags: u32,
+}
+
+/// Read them only when what came before is done.
+pub const NVIDIA_PUSH_NO_PREFETCH: u32 = 1;
 
 /// [`GPU3D_C_VM_BIND`]'s argument.
 #[repr(C)]
@@ -1447,6 +1538,10 @@ mod tests {
         assert_eq!(size_of::<GpuInfo>(), 48);
         assert_eq!(size_of::<Gpu3dOps>(), 18 * 8);
         assert_eq!(size_of::<Gpu3dBind>(), 32);
+        assert_eq!(size_of::<NvidiaInfo>(), 168);
+        assert_eq!(size_of::<NvidiaContext>(), 16);
+        assert_eq!(size_of::<NvidiaBind>(), 56);
+        assert_eq!(size_of::<NvidiaPush>(), 16);
         assert_eq!(size_of::<Svga3dSurfaceCreate>(), 64);
         assert_eq!(size_of::<VirglInfo>(), 24);
         assert_eq!(size_of::<VirglContext>(), 72);

@@ -1,7 +1,7 @@
 //! 3D acceleration (DDK 2.0): the one class every 3D driver registers,
 //! whatever the vendor: Intel's render engine (`IGFX.KMD`), VMware's
-//! SVGA3D (`SVGA.KMD`) and virtio-gpu's virgl (`VIOGPU.KMD`). One GPU at
-//! a time. The program interface (RS2API 710-712, `api::gpu`,
+//! SVGA3D (`SVGA.KMD`), virtio-gpu's virgl (`VIOGPU.KMD`) and NVIDIA's
+//! (`NVGPU.KMD`). One GPU at a time. The program interface (RS2API 710-712, `api::gpu`,
 //! `api::gpu_i915`, `api::svga`) keeps handles, the programs' memory and
 //! sync objects; the vendors' views of the class are `ddk::gpu` (Intel),
 //! `ddk::svga3d` (VMware) and `ddk::virgl`.
@@ -40,6 +40,7 @@ pub fn kind_name(kind: u32) -> &'static str {
         rs2_ddk::GPU3D_INTEL => "Intel",
         rs2_ddk::GPU3D_VMWARE => "VMware SVGA3D",
         rs2_ddk::GPU3D_VIRGL => "virgl",
+        rs2_ddk::GPU3D_NVIDIA => "NVIDIA",
         _ => "?",
     }
 }
@@ -54,7 +55,7 @@ pub(super) unsafe fn register(ops: *const Gpu3dOps, ctx: *mut c_void) -> bool {
         crate::println!("ddk: gpu3d_register: the table is not a module's");
         return false;
     };
-    if !(rs2_ddk::GPU3D_INTEL..=rs2_ddk::GPU3D_VIRGL).contains(&ops.kind) {
+    if !(rs2_ddk::GPU3D_INTEL..=rs2_ddk::GPU3D_NVIDIA).contains(&ops.kind) {
         crate::println!("ddk: gpu3d_register: unknown kind {}", ops.kind);
         return false;
     }

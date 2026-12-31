@@ -153,6 +153,10 @@ pub fn graphics_copy_engine(all: &[Engine]) -> Option<Engine> {
     all.iter().find(|e| (COPY0..COPY0 + 10).contains(&e.kind) && e.runlist == list).copied()
 }
 
+/// The [`ContextBuffer`] with vertices on their way to pixels. It starts
+/// at a multiple of its size.
+pub const ATTRIBUTES: u16 = 5;
+
 /// What the graphics engine keeps of a channel, and what all of its
 /// channels share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +186,7 @@ pub fn context_buffers(b: &[u8]) -> Result<Vec<ContextBuffer>> {
         (0x10, 2, false, true, false),  // patches
         (0x11, 3, true, false, false),  // bundles
         (0x12, 4, true, false, false),  // page pool
-        (0x13, 5, true, false, false),  // attributes
+        (0x13, ATTRIBUTES, true, false, false),
         (0x14, 6, true, false, false),  // render target view
         (0x17, 9, true, true, false),   // context switch events
         (0x18, ACCESS, true, true, true), // registers programs may write
@@ -331,7 +335,7 @@ pub fn doorbell(channel: u32, runlist: u32) -> u32 {
     1 << 30 | (runlist & 0x7f) << 16 | channel & 0xfff
 }
 
-/// The GPU's time in nanoseconds: high part, low part, high part again.
+/// The GPU's time in nanoseconds: low part, high part.
 pub const TIME: [u32; 2] = [0xbb_0080, 0xbb_0084];
 
 /// Written in this order, they make the GPU forget what it has cached of

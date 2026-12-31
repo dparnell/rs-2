@@ -1,12 +1,13 @@
-//! Starting GSP-RM on Blackwell and ending it again (docs/NVIDIA.md,
-//! stage 3): the FSP checks and starts NVIDIA's `fmc` on the GSP, that
+//! Starting GSP-RM on Blackwell and ending it (docs/NVIDIA.md, stage 3): the FSP checks and starts NVIDIA's `fmc` on the GSP, that
 //! sets up the protected memory and starts GSP-RM, which then answers in
 //! the message rings. With `nvgsp` on the kernel command line, on a thread
 //! of its own once the firmware files can be read.
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use nvhw::boot::{self, Card, Pieces};
 use nvhw::fw::{self, Radix3, PAGE};
@@ -16,7 +17,8 @@ use nvhw::{fsp, is_error, layout};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::{log, pci, time};
 
-use crate::{channel, Mmio};
+use crate::card::{Card as Running, Class};
+use crate::{trial, Mmio};
 
 /// Any address below this is good for the card (it has 47 bits and more).
 pub const LIMIT: u64 = 1 << 46;
@@ -106,13 +108,13 @@ pub struct Gsp {
     name: String,
     queue: Queue<Rings>,
     logs: Vec<Dma>,
-    /// The last channel's error.
-    error: Option<ChannelError>,
+    /// Channels stopped since they were last taken from here.
+    pub errors: Vec<ChannelError>,
     /// What the card reads while it starts and runs.
     _memory: Vec<Dma>,
 }
 
-pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32) {
+pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32, about: rs2_ddk::NvidiaInfo) {
     let files = match files() {
         Ok(f) => f,
         Err(e) => return log!("nvgpu {name}: GSP-RM not started: {e}"),
@@ -122,25 +124,71 @@ pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32) {
     let began = time::uptime_ms();
     let r = Gsp::prepare(&d, &name, io, fb_mb, &files).and_then(|(mut g, message, params)| {
         drop(files);
-        let mut memory = None;
-        let r = g.start(&message, params).and_then(|()| g.describe(began)).and_then(|info| {
-            if rs2_ddk::kernel::cmdline_has("nvcopy") { channel::run(&mut g, &info, &mut memory) } else { Ok(()) }
-        });
-        // Also after a failure: GSP-RM may run all the same.
-        let end = g.stop();
-        if r.is_err() || end.is_err() {
+        let info = g.start(&message, params).and_then(|()| g.describe(began));
+        let info = info.inspect_err(|_| {
+            // GSP-RM may run all the same.
+            if let Err(e) = g.stop() {
+                log!("nvgpu {name}: {e}");
+            }
             g.report();
-        }
-        // The card may not touch the memory once it is freed.
-        d.write16(4, d.read16(4) & !MASTER);
-        time::sleep_ms(20);
-        r.and(end)
+            quiet(&d);
+        })?;
+        Running::new(g, info, about).inspect_err(|_| quiet(&d))
     });
-    d.write16(4, command);
-    match r {
-        Ok(()) => log!("nvgpu {name}: GSP-RM started and ended, all well"),
-        Err(e) => log!("nvgpu {name}: GSP-RM FAILED: {e}"),
+    let card = match r {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            d.write16(4, command);
+            return log!("nvgpu {name}: GSP-RM FAILED: {e}");
+        }
+    };
+    // Its messages are heard while the trial runs, and from then on.
+    let tried = Arc::new(AtomicU32::new(TRYING));
+    if rs2_ddk::kernel::cmdline_has("nvcopy") {
+        let (card, end) = (card.clone(), tried.clone());
+        let ok = rs2_ddk::thread::spawn("nvtrial", move || {
+            let r = trial::run(&card);
+            if let Err(e) = &r {
+                log!("nvgpu {}: the trial FAILED: {e}", card.name);
+            }
+            end.store(if r.is_ok() { PASSED } else { FAILED }, Ordering::SeqCst);
+        });
+        if !ok {
+            tried.store(FAILED, Ordering::SeqCst);
+        }
+    } else {
+        tried.store(PASSED, Ordering::SeqCst);
     }
+    let mut waiting = true;
+    while !rs2_ddk::thread::stopping() {
+        card.listen();
+        if waiting && tried.load(Ordering::SeqCst) != TRYING {
+            waiting = false;
+            if tried.load(Ordering::SeqCst) == PASSED {
+                let ok = rs2_ddk::gpu3d::register(Class(card.clone()));
+                log!("nvgpu {name}: {}", if ok { "READY for programs" } else { "another GPU serves programs already" });
+            }
+        }
+        time::sleep_ms(LISTEN_MS);
+    }
+    // The module is unloaded; the kernel has let go of the class.
+    card.stop();
+    quiet(&d);
+    d.write16(4, command);
+}
+
+const TRYING: u32 = 0;
+const PASSED: u32 = 1;
+const FAILED: u32 = 2;
+
+/// How often GSP-RM's messages are looked at when nobody waits for one: a
+/// stopped channel is known to be after that long.
+const LISTEN_MS: u64 = 5;
+
+/// The card may not touch memory that is about to be freed.
+fn quiet(d: &pci::Device) {
+    d.write16(4, d.read16(4) & !MASTER);
+    time::sleep_ms(20);
 }
 
 impl Gsp {
@@ -217,7 +265,7 @@ impl Gsp {
         let message = fsp::packet(fsp::COT, &message).map_err(bad("the FSP's message"))?;
         memory.push(table);
         log!("nvgpu {name}: GSP-RM 570.144, {} KB in {} blocks, is in memory", image.len() >> 10, image.len().div_ceil(BLOCK));
-        Ok((Gsp { io, name: name.into(), queue, logs, error: None, _memory: memory }, message, params))
+        Ok((Gsp { io, name: name.into(), queue, logs, errors: Vec::new(), _memory: memory }, message, params))
     }
 
     fn start(&mut self, message: &[u32], params: u64) -> Result<()> {
@@ -315,7 +363,7 @@ impl Gsp {
         let name = &self.name;
         if m.function == rm::CHANNEL_ERROR {
             log!("nvgpu {name}: a channel stopped: {:x?}", rm::channel_error(&m.data));
-            self.error = rm::channel_error(&m.data).ok();
+            self.errors.extend(rm::channel_error(&m.data));
             return;
         }
         if m.function == msgq::OS_ERROR_LOG {
@@ -342,12 +390,12 @@ impl Gsp {
         &self.name
     }
 
-    /// Take what GSP-RM has to say; a channel's error if there was one.
-    pub fn channel_error(&mut self) -> Result<Option<ChannelError>> {
+    /// Take what GSP-RM has to say, without waiting.
+    pub fn listen(&mut self) -> Result<()> {
         while let Some(m) = self.queue.receive().map_err(|e| format!("GSP-RM's ring: {e:?}"))? {
             self.event(&m);
         }
-        Ok(self.error)
+        Ok(())
     }
 
     /// Make an object of GSP-RM's.
@@ -399,7 +447,7 @@ impl Gsp {
     }
 
     /// GSP-RM ends, and the FMC gives its memory back.
-    fn stop(&mut self) -> Result<()> {
+    pub fn stop(&mut self) -> Result<()> {
         if !self.queue.linked() {
             return Err("GSP-RM never came up, so it cannot be ended".into());
         }
@@ -414,7 +462,7 @@ impl Gsp {
     }
 
     /// After a failure: the card's state, and how much the logs have.
-    fn report(&self) {
+    pub fn report(&self) {
         let (io, name) = (self.io, &self.name);
         log!(
             "nvgpu {name}: GSP {:08x} config {:08x} mailboxes {:08x} {:08x}, WPR2 {:08x} {:08x}",

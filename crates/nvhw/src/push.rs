@@ -6,9 +6,14 @@ use alloc::vec::Vec;
 
 use crate::{Error, Result};
 
-/// The subchannel copy engines are on.
+/// The subchannels: each engine's is always the same one.
+const THREE_D: u32 = 0;
+const COMPUTE: u32 = 1;
+const INLINE: u32 = 2;
+const TWO_D: u32 = 3;
 const COPY: u32 = 4;
 const SET_OBJECT: u32 = 0;
+const REPORT: u32 = 0x158;
 const SEMAPHORE: u32 = 0x240;
 const LAUNCH: u32 = 0x300;
 const OFFSETS: u32 = 0x400;
@@ -31,6 +36,20 @@ impl Push {
     /// Once per channel, first: what is on the copy subchannel.
     pub fn use_copy(&mut self) {
         self.methods(COPY, SET_OBJECT, &[crate::rm::COPY]);
+    }
+
+    /// The same for a graphics channel's engines.
+    pub fn use_graphics(&mut self) {
+        for (subchannel, class) in [(THREE_D, crate::rm::THREE_D), (COMPUTE, crate::rm::COMPUTE), (INLINE, crate::rm::INLINE), (TWO_D, crate::rm::TWO_D)] {
+            self.methods(subchannel, SET_OBJECT, &[class]);
+        }
+    }
+
+    /// The 3D engine writes `value` to the dword at `to` once all of its
+    /// stages are done, or the compute engine does.
+    pub fn report(&mut self, compute: bool, to: u64, value: u32) {
+        let (subchannel, one_word) = if compute { (COMPUTE, 1 << 3) } else { (THREE_D, 0xf << 2 | 1 << 13) };
+        self.methods(subchannel, REPORT, &[value, 0, to as u32, (to >> 32) as u32, one_word]);
     }
 
     /// Copy `len` bytes, then write `done` to the dword at `flag`, all

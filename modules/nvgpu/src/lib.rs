@@ -6,8 +6,9 @@
 //! screen stays the firmware's.
 //!
 //! `nvgsp` on the kernel command line also starts GSP-RM on a Blackwell
-//! card and ends it again ([`gsp`]). With `nvcopy` too, the card copies
-//! memory in between ([`channel`]), and with `nvfault` makes a page fault.
+//! card ([`gsp`]), and the card then runs programs' Vulkan ([`card`]).
+//! With `nvcopy` too its engines are tried out before ([`trial`]), and
+//! with `nvfault` a page fault is one of the trials.
 //!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
 //! module loads (no emulator has one of these GPUs). `nonvgpu` on the kernel command line, or `rs2nomod=NVGPU.KMD`, leaves
@@ -17,8 +18,9 @@
 
 extern crate alloc;
 
-mod channel;
+mod card;
 mod gsp;
+mod trial;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -36,6 +38,7 @@ rs2_ddk::module! {
         PciMatch { vendor: 0x10de, device: PciMatch::ANY, class: 3, subclass: 0, progif: 0, class_mask: 1 },
     ],
     probe: probe,
+    exit: exit,
 }
 
 /// How much of BAR 0 the driver uses.
@@ -50,6 +53,7 @@ struct Mmio(*mut u8);
 
 // SAFETY: a mapping of registers, good on every thread.
 unsafe impl Send for Mmio {}
+unsafe impl Sync for Mmio {}
 
 impl Mmio {
     fn r(&self, reg: u32) -> u32 {
@@ -134,15 +138,18 @@ fn probe(d: &pci::Device) -> bool {
     known
 }
 
+/// GSP-RM's thread ends it when it is told to end itself.
+fn exit() {}
+
 /// GSP-RM, on its own thread: the firmware files come later than this.
 fn start(d: &pci::Device, name: String, io: Mmio) {
-    let blackwell = chip::identify(io.r(chip::BOOT_42)).is_some_and(|c| c.family == Family::Blackwell);
-    if !blackwell {
+    let Some(chip) = chip::identify(io.r(chip::BOOT_42)).filter(|c| c.family == Family::Blackwell) else {
         return log!("nvgpu {name}: nvgsp is for Blackwell only so far");
-    }
+    };
     let d = pci::Device(d.0);
+    let about = card::about(&d, chip.name, chip.id);
     let mb = io.r(layout::USABLE_FB_MB);
-    if !rs2_ddk::thread::spawn("nvgsp", move || gsp::run(d, name, io, mb)) {
+    if !rs2_ddk::thread::spawn("nvgsp", move || gsp::run(d, name, io, mb, about)) {
         log!("nvgpu: no thread for GSP-RM");
     }
 }

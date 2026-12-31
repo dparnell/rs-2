@@ -24,6 +24,7 @@ pub mod layout;
 pub mod mmu;
 pub mod msgq;
 pub mod push;
+pub mod ranges;
 pub mod rm;
 #[cfg(any(test, feature = "testrom"))]
 pub mod testrom;
