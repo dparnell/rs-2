@@ -470,6 +470,12 @@ pub unsafe fn ioctl(abi: Abi, s: i32, cmd: u32, data: *mut u8) -> i32 {
     unsafe { ioctl_len(abi, s, cmd, data, -1) }
 }
 
+/// Whether a socket is non-blocking (FIONBIO, the kernel's reading form).
+pub fn nonblocking(s: i32) -> bool {
+    let mut v = 0u32;
+    (unsafe { Rs2SockIoctl(s as u32, 0x4004_0000 | FIONBIO, &mut v) }) == 0 && v != 0
+}
+
 /// ioctl with the data length os2_ioctl() passes (-1: unknown).
 pub unsafe fn ioctl_len(abi: Abi, s: i32, cmd: u32, data: *mut u8, len: i32) -> i32 {
     let base = cmd & 0xffff;

@@ -179,6 +179,8 @@ pub struct Thread {
     /// was taken: CR2 is the CPU's, and a debugger stop or another fault
     /// before the exception is dispatched changes it).
     pub fault_addr: AtomicU64,
+    /// A Linux program's thread (docs/LINUX.md).
+    pub linux: crate::sync::Once<Arc<crate::linux::Task>>,
 }
 
 unsafe impl Send for Thread {}
@@ -245,6 +247,7 @@ impl Thread {
             kill_pending: AtomicBool::new(false),
             kill_raised: AtomicBool::new(false),
             fault_addr: AtomicU64::new(0),
+            linux: crate::sync::Once::new(),
         }
     }
 

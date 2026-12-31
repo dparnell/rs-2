@@ -30,7 +30,7 @@ impl Name {
         if p.is_null() {
             return None;
         }
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Some(Name::Id(p as u16));
         }
         Some(Name::Str(crate::to_wide(unsafe { cstr(p) })))
@@ -40,7 +40,7 @@ impl Name {
         if p.is_null() {
             return None;
         }
-        if (p as u32) < 0x10000 {
+        if (p as usize) < 0x10000 {
             return Some(Name::Id(p as u16));
         }
         Some(Name::Str(unsafe { wstr(p) }.to_vec()))

@@ -160,6 +160,36 @@ static void security(void)
         && use == SidTypeUser && n == strlen(name));
     check("TokenElevation", GetTokenInformation(t, TokenElevation, &el, sizeof el, &ret) && el.TokenIsElevated);
     {
+        /* A token lowered to medium integrity, and a process with it (as
+         * JetBrains' jetbrainsd starts itself). */
+        static BYTE lb[64];
+        TOKEN_MANDATORY_LABEL *l = (TOKEN_MANDATORY_LABEL *)lb;
+        SID_IDENTIFIER_AUTHORITY sa = { { 0, 0, 0, 0, 0, 16 } };
+        TOKEN_MANDATORY_LABEL m = { { 0, SE_GROUP_INTEGRITY } };
+        HANDLE low = 0;
+        WCHAR me[MAX_PATH], cmd[MAX_PATH + 20];
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi = { 0 };
+        DWORD code = 0;
+        check("TokenIntegrityLevel: high", GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x3000);
+        AllocateAndInitializeSid(&sa, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &m.Label.Sid);
+        check("... of a token made medium", DuplicateTokenEx(t, MAXIMUM_ALLOWED, 0, SecurityImpersonation, TokenPrimary, &low)
+            && SetTokenInformation(low, TokenIntegrityLevel, &m, sizeof m + GetLengthSid(m.Label.Sid))
+            && GetTokenInformation(low, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x2000);
+        check("... and not the other", GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret) && *GetSidSubAuthority(l->Label.Sid, 0) == 0x3000);
+        GetModuleFileNameW(0, me, MAX_PATH);
+        wsprintfW(cmd, L"\"%s\" integrity", me);
+        if (CreateProcessWithTokenW(low, 0, me, cmd, 0, 0, 0, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 20000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+        check("CreateProcessWithTokenW: the program and what it starts have it", code == 0x22);
+        FreeSid(m.Label.Sid);
+        CloseHandle(low);
+    }
+    {
         /* The groups of a user logged on at the screen: MAPI looks for
          * INTERACTIVE, else it takes itself for a service. */
         static BYTE gbuf[512];
@@ -963,7 +993,46 @@ static void winsock(HWND wnd)
     check("WSAEnumNetworkEvents: FD_ACCEPT", WSAEnumNetworkEvents(ls, ev, &ne) == 0 && (ne.lNetworkEvents & FD_ACCEPT) && ne.iErrorCode[FD_ACCEPT_BIT] == 0);
     check("and the event reset", WSAWaitForMultipleEvents(1, &ev, FALSE, 0, FALSE) == WSA_WAIT_TIMEOUT);
     WSACloseEvent(ev);
+    closesocket(accept(ls, NULL, NULL));
     closesocket(c);
+
+    /* A non-blocking connect is never done at once, however near the other
+     * side is; FD_CONNECT follows. */
+    {
+        int i, late = 0, told = 0, writable = 0;
+        WSAEventSelect(ls, NULL, 0);
+        on = 0;
+        ioctlsocket(ls, FIONBIO, &on);
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = inet_addr("127.0.0.1");
+        a.sin_port = port;
+        for (i = 0; i < 50; i++) {
+            ev = WSACreateEvent();
+            c = socket(AF_INET, SOCK_STREAM, 0);
+            WSAEventSelect(c, ev, FD_CONNECT);
+            r = connect(c, (struct sockaddr *)&a, sizeof a);
+            late += r == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK;
+            WSAWaitForMultipleEvents(1, &ev, FALSE, 2000, FALSE);
+            memset(&ne, 0, sizeof ne);
+            told += WSAEnumNetworkEvents(c, ev, &ne) == 0 && (ne.lNetworkEvents & FD_CONNECT) && ne.iErrorCode[FD_CONNECT_BIT] == 0;
+            FD_ZERO(&rd);
+            FD_SET(c, &rd);
+            writable += select(0, NULL, &rd, NULL, &tv) == 1;
+            WSACloseEvent(ev);
+            s = accept(ls, NULL, NULL);
+            closesocket(c);
+            closesocket(s);
+        }
+        checkv("non-blocking connect: WSAEWOULDBLOCK, 50 times", late == 50, late);
+        checkv("then FD_CONNECT", told == 50, told);
+        checkv("and select says writable", writable == 50, writable);
+        u = socket(AF_INET, SOCK_DGRAM, 0);
+        on = 1;
+        ioctlsocket(u, FIONBIO, &on);
+        check("non-blocking UDP connect: at once", connect(u, (struct sockaddr *)&a, sizeof a) == 0);
+        closesocket(u);
+    }
     closesocket(ls);
 
     check("WSACleanup", WSACleanup() == 0 && WSACleanup() == 0);
@@ -1868,26 +1937,26 @@ static void kernel_more(void)
         DeleteFileA(ini);
     }
 
-    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "ADV32MAP");
     check("CreateFileMapping of the paging file", m != NULL && GetLastError() == 0);
     v1 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
-    v2 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 4096, 0) : NULL;
+    v2 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0x10000, 0) : NULL; /* (a multiple of 64 KB) */
     if (v1 && v2) {
-        strcpy(v1 + 4096, "shared");
+        strcpy(v1 + 0x10000, "shared");
         check("MapViewOfFile: two views, the same memory", strcmp(v2, "shared") == 0);
     } else {
         check("MapViewOfFile", 0);
     }
     m2 = OpenFileMappingA(FILE_MAP_READ, FALSE, "ADV32MAP");
     v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
-    check("OpenFileMapping by name", v2 && strcmp(v2 + 4096, "shared") == 0);
-    m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    check("OpenFileMapping by name", v2 && strcmp(v2 + 0x10000, "shared") == 0);
+    m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "ADV32MAP");
     check("CreateFileMapping of one there: ERROR_ALREADY_EXISTS", m2 != NULL && GetLastError() == ERROR_ALREADY_EXISTS);
     v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
     if (v2)
         UnmapViewOfFile(v2);
     CloseHandle(m2);
-    check("the first mapping's view stays when a second one is closed", v1 && !IsBadReadPtr(v1 + 4096, 7) && strcmp(v1 + 4096, "shared") == 0);
+    check("the first mapping's view stays when a second one is closed", v1 && !IsBadReadPtr(v1 + 0x10000, 7) && strcmp(v1 + 0x10000, "shared") == 0);
     if (v1)
         check("UnmapViewOfFile", UnmapViewOfFile(v1));
     CloseHandle(m);
@@ -6633,8 +6702,34 @@ static __attribute__((noinline)) void run(void (*f)(void), const char *name)
     X(ext_clip); X(queue_status); X(polygon_fill); X(icon_sizes); X(services); X(logon); \
     X(msxml); X(msxml_late); X(msxml_xslt); X(msxml_errors); X(msxml_valid); X(oracle_needs);
 
+/* Its integrity level >> 12, and in the upper digit its child's. */
+static int integrity_child(int more)
+{
+    BYTE lb[64];
+    char me[MAX_PATH], cmd[MAX_PATH + 20];
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    HANDLE t;
+    DWORD ret, r, c = 0;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t);
+    if (!GetTokenInformation(t, TokenIntegrityLevel, lb, sizeof lb, &ret))
+        return 0;
+    r = *GetSidSubAuthority(((TOKEN_MANDATORY_LABEL *)lb)->Label.Sid, 0) >> 12;
+    if (!more || GetEnvironmentVariableA("RS2_INTEGRITY", cmd, 20))
+        return r;
+    GetModuleFileNameA(0, me, MAX_PATH);
+    wsprintfA(cmd, "\"%s\" integrity2", me);
+    if (CreateProcessA(me, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 20000);
+        GetExitCodeProcess(pi.hProcess, &c);
+    }
+    return r | c << 4;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strncmp(argv[1], "integrity", 9))
+        return integrity_child(!argv[1][9]);
     char b[80];
     if (argc > 1 && strcmp(argv[1], "comserver") == 0)
         return comserver();

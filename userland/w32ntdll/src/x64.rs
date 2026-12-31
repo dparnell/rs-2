@@ -335,13 +335,15 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, cx: *mut Context) {
     }
 }
 
-/// W32EXC=1 in the environment: every exception on the serial log.
+/// W32EXC=1 in the environment: every exception on the serial log; =2: with
+/// the calls it came from (MODULE+RVA by the modules' bases).
 fn log(rec: &ExceptionRecord, cx: &Context) {
     static ON: AtomicU32 = AtomicU32::new(2);
     if ON.load(Ordering::Relaxed) == 2 {
         let mut v: *const u8 = core::ptr::null();
         let on = unsafe { os2::DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) } == 0 && !v.is_null() && unsafe { *v } != b'0';
-        ON.store(on as u32, Ordering::Relaxed);
+        let calls = on && unsafe { *v } == b'2';
+        ON.store(on as u32 | (calls as u32) << 2, Ordering::Relaxed);
     }
     if ON.load(Ordering::Relaxed) == 0 {
         return;
@@ -351,6 +353,17 @@ fn log(rec: &ExceptionRecord, cx: &Context) {
         "w32: exception {:08X} at {:X} ({:X}+{:X}) rsp {:X} {:X?}",
         rec.code, cx.rip, base, cx.rip - base, cx.gpr[4], &rec.info[..rec.nparams.min(15) as usize]
     );
+    if ON.load(Ordering::Relaxed) & 4 != 0 {
+        let mut at = *cx;
+        let mut d: Dispatcher = unsafe { zeroed() };
+        for _ in 0..32 {
+            if unsafe { step(&mut at, 0, &mut d) }.is_none() || at.rip == 0 {
+                break;
+            }
+            let m = Rs2W32ModuleOfAddress(at.rip as usize) as u64;
+            s.push_str(&alloc::format!(" <{:X}+{:X}", m, at.rip - m));
+        }
+    }
     s.push('\0');
     unsafe { Rs2DebugTrace(s.as_ptr()) };
 }

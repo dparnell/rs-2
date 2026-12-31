@@ -18,7 +18,8 @@
 //! Under the address space's lock they are unmapped, the other CPUs' TLBs
 //! flushed, and the contents copied to a buffer; the frames are free at
 //! once, and the buffer is written with no lock held. A page of zeros takes
-//! no room: it becomes one that was never touched.
+//! no room: it becomes one that was never touched (not in a DLL's data,
+//! whose untouched pages have contents).
 //!
 //! **In** (`AddressSpace::bring_in`, the thread that touches the page): the
 //! lock of the address space is let go for the disk's time
@@ -269,6 +270,9 @@ fn kick() {
 /// Wait until there are free frames for programs again: from the disk cache,
 /// else from the swapper. False: there is nothing left to free. Sleeps.
 pub fn wait_for_memory() -> bool {
+    if crate::linux::volume::reclaim(1024) > 0 {
+        return true;
+    }
     if !active() {
         return crate::fs::cache::reclaim(1024) > 0;
     }
@@ -369,7 +373,7 @@ impl AddressSpace {
         }
         let before = self.high64.range(..=from).next_back();
         let after = self.high64.range(from..);
-        before.into_iter().chain(after).find(|(_, r)| r.end() > from).map(|(_, r)| (from.max(r.base), r.end()))
+        before.into_iter().chain(after).find(|(_, r)| r.end() > from && r.kind != crate::vm64::Kind64::Shared).map(|(_, r)| (from.max(r.base), r.end()))
     }
 
     /// Unmap up to `max` pages, from `from` on, that were not used since
@@ -441,7 +445,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
     if places.is_empty() {
         return Step::Full;
     }
-    let (mut frames, mut flight) = (Vec::new(), Vec::new());
+    let (mut frames, mut flight, mut dropped) = (Vec::new(), Vec::new(), 0);
     let more;
     {
         let mut sp = p.space.lock();
@@ -455,7 +459,9 @@ fn step(h: &mut Hand, any: bool) -> Step {
                 // (One of zeros comes back with the object's own access.)
                 let usual = e & WRITABLE == sp.page_bits(va) & WRITABLE;
                 let data = unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE as usize / 8) };
-                if usual && data.iter().all(|&w| w == 0) || sp.is_file64(va) {
+                if sp.let_go64(va) {
+                    dropped += 1;
+                } else if usual && data.iter().all(|&w| w == 0) && !sp.has_contents(va) || sp.is_file64(va) {
                     frames.push(f);
                 } else {
                     let slot = places[flight.len()];
@@ -483,7 +489,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
             s.give(slot);
         }
     }
-    Step::Freed(frames.len())
+    Step::Freed(frames.len() + dropped)
 }
 
 /// Write the buffer's pages to their places, which follow one another.
@@ -548,6 +554,7 @@ fn swapper() {
             continue;
         }
         let target = (low + low / 2).max(want);
+        crate::linux::volume::reclaim(target - free);
         crate::fs::cache::trim(target - free);
         // A round clears the "accessed" bits, the next one frees what has
         // not been used meanwhile. With no result the one after it takes

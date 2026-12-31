@@ -184,7 +184,7 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 | 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
 | Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). A file another program changes is loaded again and the side bar follows. Not tried: installing packages, build systems, printing. Python's `asyncio` does not load |
-| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping); needs 6 GB of memory. The terminal and the built-in browser do not work. Not tried: Git, Gradle, Maven, anything that needs an account |
+| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping), the terminal (with `cmd.exe` set as its shell), the built-in browser (Markdown preview, HTML pages); needs 6 GB of memory. Not tried: Git, Gradle, Maven, anything that needs an account |
 | ArtCraft GridCraft 0.20.0 (x64, the portable zip) | works | Typing, formulas, the clipboard, undo, the Open and Save As dialogs, saving and opening .xlsx. Slow: software OpenGL. Not tried: charts, printing, import and export of other formats |
 | ArtCraft Launcher 0.21.3 (x64, the portable zip) | works | The lists of apps and fonts, the search, the settings; installs, opens, updates and uninstalls apps, on a JFS drive. Not tried: installing a font, the community's apps |
 | ArtCraft's other 17 apps (x64: AniCraft, CADCraft, DeckCraft, FilmCraft, PhotoCraft, VectorCraft, WordCraft, ...) | start | Install, open their first window and uninstall. Little tried beyond that. Slow: software OpenGL |
@@ -195,6 +195,20 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 [Sublime Text](docs/WIN64.md#sublime-text-4),
 [IntelliJ IDEA](docs/WIN64.md#intellij-idea) and
 [ArtCraft](docs/WIN64.md#artcraft).
+
+### Linux containers
+
+The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel
+answers Linux's system calls itself, without a virtual machine
+([docs/LINUX.md](docs/LINUX.md)).
+
+| Image | State | What was tested |
+|-------|-------|-----------------|
+| hello-world | works | Pulled from Docker Hub and run |
+| alpine | works | The shell with its jobs, pipes and tools, `vi` on `-it` |
+| postgres:17-alpine, postgres:18-alpine | works | A new database, queries, pgbench, stop and start, clients from other machines, data on a volume through power failures |
+
+No other image was tried.
 
 ## Building
 
@@ -558,7 +572,7 @@ line, or NETWORK= in CONFIG.SYS, change that); `cargo xtask run --net` or
 | `kernel/` | the kernel |
 | `boot/` | UEFI loader |
 | `boot-bios/` | BIOS loader (MBR code, real-mode stage, the rest in Rust) |
-| `crates/` | shared libraries: executable formats, FAT, exFAT, HPFS, JFS, NTFS, ext2/3/4, 9P and FUSE clients, installer unpacking, boot hand-off |
+| `crates/` | shared libraries: executable formats, FAT, exFAT, HPFS, JFS, NTFS, ext2/3/4, 9P and FUSE clients, Linux containers' files, installer unpacking, boot hand-off |
 | `userland/` | OS/2 programs in Rust (CMD, utilities, installer, tests), and the Windows DLLs |
 | `userland-win64/` | the Windows DLLs' builds for 64-bit programs |
 | `tools/` | `elf2lx`, `lxdump`, Ghidra scripts, analysis scripts |

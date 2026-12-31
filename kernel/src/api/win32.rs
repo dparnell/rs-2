@@ -833,6 +833,20 @@ pub fn alloc_mem_ex(c: &mut Ctx) -> u32 {
     }
 }
 
+/// Rs2MemBase(pid, addr), RS2API 739: where the memory object starts that
+/// `addr` is in, in a process (0: the caller); 0 if there is none.
+/// DosQueryMem only tells whether an address is that (PAG_BASE): VirtualQuery
+/// asked it for every page of a 260 MB DLL on the way down.
+pub fn mem_base(c: &mut Ctx) -> u32 {
+    let (pid, addr) = (c.arg(0), c.arg(1));
+    if pid == 0 {
+        return c.space().region(addr).map_or(0, |r| r.base);
+    }
+    let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else { return 0 };
+    let base = p.space.lock().region(addr).map_or(0, |r| r.base);
+    base
+}
+
 /// Rs2W32QueryMemEx(pid, addr, pcb, pFlag): DosQueryMem in another
 /// process.
 pub fn query_mem_ex(c: &mut Ctx) -> u32 {

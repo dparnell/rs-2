@@ -356,7 +356,7 @@ pub fn load(
     let prot = pag::READ | pag::WRITE | pag::EXECUTE;
     let mut obj = Object { base, size, prot, seg: SegKind::Data, is16: false, code: true, limit: None, shared: None, pristine: None };
     if dll {
-        obj.pristine = Some(img);
+        obj.pristine = Some(Arc::new(img));
     } else {
         let sp = space.as_deref_mut().unwrap();
         sp.alloc(size, prot | pag::COMMIT, SegKind::Data, Some(base)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
@@ -568,7 +568,7 @@ pub(super) fn stub(imports: &mut Imports, dll: &str, name: &str, load: Load) -> 
             imports.index(super::STUB_DLL).ok_or(err::PROC_NOT_FOUND)?
         }
     };
-    let dll = super::module_name(super::api_set(dll));
+    let dll = super::api_set_host(super::module_name(dll));
     match imports.target(i, ImportBy::Name(&alloc::format!("{dll}.{name}"))) {
         // COMBASE has most of OLE32's functions too.
         Err(_) if dll == "COMBASE" => imports.target(i, ImportBy::Name(&alloc::format!("OLE32.{name}"))),

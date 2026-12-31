@@ -1471,7 +1471,7 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: usize, info: *mut cr
         let (mut size, mut flags) = (u32::MAX, 0u32);
         (unsafe { Rs2W32QueryMemEx(pid, a, &mut size, &mut flags) } == 0).then_some((size, flags))
     };
-    if !crate::mem::describe(addr, unsafe { &mut *info }, &query, &|base| u32::try_from(base).is_ok_and(|b| pe_image(pid, b))) {
+    if !crate::mem::describe(pid, addr, unsafe { &mut *info }, &query, &|base| u32::try_from(base).is_ok_and(|b| pe_image(pid, b))) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     (core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32) as usize

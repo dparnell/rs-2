@@ -36,8 +36,14 @@ impl<D: BlockDevice> Volume<D> {
         if offset >= e.size as u64 {
             return Ok(0);
         }
-        let len = buf.len().min((e.size as u64 - offset) as usize);
         let ext = self.extents(e.fnode)?;
+        // (After a power failure the directory can know of a size that the
+        // F-node has no sectors for yet.)
+        let size = (e.size as u64).min(allocated(&ext) as u64 * SECTOR as u64);
+        if offset >= size {
+            return Ok(0);
+        }
+        let len = buf.len().min((size - offset) as usize);
         self.transfer(&ext, offset, &mut buf[..len])?;
         Ok(len)
     }
@@ -190,12 +196,14 @@ impl<D: BlockDevice> Volume<D> {
         if end > MAX_SIZE {
             return Err(Error::DiskFull);
         }
-        let old = e.size as u64;
-        let ext = if end > old {
-            self.reallocate(e.fnode, end.div_ceil(SECTOR as u64) as u32, e.size)?
-        } else {
-            self.extents(e.fnode)?
-        };
+        let have = self.extents(e.fnode)?;
+        let want = end.max(e.size as u64).div_ceil(SECTOR as u64) as u32;
+        // Where there is data so far: see `read`.
+        let old = (e.size as u64).min(allocated(&have) as u64 * SECTOR as u64);
+        let ext = if end > e.size as u64 || want > allocated(&have) { self.reallocate(e.fnode, want, e.size)? } else { have };
+        if end < e.size as u64 && old < e.size as u64 {
+            self.zero_range(&ext, old.max(end), e.size as u64)?;
+        }
         if offset > old {
             self.zero_range(&ext, old, offset)?;
         }
@@ -221,7 +229,8 @@ impl<D: BlockDevice> Volume<D> {
         if e.is_dir() {
             return Err(Error::IsADirectory);
         }
-        let old = e.size;
+        let have = allocated(&self.extents(e.fnode)?) as u64 * SECTOR as u64;
+        let old = (e.size as u64).min(have) as u32;
         let ext = self.reallocate(e.fnode, (len as u64).div_ceil(SECTOR as u64) as u32, len.min(old))?;
         if len > old && !self.raw {
             self.zero_range(&ext, old as u64, len as u64)?;

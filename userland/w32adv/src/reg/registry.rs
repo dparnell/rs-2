@@ -172,6 +172,8 @@ calls! {
     r_RegQueryInfoKeyW(k: u32, class: usize, n: usize, r: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize, a10: usize, time: usize) [class Buf(n, 2), n Fixed(4), r Fixed(4), a4 Fixed(4), a5 Fixed(4), a6 Fixed(4), a7 Fixed(4), a8 Fixed(4), a9 Fixed(4), a10 Fixed(4), time Fixed(8)];
     #[link_name = "REGISTRY.RegCloseKey"]
     r_RegCloseKey(k: u32) [];
+    #[link_name = "REGISTRY.Rs2RegBatch"]
+    r_Rs2RegBatch(on: u32) [];
     #[link_name = "REGISTRY.RegFlushKey"]
     r_RegFlushKey(k: u32) [];
 }

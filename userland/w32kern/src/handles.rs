@@ -81,12 +81,12 @@ pub fn for_child() -> (Vec<u8>, Vec<usize>) {
     for h in INHERIT.with(|v| v.clone()) {
         let what = match get(h) {
             Some(Obj::File { hf }) if hf > 2 => alloc::format!("{h} 0 {hf} {},", crate::overlapped::is(hf) as u32),
-            Some(Obj::Mapping(m)) => match m.memory() {
-                Some((a, size)) => alloc::format!("{h} 3 {a} {size},"),
+            Some(Obj::Mapping(m)) => match crate::dup::mapping(&m) {
+                Some((kind, arg, size)) => alloc::format!("{h} {kind} {arg} {size},"),
                 None => continue,
             },
             Some(o) => match crate::dup::portable(&o) {
-                Some((kind, arg)) => {
+                Some((kind, arg, _)) => {
                     if kind == crate::dup::SYNC {
                         slots.push(arg as usize);
                     }
@@ -101,8 +101,16 @@ pub fn for_child() -> (Vec<u8>, Vec<usize>) {
     (s, slots)
 }
 
+/// Whether the process got handles from its parent.
+static FAMILY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn has_family() -> bool {
+    FAMILY.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take the handles the parent's VAR says, at their values.
 pub fn inherited(var: &[u8]) {
+    FAMILY.store(true, core::sync::atomic::Ordering::Relaxed);
     for e in var.split(|&c| c == b',') {
         let mut n = e.split(|&c| c == b' ').map(|d| d.iter().fold(0u32, |n, &c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32)));
         let (Some(h), Some(kind), Some(arg)) = (n.next(), n.next(), n.next()) else { continue };
@@ -113,8 +121,7 @@ pub fn inherited(var: &[u8]) {
                 }
                 Some(Obj::File { hf: arg })
             }
-            3 => crate::mapping::inherited(arg, n.next().unwrap_or(0)).map(|m| Obj::Mapping(Arc::new(m))),
-            _ => crate::dup::object(kind, arg),
+            _ => crate::dup::object(kind, arg, n.next().unwrap_or(0)),
         };
         let Some(o) = o else { continue };
         if h >= crate::dup::BASE {
@@ -141,6 +148,7 @@ pub fn init() {
 }
 
 pub fn add(o: Obj) -> u32 {
+    crate::dup::close_asked();
     TABLE.with(|t| {
         let i = match t.iter().position(|x| x.is_none()) {
             Some(i) => {
@@ -258,7 +266,20 @@ fn with_inherit(o: Obj, inherit: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, _access: u32, inherit: i32, options: u32) -> i32 {
+pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usize, access: u32, inherit: i32, options: u32) -> i32 {
+    // The rights asked for (DUPLICATE_SAME_ACCESS 2: the same): a mapping
+    // for reading only stays so, and one may be made of any.
+    let with_access = |o: Obj| match &o {
+        Obj::Mapping(m) if options & 2 == 0 => {
+            let write = access & 0x5000_0002 != 0;
+            match (m.read_only, write) {
+                (true, true) => Err(err::ACCESS_DENIED),
+                (false, false) => m.for_reading().map(|m| Obj::Mapping(Arc::new(m))).ok_or(err::INVALID_HANDLE),
+                _ => Ok(o),
+            }
+        }
+        _ => Ok(o),
+    };
     // For another process: its handle, by way of dup.rs.
     let me = crate::shared::pid();
     let other = |p: u32| match waitable(p).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
@@ -273,6 +294,13 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             crate::trace(alloc::format!("DuplicateHandle {h:#x} of process {source}: {}", if o.is_some() { "ok" } else { "failed" }).as_bytes());
         }
         let Some(o) = o else { return fail(err::INVALID_HANDLE, FALSE) };
+        let o = match with_access(o) {
+            Ok(o) => o,
+            Err(e) => return fail(e, FALSE),
+        };
+        if options & 1 != 0 {
+            crate::dup::ask_close(source, h);
+        }
         let v = if target == 0 { Some(with_inherit(o, inherit)) } else { crate::dup::give(&o, target) };
         let Some(v) = v else { return fail(err::NOT_SUPPORTED, FALSE) };
         if !out.is_null() {
@@ -285,7 +313,12 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             CURRENT_PROCESS => Some(Obj::Wait(crate::process::current_process_object())),
             _ => get(h),
         };
-        let Some(v) = o.and_then(|o| crate::dup::give(&o, target)) else { return fail(err::NOT_SUPPORTED, FALSE) };
+        let o = match o.map(with_access) {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => return fail(e, FALSE),
+            None => return fail(err::INVALID_HANDLE, FALSE),
+        };
+        let Some(v) = crate::dup::give(&o, target) else { return fail(err::NOT_SUPPORTED, FALSE) };
         if !out.is_null() {
             unsafe { *out = v as usize };
         }
@@ -300,6 +333,10 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
         _ => get(h),
     };
     let Some(o) = o else { return fail(err::INVALID_HANDLE, FALSE) };
+    let o = match with_access(o) {
+        Ok(o) => o,
+        Err(e) => return fail(e, FALSE),
+    };
     let o = match o {
         Obj::File { hf } => {
             let mut new = 0xffff_ffffu32;
@@ -400,4 +437,46 @@ pub extern "stdcall" fn SetHandleInformation(h: u32, mask: u32, flags: u32) -> i
         set_inherit(h, flags & 1 != 0);
     }
     TRUE
+}
+
+/// Rs2W32FileAccess(h), for NTDLL's NtQueryObject: the access a file was
+/// opened with (FILE_GENERIC_READ and WRITE, as OS/2's open mode has it);
+/// 0: not an open file.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32FileAccess(h: u32) -> u32 {
+    let mut mode = 0;
+    match file(h) {
+        Some(hf) if unsafe { os2::DosQueryFHState(hf, &mut mode) } == 0 => match mode & 7 {
+            0 => 0x0012_0089,
+            1 => 0x0012_0116,
+            _ => 0x0012_019f,
+        },
+        _ => 0,
+    }
+}
+
+/// Rs2W32HandleType(h), for NTDLL's NtQueryObject: the object's type as a
+/// number (ntreg.rs has the names); 0: no such handle.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32HandleType(h: u32) -> u32 {
+    use crate::sync::Kind;
+    match h {
+        CURRENT_PROCESS => return 6,
+        CURRENT_THREAD => return 7,
+        _ => {}
+    }
+    match get(h) {
+        None => 0,
+        Some(Obj::File { .. } | Obj::Dir(_) | Obj::Find { .. }) => 1,
+        Some(Obj::Mapping(_) | Obj::Snapshot(_)) => 2,
+        Some(Obj::Port(_)) => 8,
+        Some(Obj::Wait(w)) => w.read(|k| match k {
+            Kind::Event { .. } => 3,
+            Kind::Mutex { .. } => 4,
+            Kind::Semaphore { .. } => 5,
+            Kind::Process { .. } => 6,
+            Kind::Thread { .. } => 7,
+            Kind::Shared(s) => s.type_number(),
+        }),
+    }
 }

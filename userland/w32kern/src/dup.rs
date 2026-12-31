@@ -13,25 +13,43 @@
 //! at the same address in every process, so the other's table is read
 //! where this one's is.
 //!
-//! Processes, threads of debuggees, events, mutexes and semaphores. The
-//! last three have their state in their process: one that gets shared is
+//! Processes, threads of debuggees, events, mutexes and semaphores, files
+//! and pipes (the kernel duplicates their handles: Rs2DupFileHandle), and
+//! mappings of files and of shared memory, which is at one address in all
+//! processes: Chromium's processes hand each other all of these. Whoever
+//! duplicates another process's handle may ask for it to be closed there;
+//! that process does so when it next makes a handle (`close_asked`).
+//!
+//! Events, mutexes and semaphores have their state in their process: one that gets shared is
 //! made a nameless object of the table named ones are in (shared.rs),
 //! which its process sees in its place.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::handles::{Obj, CURRENT_PROCESS};
+use crate::mapping::Mapping;
 use crate::shared;
 use crate::sync::{Kind, Waitable};
 
 /// The first value given to handles made for another process.
 pub const BASE: u32 = 0x0040_0000;
-const SLOTS: usize = 256;
+const SLOTS: usize = 1024;
 const PROCESS: u32 = 1;
 /// A slot of the shared objects' table, held for the target.
 pub const SYNC: u32 = 2;
+/// Shared memory at `arg`, `more` bytes; the same for reading only.
+const MEMORY: u32 = 3;
+const MEMORY_READ: u32 = 4;
+/// A mapping of file handle `arg` of the target; for reading only.
+const FILEMAP: u32 = 5;
+const FILEMAP_READ: u32 = 6;
+/// The target's file handle `arg`; `more`: 1 overlapped, 2 append only.
+const FILE: u32 = 7;
+/// Not a handle for the target: it is to close its handle `value`.
+const CLOSE: u32 = 8;
 
 #[repr(C)]
 struct Entry {
@@ -40,12 +58,15 @@ struct Entry {
     value: u32,
     kind: u32,
     arg: u32,
+    more: u32,
 }
 
 #[repr(C)]
 struct Table {
     next: u32,
-    _pad: [u32; 3],
+    /// How many CLOSE entries there are.
+    closes: u32,
+    _pad: [u32; 2],
     e: [Entry; SLOTS],
 }
 
@@ -54,6 +75,10 @@ static MAP: crate::Global<(u32, u32)> = crate::Global::new((0, 0));
 unsafe extern "C" {
     #[link_name = "DOSCALLS.332"]
     fn DosOpenMutexSem(name: *const u8, phmtx: *mut u32) -> u32;
+    #[link_name = "DOSCALLS.303"]
+    fn DosGiveSharedMem(pb: u32, pid: u32, flag: u32) -> u32;
+    #[link_name = "RS2API.737"]
+    fn Rs2DupFileHandle(from: u32, hf: u32, to: u32, new: *mut u32) -> u32;
 }
 
 fn locked<R>(f: impl FnOnce(&mut Table) -> R) -> Option<R> {
@@ -90,63 +115,181 @@ fn locked<R>(f: impl FnOnce(&mut Table) -> R) -> Option<R> {
     Some(r)
 }
 
+/// What a mapping is to another process that has its file handle by the
+/// same number: a kind, its argument and size.
+pub fn mapping(m: &Mapping) -> Option<(u32, u32, u32)> {
+    let ro = m.read_only as u32;
+    m.memory().map(|(a, n)| (MEMORY + ro, a, n)).or(m.of_file().map(|(hf, n)| (FILEMAP + ro, hf, n)))
+}
+
 /// What another process needs to make its own object of `o`: PROCESS and
-/// its ID, or SYNC and its slot of the shared objects' table.
-pub fn portable(o: &Obj) -> Option<(u32, u32)> {
-    let Obj::Wait(w) = o else { return None };
+/// its ID, or SYNC and its slot of the shared objects' table; a file handle
+/// (of this process still) or mapping.
+pub fn portable(o: &Obj) -> Option<(u32, u32, u32)> {
+    let w = match o {
+        Obj::Wait(w) => w,
+        Obj::Mapping(m) => return mapping(m),
+        Obj::File { hf } => return Some((FILE, *hf, crate::overlapped::is(*hf) as u32 | (crate::file::is_append_only(*hf) as u32) << 1)),
+        _ => return None,
+    };
     match w.read(|k| if let Kind::Process { pid, .. } = k { Some(*pid) } else { None }) {
         // 0: this process (GetCurrentProcess).
-        Some(pid) => Some((PROCESS, if pid == 0 { shared::pid() } else { pid })),
+        Some(pid) => Some((PROCESS, if pid == 0 { shared::pid() } else { pid }, 0)),
         None => {
             let slot = w.update(|k| share(k, shared::pid()).inspect(|&s| *k = Kind::Shared(shared::held(s))).or(slot_of(k)))?;
-            Some((SYNC, slot as u32))
+            Some((SYNC, slot as u32, 0))
         }
     }
 }
 
 /// The object `portable` told of, in this process.
-pub fn object(kind: u32, arg: u32) -> Option<Obj> {
-    match kind {
-        PROCESS => Some(Obj::Wait(Waitable::new(Kind::Process { pid: arg, done: false, code: crate::sync::STILL_ACTIVE }))),
-        SYNC => Some(Obj::Wait(Waitable::new(Kind::Shared(shared::held(arg as usize))))),
-        _ => None,
-    }
+pub fn object(kind: u32, arg: u32, more: u32) -> Option<Obj> {
+    Some(match kind {
+        PROCESS => Obj::Wait(Waitable::new(Kind::Process { pid: arg, done: false, code: crate::sync::STILL_ACTIVE })),
+        SYNC => Obj::Wait(Waitable::new(Kind::Shared(shared::held(arg as usize)))),
+        MEMORY | MEMORY_READ => Obj::Mapping(Arc::new(crate::mapping::inherited(arg, more, kind == MEMORY_READ)?)),
+        FILEMAP | FILEMAP_READ => Obj::Mapping(Arc::new(crate::mapping::of_handle(arg, more, kind == FILEMAP_READ))),
+        FILE => {
+            if more & 1 != 0 {
+                crate::overlapped::register(arg);
+            }
+            if more & 2 != 0 {
+                crate::file::append_only(arg);
+            }
+            Obj::File { hf: arg }
+        }
+        _ => return None,
+    })
+}
+
+/// A process's file handle in another (0: this one).
+fn dup_file(from: u32, hf: u32, to: u32) -> Option<u32> {
+    let mut new = 0;
+    (unsafe { Rs2DupFileHandle(from, hf, to, &mut new) } == 0).then_some(new)
 }
 
 /// Make a handle to `o` for process `target`: its value there.
 pub fn give(o: &Obj, target: u32) -> Option<u32> {
-    let (kind, arg) = portable(o)?;
-    if kind == SYNC && !shared::hold(arg as usize, target) {
-        return None;
+    let (kind, mut arg, more) = portable(o)?;
+    match kind {
+        SYNC if !shared::hold(arg as usize, target) => return None,
+        FILE | FILEMAP | FILEMAP_READ => arg = dup_file(0, arg, target)?,
+        _ => {}
     }
     locked(|t| {
-        // A slot that is free, or whose process ended without taking it.
-        let i = t.e.iter().position(|e| e.target == 0).or_else(|| {
-            let i = t.e.iter().position(|e| !crate::shared::alive(e.target))?;
-            t.e[i].target = 0;
-            Some(i)
-        })?;
+        let i = free(t)?;
+        // The target has the memory from now on, whatever becomes of ours
+        // before it uses the handle. (Under the table's lock: it does not
+        // let the memory go before it sees the entry.)
+        if matches!(kind, MEMORY | MEMORY_READ) && unsafe { DosGiveSharedMem(arg, target, 3) } != 0 {
+            return None;
+        }
         let value = BASE + (t.next % 0x0100_0000) * 4;
         t.next = t.next.wrapping_add(1);
-        t.e[i] = Entry { target, value, kind, arg };
+        t.e[i] = Entry { target, value, kind, arg, more };
         Some(value)
     })
     .flatten()
 }
 
-/// A handle made for this process, taken from the table (once).
-pub fn take(h: u32) -> Option<Obj> {
+/// A slot that is free, or whose process ended without taking it.
+fn free(t: &mut Table) -> Option<usize> {
+    t.e.iter().position(|e| e.target == 0).or_else(|| {
+        let i = t.e.iter().position(|e| !crate::shared::alive(e.target))?;
+        if t.e[i].kind == CLOSE {
+            t.closes -= 1;
+        }
+        t.e[i].target = 0;
+        Some(i)
+    })
+}
+
+/// A handle made for process `pid`, taken from the table (once): what
+/// `then` makes of it before the entry goes.
+fn taken<R>(pid: u32, h: u32, then: impl FnOnce(u32, u32, u32) -> R) -> Option<R> {
     if h < BASE {
         return None;
     }
-    let me = crate::shared::pid();
-    let (kind, arg) = locked(|t| {
-        let e = t.e.iter_mut().find(|e| e.target == me && e.value == h)?;
+    locked(|t| {
+        let e = t.e.iter_mut().find(|e| e.target == pid && e.value == h && e.kind != CLOSE)?;
+        let r = then(e.kind, e.arg, e.more);
         e.target = 0;
-        Some((e.kind, e.arg))
+        Some(r)
     })
-    .flatten()?;
-    object(kind, arg)
+    .flatten()
+}
+
+/// For `taken`: memory is counted while its entry is still there
+/// (`let_go_memory`); other objects are made outside the lock.
+fn memory(kind: u32, arg: u32, more: u32) -> Result<Option<Obj>, (u32, u32, u32)> {
+    if matches!(kind, MEMORY | MEMORY_READ) { Ok(object(kind, arg, more)) } else { Err((kind, arg, more)) }
+}
+
+/// A handle made for this process.
+pub fn take(h: u32) -> Option<Obj> {
+    match taken(shared::pid(), h, memory)? {
+        Ok(o) => o,
+        Err((kind, arg, more)) => object(kind, arg, more),
+    }
+}
+
+/// A mapping of the shared memory at `a` goes; the memory with the last
+/// one, but not when a handle to it waits for this process.
+pub fn let_go_memory(a: u32) {
+    if MAP.with(|x| x.0) == 0 && !crate::handles::has_family() {
+        return crate::mapping::let_go(a, false);
+    }
+    let me = shared::pid();
+    let done = locked(|t| {
+        let waits = t.e.iter().any(|e| e.target == me && matches!(e.kind, MEMORY | MEMORY_READ) && e.arg == a);
+        crate::mapping::let_go(a, waits);
+    });
+    if done.is_none() {
+        crate::mapping::let_go(a, false);
+    }
+}
+
+/// Process `pid` is to close its handle `h` (DUPLICATE_CLOSE_SOURCE).
+pub fn ask_close(pid: u32, h: u32) {
+    // (One it has not taken yet is only an entry here.)
+    if taken(pid, h, |_, _, _| ()).is_some() {
+        return;
+    }
+    locked(|t| {
+        if let Some(i) = free(t) {
+            t.e[i] = Entry { target: pid, value: h, kind: CLOSE, arg: 0, more: 0 };
+            t.closes += 1;
+        }
+    });
+}
+
+/// Close the handles others asked this process to.
+pub fn close_asked() {
+    static FAMILY: AtomicBool = AtomicBool::new(false);
+    let t = MAP.with(|x| x.0);
+    if t == 0 {
+        // Only a process that others gave handles is asked.
+        if !crate::handles::has_family() || FAMILY.swap(true, Relaxed) {
+            return;
+        }
+        locked(|_| ());
+        return;
+    }
+    if unsafe { (&raw const (*(t as *const Table)).closes).read_volatile() } == 0 {
+        return;
+    }
+    let me = shared::pid();
+    while let Some(h) = locked(|t| {
+        let e = t.e.iter_mut().find(|e| e.target == me && e.kind == CLOSE)?;
+        e.target = 0;
+        let h = e.value;
+        t.closes -= 1;
+        Some(h)
+    })
+    .flatten()
+    {
+        crate::handles::CloseHandle(h);
+    }
 }
 
 fn slot_of(k: &Kind) -> Option<usize> {
@@ -200,18 +343,55 @@ pub fn from_other(pid: u32, h: u32) -> Option<Obj> {
     if h == 0 || h % 4 != 0 {
         return None;
     }
-    let o: ManuallyDrop<Obj> = if h >= BASE {
-        let v = peek::<Vec<(u32, Obj)>>(pid, crate::handles::GIVEN.addr())?;
-        (0..v.len()).find_map(|i| peek::<(u32, Obj)>(pid, unsafe { v.as_ptr().add(i) } as usize).filter(|e| e.0 == h)).map(|e| ManuallyDrop::new(ManuallyDrop::into_inner(e).1))?
-    } else {
-        let v = peek::<Vec<Option<Obj>>>(pid, crate::handles::TABLE.addr())?;
-        let i = (h / 4 - 1) as usize;
-        if i >= v.len() {
-            return None;
+    let table = |w: usize| peek::<[usize; 3]>(pid, w).map(|v| *v);
+    let mut o = None;
+    // The other process may be putting a new handle into its table: read it
+    // until nothing moved meanwhile.
+    for _ in 0..20 {
+        let w = if h >= BASE { crate::handles::GIVEN.addr() } else { crate::handles::TABLE.addr() };
+        let before = table(w);
+        o = if h >= BASE {
+            let v = peek::<Vec<(u32, Obj)>>(pid, w)?;
+            (0..v.len()).find_map(|i| peek::<(u32, Obj)>(pid, unsafe { v.as_ptr().add(i) } as usize).filter(|e| e.0 == h)).map(|e| ManuallyDrop::new(ManuallyDrop::into_inner(e).1))
+        } else {
+            let v = peek::<Vec<Option<Obj>>>(pid, w)?;
+            let i = (h / 4 - 1) as usize;
+            (i < v.len()).then(|| peek::<Option<Obj>>(pid, unsafe { v.as_ptr().add(i) } as usize)).flatten().and_then(|e| ManuallyDrop::into_inner(e).map(ManuallyDrop::new))
+        };
+        if table(w) == before && o.is_some() {
+            break;
         }
-        ManuallyDrop::new(ManuallyDrop::into_inner(peek::<Option<Obj>>(pid, unsafe { v.as_ptr().add(i) } as usize)?)?)
+        if h >= BASE && o.is_none() {
+            // One it was given and has not used.
+            if let Some(r) = taken(pid, h, memory) {
+                let (kind, arg, more) = match r {
+                    Ok(o) => return o,
+                    Err(x) => x,
+                };
+                let arg = if matches!(kind, FILE | FILEMAP | FILEMAP_READ) { dup_file(pid, arg, 0)? } else { arg };
+                if kind == SYNC && !shared::hold(arg as usize, shared::pid()) {
+                    return None;
+                }
+                return object(kind, arg, more);
+            }
+        }
+    }
+    let o = o?;
+    let w = match &*o {
+        Obj::Wait(w) => w,
+        Obj::File { hf } => {
+            let has = |list: usize| peek::<Vec<u32>>(pid, list).is_some_and(|v| (0..v.len()).any(|i| peek::<u32>(pid, unsafe { v.as_ptr().add(i) } as usize).is_some_and(|x| *x == *hf)));
+            let more = has(crate::overlapped::PIPES.addr()) as u32;
+            return object(FILE, dup_file(pid, *hf, 0)?, more);
+        }
+        Obj::Mapping(m) => {
+            let m = peek::<Mapping>(pid, Arc::as_ptr(m) as usize)?;
+            let (kind, arg, more) = mapping(&m)?;
+            let arg = if kind >= FILEMAP { dup_file(pid, arg, 0)? } else { arg };
+            return object(kind, arg, more);
+        }
+        _ => return None,
     };
-    let Obj::Wait(w) = &*o else { return None };
     let at = Arc::as_ptr(w) as usize;
     // Not while one of its threads changes an object.
     for _ in 0..100 {

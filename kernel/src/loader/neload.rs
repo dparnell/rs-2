@@ -339,7 +339,7 @@ pub fn load(
                 let sm = SharedMem::filled(base, size, prot, img).ok_or(err::NOT_ENOUGH_MEMORY)?;
                 obj.shared = Some(sm);
             } else {
-                obj.pristine = Some(img);
+                obj.pristine = Some(Arc::new(img));
             }
         } else if shareable(i) {
             let sm = match kept.as_ref().and_then(|k| k.object(i)) {

@@ -372,6 +372,25 @@ fn adapters(o: &mut Out, flags: u32) {
     }
 }
 
+/// NotifyAddrChange(&handle, overlapped): the event when an address
+/// changes, which rs2 does not tell: it stays pending. Without them the
+/// call waits for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NotifyAddrChange(h: *mut usize, ov: *const usize) -> u32 {
+    if h.is_null() || ov.is_null() {
+        loop {
+            unsafe { crate::Sleep(u32::MAX) };
+        }
+    }
+    unsafe { *h = *ov.add(if crate::W == 8 { 3 } else { 4 }) };
+    997 // ERROR_IO_PENDING
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CancelIPChangeNotify(_ov: usize) -> i32 {
+    1
+}
+
 /// GetAdaptersAddresses(family, flags, 0, list, &size): IPv4 only.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetAdaptersAddresses(family: u32, flags: u32, _r: usize, buf: usize, size: *mut u32) -> u32 {

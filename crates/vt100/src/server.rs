@@ -89,11 +89,18 @@ pub struct Renderer {
     valid: bool,
     /// Attribute bit 7 blinks (else it brightens the background).
     pub blink: bool,
+    /// Grey on black is the terminal's own colours, and intensity its
+    /// bright ones, as Windows' pseudo consoles have it (else every colour
+    /// is given, intensity as bold).
+    pub default_colours: bool,
+    /// The lines that scroll off are given to `history`: `update` does not
+    /// guess them from what the screen shows.
+    pub with_history: bool,
 }
 
 impl Renderer {
     pub fn new() -> Renderer {
-        Renderer { cols: 0, rows: 0, shown: Vec::new(), at: None, attr: None, cursor_on: None, valid: false, blink: true }
+        Renderer { cols: 0, rows: 0, shown: Vec::new(), at: None, attr: None, cursor_on: None, valid: false, blink: true, default_colours: false, with_history: false }
     }
 
     /// Send the whole screen again at the next update.
@@ -121,6 +128,23 @@ impl Renderer {
         }
         let fg = PC_TO_ANSI[(a & 7) as usize];
         let bg = PC_TO_ANSI[((a >> 4) & 7) as usize];
+        if self.default_colours {
+            out.extend_from_slice(b"\x1b[0");
+            if a & 0x0f != 7 {
+                out.extend_from_slice(alloc::format!(";{}{}", if a & 8 != 0 { 9 } else { 3 }, fg).as_bytes());
+            }
+            if a & 0x80 != 0 && self.blink {
+                out.extend_from_slice(b";5");
+            }
+            if a & 0x80 != 0 && !self.blink {
+                out.extend_from_slice(alloc::format!(";10{}", bg).as_bytes());
+            } else if bg != 0 {
+                out.extend_from_slice(alloc::format!(";4{}", bg).as_bytes());
+            }
+            out.push(b'm');
+            self.attr = Some(a);
+            return;
+        }
         out.extend_from_slice(b"\x1b[0");
         if a & 0x08 != 0 {
             out.extend_from_slice(b";1");
@@ -169,29 +193,81 @@ impl Renderer {
             return;
         }
         let cells = &cells[..cols * rows];
-        if !self.valid || cols != self.cols || rows != self.rows {
-            self.cols = cols;
-            self.rows = rows;
-            self.shown = alloc::vec![0x0720; cols * rows];
-            self.attr = None;
-            self.cursor_on = None;
-            out.extend_from_slice(b"\x1b[0m\x1b[r\x1b[H\x1b[2J");
-            self.attr = Some(0x07);
-            self.at = Some((0, 0));
-            self.valid = true;
-        }
-        let k = self.scrolled_by(cells);
-        if k > 0 {
-            // Line feeds at the bottom move the terminal's lines up, with
-            // blank (default coloured) lines coming in.
-            self.set_attr(0x07, out);
-            self.goto(rows - 1, 0, out);
-            for _ in 0..k {
-                out.push(b'\n');
+        self.begin(cols, rows, out);
+        let k = if self.with_history { 0 } else { self.scrolled_by(cells) };
+        self.scroll(k, out);
+        self.paint(cells, enc, out);
+        match cursor {
+            Some((r, c)) if r < rows && c < cols => {
+                self.goto(r, c, out);
+                if self.cursor_on != Some(true) {
+                    out.extend_from_slice(b"\x1b[?25h");
+                    self.cursor_on = Some(true);
+                }
             }
-            self.shown.drain(..k * cols);
-            self.shown.extend(core::iter::repeat_n(0x0720u16, k * cols));
+            _ => {
+                if self.cursor_on != Some(false) {
+                    out.extend_from_slice(b"\x1b[?25l");
+                    self.cursor_on = Some(false);
+                }
+            }
         }
+    }
+
+    /// `lines` (`cols` cells each) scrolled off the top since the last
+    /// update, and the screen under them is `below` now: they are shown and
+    /// scrolled away, so that the terminal's scroll back has them. An
+    /// `update` follows.
+    pub fn history(&mut self, cols: usize, rows: usize, lines: &[u16], below: &[u16], enc: &Encoding, out: &mut Vec<u8>) {
+        if cols == 0 || rows == 0 || lines.len() < cols {
+            return;
+        }
+        self.begin(cols, rows, out);
+        let n = lines.len() / cols;
+        let mut tall = lines[..n * cols].to_vec();
+        tall.extend_from_slice(&below[..below.len().min(cols * rows)]);
+        tall.resize((n + rows) * cols, 0x0720);
+        let mut at = 0;
+        while at < n {
+            let k = (n - at).min((rows - 1).max(1));
+            self.paint(&tall[at * cols..(at + rows) * cols], enc, out);
+            self.scroll(k, out);
+            at += k;
+        }
+    }
+
+    /// Clear the terminal if what it shows is unknown.
+    fn begin(&mut self, cols: usize, rows: usize, out: &mut Vec<u8>) {
+        if self.valid && cols == self.cols && rows == self.rows {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.shown = alloc::vec![0x0720; cols * rows];
+        self.cursor_on = None;
+        out.extend_from_slice(b"\x1b[0m\x1b[r\x1b[H\x1b[2J");
+        self.attr = Some(0x07);
+        self.at = Some((0, 0));
+        self.valid = true;
+    }
+
+    /// Move the terminal's lines up by `k`: line feeds at the bottom, with
+    /// blank (default coloured) lines coming in.
+    fn scroll(&mut self, k: usize, out: &mut Vec<u8>) {
+        if k == 0 {
+            return;
+        }
+        let cols = self.cols;
+        self.set_attr(0x07, out);
+        self.goto(self.rows - 1, 0, out);
+        out.extend(core::iter::repeat_n(b'\n', k));
+        self.shown.drain(..k * cols);
+        self.shown.extend(core::iter::repeat_n(0x0720u16, k * cols));
+    }
+
+    /// The cells that differ from what the terminal shows.
+    fn paint(&mut self, cells: &[u16], enc: &Encoding, out: &mut Vec<u8>) {
+        let (cols, rows) = (self.cols, self.rows);
         for r in 0..rows {
             let row = &cells[r * cols..(r + 1) * cols];
             let old = self.shown[r * cols..(r + 1) * cols].to_vec();
@@ -240,21 +316,6 @@ impl Renderer {
                 out.extend_from_slice(b"\x1b[K");
             }
             self.shown[r * cols..(r + 1) * cols].copy_from_slice(row);
-        }
-        match cursor {
-            Some((r, c)) if r < rows && c < cols => {
-                self.goto(r, c, out);
-                if self.cursor_on != Some(true) {
-                    out.extend_from_slice(b"\x1b[?25h");
-                    self.cursor_on = Some(true);
-                }
-            }
-            _ => {
-                if self.cursor_on != Some(false) {
-                    out.extend_from_slice(b"\x1b[?25l");
-                    self.cursor_on = Some(false);
-                }
-            }
         }
     }
 }
@@ -551,6 +612,59 @@ mod tests {
         out.clear();
         r.update(80, 25, &b, Some((1, 41)), &enc, &mut out);
         assert!(out.is_empty());
+    }
+
+    /// 60 numbered lines on a screen of 25: the terminal gets every one of
+    /// them, in order, and shows the last ones.
+    #[test]
+    fn history_lines() {
+        let enc = Encoding::utf8(&cp437());
+        let mut r = Renderer::new();
+        r.with_history = true;
+        r.default_colours = true;
+        let mut t = Term::new(80, 25);
+        let line = |i: usize| -> Vec<u16> {
+            let s = alloc::format!("line {i}");
+            (0..80).map(|c| 0x0700 | *s.as_bytes().get(c).unwrap_or(&b' ') as u16).collect()
+        };
+        let lines = |a: usize, b: usize| (a..b).flat_map(line).collect::<Vec<u16>>();
+        let mut out = Vec::new();
+        r.update(80, 25, &lines(0, 25), Some((24, 0)), &enc, &mut out);
+        t.feed(&out);
+        let mut seen: Vec<Vec<u16>> = Vec::new();
+        for (a, b) in [(0, 3), (3, 60), (60, 61)] {
+            out.clear();
+            r.history(80, 25, &lines(a, b), &lines(b, b + 25), &enc, &mut out);
+            r.update(80, 25, &lines(b, b + 25), Some((24, 0)), &enc, &mut out);
+            // What scrolls off the terminal: its top row before each line
+            // feed.
+            for &c in &out {
+                if c == b'\n' {
+                    seen.push((0..80).map(|c| t.cell(0, c)).collect());
+                }
+                t.feed(&[c]);
+            }
+            check(&t, &lines(b, b + 25));
+        }
+        assert_eq!(seen.len(), 61);
+        for (i, row) in seen.iter().enumerate() {
+            assert_eq!(row.iter().map(|&c| c as u8).collect::<Vec<u8>>(), line(i).iter().map(|&c| c as u8).collect::<Vec<u8>>(), "line {i}");
+        }
+    }
+
+    #[test]
+    fn default_colours() {
+        let enc = Encoding::utf8(&cp437());
+        let mut r = Renderer::new();
+        r.default_colours = true;
+        let mut out = Vec::new();
+        let mut a = screen(&["plain"], 0x07);
+        a[80] = 0x0c41;
+        a[81] = 0x1742;
+        r.update(80, 25, &a, None, &enc, &mut out);
+        let s = core::str::from_utf8(&out).unwrap();
+        assert!(s.contains("\x1b[2Jplain"), "{s:?}");
+        assert!(s.contains("\x1b[0;91mA\x1b[0;44mB"), "{s:?}");
     }
 
     #[test]

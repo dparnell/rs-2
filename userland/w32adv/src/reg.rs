@@ -295,29 +295,66 @@ fn write_shell_folders() {
         return;
     }
     let get = unsafe { core::mem::transmute::<usize, unsafe extern "stdcall" fn(usize, u32, usize, u32, *mut u8) -> u32>(f) };
-    let write = |root: u32, list: &[(&[u8], u32)]| {
-        for key in [&b"Shell Folders"[..], b"User Shell Folders"] {
-            let mut name = EXPLORER.to_vec();
-            name.extend_from_slice(key);
-            name.push(0);
-            let mut k = 0u32;
-            if unsafe { r_RegCreateKeyExA(root, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) } != err::SUCCESS {
-                continue;
+    // Once for all processes since the system started, if they have the same
+    // directories: a hundred calls, which took a minute of the time the
+    // helpers of a browser need to start.
+    let mut stamp = alloc::format!("{:x}", boot_id()).into_bytes();
+    for csidl in [0x1a, 0x1c, 0x05, 0x23] {
+        let mut buf = [0u8; 260];
+        unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) };
+        stamp.push(b';');
+        stamp.extend(buf.iter().take_while(|&&c| c != 0));
+    }
+    let mut own = EXPLORER.to_vec();
+    own.extend_from_slice(b"Rs2 Folders\0");
+    let mut k = 0u32;
+    unsafe {
+        if r_RegCreateKeyExA(HKEY_CURRENT_USER, own.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) != err::SUCCESS {
+            return;
+        }
+        let (mut old, mut n) = ([0u8; 1100], 1100u32);
+        if r_RegQueryValueExA(k, b"\0".as_ptr() as usize, 0, 0, old.as_mut_ptr() as usize, &mut n as *mut u32 as usize) == err::SUCCESS && old[..n as usize] == stamp[..] {
+            r_RegCloseKey(k);
+            return;
+        }
+    }
+    // The directories first (finding them may write too), then the values
+    // as one transaction: a commit for each took most of the time.
+    use alloc::vec::Vec;
+    let dirs = |list: &[(&[u8], u32)]| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut v = Vec::new();
+        for &(value, csidl) in list {
+            let mut buf = [0u8; 260];
+            if unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) } == 0 {
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(259);
+                buf[259] = 0;
+                v.push(([value, b"\0"].concat(), buf[..=n].to_vec()));
             }
-            for &(value, csidl) in list {
-                let mut buf = [0u8; 260];
-                if unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) } != 0 {
+        }
+        v
+    };
+    let all = [(HKEY_CURRENT_USER, dirs(&USER_FOLDERS)), (HKEY_LOCAL_MACHINE, dirs(&COMMON_FOLDERS))];
+    unsafe { r_Rs2RegBatch(1) };
+    for (root, list) in &all {
+        for key in [&b"Shell Folders\0"[..], b"User Shell Folders\0"] {
+            let name = [&EXPLORER[..], key].concat();
+            let mut k = 0u32;
+            unsafe {
+                if r_RegCreateKeyExA(*root, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) != err::SUCCESS {
                     continue;
                 }
-                let n = buf.iter().position(|&c| c == 0).unwrap_or(259);
-                let v = [value, b"\0"].concat();
-                unsafe { r_RegSetValueExA(k, v.as_ptr() as usize, 0, 1, buf.as_ptr() as usize, n as u32 + 1) };
+                for (value, dir) in list {
+                    r_RegSetValueExA(k, value.as_ptr() as usize, 0, 1, dir.as_ptr() as usize, dir.len() as u32);
+                }
+                r_RegCloseKey(k);
             }
-            unsafe { r_RegCloseKey(k) };
         }
-    };
-    write(HKEY_CURRENT_USER, &USER_FOLDERS);
-    write(HKEY_LOCAL_MACHINE, &COMMON_FOLDERS);
+    }
+    unsafe {
+        r_RegSetValueExA(k, b"\0".as_ptr() as usize, 0, 3, stamp.as_ptr() as usize, stamp.len() as u32);
+        r_Rs2RegBatch(0);
+        r_RegCloseKey(k);
+    }
 }
 
 // ---- The system's environment ----
@@ -374,7 +411,74 @@ fn write_environment() {
     unsafe { r_RegCloseKey(k) };
 }
 
+// ---- The Windows Runtime's version ----
+
+/// Which level of the "universal" programming interfaces Windows has:
+/// Chromium's user agent tells it to pages that ask. 10.0 is Windows 10 of
+/// 2020 and later (what W32KERN's version.rs tells it).
+fn write_contracts() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let name = b"SOFTWARE\\Microsoft\\WindowsRuntime\\WellKnownContracts\0";
+    let mut k = 0u32;
+    if unsafe { r_RegCreateKeyExA(HKEY_LOCAL_MACHINE, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) } != err::SUCCESS {
+        return;
+    }
+    for (value, v) in [(&b"Windows.Foundation.UniversalApiContract\0"[..], 0xa_0000u32), (b"Windows.Foundation.FoundationContract\0", 0x4_0000)] {
+        unsafe { r_RegSetValueExA(k, value.as_ptr() as usize, 0, 4, &v as *const u32 as usize, 4) };
+    }
+    unsafe { r_RegCloseKey(k) };
+}
+
+/// When the system's first process started, in seconds since 1970.
+fn boot_id() -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.OpenProcess"]
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> usize;
+        #[link_name = "W32KERN.GetProcessTimes"]
+        fn GetProcessTimes(h: usize, start: *mut u64, end: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        #[link_name = "W32KERN.CloseHandle"]
+        fn CloseHandle(h: usize) -> i32;
+    }
+    let mut t = [0u64; 4];
+    unsafe {
+        let h = OpenProcess(0x1000, 0, 1);
+        GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]);
+        CloseHandle(h);
+    }
+    (t[0] / 10_000_000).saturating_sub(11_644_473_600) as u32
+}
+
+/// BootId, which every start of Windows raises: boost::interprocess tells
+/// its shared memory's files of before the last start by it. Here: when the
+/// system's first process started, in seconds since 1970.
+fn write_boot_id() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let id = boot_id();
+    let name = b"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\0";
+    let mut k = 0u32;
+    unsafe {
+        if r_RegCreateKeyExA(HKEY_LOCAL_MACHINE, name.as_ptr() as usize, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as usize, 0) == err::SUCCESS {
+            r_RegSetValueExA(k, b"BootId\0".as_ptr() as usize, 0, 4, &id as *const u32 as usize, 4);
+            r_RegCloseKey(k);
+        }
+    }
+}
+
 fn before_open(sub: &[u8]) {
+    let ends = |tail: &[u8]| sub.len() > tail.len() && sub[sub.len() - tail.len()..].eq_ignore_ascii_case(tail);
+    if ends(b"\\PrefetchParameters") {
+        write_boot_id();
+    }
+    let tail = b"\\WellKnownContracts";
+    if sub.len() > tail.len() && sub[sub.len() - tail.len()..].eq_ignore_ascii_case(tail) {
+        write_contracts();
+    }
     if shell_folders_key(sub) {
         write_shell_folders();
     }

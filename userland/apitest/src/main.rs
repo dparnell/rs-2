@@ -300,6 +300,20 @@ fn memory() {
         cb = 0x20000;
         DosQueryMem(p, &mut cb, &mut fl);
         check("DosQueryMem committed run", fl & PAG_COMMIT != 0 && cb == 0x1000);
+        // Access is each page's own, and the calls tell it so.
+        DosSetMem(p.add(0x1000), 0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE);
+        *p.add(0x2000) = 7;
+        let rc = DosSetMem(p.add(0x2000), 0x1000, PAG_READ);
+        let run = |at: usize| {
+            let (mut cb, mut fl) = (0x20000u32, 0u32);
+            DosQueryMem(p.add(at), &mut cb, &mut fl);
+            (cb, fl & (PAG_READ | PAG_WRITE))
+        };
+        check("DosSetMem read-only: one page of four", rc == 0 && run(0) == (0x2000, PAG_READ | PAG_WRITE) && run(0x2000) == (0x1000, PAG_READ) && run(0x3000) == (0x1000, PAG_READ | PAG_WRITE));
+        *p.add(0x3000) = 8;
+        let rc = DosSetMem(p.add(0x2000), 0x1000, PAG_READ | PAG_WRITE);
+        *p.add(0x2000) += 1;
+        check("DosSetMem read-write again: its contents stay", rc == 0 && *p.add(0x2000) == 8 && run(0) == (0x4000, PAG_READ | PAG_WRITE));
         check("DosFreeMem", DosFreeMem(p) == 0);
         check("DosFreeMem twice fails", DosFreeMem(p) != 0);
     }

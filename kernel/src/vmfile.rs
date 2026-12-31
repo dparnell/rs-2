@@ -9,17 +9,20 @@
 //! as pages come back from the swap file); what is past the end of the
 //! file is zeros.
 //!
+//! Processes that map the same file share its pages ([`Pages`], one for
+//! each file): what one writes the others see at once, as on Windows, and
+//! what depends on it (locks in mapped files: boost::interprocess) works.
+//! Private copies start from them and go their own way.
+//!
 //! The processor's dirty bits say what was written. [`sync`] writes those
-//! pages to the file: when a view goes, when the program asks, when the
-//! process ends, and before the process reads that part of the file with
-//! DosRead ([`before_read`]). What it writes with DosWrite goes into the
-//! pages that are there ([`after_write`]). So memory and file agree within
-//! the process; another process's views see changes once they are written
-//! and only in pages they have not read yet.
+//! pages to the file: when a view goes, when the program asks and when the
+//! process ends. DosRead gets what is in the pages ([`after_read`]), and
+//! what is written with DosWrite goes into them ([`after_write`]).
 //!
 //! Pages not written to need no place in the swap file: when memory is
 //! short they are dropped, and read again. Written ones stay.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -28,6 +31,7 @@ use crate::api::err;
 use crate::fs::{mode, OpenFile};
 use crate::mm::paging::{self, DIRTY, PRESENT};
 use crate::mm::phys;
+use crate::sync::SpinLock;
 use crate::task::Process;
 use crate::vm::{pag, AddressSpace, Fault, PageState, VmError, PAGE};
 use crate::vm64::{Kind64, ARENA64_BASE, ARENA64_TOP};
@@ -52,9 +56,85 @@ pub struct FileBack {
     copy: bool,
     /// Views of it.
     views: AtomicU32,
+}
+
+/// The pages of a file that are in memory for those who map it, by their
+/// number in the file.
+pub struct Pages {
+    map: SpinLock<BTreeMap<u64, Shared>>,
     /// Changes with every write to the file: a page read meanwhile is read
     /// again.
     writes: AtomicU64,
+}
+
+struct Shared {
+    frame: u64,
+    /// Page table entries it is in, in all processes, and writes to the
+    /// file going on.
+    used: u32,
+}
+
+impl Default for Pages {
+    fn default() -> Pages {
+        Pages { map: SpinLock::new(BTreeMap::new()), writes: AtomicU64::new(0) }
+    }
+}
+
+impl Pages {
+    /// The frame of page `i`, with one more use.
+    fn get(&self, i: u64) -> Option<u64> {
+        self.map.lock().get_mut(&i).map(|p| {
+            p.used += 1;
+            p.frame
+        })
+    }
+
+    /// Page `i` read into `frame`: that, or the one another process has
+    /// read meanwhile; with one more use.
+    fn add(&self, i: u64, frame: u64) -> u64 {
+        let mut m = self.map.lock();
+        let p = m.entry(i).or_insert(Shared { frame, used: 0 });
+        p.used += 1;
+        if p.frame != frame {
+            phys::free(frame);
+        }
+        p.frame
+    }
+
+    /// One use of page `i` less; the last one frees it. No CPU may have the
+    /// entry it was in any more.
+    fn put(&self, i: u64) {
+        let mut m = self.map.lock();
+        let Some(p) = m.get_mut(&i) else { return };
+        p.used -= 1;
+        if p.used == 0 {
+            phys::free(p.frame);
+            m.remove(&i);
+        }
+    }
+
+    /// `f(page's bytes, where in the range)` for the parts of the pages in
+    /// memory that `[off, off + len)` of the file has.
+    fn each(&self, off: u64, len: usize, mut f: impl FnMut(*mut u8, usize, usize)) {
+        let end = off + len as u64;
+        let mut i = off / PAGE64;
+        while i * PAGE64 < end {
+            // (One page at a time: the lock is not held for long.)
+            let m = self.map.lock();
+            let Some((&k, p)) = m.range(i..).next().filter(|(k, _)| **k * PAGE64 < end) else { return };
+            let (from, to) = (off.max(k * PAGE64), end.min((k + 1) * PAGE64));
+            f(unsafe { phys::phys_to_virt(p.frame).add((from % PAGE64) as usize) }, (from - off) as usize, (to - from) as usize);
+            i = k + 1;
+        }
+    }
+}
+
+impl FileBack {
+    /// The pages it shares with other objects; a private copy's are its
+    /// own.
+    fn shared(&self) -> Option<&Pages> {
+        (!self.copy).then_some(&self.of.locks.pages)
+    }
 }
 
 impl AddressSpace {
@@ -76,6 +156,15 @@ impl AddressSpace {
             return Err(Fault::NoMemory);
         }
         let Some((base, size, f)) = self.region_of(va) else { return Err(Fault::Invalid) };
+        let number = |at: u64| (f.off + (at - base)) / PAGE64;
+        // Somebody else has it?
+        if let Some(p) = f.shared().and_then(|s| s.get(number(va))) {
+            if !paging::map(self.root, va, p, self.page_bits64(va)) {
+                f.of.locks.pages.put(number(va));
+                return Err(Fault::NoMemory);
+            }
+            return Ok(());
+        }
         // To the end of the 64 KB, as far as nothing is there.
         let most = (CLUSTER - va / PAGE64 % CLUSTER).min((base + size - va) / PAGE64);
         let mut n = 1;
@@ -84,7 +173,7 @@ impl AddressSpace {
                 n += 1;
             }
         }
-        let writes = f.writes.load(Ordering::SeqCst);
+        let writes = f.of.locks.pages.writes.load(Ordering::SeqCst);
         let got = self.relaxed(|| {
             let mut b = Vec::new();
             b.try_reserve_exact((n * PAGE64) as usize).map_err(|_| Fault::NoMemory)?;
@@ -120,11 +209,27 @@ impl AddressSpace {
         // here on through a pointer it knows nothing about.
         let s = unsafe { &mut *core::hint::black_box(self as *mut AddressSpace) };
         // The same object still, and the file as it was read?
-        let same = s.region_of(va).is_some_and(|(b, _, g)| b == base && Arc::ptr_eq(&f, &g)) && f.writes.load(Ordering::SeqCst) == writes;
+        let same = s.region_of(va).is_some_and(|(b, _, g)| b == base && Arc::ptr_eq(&f, &g)) && f.of.locks.pages.writes.load(Ordering::SeqCst) == writes;
         for (k, p) in got.into_iter().enumerate() {
             let at = va + k as u64 * PAGE64;
-            if !same || paging::entry(s.root, at).unwrap_or(0) != 0 || !paging::map(s.root, at, p, s.page_bits64(at)) {
+            if !same || paging::entry(s.root, at).unwrap_or(0) != 0 {
                 phys::free(p);
+                continue;
+            }
+            let shared = f.shared();
+            let p = match shared {
+                Some(s) => s.add(number(at), p),
+                None => {
+                    // What others have changed in the file is not in it yet.
+                    f.of.locks.pages.each(number(at) * PAGE64, PAGE as usize, |from, _, n| unsafe { core::ptr::copy_nonoverlapping(from, phys::phys_to_virt(p), n) });
+                    p
+                }
+            };
+            if !paging::map(s.root, at, p, s.page_bits64(at)) {
+                match shared {
+                    Some(s) => s.put(number(at)),
+                    None => phys::free(p),
+                }
             }
         }
         Ok(())
@@ -142,10 +247,35 @@ impl AddressSpace {
         self.high64.range(..=va).next_back().is_some_and(|(_, r)| va < r.end() && r.file.is_some())
     }
 
-    /// The objects with a file, taken from it: the file is let go by the
-    /// caller, without the lock.
-    pub(crate) fn take_file(&mut self, base: u64) -> Option<Arc<FileBack>> {
-        self.high64.get_mut(&base).and_then(|r| r.file.take())
+    /// The file `va` is of: whoever frees its object keeps it until the
+    /// lock is let go, for closing it may sleep.
+    pub(crate) fn file64(&self, va: u64) -> Option<Arc<FileBack>> {
+        self.region_of(va).map(|r| r.2)
+    }
+
+    /// The page at `va` was taken out of the page table, and no CPU has
+    /// the entry any more. True: it was one of a file's shared pages, which
+    /// is let go; its frame is not the caller's to free.
+    pub(crate) fn let_go64(&self, va: u64) -> bool {
+        let Some((base, _, f)) = self.region_of(va) else { return false };
+        let Some(s) = f.shared() else { return false };
+        s.put((f.off + (va - base)) / PAGE64);
+        true
+    }
+}
+
+impl crate::vm64::Region64 {
+    /// Whether its pages are a file's, shared with other processes.
+    pub(crate) fn file_shared(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| !f.copy)
+    }
+
+    /// The shared pages `at` (offsets) of the object, which is gone, are
+    /// not in the page table any more.
+    pub(crate) fn let_go(&self, at: &[u64]) {
+        if let Some((f, s)) = self.file.as_ref().and_then(|f| Some((f, f.shared()?))) {
+            at.iter().for_each(|o| s.put((f.off + o) / PAGE64));
+        }
     }
 }
 
@@ -177,6 +307,9 @@ pub fn sync(p: &Process, addr: u64, len: u64) -> Result<(), u32> {
             let mut run = Vec::new();
             while at < end && (run.len() as u64) < BATCH {
                 let Some(e) = dirty(at) else { break };
+                // It stays until it is written: who asks for it meanwhile
+                // must not get what the file still has.
+                f.of.locks.pages.get((f.off + (at - base)) / PAGE64);
                 paging::set_entry(s.root, at, e & !DIRTY);
                 run.push(e & paging::ADDR_MASK);
                 at += PAGE64;
@@ -196,65 +329,31 @@ pub fn sync(p: &Process, addr: u64, len: u64) -> Result<(), u32> {
                 crate::println!("mapped file {}: offset {from:#x} cannot be written (error {rc})", f.of.path.display());
                 first = first.and(Err(rc));
             }
+            f.of.locks.pages.writes.fetch_add(1, Ordering::SeqCst);
+        }
+        for k in 0..b.len() as u64 / PAGE64 {
+            f.of.locks.pages.put(from / PAGE64 + k);
         }
     }
 }
 
-/// The parts of the process's objects that show `[off, off + len)` of the
-/// file.
-fn shown(p: &Process, of: &OpenFile, off: u64, len: u64) -> Vec<(u64, u64, Arc<FileBack>)> {
-    let s = p.space.lock();
-    s.high64
-        .values()
-        .filter_map(|r| {
-            let f = r.file.as_ref()?;
-            if f.copy || !Arc::ptr_eq(&f.of.locks, &of.locks) {
-                return None;
-            }
-            let (from, to) = (off.max(f.off), (off + len).min(f.off + r.size));
-            (from < to).then(|| (r.base + (from - f.off), to - from, f.clone()))
-        })
-        .collect()
-}
-
-/// The process reads part of a file: what its views changed there goes to
-/// the file first.
-pub fn before_read(p: &Process, of: &OpenFile, off: u64, len: u64) {
+/// `data` was read from a file: what is in its pages in memory, changed
+/// perhaps, goes over it.
+pub fn after_read(of: &OpenFile, off: u64, data: &mut [u8]) {
     if of.locks.mapped.load(Ordering::Relaxed) == 0 {
         return;
     }
-    for (at, n, f) in shown(p, of, off, len) {
-        if f.write {
-            let _ = sync(p, at, n);
-        }
-    }
+    let len = data.len();
+    of.locks.pages.each(off, len, |p, at, n| unsafe { core::ptr::copy_nonoverlapping(p, data[at..at + n].as_mut_ptr(), n) });
 }
 
-/// The process has written `data` to a file: its views get it.
-pub fn after_write(p: &Process, of: &OpenFile, off: u64, data: &[u8]) {
+/// `data` was written to a file: its pages in memory get it.
+pub fn after_write(of: &OpenFile, off: u64, data: &[u8]) {
     if of.locks.mapped.load(Ordering::Relaxed) == 0 {
         return;
     }
-    for (at, n, f) in shown(p, of, off, data.len() as u64) {
-        let s = p.space.lock();
-        if !s.is_file64(at) {
-            continue;
-        }
-        f.writes.fetch_add(1, Ordering::SeqCst);
-        // Where the object's part starts in `data`.
-        let base = s.region_of(at).map_or(at, |r| r.0);
-        let skip = (f.off + (at - base) - off) as usize;
-        let mut done = 0u64;
-        while done < n {
-            let va = at + done;
-            let k = (PAGE64 - va % PAGE64).min(n - done);
-            if let Some(e) = paging::entry(s.root, va).filter(|e| e & PRESENT != 0) {
-                let pa = (e & paging::ADDR_MASK) | va % PAGE64;
-                unsafe { core::ptr::copy_nonoverlapping(data[skip + done as usize..].as_ptr(), phys::phys_to_virt(pa), k as usize) };
-            }
-            done += k;
-        }
-    }
+    of.locks.pages.writes.fetch_add(1, Ordering::SeqCst);
+    of.locks.pages.each(off, data.len(), |p, at, n| unsafe { core::ptr::copy_nonoverlapping(data[at..at + n].as_ptr(), p, n) });
 }
 
 /// A view of `[off, off + len)` of an open file (`off` on a 64 KB
@@ -288,7 +387,7 @@ pub fn map(p: &Process, of: Arc<OpenFile>, off: u64, len: u64, flags: u32) -> Re
     let prot = if write || copy { pag::READ | pag::WRITE | pag::EXECUTE } else { pag::READ | pag::EXECUTE };
     let base = s.reserve64(0, room, prot | pag::COMMIT).map_err(VmError::code)?;
     of.locks.mapped.fetch_add(1, Ordering::Relaxed);
-    let f = FileBack { of, off: start, write, copy, views: AtomicU32::new(1), writes: AtomicU64::new(0) };
+    let f = FileBack { of, off: start, write, copy, views: AtomicU32::new(1) };
     let r = s.high64.get_mut(&base).unwrap();
     r.kind = Kind64::File;
     r.file = Some(Arc::new(f));
@@ -305,15 +404,15 @@ impl Drop for FileBack {
 /// the object goes.
 pub fn unmap(p: &Process, addr: u64, len: u64) -> Result<(), u32> {
     let r = sync(p, addr, len);
-    let last = {
+    // (The file is let go here, without the lock.)
+    let _f = {
         let mut s = p.space.lock();
         let Some((base, _, f)) = s.region_of(addr) else { return Err(err::INVALID_ADDRESS) };
-        if f.views.fetch_sub(1, Ordering::Relaxed) == 1 { Some((base, s.take_file(base), f)) } else { None }
+        if f.views.fetch_sub(1, Ordering::Relaxed) == 1 {
+            let _ = s.release64(base);
+        }
+        f
     };
-    if let Some((base, _f, _g)) = last {
-        // (Nothing finds the object any more: no new view of it.)
-        let _ = p.space.lock().release64(base);
-    }
     r
 }
 

@@ -14,7 +14,7 @@ const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xC000_007A;
 const TOKEN: u32 = 0x7ead_0001;
 
 /// The address of `module`.`name` (zero-terminated), kept in `slot`.
-fn lookup(slot: &AtomicUsize, module: &[u8], name: &[u8]) -> usize {
+pub fn lookup(slot: &AtomicUsize, module: &[u8], name: &[u8]) -> usize {
     let p = slot.load(Ordering::Relaxed);
     if p != 0 {
         return p;
@@ -98,6 +98,9 @@ pub extern "stdcall" fn NtOpenThreadToken(_thread: u32, _access: u32, _self: u32
 pub extern "stdcall" fn NtClose(h: u32) -> u32 {
     if h == TOKEN {
         return STATUS_SUCCESS;
+    }
+    if let Some(s) = crate::ntreg::close(h) {
+        return s;
     }
     match adv!("W32KERN", "CloseHandle", (h: u32)) {
         STATUS_UNSUCCESSFUL => STATUS_INVALID_HANDLE,
@@ -264,12 +267,6 @@ unsafe extern "stdcall" {
     fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, max: u32, outsize: u32, insize: u32, timeout: u32, sa: usize) -> usize;
     #[link_name = "W32KERN.GetFinalPathNameByHandleW"]
     fn GetFinalPathNameByHandleW(h: u32, buf: *mut u16, n: u32, flags: u32) -> u32;
-    #[link_name = "W32KERN.SetFileInformationByHandle"]
-    fn SetFileInformationByHandle(h: u32, class: u32, buf: *const u8, len: u32) -> i32;
-    #[link_name = "W32KERN.SetFilePointerEx"]
-    fn SetFilePointerEx(h: u32, to: i64, new: *mut i64, how: u32) -> i32;
-    #[link_name = "W32KERN.SetNamedPipeHandleState"]
-    fn SetNamedPipeHandleState(h: u32, mode: *const u32, count: *const u32, timeout: *const u32) -> i32;
     #[link_name = "W32KERN.GetFileType"]
     fn GetFileType(h: u32) -> u32;
     #[link_name = "W32KERN.GetCurrentProcessId"]
@@ -349,14 +346,6 @@ pub unsafe extern "stdcall" fn NtCreateFile(h: *mut usize, access: u32, attrs: *
     STATUS_SUCCESS
 }
 
-/// NtOpenFile: NtCreateFile of a file that is there (Rust's
-/// remove_dir_all, by names in an open directory, and its pipes to
-/// children).
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtOpenFile(h: *mut usize, access: u32, attrs: *const usize, iosb: *mut usize, share: u32, options: u32) -> u32 {
-    unsafe { NtCreateFile(h, access, attrs, iosb, 0, 0, share, 1, options, 0, 0) }
-}
-
 /// The path of an open file, with a NUL.
 fn path_of(h: u32) -> Option<alloc::vec::Vec<u16>> {
     let mut p = alloc::vec![0u16; 1024];
@@ -370,7 +359,7 @@ fn path_of(h: u32) -> Option<alloc::vec::Vec<u16>> {
 }
 
 /// The NTSTATUS for a Win32 error of opening a file.
-fn status_of(e: u32) -> u32 {
+pub fn status_of(e: u32) -> u32 {
     match e {
         2 => STATUS_OBJECT_NAME_NOT_FOUND,
         3 => 0xc000_003a,
@@ -441,44 +430,6 @@ pub unsafe extern "stdcall" fn NtCreateNamedPipeFile(h: *mut usize, access: u32,
         }
     }
     STATUS_SUCCESS
-}
-
-/// NtSetInformationFile: the classes SetFileInformationByHandle has, the
-/// position and a pipe's mode.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtSetInformationFile(h: u32, iosb: *mut usize, buf: *const u8, len: u32, class: u32) -> u32 {
-    let ok = unsafe {
-        match class {
-            // FileBasicInformation, FileDispositionInformation,
-            // FileAllocationInformation, FileEndOfFileInformation.
-            4 => SetFileInformationByHandle(h, 0, buf, len),
-            13 => SetFileInformationByHandle(h, 4, buf, len),
-            19 => SetFileInformationByHandle(h, 5, buf, len),
-            20 => SetFileInformationByHandle(h, 6, buf, len),
-            // FileDispositionInformationEx: FILE_DISPOSITION_DELETE is bit 0.
-            64 if len >= 4 => {
-                let gone = buf.read() & 1;
-                SetFileInformationByHandle(h, 4, &gone, 1)
-            }
-            // FilePositionInformation
-            14 if len >= 8 => SetFilePointerEx(h, (buf as *const i64).read_unaligned(), core::ptr::null_mut(), 0),
-            // FilePipeInformation: the read mode, the completion mode.
-            23 if len >= 8 => {
-                let p = buf as *const u32;
-                let mode = (p.read_unaligned() & 1) << 1 | p.add(1).read_unaligned() & 1;
-                SetNamedPipeHandleState(h, &mode, core::ptr::null(), core::ptr::null())
-            }
-            _ => return 0xc000_0003, // STATUS_INVALID_INFO_CLASS
-        }
-    };
-    let r = if ok != 0 { STATUS_SUCCESS } else { status_of(unsafe { GetLastError() }) };
-    if !iosb.is_null() {
-        unsafe {
-            *iosb = r as usize;
-            *iosb.add(1) = 0;
-        }
-    }
-    r
 }
 
 /// NtQueryVolumeInformationFile: FileFsDeviceInformation (4), the kind of

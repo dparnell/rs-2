@@ -37,6 +37,7 @@ mod irq;
 mod kbd;
 mod keychain;
 mod klog;
+mod linux;
 mod loader;
 mod lockdep;
 mod pipe;
@@ -216,6 +217,8 @@ pub mod boot {
         restart: bool,
         /// CHKDSK runs at the head of the queue.
         checks: usize,
+        /// They have ended.
+        checked: bool,
         /// What starts in the background once they are done.
         background: Vec<(String, String)>,
         /// The swap file, then too.
@@ -348,7 +351,7 @@ pub mod boot {
             Some(s) => crate::swap::Path::parse(&s.replace(',', " ")),
             None => cfg.swappath.as_deref().filter(|_| !cfg.noswap).and_then(crate::swap::Path::parse),
         };
-        *STATE.lock() = Some(Boot { env, queue, shell: (shell_path, shell.1), current: 0, restart, checks: checks.len(), background, swap });
+        *STATE.lock() = Some(Boot { env, queue, shell: (shell_path, shell.1), current: 0, restart, checks: checks.len(), checked: false, background, swap });
         crate::bootdiag::stage("starting programs");
         next();
         crate::bootdiag::stage("first program started");
@@ -390,21 +393,25 @@ pub mod boot {
     fn next() {
         let _chain = CHAIN.lock();
         loop {
-            let (item, env, last, background, swap) = {
+            let (item, env, last, background, swap, checked) = {
                 let mut g = STATE.lock();
                 let Some(b) = g.as_mut() else { return };
                 let last = b.queue.len() <= 1;
                 let background = if b.checks == 0 { core::mem::take(&mut b.background) } else { Vec::new() };
                 let swap = if b.checks == 0 { b.swap.take() } else { None };
+                let checked = b.checks == 0 && !core::mem::replace(&mut b.checked, b.checks == 0);
                 b.checks = b.checks.saturating_sub(1);
                 if b.queue.is_empty() && !b.restart {
-                    (None, b.env.clone(), last, background, swap)
+                    (None, b.env.clone(), last, background, swap, checked)
                 } else {
                     let item = b.queue.pop_front().unwrap_or_else(|| b.shell.clone());
-                    (Some(item), b.env.clone(), last, background, swap)
+                    (Some(item), b.env.clone(), last, background, swap, checked)
                 }
             };
             crate::swap::start(swap);
+            if checked {
+                crate::linux::restart::boot(&env);
+            }
             for (p, a) in &background {
                 spawn(p, a, &env, true);
             }

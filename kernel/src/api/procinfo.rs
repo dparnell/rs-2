@@ -23,7 +23,7 @@ use crate::vm::{Backing, PAGE};
 
 /// Rs2QueryProcessInfo's header before the processors' busy times.
 const HEADER: usize = 64;
-const PROC_SIZE: usize = 328;
+const PROC_SIZE: usize = 336;
 const PATH_AT: usize = 64;
 const PATH_LEN: usize = 260;
 const CMDLINE_AT: usize = PATH_AT + PATH_LEN;
@@ -145,6 +145,14 @@ fn memory(p: &Process) -> Memory {
     m
 }
 
+/// A process's own memory, what of it is in RAM, and shared memory, in KB
+/// (the thread report); None while its memory is being changed.
+pub fn memory_kb(p: &Process) -> Option<(u32, u32, u32)> {
+    drop(p.space.try_lock()?);
+    let m = memory(p);
+    Some((kb(m.private), kb(m.resident), kb(m.shared)))
+}
+
 fn live_threads(p: &Process) -> Vec<Arc<Thread>> {
     p.threads.lock().iter().filter(|t| t.state() != State::Dead).cloned().collect()
 }
@@ -187,6 +195,7 @@ fn process_record(p: &Process) -> Rec {
     r.u32(60, kb(m.swapped));
     r.text(PATH_AT, PATH_LEN, &exe.path);
     r.u32(CMDLINE_AT, p.cmdline);
+    r.u64(CMDLINE_AT + 4, p.started_utc);
     r
 }
 
@@ -202,7 +211,8 @@ fn process_record(p: &Process) -> Rec {
 /// the time it started (64-bit); committed private memory, how much of it
 /// is in memory, shared memory in memory, private memory in the swap file;
 /// the program's path (260 bytes); the address of its command line there
-/// (Rs2W32ProcessMemory reads it). ERROR_BUFFER_OVERFLOW when it does not fit.
+/// (Rs2W32ProcessMemory reads it); when it started, in milliseconds since
+/// 1970 (UTC, 64-bit). ERROR_BUFFER_OVERFLOW when it does not fit.
 pub fn query_processes(c: &mut Ctx) -> u32 {
     let mut recs: Vec<Rec> = Vec::new();
     let kernel = crate::task::kthread::all();

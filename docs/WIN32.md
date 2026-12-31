@@ -370,6 +370,27 @@ Not yet: mouse input, Ctrl+C and Ctrl+Break handlers
 (SetConsoleCtrlHandler is accepted and does nothing), the window title,
 several screen buffers.
 
+**Pseudo consoles** (`pseudocon.rs`: CreatePseudoConsole,
+ResizePseudoConsole, ClosePseudoConsole), for terminal programs. The
+console is one of the kernel's pseudo terminal sessions
+([NETWORK.md](NETWORK.md), "Pseudo terminals"), and CreateProcess starts
+a program in it when its attribute list has
+PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. One thread turns the screen's changes
+into VT sequences for the output pipe (`crates/vt100`, as TELNETD does; the
+lines that scrolled off are sent too), another turns what comes from the
+input pipe into keys. CREATE_SUSPENDED does not hold such a program, or any
+other. A console has 20 to 132 columns and 4 to 100 rows: in a wider
+terminal text wraps at 132, and one with more or fewer rows is drawn wrongly.
+CMD's prompt leaves out `$i`, OS/2's line of help over the top line.
+
+`PTY32.EXE` and `PTY64.EXE` (`pty32.c`) test it: the output of a program
+to its end, 300 lines through a screen of 25, keys, colours, sizes, exit
+codes, CMD, and closing a console with a program still running.
+`NTF32.EXE` and `NTF64.EXE` (`ntf32.c`) test the NTDLL calls that Zig's
+library makes itself (NtAllocateVirtualMemory, NtOpenFile,
+NtQueryInformationFile, RtlWaitOnAddress...) and C99's float functions in
+the UCRT.
+
 ### The C runtime (W32CRT)
 
 `userland/w32crt` → `\OS2\DLL\W32CRT.DLL` is the C runtime of every
@@ -1051,7 +1072,8 @@ small commits with W16TEST and the real programs in docs/WIN16.md
 - **GDI**: 32-bit coordinates (GPI's are 32 bits too; the 16-bit limits
   go), world transforms on NT (SetWorldTransform, GPI's model transform),
   paths (BeginPath ... StrokeAndFillPath, GPI's paths), DIB sections
-  (CreateDIBSection: a bitmap whose bits the program writes directly),
+  (CreateDIBSection: a bitmap whose bits the program writes directly,
+  also in a file mapping of its own that another process has too),
   extended pens (ExtCreatePen), enhanced metafiles (done, emf.rs).
 
 ### COMDLG32
@@ -1090,7 +1112,7 @@ import.
 | Part | State |
 |------|-------|
 | ADVAPI32 (W32ADV): the registry, A and W | done: stdcall wrappers over REGISTRY.DLL's calls (those are cdecl: IBM's REGISTRY is `_System`), and RegGetValue, RegConnectRegistry (the local machine only), RegOpenCurrentUser, RegDeleteKeyEx, RegNotifyChangeKeyValue (accepted, never signalled), RegQueryMultipleValues (Office 2000's data access DLLs ask for its W form); RegLoadKey, RegSaveKey, RegRestoreKey, RegReplaceKey are refused (ERROR_PRIVILEGE_NOT_HELD) |
-| ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced (GetFileSecurity gives one with no DACL); LookupAccountSid/Name for the user, Administrators and Everyone; LookupPrivilegeName/DisplayName; CreateWellKnownSid (those with no domain); audit alarms grant and audit nothing; LogonUser and InitiateSystemShutdown are refused, CreateProcessAsUser is CreateProcess; OpenThreadToken says ERROR_NO_TOKEN; GetCurrentHwProfile gives "Profile 1" (undocked) with a fixed GUID |
+| ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced (GetFileSecurity gives one with no DACL); LookupAccountSid/Name for the user, Administrators and Everyone; LookupPrivilegeName/DisplayName; CreateWellKnownSid (those with no domain); audit alarms grant and audit nothing; LogonUser and InitiateSystemShutdown are refused, CreateProcessAsUser and CreateProcessWithToken are CreateProcess; a token has an integrity level (TokenIntegrityLevel: high, and SetTokenInformation can lower it), which a program started with the token gets and passes on to its children in a hidden environment variable, and which nothing is checked against; there is no TokenLinkedToken; OpenThreadToken says ERROR_NO_TOKEN; GetCurrentHwProfile gives "Profile 1" (undocked) with a fixed GUID |
 | ADVAPI32: event log, crypto, services | done: ReportEvent to the kernel log, and an empty log to read (OpenEventLog, ReadEventLog ERROR_HANDLE_EOF); CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036); a service control manager (svc.rs): services are keys of `HKLM\System\CurrentControlSet\Services` that CreateService, OpenService, Query/ChangeServiceConfig, GetServiceDisplayName/KeyName, EnumServicesStatus and DeleteService work on; StartService runs the service's program with RS2_SERVICE=<name>, where StartServiceCtrlDispatcher runs ServiceMain on a thread and passes ControlService's controls to its handler until it reports SERVICE_STOPPED (status and controls go between the processes as Rs2* values of the service's key; one whose process ended is stopped); outside a service StartServiceCtrlDispatcher fails with ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (IntraWeb's stand-alone servers ask; IE 5's Task Scheduler creates and starts its service). The rest are stubs |
 | A restart or log off (ExitWindowsEx EWX_REBOOT or EWX_LOGOFF, InitiateSystemShutdown with reboot) | done: rs2 is not restarted for a Windows program, and has no Windows logon; instead W32ADV's Rs2RunLogon does what the next logon would, in Windows' order: HKLM's RunOnce commands, each waited for (a value deleted before its command runs, or after it with a leading `!`), then HKCU's, then Active Setup's per-user StubPaths for components whose version this user (HKCU's Installed Components) has not had. IE 5's setup leaves `iernonce.dll,RunOnceExProcess` in RunOnce, which registers the DLLs listed under RunOnceEx (Outlook Express's account manager among them). Run commands are not started. EWX_SHUTDOWN and EWX_POWEROFF fail. ADV32 checks it |
 | OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); local servers (other processes) and classes registered with CoRegisterClassObject too, see "Out-of-process COM" below. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). Type libraries, ITypeInfo::Invoke and the Disp* helpers, error info objects, the running object table, file and URL monikers, PROPVARIANTs (PropVariantClear/Copy, FreePropVariantArray): see below. The rest (OLE's documents and drag and drop) are stubs |
@@ -1124,6 +1146,8 @@ of it goes straight through; what differs:
   select() lists; select with no sockets is WSAEINVAL, not a sleep.
 - ioctlsocket's FIONBIO and FIONREAD share their low 16 bits with BSD's,
   which is all tcpipcore looks at.
+- A non-blocking connect always says WSAEWOULDBLOCK first, also where it
+  has succeeded at once (to this computer): Chromium waits for the event.
 - hostent, servent and protoent have shorts where BSD has ints: the
   answers are packed again into a buffer of the calling thread's (or
   the program's for WSAAsyncGetXByY, which are answered at once and the
@@ -1170,6 +1194,8 @@ W32SHELL.DLL is SHELL32:
   Shell_MergeMenus (67), SHShellFolderView_Message (73: 0),
   SHCreateShellFolderViewEx (174: E_NOTIMPL), SHFree and SHAlloc (195,
   196).
+- USERENV is this DLL too (userenv.rs): the profile's directories,
+  Create/DestroyEnvironmentBlock, ExpandEnvironmentStringsForUser.
 - The special folders (CSIDL_*): the user's under USERPROFILE ("My
   Documents", "Application Data", "Start Menu"...), made when asked for
   (they always exist on Windows; a FAT disk cannot hold their names), the
@@ -2685,6 +2711,23 @@ its menu only when DefWindowProc sees it.
 `Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
 is, with the return addresses on its stack.
 
+### DirectWrite
+
+W32DWRT.DLL is DWRITE.DLL, for programs that lay out their text themselves
+and want fonts and glyphs only, as Chromium does (`userland/w32dwrt`):
+
+- the installed fonts (Windows' Fonts folder) as collections, families,
+  fonts and font sets, with their names, styles and characters; the font
+  for characters another lacks; a GDI LOGFONT for a font and back;
+- font files by path or from a loader of the program's own;
+- a face's metrics, advances, tables and outlines, and a run of glyphs as
+  an alpha texture. The outlines are TrueType's, drawn by `crates/gpi`
+  without hinting.
+
+Text formats, layouts and the text analyser are missing. A missing method
+fails with E_NOTIMPL and logs its name; `SET W32DWRT=1` logs all calls. The
+vtables come from `tools/scripts/gen_dwrite_vtbl.py`.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,576 functions of the Windows
@@ -2715,6 +2758,10 @@ COMCTL32's flat scroll bar calls that way, and calls them without
 checking. For the DLLs rs2 implements, GetProcAddress of a missing
 function stays NULL: programs probe for optional calls that way.
 Imports by ordinal get no stub.
+
+API sets (`api-ms-win-core-*` and the like) are names for system DLLs:
+`api_set_host` and `win32_import` in `kernel/src/loader/mod.rs` say which,
+W32KERN's `base_name` the same for LoadLibrary.
 
 ### Named objects
 
@@ -2771,7 +2818,9 @@ another process (a target process handle that is not this one) writes
 the handle to a table in named shared memory (`\SHAREMEM\W32\DUPS`,
 dup.rs): the process it is for, its value (from `0x400000` up, from a
 counter) and what it is. That process takes it into its table when it
-first uses the value. Process handles only; others are ERROR_NOT_SUPPORTED.
+first uses the value. Handles of processes, files, pipes, file mappings
+and named or shared objects pass so; a mapping can be passed on for reading
+only. Chromium's processes get all they have from each other this way.
 
 Firebird's local protocol (a database named without a host) needs all
 of it: the client finds the server's window ("FB_Server", "Firebird

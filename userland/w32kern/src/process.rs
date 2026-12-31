@@ -31,13 +31,39 @@ struct Proc {
     show: u32,
     /// What the parent said of the handles inherited (handles::VAR).
     handles: Vec<u8>,
+    /// The process's integrity level (S-1-16-n), and what the thread `.0`
+    /// asked the next child to have.
+    integrity: u32,
+    next_integrity: Option<(u32, u32)>,
+}
+
+/// S-1-16-12288, high: the one user is an administrator, and nothing asks
+/// before a program is one too.
+pub const HIGH_INTEGRITY: u32 = 0x3000;
+
+/// The variable that carries another integrity level to a child (which does
+/// not see it).
+const INTEGRITY_VAR: &[u8] = b"RS2_INTEGRITY";
+
+/// Rs2W32Integrity(), for W32ADV's tokens: the process's integrity level.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Integrity() -> u32 {
+    P.with(|x| x.integrity)
+}
+
+/// Rs2W32NextIntegrity(level): of the process this thread makes next
+/// (CreateProcessWithTokenW).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32NextIntegrity(level: u32) {
+    let me = crate::sync::GetCurrentThreadId();
+    P.with(|x| x.next_integrity = Some((me, level)));
 }
 
 pub fn given_handles() -> Vec<u8> {
     P.with(|x| core::mem::take(&mut x.handles))
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new() });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new(), integrity: HIGH_INTEGRITY, next_integrity: None });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -112,6 +138,7 @@ pub fn init() {
         e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
     });
     let given = env.iter().position(|e| key_of(e) == handles::VAR).map(|i| env.remove(i));
+    let integrity = env.iter().position(|e| key_of(e) == INTEGRITY_VAR).map(|i| env.remove(i)).and_then(|e| core::str::from_utf8(&e[INTEGRITY_VAR.len() + 1..]).ok()?.parse().ok());
     // CONFIG.SYS's TZ is in OS/2's form, which Microsoft's C runtimes read
     // as nonsense ("AEST-10..." as UTC). Windows sets none: they ask
     // GetTimeZoneInformation then. OS/2 programs started from here get it.
@@ -165,6 +192,7 @@ pub fn init() {
         x.env = env;
         x.tz = tz;
         x.pid = pib.pid;
+        x.integrity = integrity.unwrap_or(HIGH_INTEGRITY);
         x.handles = given.map_or(Vec::new(), |e| e[handles::VAR.len() + 1..].to_vec());
     });
 }
@@ -235,6 +263,8 @@ pub extern "stdcall" fn GetProcessId(h: u32) -> u32 {
     }
     let pid = crate::handles::waitable(h).and_then(|o| {
         o.read(|k| match k {
+            // (0: this process, current_process_object.)
+            crate::sync::Kind::Process { pid: 0, .. } => Some(GetCurrentProcessId()),
             crate::sync::Kind::Process { pid, .. } => Some(*pid),
             _ => None,
         })
@@ -473,6 +503,9 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         cands.insert(0, n);
     }
     if name.contains(&b'\\') || name.contains(&b'/') || name.contains(&b':') {
+        if let Some(p) = cands.iter().find_map(|c| system_exe(c)) {
+            return Some(p);
+        }
         if let Some(c) = cands.iter().find(|c| exists(c)) {
             return Some(crate::file::full_path(c));
         }
@@ -505,6 +538,55 @@ pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     find_program(base)
+}
+
+/// A program of Windows' system directory (`C:\\WIN32\\System32\\cmd.exe`)
+/// that is not there but in rs2's \\OS2 or \\RS2: its file. Programs look
+/// whether there is one (IntelliJ, for the shells it offers). Only for
+/// questions: what writes or deletes must not reach rs2's own.
+pub(crate) fn system_exe(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
+    let dir = name[..name.len() - base.len()].strip_suffix(b"\\").or_else(|| name[..name.len() - base.len()].strip_suffix(b"/"))?;
+    let sub = dir.rsplit(|&c| c == b'\\' || c == b'/').next()?;
+    if base.len() < 5 || !base[base.len() - 4..].eq_ignore_ascii_case(b".EXE") || ![&b"SYSTEM32"[..], b"SYSTEM64", b"SYSWOW64"].iter().any(|s| sub.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let parent = &dir[..dir.len() - sub.len()];
+    if !parent[..parent.len().saturating_sub(1)].eq_ignore_ascii_case(&crate::misc::windows_dir()) {
+        return None;
+    }
+    let there = |p: &[u8]| {
+        let mut st = [0u8; 24];
+        unsafe { os2::DosQueryPathInfo(z(p).as_ptr(), 1, st.as_mut_ptr(), 24) == 0 }
+    };
+    if there(name) {
+        return None;
+    }
+    let drive = b'A' + crate::file::boot_drive() as u8 - 1;
+    [&b":\\OS2\\"[..], b":\\RS2\\"].iter().map(|d| [&[drive], *d, base].concat()).find(|p| there(p))
+}
+
+/// The prompt of a CMD in a pseudo console: without $i, OS/2's line of
+/// help over the top line of the screen, which there is the program's.
+fn plain_prompt(env: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < env.len() && env[at] != 0 {
+        let end = at + env[at..].iter().position(|&c| c == 0).unwrap_or(env.len() - at);
+        if env[at..end].len() > 7 && env[at..at + 7].eq_ignore_ascii_case(b"PROMPT=") {
+            let mut v = Vec::new();
+            let mut i = at + 7;
+            while i < end {
+                let n = if env[i] == b'$' && i + 1 < end { 2 } else { 1 };
+                if n == 1 || !env[i + 1].eq_ignore_ascii_case(&b'i') {
+                    v.extend_from_slice(&env[i..i + n]);
+                }
+                i += n;
+            }
+            env.splice(at + 7..end, v);
+            return;
+        }
+        at = end + 1;
+    }
 }
 
 /// A Windows system DLL asked for as a file of the system directory
@@ -685,6 +767,12 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, *b"RS2_WINCMD=1\0");
     }
+    let me = crate::sync::GetCurrentThreadId();
+    let level = P.with(|x| x.next_integrity.take_if(|n| n.0 == me).map_or(x.integrity, |n| n.1));
+    if level != HIGH_INTEGRITY {
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, [INTEGRITY_VAR, b"=", alloc::format!("{level}\0").as_bytes()].concat());
+    }
     if unsafe { si_flags(si) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
         v.push(b'=');
@@ -693,6 +781,20 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         // Before the block's final NUL (an empty block is two NULs).
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, v);
+    }
+    // EXTENDED_STARTUPINFO_PRESENT with a pseudo console: the child's.
+    let mut pty = None;
+    if flags & 0x8_0000 != 0 && !si.is_null() {
+        let list = unsafe { *(si.byte_add(si::SIZE) as *const *const u8) };
+        if let Some(h) = unsafe { crate::vista::attribute(list, crate::vista::ATTRIBUTE_PSEUDOCONSOLE) } {
+            pty = crate::pseudocon::session(h);
+            if pty.is_none() {
+                return fail(err::INVALID_HANDLE, FALSE);
+            }
+            if is_cmd {
+                plain_prompt(&mut env_b);
+            }
+        }
     }
     let mut slots = Vec::new();
     if inherit != 0 {
@@ -726,7 +828,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // for their end until the child is gone, which for MSPDBSRV.EXE
     // would be minutes after the compiler's: it gets NUL.
     let uses_std = unsafe { si_flags(si) } & 0x100 != 0;
-    if flags & 0x0800_0018 != 0 && !uses_std {
+    if flags & 0x0800_0018 != 0 && !uses_std && pty.is_none() {
         for (i, save) in saved.iter_mut().enumerate() {
             let (mut ty, mut attr) = (0, 0);
             if unsafe { os2::DosQueryHType(i as u32, &mut ty, &mut attr) } != 0 || ty & 0xff != 2 {
@@ -758,6 +860,9 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     let debug = flags & 3 != 0;
     // (0x100, rs2's: only handles 0 to 2 are inherited.)
     let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT } | if inherit == 0 { 0x100 } else { 0 };
+    // (0x200, 0x400, rs2's too: in this session, with the standard handles
+    // given or the session's console.)
+    let mode = mode | pty.map_or(0, |sid| 0x200 | sid << 16 | if uses_std { 0x400 } else { 0 });
     let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, mode, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
     if let Some(d) = old_dir {
         unsafe { crate::file::SetCurrentDirectoryA(z(&d).as_ptr()) };
@@ -888,6 +993,11 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OpenProcess(_access: u32, inherit: i32, pid: u32) -> usize {
+    // The idle process is not to be opened (Chromium takes the failure for
+    // "this process").
+    if pid == 0 {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
     let h = open(pid);
     if inherit != 0 {
         handles::set_inherit(h as u32, true);
@@ -943,8 +1053,14 @@ fn module_path(hmte: u32) -> Option<Vec<u8>> {
 /// "FOO" of "C:\X\FOO.DLL" or "foo.dll", upper case.
 pub(crate) fn base_name(p: &[u8]) -> Vec<u8> {
     let b = p.rsplit(|&c| c == b'\\' || c == b'/' || c == b':').next().unwrap_or(p);
-    let b = b.split(|&c| c == b'.').next().unwrap_or(b);
-    b.to_ascii_uppercase()
+    let b = b.split(|&c| c == b'.').next().unwrap_or(b).to_ascii_uppercase();
+    // API sets that stand for one DLL (the kernel's loader: api_set_host).
+    for (set, dll) in [(&b"API-MS-WIN-POWER-"[..], &b"POWRPROF"[..]), (b"API-MS-WIN-SHCORE-", b"SHCORE"), (b"API-MS-WIN-DOWNLEVEL-SHELL32-", b"SHELL32"), (b"API-MS-WIN-DOWNLEVEL-SHLWAPI-", b"SHLWAPI"), (b"API-MS-WIN-DOWNLEVEL-ADVAPI32-", b"ADVAPI32"), (b"API-MS-WIN-DOWNLEVEL-OLE32-", b"OLE32"), (b"API-MS-WIN-CORE-WINRT-", b"COMBASE"), (b"API-MS-WIN-CORE-COM-", b"COMBASE")] {
+        if b.starts_with(set) {
+            return dll.to_vec();
+        }
+    }
+    b
 }
 
 /// The rs2 DLL a Windows system DLL is (as the kernel's PE loader maps
@@ -954,39 +1070,36 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     if b.starts_with(b"API-MS-WIN-CRT-") {
         return Some(b"W32CRT");
     }
-    if b.starts_with(b"API-MS-WIN-CORE-WINRT-") {
-        return Some(b"W32OLE");
-    }
     if b.starts_with(b"API-MS-WIN-CORE-") {
         return Some(b"W32KERN");
     }
     match &b[..] {
-        b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" | b"USERENV" => Some(b"W32KERN"),
+        b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
         b"WINMM" | b"MMDEVAPI" => Some(b"W32MM"),
         b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
         // IDispatch while converting an SLTG library here).
-        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" | b"COMBASE" => Some(b"W32OLE"),
+        b"OLE32" | b"COMBASE" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"HLINK" => Some(b"W32HLINK"),
         b"GDIPLUS" => Some(b"W32GDIP"),
-        b"DWRITE" => Some(b"W32DWRIT"),
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => Some(b"W32WIC"),
+        b"DWRITE" => Some(b"W32DWRT"),
         b"ODBC32" => Some(b"W32ODBC"),
         b"ODBCCP32" => Some(b"W32ODBCP"),
         b"MSI" => Some(b"W32MSI"),
         b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
-        b"SHELL32" | b"SHFOLDER" => Some(b"W32SHELL"),
+        b"SHELL32" | b"SHFOLDER" | b"USERENV" => Some(b"W32SHELL"),
         b"RICHED32" | b"RICHED20" | b"MSFTEDIT" => Some(b"W32RICH"),
         b"MSXML" | b"MSXML2" | b"MSXML3" | b"MSXML6" => Some(b"W32XML"),
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"SHCORE" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" | b"VCRUNTIME140" | b"VCRUNTIME140_1" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
@@ -1085,6 +1198,52 @@ fn stub_named(dll: &[u8], name: *const u8) -> u32 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     p as u32
+}
+
+/// A name that is in an image's table of delay-loaded functions: the
+/// program calls the function as it would one it imports (Visual C++'s
+/// __delayLoadHelper2 raises an exception without it), so it gets what
+/// the kernel's loader binds a missing import to, the stub.
+fn delayed_stub(name: *const u8) -> u32 {
+    let at = name as usize as u32;
+    if at < 0x10000 {
+        return 0;
+    }
+    let rd = |a: u32| unsafe { (a as *const u32).read_unaligned() };
+    for (base, _) in pe_modules() {
+        let pe = base + rd(base + 0x3c);
+        if at < base || at - base >= rd(pe + 0x50) {
+            continue;
+        }
+        let long = rd(pe + 24) & 0xffff == 0x20b;
+        // The delay import directory: attributes (1: by RVA), the DLL's
+        // name, its handle, the IAT, the names.
+        let dir = rd(pe + 24 + if long { 112 } else { 96 } + 13 * 8);
+        if dir == 0 {
+            return 0;
+        }
+        for d in (base + dir..).step_by(32) {
+            if rd(d + 4) == 0 {
+                return 0;
+            }
+            if rd(d) & 1 == 0 {
+                continue;
+            }
+            let step = if long { 8 } else { 4 };
+            let mut t = base + rd(d + 16);
+            while rd(t) != 0 {
+                if rd(t) == at - base - 2 && (!long || rd(t + 4) == 0) {
+                    let dll = unsafe { cstr((base + rd(d + 4)) as *const u8) }.to_ascii_uppercase();
+                    let dll = &base_name(&dll)[..];
+                    let dll: &[u8] = if dll.starts_with(b"API-MS-WIN-CORE-") { b"KERNEL32" } else { dll };
+                    return stub_named(dll, name);
+                }
+                t += step;
+            }
+        }
+        return 0;
+    }
+    0
 }
 
 /// Whether `hmte` is the named module of rs2's.
@@ -1459,6 +1618,10 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: usize, name: *const u8) -> usiz
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }
     };
     if rc != 0 || pfn == 0 {
+        let p = delayed_stub(name);
+        if p != 0 {
+            return p as usize;
+        }
         // W32CCTL (COMCTL32) and W32SOCK (WSOCK32, WS2_32) give their
         // missing functions' stubs, as the loader binds their imports to
         // them: Delphi's CommCtrl calls FlatSB_* found so without a check,

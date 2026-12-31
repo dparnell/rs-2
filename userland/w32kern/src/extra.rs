@@ -238,25 +238,14 @@ fn module_ex(flags: u32, name: *const u8, out: *mut usize) -> i32 {
         return fail(err::INVALID_PARAMETER, FALSE);
     }
     let h = if flags & 4 != 0 {
-        let addr = name as u32;
-        let mut best = 0u32;
-        for (base, _) in crate::process::pe_modules() {
-            if base <= addr && base > best {
-                best = base;
-            }
-        }
-        // Within that module's image (its SizeOfImage), else none of them.
-        if best != 0 {
-            let pe = best + unsafe { ((best + 0x3c) as *const u32).read() };
-            if addr - best >= unsafe { ((pe + 0x50) as *const u32).read() } {
-                best = 0;
-            }
-        }
-        if best == 0 {
+        let mut best = crate::mem::image_of(name as usize).unwrap_or(0) as u32;
+        // (A 64-bit program reads the headers at what it gets, as Chromium's
+        // stack sampler does, and an OS/2 module's handle is not a base.)
+        if best == 0 && cfg!(target_arch = "x86") {
             // An OS/2 module's code (W32 DLLs): its handle.
             let (mut hmod, mut obj, mut off) = (0u32, 0u32, 0u32);
             let mut nm = [0u8; 260];
-            if unsafe { DosQueryModFromEIP(&mut hmod, &mut obj, 260, nm.as_mut_ptr(), &mut off, addr) } == 0 {
+            if unsafe { DosQueryModFromEIP(&mut hmod, &mut obj, 260, nm.as_mut_ptr(), &mut off, name as u32) } == 0 {
                 best = hmod;
             }
         }
@@ -340,6 +329,13 @@ pub unsafe extern "stdcall" fn GlobalMemoryStatusEx(m: *mut u32) -> i32 {
         let q = m.add(2) as *mut u64;
         for (i, v) in [s[2], s[3], s[4], s[5], s[6], s[7], 0].iter().enumerate() {
             q.add(i).write_unaligned(*v as u64);
+        }
+        // The address space of a 64-bit program: V8 reserves an eighth of
+        // it for code, at most 512 MB, and wants that to be whole pages.
+        if cfg!(target_arch = "x86_64") {
+            let all = crate::misc::MAX_ADDRESS as u64 + 1 - 0x1_0000;
+            q.add(4).write_unaligned(all);
+            q.add(5).write_unaligned(all - s[4].saturating_sub(s[5]) as u64);
         }
     }
     TRUE

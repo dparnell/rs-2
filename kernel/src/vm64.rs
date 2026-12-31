@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 
 use crate::mm::paging::{self, PRESENT, USER, WRITABLE};
 use crate::mm::phys;
-use crate::vm::{pag, AddressSpace, Fault, Freed, PageState, VmError, PAGE, TILE};
+use crate::vm::{pag, AddressSpace, Backing, Fault, Freed, PageState, SharedMem, VmError, PAGE, TILE};
 
 pub const ARENA64_BASE: u64 = 0x1_0000_0000;
 pub const ARENA64_TOP: u64 = 0x80_0000_0000;
@@ -102,6 +102,17 @@ pub enum Kind64 {
     /// A file in memory (vmfile.rs): the process may change its pages'
     /// access, not free or move it.
     File,
+    /// One more view of shared memory below 4 GB ([`AddressSpace::view64`]):
+    /// the frames are the shared object's.
+    Shared,
+}
+
+/// The shared memory a [`Kind64::Shared`] object shows.
+#[derive(Clone)]
+pub struct Shown {
+    of: alloc::sync::Arc<SharedMem>,
+    /// Its page that is the first here.
+    first: usize,
 }
 
 /// An object in the 64-bit arena.
@@ -114,6 +125,7 @@ pub struct Region64 {
     pub pages: Vec<Page64>,
     /// The file its pages come from.
     pub file: Option<alloc::sync::Arc<crate::vmfile::FileBack>>,
+    pub shows: Option<Shown>,
 }
 
 impl Region64 {
@@ -205,7 +217,7 @@ impl AddressSpace {
         let mut pages = Vec::new();
         pages.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
         pages.resize(n, page);
-        self.high64.insert(base, Region64 { kind: Kind64::Private, base, size, pages, file: None });
+        self.high64.insert(base, Region64 { kind: Kind64::Private, base, size, pages, file: None, shows: None });
         Ok(())
     }
 
@@ -221,6 +233,29 @@ impl AddressSpace {
         self.insert64(base, size, Page64::new(PageState::Committed, pag::READ))?;
         self.high64.get_mut(&base).unwrap().kind = kind;
         Ok(base)
+    }
+
+    /// Another view, with an address of its own, of the `size` bytes at
+    /// `addr` of shared memory the process has: Windows' MapViewOfFile,
+    /// which never gives the same address twice. Access `prot`.
+    pub fn view64(&mut self, addr: u32, size: u32, prot: u32) -> Result<u64, VmError> {
+        let r = self.region(addr).ok_or(VmError::InvalidAddress)?;
+        let Backing::Shared(of) = &r.backing else { return Err(VmError::InvalidAddress) };
+        let first = addr - r.base;
+        if of.device || addr % PAGE != 0 || size == 0 || first.checked_add(size).is_none_or(|e| e > of.size) {
+            return Err(VmError::InvalidParameter);
+        }
+        let shown = Shown { of: of.clone(), first: (first / PAGE) as usize };
+        let base = self.place64(size as u64, Kind64::Shared)?;
+        let r = self.high64.get_mut(&base).unwrap();
+        r.pages.fill(Page64::new(PageState::Committed, prot));
+        r.shows = Some(shown);
+        Ok(base)
+    }
+
+    /// The end of a view: true if `base` is one's.
+    pub fn end_view64(&mut self, base: u64) -> bool {
+        self.high64.get(&base).is_some_and(|r| r.kind == Kind64::Shared) && self.release64(base).is_ok()
     }
 
     /// Map `frame` as page `index` of the object [`AddressSpace::place64`]
@@ -332,7 +367,7 @@ impl AddressSpace {
             }
         }
         for (size, pages) in tails {
-            self.high64.insert(end, Region64 { kind: Kind64::Private, base: end, size, pages, file: None });
+            self.high64.insert(end, Region64 { kind: Kind64::Private, base: end, size, pages, file: None, shows: None });
         }
         Ok(())
     }
@@ -380,7 +415,7 @@ impl AddressSpace {
     /// Reserved pages stay reserved, with that access once committed.
     pub fn protect64(&mut self, addr: u64, size: u64, prot: u32) -> Result<(), VmError> {
         let (addr, end) = Self::range64(addr, size)?;
-        let whole = |r: &Region64| r.kind == Kind64::File && addr >= r.base && end <= r.end();
+        let whole = |r: &Region64| matches!(r.kind, Kind64::File | Kind64::Shared) && addr >= r.base && end <= r.end();
         if !self.covered64(addr, end) || self.kernels64(addr, end) && !self.region64(addr).is_some_and(whole) {
             return Err(VmError::InvalidAddress);
         }
@@ -425,11 +460,22 @@ impl AddressSpace {
     /// Free an object, whoever made it (the kernel, or the process ends).
     pub fn release64(&mut self, base: u64) -> Result<(), VmError> {
         let r = self.high64.remove(&base).ok_or(VmError::InvalidAddress)?;
-        if r.kind == Kind64::Foreign {
+        if matches!(r.kind, Kind64::Foreign | Kind64::Shared) {
             for i in 0..r.size / PAGE64 {
                 paging::unmap(self.root, r.base + i * PAGE64);
             }
             self.shootdown();
+            return Ok(());
+        }
+        if r.file_shared() {
+            let mut gone = Vec::new();
+            for at in (0..r.size).step_by(PAGE as usize) {
+                if paging::unmap(self.root, r.base + at).is_some() {
+                    gone.push(at);
+                }
+            }
+            self.shootdown();
+            r.let_go(&gone);
             return Ok(());
         }
         let mut frames = Freed::new(self);
@@ -453,7 +499,7 @@ impl AddressSpace {
         }
         let root = self.root;
         let mut frames = Freed::new(self);
-        let r = self.region64_mut(addr).filter(|r| matches!(r.kind, Kind64::Private | Kind64::File)).ok_or(VmError::InvalidAddress)?;
+        let r = self.region64_mut(addr).filter(|r| matches!(r.kind, Kind64::Private | Kind64::File) || r.kind == Kind64::Shared && flags & pag::DECOMMIT == 0).filter(|r| flags & pag::DECOMMIT == 0 || !r.file_shared()).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE64;
         let last = (addr + size - 1 - r.base) / PAGE64;
         if last >= r.size / PAGE64 {
@@ -462,6 +508,9 @@ impl AddressSpace {
         let mut changed = false;
         for i in first..=last {
             let va = r.base + i * PAGE64;
+            if let Some(s) = r.shows.as_ref().filter(|_| flags & pag::COMMIT != 0) {
+                s.of.pages.lock()[s.first + i as usize] = PageState::Committed;
+            }
             let p = &mut r.pages[i as usize];
             if flags & pag::DECOMMIT != 0 {
                 p.set_state(PageState::Reserved);
@@ -586,9 +635,17 @@ impl AddressSpace {
         if kind == Kind64::Fixed {
             return Fault::Protection;
         }
-        let Some(frame) = phys::alloc_user() else { return Fault::NoMemory };
+        let shown = r.shows.as_ref().map(|s| (s.of.pages.lock()[s.first + i], s.of.frame(s.first + i)));
+        let frame = match shown {
+            None => phys::alloc_user(),
+            Some((PageState::Committed, f)) => f,
+            Some(_) => return Fault::Invalid,
+        };
+        let Some(frame) = frame else { return Fault::NoMemory };
         if !paging::map(root, va, frame, page.bits()) {
-            phys::free(frame);
+            if shown.is_none() {
+                phys::free(frame);
+            }
             return Fault::NoMemory;
         }
         Fault::Resolved
@@ -658,6 +715,16 @@ impl AddressSpace {
         }
         if !self.check64(addr, data.len() as u64, true) {
             return false;
+        }
+        if self.is_file64(addr) {
+            // Not through the page table: it is to be written to the file.
+            let mut va = addr & !(PAGE64 - 1);
+            while va < addr + data.len() as u64 {
+                if let Some(e) = self.resident(va).and_then(|_| paging::entry(self.root, va)) {
+                    paging::set_entry(self.root, va, e | paging::DIRTY);
+                }
+                va += PAGE64;
+            }
         }
         self.copy64(addr, data.len(), |pa, done, n| unsafe {
             core::ptr::copy_nonoverlapping(data[done..].as_ptr(), phys::phys_to_virt(pa), n)

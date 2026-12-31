@@ -162,9 +162,9 @@ pub unsafe extern "stdcall" fn GetVersionExW(info: *mut u32) -> i32 {
 
 /// The highest address a program can use.
 #[cfg(target_arch = "x86")]
-const MAX_ADDRESS: usize = 0x7ffe_ffff;
+pub const MAX_ADDRESS: usize = 0x7ffe_ffff;
 #[cfg(target_arch = "x86_64")]
-const MAX_ADDRESS: usize = 0x7ff_fffe_ffff;
+pub const MAX_ADDRESS: usize = 0x7ff_fffe_ffff;
 
 /// SYSTEM_INFO.
 #[unsafe(no_mangle)]
@@ -212,49 +212,6 @@ pub fn windows_dir() -> Vec<u8> {
         unsafe { os2::DosCreateDir(p.as_ptr(), core::ptr::null_mut()) };
     }
     v
-}
-
-/// USERENV's: the user's profile directory, SHGetFolderPath's
-/// CSIDL_PROFILE. (`size`: characters, with the 0; what is needed if there
-/// is no room.)
-unsafe fn profile_dir(size: *mut u32, put: impl FnOnce(&[u8], u32) -> u32) -> i32 {
-    if size.is_null() {
-        return fail(err::INVALID_PARAMETER, FALSE);
-    }
-    let v = crate::process::env_get(b"USERPROFILE").filter(|v| !v.is_empty()).unwrap_or_else(windows_dir);
-    unsafe {
-        let had = *size;
-        let need = put(&v, had);
-        *size = need;
-        if need > had { fail(err::INSUFFICIENT_BUFFER, FALSE) } else { TRUE }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetUserProfileDirectoryA(_token: usize, buf: *mut u8, size: *mut u32) -> i32 {
-    unsafe {
-        profile_dir(size, |v, had| {
-            if !buf.is_null() && had as usize > v.len() {
-                core::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len());
-                *buf.add(v.len()) = 0;
-            }
-            v.len() as u32 + 1
-        })
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetUserProfileDirectoryW(_token: usize, buf: *mut u16, size: *mut u32) -> i32 {
-    unsafe {
-        profile_dir(size, |v, had| {
-            let w = to_wide(v);
-            if !buf.is_null() && had as usize > w.len() {
-                core::ptr::copy_nonoverlapping(w.as_ptr(), buf, w.len());
-                *buf.add(w.len()) = 0;
-            }
-            w.len() as u32 + 1
-        })
-    }
 }
 
 /// Its path, for the value of WINDIR or SystemRoot; nothing is made.
@@ -834,19 +791,47 @@ pub extern "stdcall" fn SetPriorityClass(_h: u32, _c: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetProcessTimes(_h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+pub unsafe extern "stdcall" fn GetProcessTimes(h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+    let pid = crate::process::GetProcessId(h);
+    if pid == 0 {
+        return FALSE;
+    }
+    // An ended process is not in the kernel's list any more.
+    let (start, end, used) = match crate::win8::times_of(pid) {
+        Some((start, used)) => (start, 0, used),
+        None => (crate::time::now_ft(), crate::time::now_ft(), 0),
+    };
     unsafe {
-        crate::time::put_ft(created, crate::time::now_ft());
-        crate::time::put_ft(exited, 0);
+        crate::time::put_ft(created, start);
+        crate::time::put_ft(exited, end);
         crate::time::put_ft(kernel, 0);
-        crate::time::put_ft(user, crate::time::GetTickCount() as u64 * 10_000);
+        crate::time::put_ft(user, used);
     }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetThreadTimes(h: u32, c: *mut u32, e: *mut u32, k: *mut u32, u: *mut u32) -> i32 {
-    unsafe { GetProcessTimes(h, c, e, k, u) }
+pub unsafe extern "stdcall" fn GetThreadTimes(h: u32, created: *mut u32, exited: *mut u32, kernel: *mut u32, user: *mut u32) -> i32 {
+    let tid = crate::win8::GetThreadId(h);
+    if tid == 0 {
+        return FALSE;
+    }
+    let pid = crate::process::GetCurrentProcessId();
+    let used = crate::win8::thread_time(pid, tid).unwrap_or(0);
+    // When a thread started is not known: its process did before.
+    static START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let mut start = START.load(core::sync::atomic::Ordering::Relaxed);
+    if start == 0 {
+        start = crate::win8::times_of(pid).map_or(0, |t| t.0);
+        START.store(start, core::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe {
+        crate::time::put_ft(created, start);
+        crate::time::put_ft(exited, 0);
+        crate::time::put_ft(kernel, 0);
+        crate::time::put_ft(user, used);
+    }
+    TRUE
 }
 
 #[unsafe(no_mangle)]

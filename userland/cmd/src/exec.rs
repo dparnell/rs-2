@@ -248,6 +248,13 @@ pub fn find_program(sh: &Shell, name: &str) -> Option<String> {
             return Some(p);
         }
     }
+    // A name that no 8.3 file can have: cut to eight letters, as DOS does.
+    // (CONTAINER is CONTAINE.EXE.)
+    let (stem, ext) = name.split_once('.').map_or((name, ""), |(s, e)| (s, e));
+    if stem.len() > 8 && stem.is_ascii() && ext.len() <= 3 && !ext.contains('.') {
+        let short = &stem[..8];
+        return find_program(sh, &if name.contains('.') { alloc::format!("{short}.{ext}") } else { short.into() });
+    }
     None
 }
 

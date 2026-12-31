@@ -82,6 +82,7 @@ mod urlsec;
 mod varfmt;
 mod variant;
 mod varmath;
+mod winrt;
 mod wire;
 
 #[cfg(target_arch = "x86_64")]
