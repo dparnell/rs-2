@@ -156,7 +156,13 @@ fn look(d: &pci::Device, name: &str, io: Mmio) -> bool {
             Ok(v) => bios(name, io, &v, c.family, rom.len()),
             Err(e) => log!("nvgpu {name}: VBIOS of {} bytes not understood: {e:?}", rom.len()),
         },
-        Err(e) => log!("nvgpu {name}: VBIOS not readable: {e:?} (first dwords {:08x} {:08x})", io.r(vbios::PROM), io.r(vbios::PROM + 4)),
+        Err(e) => log!(
+            "nvgpu {name}: VBIOS not readable{}: {e:?} (first dwords {:08x} {:08x})",
+            // The FSP starts GSP-RM without FWSEC.
+            if c.family.boot_path() == BootPath::Fsp { ", and not needed to start this card" } else { "" },
+            io.r(vbios::PROM),
+            io.r(vbios::PROM + 4)
+        ),
     }
     true
 }

@@ -1,7 +1,8 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
 Status: stage 1 of 6, a probe that reads the card and logs what the next
-stages need. It has run on made-up cards only, not on a real one yet.
+stages need. It ran on a real card on 2026-12-31 (an RTX 5070 Laptop, see
+[Results](#results)); no RTX 40 has been tried yet.
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
@@ -73,7 +74,7 @@ After that both are the same: message queues, then GSP-RM's objects.
 
 ## Stages
 
-1. **Probe** (built, not yet run on a card): chip, start-up state, memory
+1. **Probe** (built, run on GB206): chip, start-up state, memory
    size and layout, WPR2, VBIOS, FWSEC and which of its signatures fits.
 2. **GSP-RM starts on Ada**: FWSEC, the Booter, message queues, up to
    GSP-RM's "init done" and its description of the card. Also the way
@@ -91,6 +92,26 @@ Two things not known yet: whether starting GSP-RM disturbs the firmware's
 framebuffer when the same card drives the screen (stage 2 needs a second
 way to see the log, the stick's `BOOT.LOG`), and how much of nouveau's
 interface NVK needs before it draws.
+
+Stage 3 comes before stage 2: the card at hand is a Blackwell one.
+
+## Results
+
+RTX 5070 Laptop (GB206M, 10de:2d58, subsystem f111:000e, Framework Laptop
+16), in a KVM virtual machine, 2026-12-31:
+
+| | |
+|---|---|
+| Chip | GB206, revision a.1 (Linux says a1 too) |
+| Security processor (FSP) | ready, `000000ff` |
+| WPR2 | not set, `7ffffe00 00000000` |
+| Memory | 8151 MB; VGA workspace `0x1fd600000` (register `00000001`), FRTS `0x1fd500000` |
+| Display | present |
+| BARs | 0: 64 MB, 1: 8 GB, 3: 32 MB |
+| VBIOS | not readable: the PROM window starts `ffffc04c ffffffff` |
+
+The VBIOS is not needed here: the FSP starts GSP-RM without FWSEC. Why the
+window does not show it on this card is not known.
 
 ## Testing
 
@@ -131,7 +152,7 @@ work is done over ssh. The card stays with `vfio-pci` until Linux restarts.
 
 `passthrough.sh fake ISO` runs the same VM with a stand-in device behind a
 PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
-steps with a card have not been run yet.
+steps with a card ran the same day.
 
 Stage 1 writes nothing to the card's registers. It may switch on memory
 decoding for a card the firmware left off, and before Blackwell it clears
