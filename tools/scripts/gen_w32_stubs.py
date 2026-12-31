@@ -71,6 +71,9 @@ DLLS = [
     ("UIAUTOMATIONCORE", "uiautomationcore"), ("DXGI", "dxgi"), ("D3D11", "d3d11"),
     ("D2D1", "d2d1"), ("DWRITE", "dwrite"), ("PRNTVPT", "prntvpt"), ("SHCORE", "shcore"),
     ("COMBASE", "runtimeobject"), ("WINDOWS", "windows.data.pdf"),
+    # Devices, sound devices and colour profiles.
+    ("CFGMGR32", "cfgmgr32"), ("HID", "hid"), ("WINUSB", "winusb"),
+    ("MMDEVAPI", "mmdevapi"), ("MSCMS", "mscms"),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,
@@ -157,7 +160,7 @@ def header_types(wanted):
             elif any(w in hmacros for w in words):
                 types[name] = "HRESULT"
             elif words:
-                for w in ("LSTATUS", "NET_API_STATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
+                for w in ("CONFIGRET", "SECURITY_STATUS", "NTSTATUS", "LSTATUS", "NET_API_STATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
                     if w in words:
                         types[name] = w
                         break
@@ -178,8 +181,14 @@ def fail_value(dll, name, ty):
         return 0x80040154
     if ty == "HRESULT":
         return E_NOTIMPL
-    if ty == "NTSTATUS":
+    if ty == "NTSTATUS" and dll in ("POWRPROF", "HID"):
         return 0xC0000002  # STATUS_NOT_IMPLEMENTED
+    if ty == "SECURITY_STATUS" and dll == "NCRYPT":
+        return 0x80090029  # NTE_NOT_SUPPORTED
+    if ty == "CONFIGRET":
+        return 0x20  # CR_CALL_NOT_IMPLEMENTED
+    if dll == "PDH":
+        return 0xC0000BB8  # PDH_CSTATUS_NO_OBJECT: no counters
     if ty == "LSTATUS" or (dll == "ADVAPI32" and name.startswith("Reg") and ty == "LONG"):
         return ERROR_CALL_NOT_IMPLEMENTED
     if ty in ("MMRESULT", "MCIERROR"):
