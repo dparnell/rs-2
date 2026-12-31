@@ -159,7 +159,13 @@ pub fn join(a: &[u8], b: &[u8]) -> Vec<u8> {
 /// The user's profile (USERPROFILE), where the user's folders are;
 /// without one, the Windows directory.
 pub fn profile() -> Vec<u8> {
-    env(b"USERPROFILE").unwrap_or_else(windows_dir)
+    own_profile().unwrap_or_else(windows_dir)
+}
+
+/// USERPROFILE, if it is not only what W32KERN sets for 64-bit programs
+/// (the Windows directory).
+fn own_profile() -> Option<Vec<u8>> {
+    env(b"USERPROFILE").filter(|p| !p.eq_ignore_ascii_case(&windows_dir()))
 }
 
 /// Without USERPROFILE (rs2's own setup: one user, the Workplace Shell's
@@ -168,7 +174,7 @@ pub fn profile() -> Vec<u8> {
 /// installers make show there. None with a USERPROFILE, or before the
 /// shell has made its desktop.
 fn wps_desktop() -> Option<Vec<u8>> {
-    if env(b"USERPROFILE").is_some() {
+    if own_profile().is_some() {
         return None;
     }
     let mut d = 3u32;
@@ -206,7 +212,7 @@ fn program_files() -> Vec<u8> {
 /// The "All Users" profile: beside the user's (the user's own when there
 /// is no USERPROFILE: rs2 has one user).
 fn all_users() -> Vec<u8> {
-    if env(b"USERPROFILE").is_none() {
+    if own_profile().is_none() {
         return profile();
     }
     let p = profile();

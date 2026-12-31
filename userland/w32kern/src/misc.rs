@@ -214,6 +214,49 @@ pub fn windows_dir() -> Vec<u8> {
     v
 }
 
+/// USERENV's: the user's profile directory, SHGetFolderPath's
+/// CSIDL_PROFILE. (`size`: characters, with the 0; what is needed if there
+/// is no room.)
+unsafe fn profile_dir(size: *mut u32, put: impl FnOnce(&[u8], u32) -> u32) -> i32 {
+    if size.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let v = crate::process::env_get(b"USERPROFILE").filter(|v| !v.is_empty()).unwrap_or_else(windows_dir);
+    unsafe {
+        let had = *size;
+        let need = put(&v, had);
+        *size = need;
+        if need > had { fail(err::INSUFFICIENT_BUFFER, FALSE) } else { TRUE }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetUserProfileDirectoryA(_token: usize, buf: *mut u8, size: *mut u32) -> i32 {
+    unsafe {
+        profile_dir(size, |v, had| {
+            if !buf.is_null() && had as usize > v.len() {
+                core::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len());
+                *buf.add(v.len()) = 0;
+            }
+            v.len() as u32 + 1
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetUserProfileDirectoryW(_token: usize, buf: *mut u16, size: *mut u32) -> i32 {
+    unsafe {
+        profile_dir(size, |v, had| {
+            let w = to_wide(v);
+            if !buf.is_null() && had as usize > w.len() {
+                core::ptr::copy_nonoverlapping(w.as_ptr(), buf, w.len());
+                *buf.add(w.len()) = 0;
+            }
+            w.len() as u32 + 1
+        })
+    }
+}
+
 /// Its path, for the value of WINDIR or SystemRoot; nothing is made.
 pub fn windows_path(named: Option<Vec<u8>>) -> Vec<u8> {
     let mut v = match named.filter(|n| n.len() > 2 && n[1] == b':') {

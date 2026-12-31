@@ -120,12 +120,15 @@ pub fn init() {
     // Windows always sets these; programs look there without asking
     // SHGetFolderPath (SBCL's ASDF). Its folders, w32shell/src/pidl.rs.
     let of = |env: &[Vec<u8>], n: &[u8]| env.iter().find(|e| key_of(e).eq_ignore_ascii_case(n)).map(|e| e[key_of(e).len() + 1..].to_vec());
-    let user = of(&env, b"USERPROFILE").filter(|v| !v.is_empty());
+    // (Set to what it is without one, by this for a parent process, it is
+    // as if there were none.)
+    let own = crate::misc::windows_path(of(&env, b"WINDIR").or_else(|| of(&env, b"SystemRoot")));
+    let user = of(&env, b"USERPROFILE").filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case(&own));
     let all = user.as_ref().map(|p| {
         let n = p.iter().rposition(|&c| c == b'\\').filter(|&i| i > 2).unwrap_or(p.len().min(2));
         [&p[..n], b"\\All Users"].concat()
     });
-    let user = user.unwrap_or_else(|| crate::misc::windows_path(of(&env, b"WINDIR").or_else(|| of(&env, b"SystemRoot"))));
+    let user = user.unwrap_or(own);
     let all = all.unwrap_or_else(|| user.clone());
     for (n, base, sub) in [
         (&b"APPDATA"[..], &user, &b"\\Application Data"[..]),
@@ -135,6 +138,10 @@ pub fn init() {
         if of(&env, n).is_none() {
             env.push([n, b"=", base, sub].concat());
         }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if of(&env, b"USERPROFILE").is_none() {
+        env.push([b"USERPROFILE=", &user[..]].concat());
     }
     // A session started maximized or minimized (STARTDATA PgmControl:
     // the desktop starts shortcuts so) is SW_SHOWMAXIMIZED or
@@ -954,7 +961,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         return Some(b"W32KERN");
     }
     match &b[..] {
-        b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
+        b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" | b"USERENV" => Some(b"W32KERN"),
         b"WINMM" | b"MMDEVAPI" => Some(b"W32MM"),
         b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups

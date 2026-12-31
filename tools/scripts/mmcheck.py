@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the sounds MM32.EXE and MM16.EXE played, as QEMU recorded them.
+"""Check the sounds MM32.EXE, MM16.EXE and WASAPI32.EXE played, as QEMU recorded them.
 
     python3 -I tools/scripts/mmcheck.py out.wav            lists the sounds
     python3 -I tools/scripts/mmcheck.py out.wav mm32       checks them
@@ -29,6 +29,10 @@ PLAYS = {
         ("10 MCI, half of it", "mci", [700], 0.22, 0.29),
         ("11 MCI, MIDI", "mci", [523], 0.4, 1.2),
         ("12 MCI, not opened", "mci", [700], 0.47, 0.54),
+    ],
+    "wasapi": [
+        ("1 an event", "play", [440], 0.47, 0.54),
+        ("2 polling", "play", [880], 0.37, 0.44),
     ],
     "mm16": [
         ("1 waveOut, a window", "wave", [440], 3.95, 4.05),

@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c | hlink32.c | keylog32.c | tlsdll.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | wasapi32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c | hlink32.c | keylog32.c | tlsdll.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -107,6 +107,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/POOL32.EXE" "$dir/pool32.c"
     # SIG32: CRYPT32 and WINTRUST; with files, their signatures.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/WASAPI32.EXE" "$dir/wasapi32.c" -lole32
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SIG32.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
     # MKLNK: makes a .lnk through ShellLink (the desktop's shortcuts).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/MKLNK.EXE" "$dir/mklnk.c" -lole32 -luuid
@@ -178,6 +179,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     # GDIP64: GDIP32 for x64.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/GDIP64.EXE" "$dir/gdip64.c" -lgdiplus -lwindowscodecs -lole32 -luuid -lgdi32
     # SIG64: SIG32 (CRYPT32, WINTRUST).
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/WASAPI64.EXE" "$dir/wasapi32.c" -lole32
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SIG64.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
     # MSI64: MSI32; MSIEX64: MSIEXEC for x64 packages.
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/MSI64.EXE" "$dir/msi32.c" -lmsi
