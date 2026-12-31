@@ -95,7 +95,8 @@ interface NVK needs before it draws.
 ## Testing
 
 No emulator has these GPUs and VMware Workstation does not pass one
-through, so a PC started from the stick is the only test.
+through. That leaves a PC started from the stick, which needs Secure Boot
+off, or a virtual machine on Linux (KVM) that is given the real card.
 
 - On the host: `cargo test -p nvhw`.
 - In QEMU: `cargo xtask run --headless --cmdline nvgputest` runs the
@@ -103,6 +104,29 @@ through, so a PC started from the stick is the only test.
 - On a card: `cargo xtask iso --dist --release -o work/rs2-nvidia.iso
   --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
   the `nvgpu` lines of `\RS2\BOOT.LOG` on it.
+- On a card in a virtual machine: `tools/nvidia/passthrough.sh`, below.
+
+### In a virtual machine, with the real card
+
+The PC's Secure Boot can stay on: it checks the Linux host, not what runs in
+the VM. The VM's screen is QEMU's, so the card need not show anything.
+
+1. In the PC's setup, switch on VT-d (Intel) or the IOMMU (AMD).
+2. Start Linux, installed or from a live stick whose loader is signed for
+   Secure Boot (Ubuntu's is), with QEMU and OVMF
+   (`apt install qemu-system-x86 ovmf`).
+3. `tools/nvidia/passthrough.sh check` changes nothing. It says what is
+   missing, and gives the kernel command line that keeps nouveau and NVIDIA's
+   driver off the card.
+4. `sudo tools/nvidia/passthrough.sh run rs2-nvidia.iso` starts rs2 with the
+   card, stops once it is up, and prints the card's lines of the log.
+
+The Linux desktop has to run on another GPU (the processor's own), or the
+work is done over ssh. The card stays with `vfio-pci` until Linux restarts.
+
+`passthrough.sh fake ISO` runs the same VM with a stand-in device behind a
+PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
+steps with a card have not been run yet.
 
 Stage 1 writes nothing to the card's registers. It may switch on memory
 decoding for a card the firmware left off, and before Blackwell it clears
