@@ -79,7 +79,7 @@ pub fn one_queue() -> bool {
 
 // ---- W32KERN, when there is one ----
 
-const NAMES: [&[u8]; 18] = [
+const NAMES: [&[u8]; 20] = [
     b"SetLastError\0",
     b"GetModuleHandleA\0",
     b"FindResourceW\0",
@@ -98,10 +98,12 @@ const NAMES: [&[u8]; 18] = [
     b"SearchPathA\0",
     b"GetStartupInfoA\0",
     b"GetWindowsDirectoryA\0",
+    b"MapViewOfFile\0",
+    b"UnmapViewOfFile\0",
 ];
 
 /// The addresses found: 0 not looked for yet, 1 absent.
-static PROCS: Global<[usize; 18]> = Global::new([0; 18]);
+static PROCS: Global<[usize; 20]> = Global::new([0; 20]);
 
 fn proc_(i: usize) -> Option<usize> {
     // A Windows task has no W32KERN of its own: one a Win32 program has
@@ -237,6 +239,17 @@ pub fn global_free(g: usize) {
     }
     if let Some(f) = kern!(12, fn(usize) -> usize) {
         unsafe { f(g) };
+    }
+}
+
+/// MapViewOfFile (0 without W32KERN) and UnmapViewOfFile.
+pub fn map_view(h: u32, access: u32, off_hi: u32, off_lo: u32, n: usize) -> usize {
+    kern!(18, fn(u32, u32, u32, u32, usize) -> usize).map_or(0, |f| unsafe { f(h, access, off_hi, off_lo, n) })
+}
+
+pub fn unmap_view(p: usize) {
+    if let Some(f) = kern!(19, fn(usize) -> i32) {
+        unsafe { f(p) };
     }
 }
 
