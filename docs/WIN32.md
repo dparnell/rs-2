@@ -738,9 +738,9 @@ had none, its client is laid out inside them, and the frame sends
 WM_NCPAINT after painting its own border. GetWindowDC of a plain window
 is a DC on its `Win32Frame`, in window coordinates, with the client
 clipped out. VCL uses this for BorderWidth, BevelKind and the edges of
-toolbars and action bars (the frame of Delphi's pop-up menus). A PM
-frame's WM_NCCALCSIZE is not asked yet, so a TForm's BorderWidth is
-still ignored. GUI32 checks it.
+toolbars and action bars (the frame of Delphi's pop-up menus). GUI32
+checks it. For windows with a PM frame see "Windows without a frame"
+(stage 3).
 
 **Enhanced metafiles** (emf.rs): CreateEnhMetaFile's DC is a memory DC
 that draws as usual and also records what it is asked as Windows' EMR
@@ -3153,6 +3153,42 @@ OLEPRO32 and IMAGEHLP. The wizard is a CLX (Qt)
 program, and needed two things of W32USER: SetWindowRgn (Qt shapes its
 transparent labels to their text with window regions: PM's window tree
 now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
+
+### Windows without a frame
+
+A window made with WS_POPUP and no caption or border is a plain PM window.
+Most of today's programs that draw their own title bar (winit, Electron,
+Tauri) do it another way: the window keeps the styles of a caption and a
+sizing border, and its WM_NCCALCSIZE leaves the whole window to the client
+area. Since 2026-12-31 W32USER does as Windows does:
+
+- **WM_NCCALCSIZE** is asked of a window with a PM frame whenever the frame
+  places its controls (`nc_format` in wnd.rs, on WM_FORMATFRAME): between
+  WM_NCCREATE and WM_CREATE with a RECT, then with NCCALCSIZE_PARAMS on
+  SWP_FRAMECHANGED and every change of size. The client goes where the
+  program says; the title bar and buttons it covers are hidden, and come
+  back when it no longer does.
+- **Styles.** SetWindowLong(GWL_STYLE) with SWP_FRAMECHANGED changes the
+  border, the title bar and the buttons (`Rs2WinSetFrameFlags`, PMWIN
+  9047). A window made without a frame gets one when its style gains a
+  caption or a sizing border (`make_framed`).
+- **The mouse.** Where WM_NCHITTEST answers HTCAPTION, a border or a
+  button, the messages are WM_NCMOUSEMOVE, WM_NCLBUTTONDOWN and so on, in
+  screen coordinates. DefWindowProc makes WM_SYSCOMMAND SC_MOVE or SC_SIZE
+  of a press there, and maximizes or restores on a double click in the
+  title bar. The same happens when the program sends WM_NCLBUTTONDOWN
+  itself. PM does the moving (`Rs2WinStartDrag`, PMWIN 9046), between
+  WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE.
+
+Not done: WM_MOVING and WM_SIZING, WM_GETMINMAXINFO's limits while sizing,
+Esc to cancel, dragging a maximized window, HTMINBUTTON, HTMAXBUTTON and
+HTCLOSE in DefWindowProc (programs with buttons of their own handle them),
+and WM_NCPAINT for a strip a framed window's program keeps (PM paints it).
+DWM's calls still say that there is no composition, so no shadows.
+
+`FRAME32.EXE` and `FRAME64.EXE` (`frame32.c`) check all of it;
+`python3 -I tools/scripts/frametest.py FRAME32` runs one in a VM and drives
+the mouse.
 
 ### Sound
 
