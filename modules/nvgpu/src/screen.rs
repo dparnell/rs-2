@@ -137,6 +137,7 @@ struct Window {
 pub struct Screen {
     io: Mmio,
     sor: u32,
+    displayport: bool,
     pub timing: Timing,
     core: Mutex<Line>,
     window: SpinLock<Window>,
@@ -187,24 +188,42 @@ fn choose(g: &mut Gsp, p: &Port, forced: Option<(u32, u32)>) -> Result<(Timing, 
     // Awake, then what it can do.
     let _ = aux(g, CLIENT, &disp::aux_write(p.display, 0x600, &[1]));
     let abilities = aux(g, CLIENT, &disp::aux_read(p.display, 0, 16))?;
+    // Repeaters on the way, as on a laptop's USB-C ports.
+    let r = aux(g, CLIENT, &disp::aux_read(p.display, disp::REPEATERS_AT, 8)).unwrap_or_default();
+    let (repeaters, rate, lanes) = disp::repeaters(&r);
+    if repeaters != 0 {
+        aux(g, CLIENT, &disp::aux_write(p.display, disp::REPEATERS_MODE, &[disp::REPEATERS_PASS]))?;
+        aux(g, CLIENT, &disp::aux_write(p.display, disp::REPEATERS_MODE, &[disp::REPEATERS_TRAINED]))?;
+    }
     let mut link = Link::best(&abilities).ok_or_else(|| format!("a link not understood: {abilities:x?}"))?;
+    while repeaters != 0 && (rate != 0 && link.rate > rate || lanes != 0 && link.lanes > lanes) {
+        link = link.worse().ok_or("no link for the repeaters")?;
+    }
     loop {
-        let mut works = false;
-        for _ in 0..3 {
-            match g.control(CLIENT, COMMON, disp::TRAIN, &disp::train_params(p.display, &link)) {
-                Ok(a) => {
-                    works = disp::trained(&a).unwrap_or(false);
+        // The repeater next to the card first, the monitor last.
+        let mut works = true;
+        for target in (0..=repeaters).rev() {
+            let q = disp::train_params(p.display, &link, target, target == 0 && disp::adjusts(&abilities));
+            let (mut refused, mut why) = (0, 0);
+            for _ in 0..3 {
+                let (s, a) = g.control_anyway(CLIENT, COMMON, disp::TRAIN, &q)?;
+                let again;
+                (refused, (why, again)) = (s, disp::trained(&a).map_err(|e| format!("DisplayPort link: {e:?}"))?);
+                // A panel that is not ready says when it will be.
+                if s == 0 || again == 0 {
                     break;
                 }
-                Err(e) => {
-                    log!("nvgpu {}: DisplayPort link: {e}", g.name());
-                    time::sleep_ms(20);
-                }
+                time::sleep_ms(u64::from(again.min(1000)));
+            }
+            if refused != 0 || why != 0 {
+                log!("nvgpu {}: DisplayPort, {} lanes at {} MHz, to {target}: refused {refused:#x}, error {why:#x}", g.name(), link.lanes, link.rate * 270);
+                works = false;
+                break;
             }
         }
         if works {
             let t = all().find(|t| link.carries(t)).ok_or("no timing the link carries")?;
-            log!("nvgpu {}: DisplayPort: {} lanes at {} MHz", g.name(), link.lanes, link.rate * 270);
+            log!("nvgpu {}: DisplayPort: {} lanes at {} MHz, {repeaters} repeaters", g.name(), link.lanes, link.rate * 270);
             return Ok((t, false, Some(link)));
         }
         link = link.worse().ok_or("no DisplayPort link works")?;
@@ -303,6 +322,7 @@ impl Screen {
         Ok(Screen {
             io,
             sor,
+            displayport: output.displayport(),
             timing,
             core: Mutex::new(core),
             window: SpinLock::new(Window { line: window, note: 1, frame: None, leaving: Vec::new() }),
@@ -739,9 +759,10 @@ impl Screen {
         // Room for all the engine may write.
         let v = card.piece(64 << 10, 64 << 10).map_err(|e| format!("checksums: error {e}"))?;
         let frame = 1_000_000 / u64::from(self.timing.millihertz()) + 1;
-        let began = self.core(|c| c.checksums(HEAD, self.sor, Some(v.at())), 0, || true);
+        let from = (!self.displayport).then_some(self.sor);
+        let began = self.core(|c| c.checksums(HEAD, from, Some(v.at())), 0, || true);
         time::sleep_ms(6 * frame);
-        let ended = self.core(|c| c.checksums(HEAD, self.sor, None), 0, || true);
+        let ended = self.core(|c| c.checksums(HEAD, from, None), 0, || true);
         time::sleep_ms(2 * frame);
         let word = |at: usize| card.with_window(v.at() + at as u64, |io, reg| io.r(reg));
         let all: Vec<u32> = (0..8).map(|i| word(start + i * each + output)).collect();

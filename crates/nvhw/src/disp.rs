@@ -141,19 +141,44 @@ pub fn hdmi_params(display: u32) -> Vec<u8> {
     dwords(&[0, display, 1])
 }
 
-/// [`TRAIN`]: a DisplayPort link of this kind.
-pub fn train_params(display: u32, l: &crate::evo::Link) -> Vec<u8> {
+/// [`TRAIN`]: a DisplayPort link of this kind, as far as `target`: the
+/// signal repeaters on the way are 1 and up, the monitor is 0. `adjust`:
+/// the monitor may ask for changes afterwards ([`adjusts`]).
+pub fn train_params(display: u32, l: &crate::evo::Link, target: u32, adjust: bool) -> Vec<u8> {
     const LANES: u32 = 1;
     const RATE: u32 = 1 << 1;
     const ENHANCED: u32 = 1 << 7;
+    const ADJUST: u32 = 1 << 10;
     const REPEATERS: u32 = 1 << 13;
-    let cmd = LANES | RATE | REPEATERS | if l.enhanced { ENHANCED } else { 0 };
-    dwords(&[0, display, cmd, l.lanes | l.rate << 8, 0, 0, 0])
+    let cmd = LANES | RATE | REPEATERS | if l.enhanced { ENHANCED } else { 0 } | if adjust { ADJUST } else { 0 };
+    dwords(&[0, display, cmd, l.lanes | l.rate << 8 | target << 19, 0, 0, 0])
 }
 
-/// The answer to [`TRAIN`]: whether the link works.
-pub fn trained(b: &[u8]) -> Result<bool> {
-    Ok(rd32(b, 16)? == 0)
+/// Whether a monitor's first registers ask for that.
+pub fn adjusts(r: &[u8]) -> bool {
+    r.len() > 3 && r[2] & 0x20 != 0 && r[3] & 0x80 == 0
+}
+
+/// Where the registers of the repeaters are, and that for their mode: they
+/// pass on what they get, or are trained one after the other.
+pub const REPEATERS_AT: u32 = 0xf_0000;
+pub const REPEATERS_MODE: u32 = 0xf_0003;
+pub const REPEATERS_PASS: u8 = 0x55;
+pub const REPEATERS_TRAINED: u8 = 0xaa;
+
+/// From the first eight of those: how many there are, and the most they
+/// take: rate and lanes.
+pub fn repeaters(r: &[u8]) -> (u32, u32, u32) {
+    if r.len() < 5 || r[0] < 0x14 || !r[2].is_power_of_two() {
+        return (0, 0, 0);
+    }
+    (r[2].leading_zeros() + 1, r[1].into(), (r[4] & 0x1f).into())
+}
+
+/// The answer to [`TRAIN`], also to one refused: the errors (0: the link
+/// works), and after how many milliseconds to ask again.
+pub fn trained(b: &[u8]) -> Result<(u32, u32)> {
+    Ok((rd32(b, 16)?, rd32(b, 20)?))
 }
 
 /// [`STREAM`]: how `head`'s picture is packed for `sor`
@@ -252,7 +277,10 @@ mod tests {
         a[57] = 4;
         assert_eq!(assigned(&a, 0x400), Ok(2));
         let l = crate::evo::Link { lanes: 4, rate: 0x14, enhanced: true };
-        assert_eq!(rd32(&train_params(1, &l), 12), Ok(0x1404));
+        assert_eq!(rd32(&train_params(1, &l, 2, true), 12), Ok(2 << 19 | 0x1404));
+        assert_eq!(repeaters(&[0x14, 0x1e, 0x80, 0x55, 4, 0, 0, 0]), (1, 0x1e, 4));
+        assert_eq!(repeaters(&[0x14, 0x1e, 0x10, 0x55, 4, 0, 0, 0]).0, 4);
+        assert_eq!((repeaters(&[0; 8]), repeaters(&[])), ((0, 0, 0), (0, 0, 0)));
         let s = stream_params(1, 2, false, true, (20, 30, 40));
         assert_eq!((s.len(), s[16], s[24], s[28], s[68], s[72], s[76]), (84, 1, 30, 40, 1, 64, 20));
         let o = output(&dwords(&[0, 1, 2, 2, 8, 0, 0, 0])).unwrap();

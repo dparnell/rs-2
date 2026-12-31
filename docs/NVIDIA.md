@@ -3,9 +3,9 @@
 Status: all stages but 2. On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
 OpenGL 4.6 (Zink on it) run on the card, in PM windows and full screen with
 page flips, and the card's own output can be the screen (2026-12-31, see
-[Results](#results)), with `nvgsp` on the kernel command line. No RTX 40 has
-been tried, and **no monitor has been attached to the card yet**: see
-[what that leaves open](#not-tried-without-a-monitor).
+[Results](#results)), with `nvgsp` on the kernel command line. A 4K monitor
+on DisplayPort is found and driven. No RTX 40 has been tried; see also
+[what is open about the screen](#open-about-the-screen).
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
@@ -102,7 +102,7 @@ After that both are the same: message queues, then GSP-RM's objects.
    sync objects) on RS2API 710-712, a fourth kind of GPU in the 3D class,
    NVK with its Rust compiler as NVKVK.DLL. GSP-RM stays up. See
    [Programs](#programs).
-6. **OpenGL and the screen** (built, run on GB206 without a monitor): Zink
+6. **OpenGL and the screen** (built, run on GB206): Zink
    in EGL.DLL, the card's outputs and display modes through GSP-RM, page
    flips. See [OpenGL](#opengl) and [The screen](#the-screen).
 
@@ -185,12 +185,17 @@ frame is presented by NVK's window code, as a Vulkan program's is, so
   thread is in the kernel with interrupts off, and with nothing else to run
   the kernel's clock lost more than half its ticks.
 
-### Not tried without a monitor
+- **DisplayPort.** The best link the monitor offers is tried first, then
+  slower ones. Repeaters on the way (a laptop's USB-C port has one) are
+  switched to be trained one by one, from the card on, before the monitor;
+  without that GSP-RM refuses every link. The timing is the first in the
+  monitor's list that the link carries.
 
-A picture on a real monitor; reading an EDID and choosing from it;
-DisplayPort (link training) and built-in panels; HDMI's extra packets;
-taking over from the firmware's framebuffer on a PC that rs2 runs on
-directly. Not built: HDMI above 340 MHz (4K at 60 Hz without 4:2:0),
+### Open about the screen
+
+Not tried: a monitor on HDMI (its EDID, HDMI's extra packets), built-in
+panels, and taking over from the firmware's framebuffer on a PC that rs2 runs
+on directly. Not built: HDMI above 340 MHz (4K at 60 Hz without 4:2:0),
 compression, DisplayPort hubs, sound over HDMI, several screens, and
 noticing a monitor attached later: it must be there when rs2 starts.
 
@@ -283,6 +288,16 @@ screen (HDMI signal, nothing attached):
 | Checksums of the output | the same picture gives the same one, also after 1024x768 and back; the pointer changes it and leaves no trace |
 | VKDEMO64, GLDEMO64 /SELFTEST /FULL | 0 failures, 110 page flips each; 100 frames in 1651 to 1671 ms |
 | At the end | GSP-RM ended, WPR2 free |
+
+A 4K monitor (AORUS FO32U2) on the laptop's DisplayPort output, 2026-12-31:
+
+| | |
+|---|---|
+| Found | by GSP-RM; EDID read over the side channel |
+| Link | one repeater, 2 lanes at 5.4 GHz (all that arrives there); the monitor reports it locked |
+| Signal | 3840x2160 at 30 Hz: two lanes do not carry 60 |
+| The screen's trial | passed |
+| VKDEMO64, GLDEMO64 /SELFTEST /FULL | 0 failures, 110 page flips each, 100 frames in 3333 to 3339 ms |
 
 ## Testing
 

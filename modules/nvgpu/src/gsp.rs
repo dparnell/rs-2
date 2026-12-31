@@ -443,6 +443,12 @@ impl Gsp {
         }
     }
 
+    /// [`Gsp::control`], with the answer also when it is refused.
+    pub fn control_anyway(&mut self, client: u32, object: u32, request: u32, params: &[u8]) -> Result<(u32, Vec<u8>)> {
+        let m = self.call(rm::CONTROL, &rm::control(client, object, request, params), 5000)?;
+        rm::controlled(&m.data).map(|(s, a)| (s, a.to_vec())).map_err(|e| format!("request {request:#x}: {e:?}"))
+    }
+
     /// Ask an object for something.
     pub fn control(&mut self, client: u32, object: u32, request: u32, params: &[u8]) -> Result<Vec<u8>> {
         let m = self.call(rm::CONTROL, &rm::control(client, object, request, params), 5000)?;

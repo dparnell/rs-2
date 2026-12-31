@@ -214,14 +214,15 @@ impl Commands {
         self.m(0x209c + o, &[1 << 31 | 0xcf | size << 8 | hot.0 << 12 | hot.1 << 20, 0xff | 2 << 8 | 7 << 12]);
     }
 
-    /// Checksums of what leaves `sor`, written to video memory at `to`;
+    /// Checksums of what leaves `sor` (None: what a DisplayPort link is
+    /// given, whose output makes none), written to video memory at `to`;
     /// or no more of them.
-    pub fn checksums(&mut self, head: u32, sor: u32, to: Option<u64>) {
+    pub fn checksums(&mut self, head: u32, sor: Option<u32>, to: Option<u64>) {
         let o = head * 0x800;
         match to {
             Some(a) => {
                 self.m(0x2150 + o, &[hi(a), a as u32 | VIDEO | ENABLE]);
-                self.m(0x2184 + o, &[0x20 | (0x50 + sor) << 12]);
+                self.m(0x2184 + o, &[0x20 | sor.map_or(0x30, |s| 0x50 + s) << 12]);
             }
             None => {
                 self.m(0x2184 + o, &[0]);
