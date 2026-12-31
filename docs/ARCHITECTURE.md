@@ -842,6 +842,13 @@ memory's per-CPU page-table copies pick up page directories added above
 1 GB on the first fault there, as they do below. `cargo xtask run --mem
 SIZE` sets QEMU's memory (512 MB by default).
 
+**A DLL's own data.** Every process has its own copy of a DLL's writable
+objects, and all of a Windows DLL is such (its sections share 64 KB
+objects). The copy is not made when the DLL is loaded: the region refers to
+the object's original contents (`Region::contents`, vm.rs), and a page is
+filled from them at its first touch. A Chromium process, whose libcef.dll
+has 260 MB, so holds 15 MB instead of 320.
+
 ### Processor time and memory of processes
 
 `api/procinfo.rs` counts processor time in time-stamp counter cycles: at
@@ -853,7 +860,8 @@ Memory is counted when asked: the private regions' committed pages, those
 in memory and in the swap file by a walk of the page tables, 16 MB of
 addresses at a time so that the address space's lock is not held long.
 `Rs2QueryProcessInfo` and `Rs2QueryThreadInfo` (PM.md) give both to the
-Task Manager.
+Task Manager. Ctrl+Alt+F12 writes every process's memory to the serial log,
+with its list of threads.
 
 ## Power management
 

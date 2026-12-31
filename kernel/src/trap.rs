@@ -1,6 +1,6 @@
 //! Trap dispatch: exceptions, IRQs and the API gate.
 
-use crate::arch::idt::{TrapFrame, API_VECTOR};
+use crate::arch::idt::{TrapFrame, API_VECTOR, SYSCALL_VECTOR};
 use crate::arch::read_cr2;
 
 pub const EXCEPTION_NAMES: [&str; 32] = [
@@ -19,7 +19,17 @@ pub const IRQ_BASE: u64 = 0x20;
 pub extern "C" fn dispatch(f: &mut TrapFrame) {
     use crate::smp;
     let user = f.from_user();
-    match f.vector {
+    let vector = f.vector;
+    match vector {
+        // A Linux program's own ways into the kernel (docs/LINUX.md): it
+        // has no others.
+        v if user && (v < 32 || v == API_VECTOR as u64 || v == SYSCALL_VECTOR) && crate::linux::enter(f) => {}
+        // `syscall` in any other program.
+        SYSCALL_VECTOR => {
+            f.vector = 6;
+            f.rip = f.rip.wrapping_sub(2);
+            crate::task::user_exception(f);
+        }
         v if v < 32 => {
             if user {
                 let t = crate::fs::iostat::begin();

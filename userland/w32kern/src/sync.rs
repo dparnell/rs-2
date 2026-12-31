@@ -781,6 +781,25 @@ pub extern "stdcall" fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32 
     }
 }
 
+/// Rs2W32QuerySemaphore(h, out), for NTDLL's NtQuerySemaphore: its count
+/// and the most that can be.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32QuerySemaphore(h: u32, out: *mut [i32; 2]) -> i32 {
+    let shared = with_shared(h, crate::shared::SEMAPHORE, |s| crate::shared::update(s, |e| Some([e.state, e.max])));
+    let v = match shared {
+        Some(v) => v.flatten(),
+        None => handles::waitable(h).and_then(|o| {
+            o.update(|k| match k {
+                Kind::Semaphore { count, max } => Some([*count, *max]),
+                _ => None,
+            })
+        }),
+    };
+    let Some(v) = v else { return fail(err::INVALID_HANDLE, FALSE) };
+    unsafe { *out = v };
+    TRUE
+}
+
 // ---- Critical sections ----
 
 /// CRITICAL_SECTION: DebugInfo, LockCount (-1 free), RecursionCount,
@@ -1201,6 +1220,11 @@ pub fn thread_context(h: u32, ctx: *mut u8, set: bool) -> i32 {
 pub extern "stdcall" fn ResumeThread(h: u32) -> u32 {
     if let Some(prev) = crate::debug::suspend(h, false) {
         return prev;
+    }
+    // The first thread of a process CreateProcess started (its handle is
+    // the process's): CREATE_SUSPENDED does not hold it, it runs already.
+    if handles::waitable(h).is_some_and(|o| o.read(|k| matches!(k, Kind::Process { .. }))) {
+        return 1;
     }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
     suspend_count(t, 1)

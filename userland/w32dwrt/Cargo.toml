@@ -1,13 +1,13 @@
 [package]
-name = "w32dwrit-dll"
-description = "W32DWRIT.DLL: DWRITE of rs2's Win32 layer: the fonts there are (docs/WIN64.md)"
+name = "w32dwrt-dll"
+description = "W32DWRT.DLL: DWRITE of rs2's Win32 layer: DirectWrite (docs/WIN32.md)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 autolib = false
 
 [[bin]]
-name = "w32dwrit"
+name = "w32dwrt"
 path = "src/lib.rs"
 
 [dependencies]

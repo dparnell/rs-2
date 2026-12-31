@@ -9,7 +9,7 @@ Windows programs are tested locally.
 
 The first goal is programs written for Windows XP x64 to Windows 7:
 console tools, then GUI programs of the PuTTY and 7-Zip kind. Current
-programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX-512
+programs that need Direct3D 11, Direct2D, WinRT or AVX-512
 are not part of this plan ("Not in this plan").
 
 ## What there is to build on
@@ -186,8 +186,18 @@ a 64 KB tile below 512 MB for each thread.)
 
 MapViewOfFile of a file on disk is a view above 4 GB that the kernel fills
 as it is touched (`kernel/src/vmfile.rs`), so that a file of a gigabyte
-costs only what is read of it. ReadFile and WriteFile see what a program
-wrote into a view and the other way round. RS2API, 64-bit programs only:
+costs only what is read of it. The pages belong to the file: all processes
+that map it have the same ones, so what one writes the others see at once,
+and locks in such memory work (boost::interprocess, by which IntelliJ and
+its browser hand each other pictures). ReadFile and WriteFile see what a
+program wrote into a view and the other way round.
+
+A view of shared memory (a mapping of the paging file) is at one address
+in all processes, below 4 GB. When a program maps the same memory again,
+the second view gets an address of its own above 4 GB (Rs2MapShared):
+Chromium keeps its views by address.
+
+RS2API, 64-bit programs only:
 
 | No. | Call |
 |-----|------|
@@ -195,6 +205,14 @@ wrote into a view and the other way round. RS2API, 64-bit programs only:
 | 730 | `Rs2SyncFile(pv, cb)`: writes back what was changed there |
 | 731 | `Rs2UnmapFile(pv, cb)`: the view goes |
 | 732 | `Rs2FsChanges`: what has changed below a directory, for ReadDirectoryChangesW |
+| 738 | `Rs2MapShared(ppv, addr, cb, prot)`: another view of shared memory the process has; Rs2UnmapFile ends it |
+
+Two more are for all programs: 737, `Rs2DupFileHandle(pidFrom, hf, pidTo,
+phfNew)`, a file handle for another process, and 739, `ULONG Rs2MemBase(pid,
+addr)`, the start of the memory object that `addr` is in (0: none; pid 0:
+the caller). VirtualQuery has to tell that, and DosQueryMem only says
+whether an address is one: a question about the last page of a DLL of
+260 MB took 60,000 calls.
 
 ### Programs with large sections
 
@@ -577,8 +595,8 @@ failed (the dialog class was not there yet), and the PM server sent
 programs WM_DRAWITEM with an address in its own stack (GUI32 crashed on it
 now and then).
 
-KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, 72 checks
-each.
+KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, among 103
+and 96 checks.
 
 ReadDirectoryChangesW (`w32kern/src/dirwatch.rs`) came after: the kernel
 keeps a log of the last 4096 changes to files from the first look at it on
@@ -606,8 +624,39 @@ with the Java 25 it comes with. It needs 6 GB of memory.
 Checked in QEMU: the start, opening a folder, the editor with syntax
 colours and code analysis, saving, a JDK added from disk, building a Java
 project and running it with its output in the Run window, debugging it (a
-breakpoint, the stack and variables, a step, resuming), leaving the IDE
-with Alt+F4.
+breakpoint, the stack and variables, a step, resuming), the terminal (a
+prompt, `dir` with a long listing, a Java program, Ctrl+C, another window
+size, `exit`), leaving the IDE with Alt+F4, and the built-in browser: the
+preview beside a Markdown file with its links, and an HTML page with a
+script and SVG (View, Open in Browser, IDE Browser).
+
+**The terminal** needs one setting: Settings, Tools, Terminal, Shell path:
+`cmd.exe`. IntelliJ's own choice on Windows is always `powershell.exe`,
+which rs2 does not have, and the tab then stays empty. (The drop-down
+beside the tabs offers only shells it finds on the PATH inside
+`%SystemRoot%`, so not rs2's CMD.)
+
+**The built-in browser** is Chromium 150 (JCEF) in processes of its own
+(`cef_server.exe`), which hand the IDE their pictures through shared
+memory. The IDE gives it a time to start, too short for an emulated
+processor: there add
+`-Dide.browser.jcef.out-of-process.startup_test.timeout_sec=900` with Help,
+Edit Custom VM Options. In QEMU without hardware virtualization a preview
+comes some 17 minutes after the IDE's start. With it open, 1.9 of 6 GB of
+memory were free.
+
+It finds rs2's sound devices (WASAPI). Checked with the same Chromium
+outside the IDE: a page's 440 Hz tone is in QEMU's recording, with gaps,
+because the emulated processor is late with it. In the IDE itself no sound
+was heard in QEMU: Chromium waits 10 seconds for the sound device and then
+plays to none, and there it always took longer.
+
+**Leaving with a terminal open**: the IDE first asks how many programs the
+terminal's console has (AttachConsole and GetConsoleProcessList, in a small
+Java program of its own). It waits 5 seconds for the answer, a fixed time,
+and if it is late the IDE stays open. In QEMU without hardware
+virtualization it is late: close the terminal's tab first. With the time
+made longer in a test copy, the IDE ended as it should.
 
 What it needed of rs2, for other programs of this size:
 
@@ -619,7 +668,14 @@ What it needed of rs2, for other programs of this size:
   AF_UNIX sockets, the AFD driver's polls (Java's selectors, wepoll),
   overlapped sockets with AcceptEx ("Winsock" in [WIN32.md](WIN32.md));
 - Vista's file dialogs (IFileOpenDialog), QISearch;
-- a DLL's thread-local data in threads that were there before it.
+- a DLL's thread-local data in threads that were there before it;
+- pseudo consoles ("The console" in [WIN32.md](WIN32.md)) for the terminal,
+  and for its emulator (libghostty-vt, written in Zig) NTDLL's own memory
+  and file calls and C99's float functions;
+- for Chromium, a DLL of 260 MB in ten processes without ten copies (a
+  DLL's own data, in [ARCHITECTURE.md](ARCHITECTURE.md)), shared memory
+  that stays until a process is gone, DirectWrite, and connect as Windows
+  does it.
 
 Running it in QEMU without hardware virtualization: use
 `-accel tcg,thread=single`. With one host thread for each processor QEMU
@@ -631,26 +687,24 @@ host's, and starting the IDE takes minutes.
 
 Known gaps:
 
-- The web browser inside the IDE (JCEF, Chromium) does not start; the IDE
-  reports "IDE error occurred" once and goes on. Previews of Markdown and
-  HTML need it.
-- The terminal's tab opens and stays empty: its helper (winpty) reads the
-  screen of a hidden console window, which needs CreateConsoleScreenBuffer
-  and its kin.
-- The background program for JetBrains accounts (jetbrainsd) starts but
-  does not answer the IDE, which gives up after ten tries.
-- `air-ide` (JetBrains' AI features) wants SHCORE.DLL, which rs2 does not
-  have.
+- The browser draws without the graphics card: Chromium's ANGLE wants
+  Direct3D 11, and its GPU process ends and leaves the work to the
+  processor. It asks KERNEL32.DLL's version resource which Windows it is
+  on, and rs2 answers a Chromium with Windows 10's; it refuses 7.
+- The background program for JetBrains accounts (jetbrainsd) runs and
+  answers its launcher. The IDE's first question to it failed with a socket
+  error; no later one is in the log, so whether the two talk is not known.
 - Nothing that needs a JetBrains account or a subscription was tried, and
   no Git, Maven or Gradle.
 
 ## ArtCraft
 
 [ArtCraft](https://getartcraft.com/)'s programs are written in Rust with
-egui, winit and wgpu. Tried on 2026-12-31: the launcher 0.21.3 and
-GridCraft 0.20.0 (a spreadsheet), the x64 portable zips. Both start,
-draw, take input and end properly. They run from a folder; nothing is
-installed.
+egui, winit and wgpu. Tried on 2026-12-31: the launcher 0.21.3 (the x64
+portable zip) and all 18 official apps, from their x64 zips or packages.
+All of them start and draw. The launcher downloads, checks, installs,
+opens and changes the version of apps. How much of each app was tried is
+below.
 
 wgpu wants Direct3D 12 or OpenGL. The programs try one after the other
 and end with "software OpenGL": W32GL, which is Mesa's llvmpipe. A
@@ -663,17 +717,31 @@ Checked:
   command line, the question before closing, saving then.
 - The launcher: the list of apps and of fonts (over HTTPS, with the
   server's certificate checked), the search, the settings, its own close
-  button. **Installing an app or a font was not tried**, nor the
-  other apps (PhotoCraft, VectorCraft, FilmCraft, ...).
+  button.
+- The launcher's Install, Open, "Choose version" (0.4.0 back to 0.3.0 with
+  its helper program, which runs "as administrator", and forward again)
+  and Uninstall, on a system installed on JFS. Installing a font was not
+  tried, nor the community's apps.
+- The other apps only as far as their first window: AniCraft, CADCraft,
+  Craft Anything, DeckCraft, DesignCraft, EffectCraft, FigCraft,
+  FilmCraft, LightCraft, MaterialCraft, PDFCraft, PhotoCraft, SoundCraft,
+  StencilCraft, TextureCraft, VectorCraft, WordCraft. FilmCraft's music
+  is heard. PhotoCraft and FilmCraft put pictures together on the
+  processor: their own choice with software OpenGL.
+
+An installation takes one to three minutes in QEMU on a Mac: the launcher
+draws its moving bar with llvmpipe on the same four emulated processors.
+`MSIEX64 /i` alone is much faster: five VMs side by side installed and
+removed all 18 packages in under three minutes, and nothing was left
+(`C:\Program Files`, the Start menu).
 
 What they needed, all of it for any program built with these crates:
 
-- Stub DLLs for DXGI, D3D11, D2D1, UIAUTOMATIONCORE, SHCORE and the
-  Windows Runtime: the import table names them, and the programs go on
+- Stub DLLs for DXGI, D3D11, D2D1, UIAUTOMATIONCORE and the Windows
+  Runtime: the import table names them, and the programs go on
   when the calls fail.
-- **DWRITE** (W32DWRIT.DLL): the font collection only: families, faces,
-  names, files and font tables, from \PSFONTS and \WIN32\FONTS. No text
-  layout, no drawing. `SET W32WIC=1` traces it.
+- **DWRITE** (W32DWRT.DLL; WIN32.md, "DirectWrite"): the fonts there are,
+  with their names, files and tables.
 - **RedrawWindow(RDW_INTERNALPAINT)**: a WM_PAINT with nothing invalid,
   once the queue is empty. winit's loop is made of them. BeginPaint sends
   no WM_ERASEBKGND then, or its hidden window would paint for ever.
@@ -685,6 +753,20 @@ What they needed, all of it for any program built with these crates:
   when the time is over.
 - **CRYPT32** for web servers: WIN32.md, "Web servers' certificates".
 - ImpersonateAnonymousToken (the clipboard crate, arboard, calls it).
+- **OpenGL chosen for them**: a Win64 program gets `WGPU_BACKEND=gl` unless
+  CONFIG.SYS or the command line sets it. Without it some of the apps gave
+  up at Direct3D.
+- **Programs of 100 to 400 MB** are loaded above 512 MB; below, they left
+  no room for PM's shared memory.
+- **WASAPI** (cpal): WIN32.md, "Sound".
+- **Signatures**: the launcher installs nothing whose Authenticode
+  signature WinVerifyTrust does not accept, with time stamp and
+  revocation: WIN32.md, "Signatures".
+- **Windows Installer's keys**: before it changes a version the launcher
+  looks in `HKLM\SOFTWARE\Classes\Installer` for who the app is installed
+  for. W32MSI writes `Products` and `UpgradeCodes` there.
+- PathCchStripPrefix, GetTimeZoneInformationForYear, GetUserProfileDirectory
+  and USERPROFILE, about fifty of C99's mathematical functions.
 
 RUST32 and RUST64 (`userland/win32test/rust32.c`) check these.
 
@@ -697,9 +779,11 @@ Open:
   styles after the window is made.
 - On a FAT drive C: the programs cannot make their folders with long names
   under \WIN32 ("Flatpak apps won't see version choices" in the
-  launcher's log). An HPFS or JFS drive was not tried.
-- Input methods, screen readers (UI Automation) and the monitor's own DPI
-  are stubs.
+  launcher's log), and installing fails. Use JFS.
+- A second start of CADCraft does not find the first (it listens on an
+  AF_UNIX socket, which rs2 has not).
+- The launcher's desktop notifications fail (Windows Runtime).
+- Input methods and screen readers (UI Automation) are stubs.
 
 ## Risks
 
@@ -716,7 +800,9 @@ Open:
 
 ## Not in this plan
 
-- Direct3D, Direct2D, DirectWrite, DXGI, UI Automation, WinRT.
+- Direct3D, Direct2D, DXGI, UI Automation, WinRT: their DLLs are stubs, so
+  that programs which can do without them start. DirectWrite is there in
+  part ([WIN32.md](WIN32.md#directwrite)).
 - 64-bit .NET, and 64-bit Office or Visual Studio.
 - AVX-512: the kernel leaves it off, and programs are told it is not there.
 - Drivers and the native NT API, as for Win32.

@@ -159,6 +159,8 @@ impl<D: BlockDevice> Volume<D> {
             }
             own.set(start, n);
         };
+        // Files whose size goes beyond their sectors.
+        let mut short: Vec<(String, u32)> = Vec::new();
         let mut stack: Vec<(u32, String)> = vec![(self.root, String::new())];
         let mut seen = 0u32;
         while let Some((fno, path)) = stack.pop() {
@@ -253,6 +255,11 @@ impl<D: BlockDevice> Volume<D> {
                             claim(self, &mut own, &mut r, e.fnode, 1, &name);
                             match self.read_fnode(e.fnode).and_then(|ff| self.tree_of(&ff, fnode::BTREE)) {
                                 Ok((ext, als)) => {
+                                    let have = ext.last().map_or(0, |x| x.file as u64 + x.len as u64) * SECTOR as u64;
+                                    if e.size as u64 > have {
+                                        r.problems.push(format!("{path}\\{name}: {} bytes, but sectors for {have}", e.size));
+                                        short.push((format!("{path}\\{name}"), have as u32));
+                                    }
                                     for x in ext {
                                         claim(self, &mut own, &mut r, x.disk, x.len, &format!("{path}\\{name}"));
                                         r.file_sectors += x.len as u64;
@@ -327,6 +334,14 @@ impl<D: BlockDevice> Volume<D> {
                 self.write_secs(SPARE_LBA, &sp)?;
             }
             self.cache = None;
+            for (path, have) in short {
+                let mut e = self.lookup(path.trim_start_matches('\\'))?;
+                e.size = have;
+                self.update_entry(&e)?;
+                let mut f = self.read_fnode(e.fnode)?;
+                wr32(&mut f, fnode::FILE_SIZE, have);
+                self.write_secs(e.fnode, &f)?;
+            }
         }
         Ok(r)
     }

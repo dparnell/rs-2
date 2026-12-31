@@ -143,6 +143,10 @@ trap_return:
 .global trap_return_segs
 trap_return_segs:
     mov rax, [rsp + 3*8]
+    // A Linux program (linux::return_work): no selectors, but the 64-bit
+    // bases of FS and GS in their slots.
+    bt rax, 32
+    jc 7f
     mov ds, ax
     mov rax, [rsp + 2*8]
     mov es, ax
@@ -150,6 +154,21 @@ trap_return_segs:
     mov fs, ax
     mov rax, [rsp + 0*8]
     mov gs, ax
+    jmp trap_return_segs_end
+7:
+    xor eax, eax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ecx, 0xc0000100
+    mov eax, [rsp + 1*8]
+    mov edx, [rsp + 1*8 + 4]
+    wrmsr
+    mov ecx, 0xc0000101
+    mov eax, [rsp + 0*8]
+    mov edx, [rsp + 0*8 + 4]
+    wrmsr
 .global trap_return_segs_end
 trap_return_segs_end:
 1:
@@ -189,6 +208,98 @@ trap_return_iret2:
 "#,
     dispatch = sym crate::trap::dispatch,
 );
+
+// `syscall` (docs/LINUX.md): the same frame as an interrupt's, vector
+// SYSCALL_VECTOR. SFMASK has turned interrupts off. From compatibility mode
+// (which only AMD's CPUs allow) it is never a Linux program: the 32-bit
+// entry differs in the CS it notes.
+global_asm!(
+    r#"
+.section .text
+.global syscall_entry
+.global syscall_entry32
+syscall_entry32:
+    swapgs
+    mov gs:[{scratch}], rsp
+    mov rsp, gs:[{stack}]
+    push {ds}
+    push qword ptr gs:[{scratch}]
+    push r11
+    push {cs32}
+    jmp 1f
+syscall_entry:
+    swapgs
+    mov gs:[{scratch}], rsp
+    mov rsp, gs:[{stack}]
+    push {ds}
+    push qword ptr gs:[{scratch}]
+    push r11
+    push {cs}
+1:
+    push rcx
+    push 0
+    push {vector}
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    xor eax, eax
+    mov ax, ds
+    push rax
+    mov ax, es
+    push rax
+    mov ax, fs
+    push rax
+    mov ax, gs
+    push rax
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov rdi, rsp
+    cld
+    call {dispatch}
+    jmp trap_return
+"#,
+    scratch = const crate::smp::SYSCALL_SCRATCH,
+    stack = const crate::smp::SYSCALL_STACK,
+    ds = const gdt::USER_DS,
+    cs = const gdt::USER_CS64,
+    cs32 = const gdt::USER_CS,
+    vector = const SYSCALL_VECTOR,
+    dispatch = sym crate::trap::dispatch,
+);
+
+/// The vector `syscall` shows up with (no interrupt has it).
+pub const SYSCALL_VECTOR: u64 = 0x100;
+
+/// Turn the `syscall` instruction on, on this CPU.
+pub fn init_syscall() {
+    unsafe extern "C" {
+        fn syscall_entry();
+        fn syscall_entry32();
+    }
+    use super::{rdmsr, wrmsr};
+    unsafe {
+        // Kernel CS and SS (SS is CS + 8). `sysret` is not used.
+        wrmsr(0xc000_0081, (KERNEL_CS as u64) << 32);
+        wrmsr(0xc000_0082, syscall_entry as *const () as u64);
+        wrmsr(0xc000_0083, syscall_entry32 as *const () as u64);
+        // Off on entry: TF, IF, DF, IOPL, NT, RF, AC.
+        wrmsr(0xc000_0084, 0x57700);
+        wrmsr(0xc000_0080, rdmsr(0xc000_0080) | 1);
+    }
+}
 
 unsafe extern "C" {
     static trap_stubs: u8;
@@ -287,6 +398,7 @@ pub fn init() {
     set_gate(4, 3, 0);
     set_gate(API_VECTOR, 3, 0);
     load();
+    init_syscall();
 }
 
 pub fn load() {

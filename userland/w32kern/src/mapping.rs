@@ -28,6 +28,9 @@ pub struct Mapping {
     shared: u32,
     /// SEC_IMAGE.
     image: bool,
+    /// The handle has no FILE_MAP_WRITE: Chromium passes such to its
+    /// renderers, and makes sure that no writable one can be had of it.
+    pub read_only: bool,
 }
 
 /// This process' shared memory: (address, the mappings of it). Memory
@@ -36,26 +39,34 @@ pub struct Mapping {
 /// cache of toolbar pictures they use twice).
 static SHARED: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
 
-/// A mapping of shared memory.
-fn shared_mapping(p: *mut u8, size: u32) -> Mapping {
-    let a = p as u32;
-    SHARED.with(|v| match v.iter_mut().find(|e| e.0 == a) {
-        Some(e) => e.1 += 1,
-        None => v.push((a, 1)),
-    });
-    Mapping { hf: None, size, shared: a, image: false }
+/// A mapping of the shared memory that `get` gets. Getting and counting are
+/// one step: between them another thread could let the same memory's last
+/// mapping go, and the memory with it.
+fn shared_mapping(size: u32, get: impl FnOnce() -> Option<*mut u8>) -> Option<Mapping> {
+    let a = SHARED.with(|v| {
+        let a = get()? as u32;
+        match v.iter_mut().find(|e| e.0 == a) {
+            Some(e) => e.1 += 1,
+            None => v.push((a, 1)),
+        }
+        Some(a)
+    })?;
+    Some(Mapping { hf: None, size, shared: a, image: false, read_only: false })
 }
 
-/// A mapping goes: whether it was the last of its memory.
-fn let_go(a: u32) -> bool {
+/// A mapping goes, and with the last one the memory, unless `kept`.
+pub fn let_go(a: u32, kept: bool) {
     SHARED.with(|v| {
-        let Some(i) = v.iter().position(|e| e.0 == a) else { return true };
-        v[i].1 -= 1;
-        if v[i].1 == 0 {
+        if let Some(i) = v.iter().position(|e| e.0 == a) {
+            v[i].1 -= 1;
+            if v[i].1 != 0 {
+                return;
+            }
             v.remove(i);
-            return true;
         }
-        false
+        if !kept {
+            unsafe { os2::DosFreeMem(a as *mut u8) };
+        }
     })
 }
 
@@ -64,12 +75,40 @@ impl Mapping {
     pub fn memory(&self) -> Option<(u32, u32)> {
         (self.shared != 0).then_some((self.shared, self.size))
     }
+
+    /// Its file and size, if it is of one (and not an image's).
+    pub fn of_file(&self) -> Option<(u32, u32)> {
+        self.hf.filter(|_| !self.image).map(|hf| (hf, self.size))
+    }
+
+    /// Another mapping of the same, for reading only.
+    pub fn for_reading(&self) -> Option<Mapping> {
+        let mut m = match self.hf {
+            None => shared_mapping(self.size, || Some(self.shared as *mut u8))?,
+            Some(hf) => {
+                let mut dup = 0xffff_ffffu32;
+                if unsafe { os2::DosDupHandle(hf, &mut dup) } != 0 {
+                    return None;
+                }
+                Mapping { hf: Some(dup), size: self.size, shared: 0, image: self.image, read_only: false }
+            }
+        };
+        m.read_only = true;
+        Some(m)
+    }
 }
 
-/// The parent's mapping of shared memory.
-pub fn inherited(a: u32, size: u32) -> Option<Mapping> {
+/// Another process's mapping of shared memory.
+pub fn inherited(a: u32, size: u32, read_only: bool) -> Option<Mapping> {
     let p = a as *mut u8;
-    (unsafe { os2::DosGetSharedMem(p, os2::PAG_READ | os2::PAG_WRITE) } == 0).then(|| shared_mapping(p, size))
+    let mut m = shared_mapping(size, || (unsafe { os2::DosGetSharedMem(p, os2::PAG_READ | os2::PAG_WRITE) } == 0).then_some(p))?;
+    m.read_only = read_only;
+    Some(m)
+}
+
+/// A mapping of the file `hf`, which is this process's own already.
+pub fn of_handle(hf: u32, size: u32, read_only: bool) -> Mapping {
+    Mapping { hf: Some(hf), size, shared: 0, image: false, read_only }
 }
 
 impl Drop for Mapping {
@@ -77,8 +116,8 @@ impl Drop for Mapping {
         if let Some(hf) = self.hf {
             unsafe { os2::DosClose(hf) };
         }
-        if self.shared != 0 && let_go(self.shared) {
-            unsafe { os2::DosFreeMem(self.shared as *mut u8) };
+        if self.shared != 0 {
+            crate::dup::let_go_memory(self.shared);
         }
     }
 }
@@ -102,6 +141,17 @@ mod high {
         fn Rs2SyncFile(p: usize, cb: usize) -> u32;
         #[link_name = "RS2API.731"]
         fn Rs2UnmapFile(p: usize, cb: usize) -> u32;
+        #[link_name = "RS2API.738"]
+        fn Rs2MapShared(p: *mut usize, addr: u32, cb: u32, prot: u32) -> u32;
+    }
+    /// One more view of shared memory.
+    pub fn again(addr: u32, len: u32, write: bool) -> Result<usize, u32> {
+        let mut p = 0;
+        let prot = if write { os2::PAG_READ | os2::PAG_WRITE } else { os2::PAG_READ };
+        match unsafe { Rs2MapShared(&mut p, addr, len, prot) } {
+            0 => Ok(p),
+            e => Err(e),
+        }
     }
     pub fn map(hf: u32, off: u32, len: u32, write: bool, copy: bool) -> Result<usize, u32> {
         let mut p = 0;
@@ -157,6 +207,12 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, sa: usize, prot: u32, 
     handles::with_sa(unsafe { create(h, prot, size_hi, size_lo, name) }, sa)
 }
 
+/// The shared memory of a name, if there is some.
+fn named(n: &[u8]) -> Option<*mut u8> {
+    let mut p: *mut u8 = core::ptr::null_mut();
+    (unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } == 0).then_some(p)
+}
+
 unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> usize {
     if size_hi != 0 {
         return fail(err::NOT_ENOUGH_MEMORY, 0);
@@ -171,23 +227,26 @@ unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8)
         // commit (MAPI's shared heap: whoever finds it reserved sets it up).
         let commit = if prot & SEC_RESERVE != 0 { 0 } else { os2::PAG_COMMIT };
         let flags = os2::PAG_READ | os2::PAG_WRITE | commit;
-        if name.is_null() {
-            if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), size_lo, flags | OBJ_GETTABLE | OBJ_GIVEABLE) } != 0 {
-                return fail(err::NOT_ENOUGH_MEMORY, 0);
-            }
-        } else {
-            let n = shared_name(unsafe { crate::cstr(name) });
-            if unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } == 0 {
-                let m = shared_mapping(p, size_lo);
-                let r = handles::add(Obj::Mapping(Arc::new(m)));
-                crate::set_error(ERROR_ALREADY_EXISTS);
-                return crate::handle(r);
-            }
-            if unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags) } != 0 {
-                return fail(err::NOT_ENOUGH_MEMORY, 0);
-            }
+        let n = (!name.is_null()).then(|| shared_name(unsafe { crate::cstr(name) }));
+        let mut existed = false;
+        // (Another process may make or free the name's memory between the
+        // two calls.)
+        let m = shared_mapping(size_lo, || match &n {
+            None => (unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), size_lo, flags | OBJ_GETTABLE | OBJ_GIVEABLE) } == 0).then_some(p),
+            Some(n) => (0..100).find_map(|_| {
+                if let Some(p) = named(n) {
+                    existed = true;
+                    return Some(p);
+                }
+                (unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags) } == 0).then_some(p)
+            }),
+        });
+        let Some(m) = m else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
+        let h = handles::add(Obj::Mapping(Arc::new(m)));
+        if existed {
+            crate::set_error(ERROR_ALREADY_EXISTS);
         }
-        return crate::handle(handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size_lo)))));
+        return crate::handle(h);
     }
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, 0) };
     let mut dup = 0xffff_ffffu32;
@@ -206,7 +265,7 @@ unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8)
         // ERROR_FILE_INVALID: an empty file cannot be mapped.
         return fail(1006, 0);
     }
-    crate::handle(handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0 }))))
+    crate::handle(handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0, read_only: false }))))
 }
 
 #[unsafe(no_mangle)]
@@ -221,15 +280,13 @@ pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, nam
         return fail(err::INVALID_PARAMETER, 0);
     }
     let n = shared_name(unsafe { crate::cstr(name) });
-    let mut p: *mut u8 = core::ptr::null_mut();
-    if unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } != 0 {
-        return fail(err::FILE_NOT_FOUND, 0);
-    }
+    let Some(mut m) = shared_mapping(0, || named(&n)) else { return fail(err::FILE_NOT_FOUND, 0) };
     // Its size: as far as the object goes.
     let mut size = 0xffff_ffffu32;
     let mut fl = 0u32;
-    unsafe { os2::DosQueryMem(p, &mut size, &mut fl) };
-    crate::handle(handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size)))))
+    unsafe { os2::DosQueryMem(m.shared as *mut u8, &mut size, &mut fl) };
+    m.size = size;
+    crate::handle(handles::add(Obj::Mapping(Arc::new(m))))
 }
 
 #[unsafe(no_mangle)]
@@ -260,6 +317,9 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     // (FILE_MAP_ALL_ACCESS has FILE_MAP_COPY's bit too: only that alone
     // is a copy.)
     let write = access & FILE_MAP_WRITE != 0;
+    if write && m.read_only {
+        return fail(err::ACCESS_DENIED, 0);
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(hf) = m.hf {
         if off_lo % 0x1_0000 != 0 {
@@ -280,6 +340,25 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
                 return fail(err::INVALID_ADDRESS, 0);
             }
             Err(e) => return fail(e, 0),
+        }
+    }
+    // Shared memory is at one address in all processes. A second view of it
+    // gets another one, as every view does on Windows: programs keep what
+    // they know about their views by address (Chromium).
+    #[cfg(target_arch = "x86_64")]
+    if m.hf.is_none() {
+        let first = m.shared as usize;
+        if at == 0 && VIEWS.with(|v| v.iter().any(|v| !v.high && v.map.hf.is_none() && v.map.shared as usize == first)) {
+            if off_lo % 0x1_0000 != 0 {
+                return fail(1132, 0); // ERROR_MAPPED_ALIGNMENT
+            }
+            return match high::again(m.shared + off_lo, len, write) {
+                Ok(addr) => {
+                    VIEWS.with(|v| v.push(View { addr, map: m, offset: off_lo, len, write, high: true }));
+                    addr
+                }
+                Err(e) => fail(e, 0),
+            };
         }
     }
     let _ = at;
@@ -348,11 +427,10 @@ pub fn high_view(addr: usize) -> Option<(usize, usize, bool)> {
 }
 
 /// The process ends: what it wrote to views still mapped goes to their
-/// files.
+/// files. The views stay: other threads still run, and may use them until
+/// the process is gone (Chromium's do).
 pub(crate) fn write_all_back() {
-    for v in VIEWS.with(core::mem::take) {
-        write_back(&v, v.addr, v.len as usize);
-    }
+    VIEWS.with(|vs| vs.iter().for_each(|v| write_back(v, v.addr, v.len as usize)));
 }
 
 #[unsafe(no_mangle)]
@@ -381,5 +459,15 @@ pub extern "stdcall" fn UnmapViewOfFile(addr: usize) -> i32 {
         write_back(&v, v.addr, v.len as usize);
         unsafe { os2::DosFreeMem(v.addr as *mut u8) };
     }
+    TRUE
+}
+
+/// Rs2W32QuerySection(h, out), for NTDLL's NtQuerySection: the mapping's
+/// size and SEC_* (SEC_COMMIT, SEC_FILE, SEC_IMAGE).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32QuerySection(h: u32, out: *mut [u32; 2]) -> i32 {
+    let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let kind = if m.image { SEC_IMAGE | 0x80_0000 } else if m.hf.is_some() { 0x880_0000 } else { 0x800_0000 };
+    unsafe { *out = [m.size, kind] };
     TRUE
 }

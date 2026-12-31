@@ -895,3 +895,43 @@ fn runs_are_where_the_data_is() {
     assert_eq!(v.read(&a, 0, &mut back).unwrap(), 3 * STEP);
     assert!(back[STEP..3 * STEP].iter().all(|&x| x == 0));
 }
+
+/// The power failed after the directory was written and before the F-node
+/// (seen with a database's volume): the size is beyond the sectors.
+#[test]
+fn size_beyond_the_sectors() {
+    let make = || {
+        let mut v = fresh(8);
+        let mut e = v.create_file("log", 0, 1).unwrap();
+        v.write(&mut e, 0, &pattern(5000, 1), 1).unwrap();
+        e.size = 9000;
+        v.update_entry(&e).unwrap();
+        (remount(v), pattern(5120, 1))
+    };
+    // What there is can be read; writing goes on, at any place.
+    for (at, n) in [(4000u64, 100usize), (5200, 50), (4900, 3000), (9000, 100), (12_000, 10), (0, 20_000)] {
+        let (mut v, _) = make();
+        let mut e = v.lookup("log").unwrap();
+        let mut b = vec![0xffu8; 9000];
+        assert_eq!(v.read(&e, 0, &mut b), Ok(5120));
+        assert_eq!(b[..5000], pattern(5000, 1)[..]);
+        assert_eq!(v.read(&e, 6000, &mut b), Ok(0));
+        let mut want = b[..5120].to_vec();
+        want.resize(9000.max(at as usize + n), 0);
+        let data = pattern(n, 9);
+        want[at as usize..at as usize + n].copy_from_slice(&data);
+        assert_eq!(v.write(&mut e, at, &data, 2), Ok(n));
+        let mut v = remount(v);
+        assert!(read_all(&mut v, "log") == want, "{n} bytes at {at}");
+        assert_eq!(v.check(false).unwrap().problems, Vec::<String>::new());
+    }
+    let (mut v, _) = make();
+    let mut e = v.lookup("log").unwrap();
+    v.set_size(&mut e, 7000, 2).unwrap();
+    assert_eq!(read_all(&mut v, "log").len(), 7000);
+    // CHKDSK sees it, and /F puts it right.
+    let (mut v, _) = make();
+    assert_eq!(v.check(true).unwrap().problems.len(), 1);
+    assert_eq!(v.check(false).unwrap().problems, Vec::<String>::new());
+    assert_eq!(v.lookup("log").unwrap().size, 5120);
+}

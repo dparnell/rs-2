@@ -603,23 +603,54 @@ pub unsafe extern "stdcall" fn SetWaitableTimerEx(h: u32, due: *const i64, perio
 
 // ---- Processes ----
 //
-// An attribute list for CreateProcess (EXTENDED_STARTUPINFO_PRESENT): what
-// it says is not looked at. Inherited handles are all inherited, not only
-// those listed (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
+// An attribute list for CreateProcess (EXTENDED_STARTUPINFO_PRESENT): how
+// many it has room for and has (two ULONGs), then from LIST_HEAD on each
+// one's number, value and size. Of these CreateProcess looks at the pseudo
+// console. Inherited handles are all inherited, not only those listed
+// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
+
+const LIST_HEAD: usize = 24;
+pub const ATTRIBUTE_PSEUDOCONSOLE: usize = 0x2_0016;
+
+/// The value of an attribute in a list.
+pub unsafe fn attribute(list: *const u8, which: usize) -> Option<usize> {
+    if list.is_null() {
+        return None;
+    }
+    let n = unsafe { *(list as *const u32).add(1) } as usize;
+    let at = unsafe { list.add(LIST_HEAD) } as *const usize;
+    (0..n).find(|i| unsafe { *at.add(i * 3) } == which).map(|i| unsafe { *at.add(i * 3 + 1) })
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn InitializeProcThreadAttributeList(list: *mut u8, count: u32, _flags: u32, size: *mut usize) -> i32 {
-    let need = 24 + count as usize * 3 * size_of::<usize>();
+    let need = LIST_HEAD + count as usize * 3 * size_of::<usize>();
     let have = unsafe { size.replace(need) };
     if list.is_null() || have < need {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
     }
-    unsafe { core::ptr::write_bytes(list, 0, need) };
+    unsafe {
+        core::ptr::write_bytes(list, 0, need);
+        *(list as *mut u32) = count;
+    }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateProcThreadAttribute(_list: *mut u8, _flags: u32, _attribute: usize, _value: usize, _size: usize, _old: usize, _ret: usize) -> i32 {
+pub unsafe extern "stdcall" fn UpdateProcThreadAttribute(list: *mut u8, _flags: u32, attribute: usize, value: usize, size: usize, _old: usize, _ret: usize) -> i32 {
+    unsafe {
+        let head = list as *mut u32;
+        let (room, n) = (*head as usize, *head.add(1) as usize);
+        let at = list.add(LIST_HEAD) as *mut usize;
+        let i = (0..n).find(|i| *at.add(i * 3) == attribute).unwrap_or(n);
+        if i >= room {
+            return fail(err::INSUFFICIENT_BUFFER, FALSE);
+        }
+        for (k, v) in [attribute, value, size].into_iter().enumerate() {
+            *at.add(i * 3 + k) = v;
+        }
+        *head.add(1) = n.max(i + 1) as u32;
+    }
     TRUE
 }
 

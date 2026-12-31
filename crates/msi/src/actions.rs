@@ -1007,7 +1007,48 @@ fn remove_files(se: &mut Session, host: &mut dyn Host) -> u32 {
         }
         host.delete_file(&format!("{}{}", dir, n));
     }
+    remove_empty_dirs(se, host);
     ERROR_SUCCESS
+}
+
+/// Windows Installer's system folder properties.
+const SYSTEM_FOLDERS: [&str; 26] = [
+    "AdminToolsFolder", "AppDataFolder", "CommonAppDataFolder", "CommonFiles64Folder", "CommonFilesFolder", "DesktopFolder", "FavoritesFolder",
+    "FontsFolder", "LocalAppDataFolder", "MyPicturesFolder", "NetHoodFolder", "PersonalFolder", "PrintHoodFolder", "ProgramFiles64Folder",
+    "ProgramFilesFolder", "ProgramMenuFolder", "RecentFolder", "SendToFolder", "StartMenuFolder", "StartupFolder", "System16Folder",
+    "System64Folder", "SystemFolder", "TempFolder", "TemplateFolder", "WindowsFolder",
+];
+
+/// The folders the removed components' files were in, and those above them
+/// that the package names, go when nothing is left in them. The system's
+/// folders (ProgramFilesFolder, ProgramMenuFolder, ...) stay.
+fn remove_empty_dirs(se: &Session, host: &mut dyn Host) {
+    let parents: BTreeMap<String, String> = se.db.rows("Directory").map(|r| (r.s("Directory").to_string(), r.s("Directory_Parent").to_string())).collect();
+    let system = |d: &str| d == "TARGETDIR" || SYSTEM_FOLDERS.contains(&d);
+    let path = |d: &str| se.dirs.get(d).map(|x| dir_path(&x.0).to_lowercase());
+    let kept: BTreeSet<String> = parents.keys().filter(|d| system(d)).filter_map(|d| path(d)).collect();
+    let mut gone = BTreeSet::new();
+    for r in se.db.rows("Component") {
+        if se.components.get(r.s("Component")).map(|x| x.action) != Some(ST_ABSENT) {
+            continue;
+        }
+        let mut d = r.s("Directory_").to_string();
+        for _ in 0..64 {
+            if d.is_empty() || system(&d) || path(&d).is_none_or(|p| kept.contains(&p)) {
+                break;
+            }
+            gone.insert(dir_path(&se.dirs[&d].0));
+            d = parents.get(&d).cloned().unwrap_or_default();
+        }
+    }
+    // The deepest first; one with something in it cannot be removed.
+    let mut gone: Vec<String> = gone.into_iter().collect();
+    gone.sort_by_key(|p| core::cmp::Reverse(p.len()));
+    for p in gone {
+        if host.remove_dir(&p) {
+            host.log(&format!("removed the empty folder {p}"));
+        }
+    }
 }
 
 fn remove_folders(se: &mut Session, host: &mut dyn Host) -> u32 {

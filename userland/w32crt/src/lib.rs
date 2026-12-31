@@ -39,6 +39,7 @@ mod fs;
 mod io;
 mod k;
 mod math;
+mod mathf;
 mod mem;
 mod mbs;
 mod misc;

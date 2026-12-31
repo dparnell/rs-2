@@ -57,6 +57,7 @@ mod notify;
 mod misc;
 mod pool;
 mod process;
+mod pseudocon;
 mod profile;
 mod res;
 mod shared;
@@ -68,6 +69,7 @@ mod toolhelp;
 mod version;
 mod vista;
 mod win8;
+mod win10;
 mod waitaddr;
 #[cfg(target_arch = "x86")]
 mod thunks;

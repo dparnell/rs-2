@@ -77,6 +77,11 @@ const RS2API: u8 = 8;
 /// their pointer arguments for `high_args`. The buffers of the
 /// socket transfers may be anywhere.
 const RS2API_PTR_ARGS: &[(u16, u16)] = &[
+    (12, 0b110),       // Rs2VioReadScreen(sid, state, cells, cb)
+    (14, 0b10),        // Rs2VioKey(sid, key)
+    (16, 0),           // Rs2VioControl(sid, cmd, arg)
+    (17, 0b1_0000),    // Rs2VioReadHistory(sid, end, lines, cols, cells, cb)
+    (19, 0b10),        // Rs2PtyWait(sid, changes, ms)
     (200, 0b10),       // Rs2NetQueryIface(index, info, cb)
     (201, 0b1000),     // Rs2SockCreate(domain, type, protocol, ps)
     (202, 0b10),       // Rs2SockBind(s, addr, cb)
@@ -109,6 +114,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (434, 0b1),        // Rs2W32AllocAt(addr, cb, fl)
     (435, 0b1),        // Rs2W32DebugRaise(pRecord)
     (30, 0b101),       // Rs2QueryProcessInfo(pBuf, cb, pcbNeeded)
+    (31, 0b1010),      // Rs2QueryThreadInfo(pid, pBuf, cb, pcbNeeded)
     (436, 0b10_0000),  // Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone)
     (437, 0b1110),     // Rs2W32QueryMemEx(pid, addr, pcb, pFlag)
     (438, 0b110),      // Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)
@@ -163,6 +169,11 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (733, 0b100),      // Rs2SockAcceptInto(s, into, peer)
     (734, 0b10),       // Rs2SockConnectEx(s, addr, cb)
     (735, 0),          // Rs2ChildSignal(on)
+    (736, 0b10),       // Rs2PtyOpen(size, psid)
+    (737, 0b1000),     // Rs2DupFileHandle(pidFrom, hf, pidTo, phfNew)
+    (738, 0),          // Rs2MapShared(ppv, addr, cb, prot)
+    (739, 0),          // Rs2MemBase(pid, addr)
+    (740, 0),          // Rs2Linux(op, pIn, cbIn, pOut, cbOut, pcbActual)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -813,8 +824,32 @@ pub fn sync_file(c: &mut Ctx) -> u32 {
     crate::vmfile::sync(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
 }
 
+/// Rs2MapShared(ppv, addr, cb, prot), RS2API 738: another view, above 4 GB,
+/// of the `cb` bytes at `addr` of shared memory the process has, with the
+/// access `prot` (PAG_READ, WRITE, EXECUTE). It stays when the memory's own
+/// address is freed; Rs2UnmapFile ends it.
+pub fn map_shared(c: &mut Ctx) -> u32 {
+    let (addr, cb, prot) = (c.arg(1), c.arg(2), c.arg(3));
+    if !c.process.is64() || prot & !7 != 0 || prot & 7 == 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let r = c.space().view64(addr, cb, prot);
+    match r {
+        Ok(at) if c.uwrite(c.uptr(0), &at.to_le_bytes()) => 0,
+        Ok(at) => {
+            c.space().end_view64(at);
+            err::INVALID_ADDRESS
+        }
+        Err(e) => e.code(),
+    }
+}
+
 /// Rs2UnmapFile(pv, cb), RS2API 731: the view goes.
 pub fn unmap_file(c: &mut Ctx) -> u32 {
+    let at = c.arg64(0);
+    if c.space().end_view64(at) {
+        return 0;
+    }
     crate::vmfile::unmap(&c.process, c.arg64(0), c.arg64(1)).err().unwrap_or(0)
 }
 

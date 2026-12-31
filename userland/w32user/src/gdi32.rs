@@ -62,7 +62,10 @@ fn h16(h: u32) -> u16 {
 pub struct Section {
     h: u16,
     /// The program's bits.
-    bits: u32,
+    bits: usize,
+    /// The view of the program's file mapping they are in, or 0: memory of
+    /// their own.
+    view: usize,
     /// The BITMAPINFO it was made with (header and colours).
     bmi: Vec<u8>,
     w: i32,
@@ -302,9 +305,11 @@ fn read_dib(h: u16, bmi: *const u8, bits: *mut u8, start: i32, scans: i32) -> i3
     got as i32
 }
 
-/// CreateDIBSection(hdc, bmi, usage, ppvBits, hSection, offset).
+/// CreateDIBSection(hdc, bmi, usage, ppvBits, hSection, offset): the bits
+/// are the program's file mapping's from `offset` on, if it gives one
+/// (Chromium's processes hand each other the pages they have drawn so).
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage: u32, ppv: *mut usize, _section: u32, _offset: u32) -> usize {
+pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage: u32, ppv: *mut usize, section: u32, offset: u32) -> usize {
     if bmi.is_null() {
         return 0;
     }
@@ -314,13 +319,21 @@ pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage:
     }
     let stride = (w as usize * bpp as usize).div_ceil(32) * 4;
     let size = stride * h.unsigned_abs() as usize;
-    let mut p: *mut u8 = core::ptr::null_mut();
-    if unsafe { os2::DosAllocMem(&mut p, size.max(1) as u32, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT) } != 0 {
+    let (mut p, mut view): (*mut u8, usize) = (core::ptr::null_mut(), 0);
+    if section != 0 {
+        // (A view starts at a multiple of 64 KB. FILE_MAP_WRITE.)
+        let skip = offset & 0xffff;
+        view = if offset % 4 == 0 { crate::kern::map_view(section, 2, 0, offset - skip, size + skip as usize) } else { 0 };
+        if view == 0 {
+            return crate::fail(87, 0);
+        }
+        p = (view + skip as usize) as *mut u8;
+    } else if unsafe { os2::DosAllocMem(&mut p, size.max(1) as u32, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT) } != 0 {
         return crate::fail(8, 0);
     }
     let b = new_bitmap(w, h.abs(), if bpp == 1 { 1 } else { 24 });
     if b == 0 {
-        unsafe { os2::DosFreeMem(p) };
+        free_bits(p as usize, view);
         return crate::fail(8, 0);
     }
     // The header and colours as given (DIB_PAL_COLORS: looked up now).
@@ -330,7 +343,7 @@ pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage:
         info.extend_from_slice(unsafe { core::slice::from_raw_parts(bmi.add(40), 12) });
     }
     let _ = len;
-    SECTIONS.get().push(Section { h: b, bits: p as u32, bmi: info, w, height: h, bpp, size });
+    SECTIONS.get().push(Section { h: b, bits: p as usize, view, bmi: info, w, height: h, bpp, size });
     upload(b);
     if !ppv.is_null() {
         unsafe { *ppv = p as usize };
@@ -338,12 +351,20 @@ pub unsafe extern "stdcall" fn CreateDIBSection(hdc: u32, bmi: *const u8, usage:
     crate::handle(b as u32)
 }
 
+fn free_bits(bits: usize, view: usize) {
+    if view != 0 {
+        crate::kern::unmap_view(view);
+    } else {
+        unsafe { os2::DosFreeMem(bits as *mut u8) };
+    }
+}
+
 /// A DIB section's bitmap is deleted: its bits go.
 fn section_deleted(h: u16) {
     let v = SECTIONS.get();
     if let Some(i) = v.iter().position(|s| s.h == h) {
         let s = v.remove(i);
-        unsafe { os2::DosFreeMem(s.bits as *mut u8) };
+        free_bits(s.bits, s.view);
     }
 }
 
@@ -1262,10 +1283,10 @@ pub extern "stdcall" fn CreateDIBPatternBrushPt(p: *const u8, usage: u32) -> usi
 
 /// LOGBRUSH: lbStyle, lbColor, lbHatch (BS_SOLID 0, BS_NULL 1,
 /// BS_HATCHED 2, BS_PATTERN 3, BS_DIBPATTERNPT 6).
-fn brush_from(style: u32, c: u32, hatch: u32) -> u16 {
+fn brush_from(style: u32, c: u32, hatch: usize) -> u16 {
     match style {
         2 => gdi::new_obj(Obj::Brush { color: c & 0xffffff, null: false, pat: Some(Pat::Hatch((hatch as u16).min(5))), src: hatch as u16 }),
-        3 => bitmap::pattern_brush(h16(hatch)),
+        3 => bitmap::pattern_brush(h16(hatch as u32)),
         5 | 6 => bitmap::dib_pattern_brush(hatch as *const u8, c as u16),
         _ => gdi::new_obj(Obj::Brush { color: c & 0xffffff, null: style == 1, pat: None, src: 0 }),
     }
@@ -1276,7 +1297,9 @@ pub extern "stdcall" fn CreateBrushIndirect(p: usize) -> usize {
     if p == 0 {
         return 0;
     }
-    crate::handle(brush_from(crate::rd32(p, 0), crate::rd32(p, 4), crate::rd32(p, 8)) as u32)
+    // (lbHatch may be an address: BS_DIBPATTERNPT.)
+    let hatch = unsafe { ((p + 8) as *const usize).read_unaligned() };
+    crate::handle(brush_from(crate::rd32(p, 0), crate::rd32(p, 4), hatch) as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -3162,7 +3185,7 @@ pub extern "stdcall" fn GdiAlphaBlend(h: u32, x: i32, y: i32, w: i32, hh: i32, s
                 let pa = match abits {
                     Some((p, sh_)) if per_pel => {
                         let row = if sh_ < 0 { v } else { bh - 1 - v };
-                        unsafe { *((p + (row * bw + u) as u32 * 4 + 3) as *const u8) as u32 }
+                        unsafe { *((p + (row * bw + u) as usize * 4 + 3) as *const u8) as u32 }
                     }
                     _ => 255,
                 };

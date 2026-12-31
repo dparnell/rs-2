@@ -232,11 +232,17 @@ pub fn fetch_mode(url: &Url, body: Option<Body>, mode: CacheMode) -> Result<Resp
 pub fn request(method: &str, url: &Url, headers: &[(String, String)], mut body: Option<Body>, mode: CacheMode) -> Result<Response, Error> {
     let mut url = url.clone();
     let mut method = method.to_ascii_uppercase();
+    let mut headers = headers.to_vec();
     for _ in 0..10 {
-        let r = send(&method, &url, headers, body.as_ref(), mode)?;
+        let r = send(&method, &url, &headers, body.as_ref(), mode)?;
         if matches!(r.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = r.header("location") {
+                let from = url.origin();
                 url = url.join(loc).map_err(|e| Error::Url(e.to_string()))?;
+                // A password or token is for the server it was given for.
+                if url.origin() != from {
+                    headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
+                }
                 if r.status == 303 || (matches!(r.status, 301 | 302) && method == "POST") {
                     body = None;
                     if method != "HEAD" {

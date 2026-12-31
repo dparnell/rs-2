@@ -65,10 +65,11 @@ pub unsafe extern "C" fn Rs2W32StubDll(name: *const u8) -> u32 {
 /// null.
 #[unsafe(no_mangle)]
 pub extern "C" fn Rs2W32StubDllName(i: u32) -> *const u8 {
-    static NAMES: [[u8; 24]; 96] = {
-        let mut out = [[0u8; 24]; 96];
+    const N: usize = table::STUB_DLLS.len();
+    static NAMES: [[u8; 24]; N] = {
+        let mut out = [[0u8; 24]; N];
         let mut i = 0;
-        while i < table::STUB_DLLS.len() && i < 96 {
+        while i < N {
             let b = table::STUB_DLLS[i].as_bytes();
             let mut j = 0;
             while j < b.len() && j < 23 {
@@ -80,7 +81,7 @@ pub extern "C" fn Rs2W32StubDllName(i: u32) -> *const u8 {
         out
     };
     match (i as usize).checked_sub(1) {
-        Some(k) if k < table::STUB_DLLS.len() => NAMES[k].as_ptr(),
+        Some(k) if k < N => NAMES[k].as_ptr(),
         _ => core::ptr::null(),
     }
 }

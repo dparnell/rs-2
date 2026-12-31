@@ -123,6 +123,8 @@ pub struct FileLocks {
     watches: SpinLock<Vec<Watch>>,
     /// Objects in memory that are this file (vmfile.rs), in any process.
     pub mapped: core::sync::atomic::AtomicU32,
+    /// Its pages in memory, which all processes that map it share.
+    pub pages: crate::vmfile::Pages,
 }
 
 struct Watch {
@@ -161,7 +163,7 @@ pub fn for_file(key: &str) -> Arc<FileLocks> {
     if let Some(f) = m.get(key).and_then(Weak::upgrade) {
         return f;
     }
-    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()), watched: AtomicUsize::new(0), watches: SpinLock::new(Vec::new()), mapped: core::sync::atomic::AtomicU32::new(0) });
+    let f = Arc::new(FileLocks { key: String::from(key), held: AtomicUsize::new(0), state: SpinLock::new(State::default()), watched: AtomicUsize::new(0), watches: SpinLock::new(Vec::new()), mapped: core::sync::atomic::AtomicU32::new(0), pages: Default::default() });
     m.insert(String::from(key), Arc::downgrade(&f));
     f
 }

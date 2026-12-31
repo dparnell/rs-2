@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | wasapi32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c | hlink32.c | keylog32.c | tlsdll.c) continue ;; esac
+    case "$(basename "$src")" in pty32.c | ntf32.c | mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | wasapi32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c | keylog32.c | tlsdll.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -96,12 +96,16 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
     # LIB32: Winsock, SHELL32, SHLWAPI and COMCTL32 where Win64 differs.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG32.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/LIB32.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock -luserenv
     # KERN32: the Vista and later calls, overlapped pipes, inherited handles.
     i686-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS32.DLL" "$dir/tlsdll.c"
     # BIG32: a program with sections of more than 4 MB.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/BIG32.EXE" "$dir/bigexe.c"
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    i686-w64-mingw32-gcc -O1 -s -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
+    # PTY32: pseudo consoles, as a terminal program uses them.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/PTY32.EXE" "$dir/pty32.c"
+    # NTF32: NTDLL's calls for Zig programs, C99's float functions.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/NTF32.EXE" "$dir/ntf32.c"
     # RUST32: what Rust's window programs ask for (DWRITE, internal paints).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/RUST32.EXE" "$dir/rust32.c" -ldwrite -lcrypt32 -lws2_32 -luuid -lgdi32
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
@@ -157,10 +161,12 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP64.EXE" "$dir/mcpp.cpp"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW64.EXE" "$dir/shlw32.c" -lshlwapi
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/FDLG64.EXE" "$dir/fdlg32.c" -lole32 -lshell32 -luuid
-    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/LIB64.EXE" "$dir/lib32.c" -lws2_32 -liphlpapi -lcomctl32 -lshell32 -lshlwapi -lole32 -luuid -lmswsock -luserenv
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS64.DLL" "$dir/tlsdll.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/BIG64.EXE" "$dir/bigexe.c"
-    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/PTY64.EXE" "$dir/pty32.c"
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/NTF64.EXE" "$dir/ntf32.c"
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/RUST64.EXE" "$dir/rust32.c" -ldwrite -lcrypt32 -lws2_32 -luuid -lgdi32
     # ADV64: ADV32. Its type library is a win64 one;
     # the SLTG one is ADV32's (widl writes them for 32 bits only).

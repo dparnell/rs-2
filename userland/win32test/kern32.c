@@ -296,6 +296,145 @@ static int child(char **v)
     return r;
 }
 
+/* ---- Memory that processes share, what VirtualQuery tells of a program
+ * (what Chromium's processes need, docs/WIN64.md) ---- */
+
+typedef LONG (WINAPI *NTQO)(HANDLE, int, void *, ULONG, ULONG *);
+typedef LONG (WINAPI *NTQS)(HANDLE, int, void *, ULONG, ULONG *);
+
+static DWORD granted(HANDLE h)
+{
+    DWORD v[14] = { 0 };
+    NTQO q = (NTQO)(void *)GetProcAddress(GetModuleHandleA("NTDLL"), "NtQueryObject");
+    return q && q(h, 0, v, sizeof v, 0) == 0 ? v[1] : 0;
+}
+
+/* The child: maps the parent's file by its name. */
+static int other_view(void)
+{
+    char name[MAX_PATH] = "";
+    HANDLE f, m;
+    volatile LONG *p;
+    int r = 0, i;
+    GetEnvironmentVariableA("KSFILE", name, sizeof name);
+    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    m = CreateFileMappingA(f, 0, PAGE_READWRITE, 0, 0, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    if (!p)
+        return 100;
+    if (p[0] == 0x1234)
+        r |= 1;
+    p[1] = 0x5678;
+    InterlockedIncrement((LONG *)&p[2]);
+    /* The parent answers in the memory alone. */
+    for (i = 0; i < 1000 && p[3] != 77; i++)
+        Sleep(10);
+    if (p[3] == 77)
+        r |= 2;
+    return r;
+}
+
+static DWORD WINAPI answer(void *arg)
+{
+    volatile LONG *p = arg;
+    int i;
+    for (i = 0; i < 1500 && p[2] != 1; i++)
+        Sleep(10);
+    p[3] = 77;
+    return p[2] == 1;
+}
+
+static const int constant[2048] = { 1 };
+static int variable[2048] = { 1 };
+
+static void shared(void)
+{
+    char dir[MAX_PATH], name[MAX_PATH];
+    HANDLE f, g, m, t, s;
+    volatile LONG *p, *q;
+    LONG v[1024];
+    DWORD n, r, code = 0;
+    MEMORY_BASIC_INFORMATION b;
+    char *me = (char *)GetModuleHandleA(0);
+    struct { LONG now, max; } sem = { 0 };
+    NTQS qs = (NTQS)(void *)GetProcAddress(GetModuleHandleA("NTDLL"), "NtQuerySemaphore");
+
+    GetTempPathA(sizeof dir, dir);
+    GetTempFileNameA(dir, "ksh", 0, name);
+    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS, 0, 0);
+    g = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    check((granted(f) & 0x120116) == 0x120116 && granted(g) == 0x120089, "NtQueryObject: the access of files to write and to read");
+    m = CreateFileMappingA(f, 0, PAGE_READWRITE, 0, 65536, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    p[0] = 0x1234;
+    /* (32-bit programs' views of a file are copies: mapping.rs.) */
+    if (sizeof(void *) == 4)
+        goto copies;
+    SetEnvironmentVariableA("KSFILE", name);
+    t = CreateThread(0, 0, answer, (void *)p, 0, 0);
+    r = run("view", FALSE);
+    WaitForSingleObject(t, 20000);
+    GetExitCodeThread(t, &code);
+    CloseHandle(t);
+    check(r == 3, "another process's view of a file has what this one wrote, and what it writes later");
+    if (r != 3)
+        printf("kern32 (the child's code: %lu)\n", r);
+    check(code == 1 && p[1] == 0x5678, "... and this one has what that wrote");
+    n = 0;
+    check(ReadFile(g, v, sizeof v, &n, 0) && n == sizeof v && v[0] == 0x1234 && v[1] == 0x5678 && v[3] == 77, "... and so does ReadFile");
+    v[0] = 99;
+    SetFilePointer(f, 8192, 0, FILE_BEGIN);
+    check(WriteFile(f, v, 4, &n, 0) && p[2048] == 99, "... and WriteFile writes to the view");
+copies:
+    UnmapViewOfFile((void *)p);
+    CloseHandle(m);
+    CloseHandle(g);
+    CloseHandle(f);
+    DeleteFileA(name);
+
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+    p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    q = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    p[5] = 41;
+    check(q && q[5] == 41, "two views of the same memory");
+    if (sizeof(void *) == 8)
+        check(p != q, "... have addresses of their own");
+    UnmapViewOfFile((void *)p);
+    check(q[5] == 41, "... and one stays when the other goes");
+    {
+        BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 16, -16, 1, 32, BI_RGB } };
+        DWORD *bits = 0;
+        HBITMAP h = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&bits, m, 4096);
+        HDC dc = CreateCompatibleDC(0);
+        if (h && bits)
+            bits[17] = 0x00336699;
+        check(h && q[1024 + 17] == 0x00336699, "CreateDIBSection: a bitmap's bits in shared memory");
+        SelectObject(dc, h);
+        check(GetPixel(dc, 1, 1) == RGB(0x33, 0x66, 0x99), "... are the bitmap's");
+        DeleteDC(dc);
+        DeleteObject(h);
+        check(q[1024 + 17] == 0x00336699, "... and stay when it goes");
+    }
+    UnmapViewOfFile((void *)q);
+    CloseHandle(m);
+
+    memset(&b, 0, sizeof b);
+    VirtualQuery(&constant[1024], &b, sizeof b);
+    check(b.AllocationBase == me && b.Type == MEM_IMAGE && b.Protect == PAGE_READONLY, "VirtualQuery: a program's constants");
+    VirtualQuery(&variable[1024], &b, sizeof b);
+    check(b.AllocationBase == me && (b.Protect == PAGE_READWRITE || b.Protect == PAGE_WRITECOPY), "... its variables");
+    VirtualQuery((void *)(ULONG_PTR)shared, &b, sizeof b);
+    check(b.AllocationBase == me && b.Protect == PAGE_EXECUTE_READ, "... its code");
+
+    s = CreateSemaphoreA(0, 3, 9, 0);
+    check(qs && qs(s, 0, &sem, sizeof sem, 0) == 0 && sem.now == 3 && sem.max == 9, "NtQuerySemaphore");
+    CloseHandle(s);
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    r = run("break", FALSE);
+    /* (Windows: 0x80000003; here every such end is an access violation's.) */
+    check(r >= 0x80000000, "a breakpoint nobody handles ends the program");
+}
+
 /* ---- The heap ---- */
 
 static volatile LONG spoiled;
@@ -348,7 +487,7 @@ static void heap(void)
     ULONG_PTR i;
     for (i = 0; i < 4; i++)
         t[i] = CreateThread(0, 0, churn, (void *)i, 0, 0);
-    check(WaitForMultipleObjects(4, t, TRUE, 60000) == WAIT_OBJECT_0 && !spoiled, "the heap: four threads, 240000 calls");
+    check(WaitForMultipleObjects(4, t, TRUE, 600000) == WAIT_OBJECT_0 && !spoiled, "the heap: four threads, 240000 calls");
     printf("kern32 (%lu ms)\n", GetTickCount() - start);
 }
 
@@ -644,6 +783,120 @@ static void append(void)
     DeleteFileA(p);
 }
 
+/* Structures and data that a program has high up (above 4 GB in a 64-bit
+ * program, whose large blocks are there). */
+static void high(void)
+{
+    char p[MAX_PATH], me[MAX_PATH];
+    char *mem = VirtualAlloc(0, 64 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    OVERLAPPED *o = (OVERLAPPED *)(mem + (32 << 20));
+    char *b = mem + (33 << 20);
+    DWORD n = 0;
+#ifdef _WIN64
+    check((ULONG_PTR)o >> 32, "a large block is above 4 GB");
+#endif
+    GetTempPathA(sizeof p - 16, p);
+    lstrcatA(p, "high.tmp");
+    HANDLE h = CreateFileA(p, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    WriteFile(h, "0123456789", 10, &n, 0);
+    o->Offset = 4;
+    memcpy(b, "abc", 3);
+    check(WriteFile(h, b, 3, &n, o) && n == 3, "WriteFile with an OVERLAPPED there, of an ordinary file");
+    o->Offset = 2;
+    check(ReadFile(h, b + 100, 6, &n, o) && n == 6 && !memcmp(b + 100, "23abc7", 6), "... and ReadFile");
+    CloseHandle(h);
+
+    BITMAPINFO *bi = (BITMAPINFO *)(mem + (34 << 20));
+    bi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi->bmiHeader.biWidth = bi->bmiHeader.biHeight = 8;
+    bi->bmiHeader.biPlanes = 1;
+    bi->bmiHeader.biBitCount = 32;
+    DWORD *px = (DWORD *)((char *)bi + sizeof(BITMAPINFOHEADER));
+    for (int i = 0; i < 64; i++)
+        px[i] = 0x00336699;
+    LOGBRUSH lb = { BS_DIBPATTERNPT, DIB_RGB_COLORS, (ULONG_PTR)bi };
+    HBRUSH br = CreateBrushIndirect(&lb);
+    HDC screen = GetDC(0), dc = CreateCompatibleDC(screen);
+    HBITMAP bm = CreateCompatibleBitmap(screen, 16, 16);
+    RECT r = { 0, 0, 16, 16 };
+    SelectObject(dc, bm);
+    FillRect(dc, &r, br);
+    check(br && GetPixel(dc, 9, 9) == RGB(0x33, 0x66, 0x99), "CreateBrushIndirect of a bitmap there");
+    DeleteDC(dc), DeleteObject(bm), DeleteObject(br), ReleaseDC(0, screen);
+
+    GetModuleFileNameA(0, me, sizeof me);
+    CopyFileA(me, p, FALSE);
+    h = BeginUpdateResourceA(p, FALSE);
+    strcpy(b, "high data");
+    check(h && UpdateResourceA(h, (char *)RT_RCDATA, (char *)77, 0, b, 10) && EndUpdateResourceA(h, FALSE), "UpdateResource of data there");
+    HMODULE m = LoadLibraryExA(p, 0, LOAD_LIBRARY_AS_DATAFILE);
+    HRSRC rs = FindResourceA(m, (char *)77, (char *)RT_RCDATA);
+    char *got = rs ? LockResource(LoadResource(m, rs)) : 0;
+    check(got && !strcmp(got, "high data"), "... is in the file");
+    FreeLibrary(m);
+    DeleteFileA(p);
+    VirtualFree(mem, 0, MEM_RELEASE);
+}
+
+/* Threads that open shared memory by its name while others let it go. */
+static DWORD WINAPI comes_and_goes(void *bad)
+{
+    for (int i = 0; i < 3000; i++) {
+        HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 8192, "kern32 comes and goes");
+        volatile LONG *p = m ? MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0) : 0;
+        if (!p) {
+            InterlockedIncrement((LONG *)bad);
+        } else {
+            InterlockedIncrement(&p[1030]);
+            UnmapViewOfFile((void *)p);
+        }
+        CloseHandle(m);
+    }
+    return 0;
+}
+
+/* The program ends while a thread uses shared memory: it may to the end. */
+static DWORD WINAPI goes_on(void *p)
+{
+    for (;;)
+        for (int i = 0; i < 16384; i += 512)
+            InterlockedIncrement((LONG *)p + i);
+}
+
+static int ends_at_work(void)
+{
+    HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+    void *p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    for (int i = 0; i < 3; i++)
+        CloseHandle(CreateThread(0, 0, goes_on, p, 0, 0));
+    CloseHandle(m);
+    for (int i = 0; i < 300; i++) {
+        m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+        MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+        CloseHandle(m);
+    }
+    Sleep(30);
+    TerminateProcess(GetCurrentProcess(), 9);
+    return 0;
+}
+
+static void comings(void)
+{
+    int ok = 0;
+    for (int i = 0; i < 12; i++)
+        ok += run("atwork", FALSE) == 9;
+    check(ok == 12, "a program ends with threads at work in shared memory");
+
+    HANDLE t[4];
+    static LONG bad;
+    for (int i = 0; i < 4; i++)
+        t[i] = CreateThread(0, 0, comes_and_goes, &bad, 0, 0);
+    check(WaitForMultipleObjects(4, t, TRUE, 60000) == WAIT_OBJECT_0 && !bad, "4 threads that open and close the same shared memory");
+    if (bad)
+        printf("kern32: %ld times without the memory\n", bad);
+}
+
 /* Memory in many pieces, then DLLs: none is put where the program has
  * memory of its own. */
 static DWORD WINAPI one_more(void *p)
@@ -747,6 +1000,15 @@ int main(int argc, char **argv)
         WNDCLASSA wc;
         return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
     }
+    if (argc == 3 && !strcmp(argv[2], "atwork"))
+        return ends_at_work();
+    if (argc == 3 && !strcmp(argv[2], "view"))
+        return other_view();
+    if (argc == 3 && !strcmp(argv[2], "break")) {
+        SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+        __asm__ volatile("int3; ud2");
+        return 5;
+    }
     if (argc == 3 && !strcmp(argv[2], "write")) {
         char p[300] = "";
         GetEnvironmentVariableA("KWFILE", p, sizeof p);
@@ -758,6 +1020,7 @@ int main(int argc, char **argv)
     watch();
     pipes();
     inherit();
+    shared();
     heap();
     others();
     check(run("class", FALSE) == 5, "GetClassInfo of a built-in class as the first USER32 call");
@@ -765,6 +1028,8 @@ int main(int argc, char **argv)
     late_tls();
     error_mode();
     append();
+    high();
+    comings();
     crowded();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;

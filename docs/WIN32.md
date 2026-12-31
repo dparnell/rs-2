@@ -370,6 +370,31 @@ Not yet: mouse input, Ctrl+C and Ctrl+Break handlers
 (SetConsoleCtrlHandler is accepted and does nothing), the window title,
 several screen buffers.
 
+**Pseudo consoles** (`pseudocon.rs`: CreatePseudoConsole,
+ResizePseudoConsole, ClosePseudoConsole), for terminal programs. The
+console is one of the kernel's pseudo terminal sessions
+([NETWORK.md](NETWORK.md), "Pseudo terminals"), and CreateProcess starts
+a program in it when its attribute list has
+PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. One thread turns the screen's changes
+into VT sequences for the output pipe (`crates/vt100`, as TELNETD does; the
+lines that scrolled off are sent too), another turns what comes from the
+input pipe into keys. CREATE_SUSPENDED does not hold such a program, or any
+other. A console has 20 to 132 columns and 4 to 100 rows: in a wider
+terminal text wraps at 132, and one with more or fewer rows is drawn wrongly.
+CMD's prompt leaves out `$i`, OS/2's line of help over the top line.
+A program without a console of its own can attach itself to another's by
+process (FreeConsole, AttachConsole), but only to list its processes
+(GetConsoleProcessList): terminals ask so whether the shell runs something
+before they close it. IntelliJ IDEA did not end without it.
+
+`PTY32.EXE` and `PTY64.EXE` (`pty32.c`) test it: the output of a program
+to its end, 300 lines through a screen of 25, keys, colours, sizes, exit
+codes, CMD, and closing a console with a program still running.
+`NTF32.EXE` and `NTF64.EXE` (`ntf32.c`) test the NTDLL calls that Zig's
+library makes itself (NtAllocateVirtualMemory, NtOpenFile,
+NtQueryInformationFile, RtlWaitOnAddress...) and C99's float functions in
+the UCRT.
+
 ### The C runtime (W32CRT)
 
 `userland/w32crt` → `\OS2\DLL\W32CRT.DLL` is the C runtime of every
@@ -1051,7 +1076,8 @@ small commits with W16TEST and the real programs in docs/WIN16.md
 - **GDI**: 32-bit coordinates (GPI's are 32 bits too; the 16-bit limits
   go), world transforms on NT (SetWorldTransform, GPI's model transform),
   paths (BeginPath ... StrokeAndFillPath, GPI's paths), DIB sections
-  (CreateDIBSection: a bitmap whose bits the program writes directly),
+  (CreateDIBSection: a bitmap whose bits the program writes directly,
+  also in a file mapping of its own that another process has too),
   extended pens (ExtCreatePen), enhanced metafiles (done, emf.rs).
 
 ### COMDLG32
@@ -1090,7 +1116,7 @@ import.
 | Part | State |
 |------|-------|
 | ADVAPI32 (W32ADV): the registry, A and W | done: stdcall wrappers over REGISTRY.DLL's calls (those are cdecl: IBM's REGISTRY is `_System`), and RegGetValue, RegConnectRegistry (the local machine only), RegOpenCurrentUser, RegDeleteKeyEx, RegNotifyChangeKeyValue (accepted, never signalled), RegQueryMultipleValues (Office 2000's data access DLLs ask for its W form); RegLoadKey, RegSaveKey, RegRestoreKey, RegReplaceKey are refused (ERROR_PRIVILEGE_NOT_HELD) |
-| ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced (GetFileSecurity gives one with no DACL); LookupAccountSid/Name for the user, Administrators and Everyone; LookupPrivilegeName/DisplayName; CreateWellKnownSid (those with no domain); audit alarms grant and audit nothing; LogonUser and InitiateSystemShutdown are refused, CreateProcessAsUser is CreateProcess; OpenThreadToken says ERROR_NO_TOKEN; GetCurrentHwProfile gives "Profile 1" (undocked) with a fixed GUID |
+| ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced (GetFileSecurity gives one with no DACL); LookupAccountSid/Name for the user, Administrators and Everyone; LookupPrivilegeName/DisplayName; CreateWellKnownSid (those with no domain); audit alarms grant and audit nothing; LogonUser and InitiateSystemShutdown are refused, CreateProcessAsUser and CreateProcessWithToken are CreateProcess; a token has an integrity level (TokenIntegrityLevel: high, and SetTokenInformation can lower it), which a program started with the token gets and passes on to its children in a hidden environment variable, and which nothing is checked against; there is no TokenLinkedToken; OpenThreadToken says ERROR_NO_TOKEN; GetCurrentHwProfile gives "Profile 1" (undocked) with a fixed GUID |
 | ADVAPI32: event log, crypto, services | done: ReportEvent to the kernel log, and an empty log to read (OpenEventLog, ReadEventLog ERROR_HANDLE_EOF); CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036); a service control manager (svc.rs): services are keys of `HKLM\System\CurrentControlSet\Services` that CreateService, OpenService, Query/ChangeServiceConfig, GetServiceDisplayName/KeyName, EnumServicesStatus and DeleteService work on; StartService runs the service's program with RS2_SERVICE=<name>, where StartServiceCtrlDispatcher runs ServiceMain on a thread and passes ControlService's controls to its handler until it reports SERVICE_STOPPED (status and controls go between the processes as Rs2* values of the service's key; one whose process ended is stopped); outside a service StartServiceCtrlDispatcher fails with ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (IntraWeb's stand-alone servers ask; IE 5's Task Scheduler creates and starts its service). The rest are stubs |
 | A restart or log off (ExitWindowsEx EWX_REBOOT or EWX_LOGOFF, InitiateSystemShutdown with reboot) | done: rs2 is not restarted for a Windows program, and has no Windows logon; instead W32ADV's Rs2RunLogon does what the next logon would, in Windows' order: HKLM's RunOnce commands, each waited for (a value deleted before its command runs, or after it with a leading `!`), then HKCU's, then Active Setup's per-user StubPaths for components whose version this user (HKCU's Installed Components) has not had. IE 5's setup leaves `iernonce.dll,RunOnceExProcess` in RunOnce, which registers the DLLs listed under RunOnceEx (Outlook Express's account manager among them). Run commands are not started. EWX_SHUTDOWN and EWX_POWEROFF fail. ADV32 checks it |
 | OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); local servers (other processes) and classes registered with CoRegisterClassObject too, see "Out-of-process COM" below. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). Type libraries, ITypeInfo::Invoke and the Disp* helpers, error info objects, the running object table, file and URL monikers, PROPVARIANTs (PropVariantClear/Copy, FreePropVariantArray): see below. The rest (OLE's documents and drag and drop) are stubs |
@@ -1124,6 +1150,8 @@ of it goes straight through; what differs:
   select() lists; select with no sockets is WSAEINVAL, not a sleep.
 - ioctlsocket's FIONBIO and FIONREAD share their low 16 bits with BSD's,
   which is all tcpipcore looks at.
+- A non-blocking connect always says WSAEWOULDBLOCK first, also where it
+  has succeeded at once (to this computer): Chromium waits for the event.
 - hostent, servent and protoent have shorts where BSD has ints: the
   answers are packed again into a buffer of the calling thread's (or
   the program's for WSAAsyncGetXByY, which are answered at once and the
@@ -1170,6 +1198,8 @@ W32SHELL.DLL is SHELL32:
   Shell_MergeMenus (67), SHShellFolderView_Message (73: 0),
   SHCreateShellFolderViewEx (174: E_NOTIMPL), SHFree and SHAlloc (195,
   196).
+- USERENV is this DLL too (userenv.rs): the profile's directories,
+  Create/DestroyEnvironmentBlock, ExpandEnvironmentStringsForUser.
 - The special folders (CSIDL_*): the user's under USERPROFILE ("My
   Documents", "Application Data", "Start Menu"...), made when asked for
   (they always exist on Windows; a FAT disk cannot hold their names), the
@@ -1804,8 +1834,11 @@ ProcessMessage for progress, records, views).
 | Cabinets | `crates/cab` (no_std, host tests) | the CAB format: folders, files, MSZIP (crates/inflate) and LZX; for the installer, and later CABINET.DLL's FDI |
 | The database | `crates/msi` (no_std, host tests) | the compound file (OLE structured storage, read; substorages are transforms and nested packages); the string pool and tables; transforms (`_Tables`-relative, per-row masks); the SQL of MsiDatabaseOpenView (SELECT with WHERE, ORDER BY, joins of two tables; INSERT, UPDATE, DELETE on the in-memory tables; CREATE TABLE TEMPORARY); records and MsiFormatRecord's formatted strings; summary information |
 | The engine | `crates/msi` | properties (the package's, the command line's, the system's: VersionNT, WindowsFolder...), conditions, directories (source and target, the short\|long names), features and components (install states from ADDLOCAL, levels, conditions), costing (sizes only), the sequence tables, the standard actions, deferred actions run in order with CustomActionData; the host (files, registry, processes, UI) is a trait |
-| MSI.DLL | `userland/w32msi` (W32MSI.DLL) | the API (handles, A and W, Wine's ordinals), the host over W32KERN and W32ADV, custom actions (DLL ones from Binary in-process, EXE ones as processes, type 51 properties, type 19 errors, script ones refused), the internal UI (the Dialog/Control tables on W32USER) and the external UI callbacks, the installed-products list under HKLM\...\Installer and Uninstall |
+| MSI.DLL | `userland/w32msi` (W32MSI.DLL) | the API (handles, A and W, Wine's ordinals), the host over W32KERN and W32ADV, custom actions (DLL ones from Binary in-process, EXE ones as processes, type 51 properties, type 19 errors, script ones refused), the internal UI (the Dialog/Control tables on W32USER) and the external UI callbacks, the installed-products list under HKLM\...\Installer and Uninstall; Windows' own Installer\Products and Installer\UpgradeCodes keys (packed GUIDs), only written, for programs that look there |
 | MSIEXEC.EXE | `userland/w32msi` | /i /x /a /q[n\|b\|r\|f] /l*v PROPERTY=VALUE |
+
+A new version of a product takes the old one's registration away, not its
+files: those the new version no longer has stay (RemoveExistingProducts).
 
 Not planned: patches (.msp), advertisement, rollback (an install that
 fails leaves what it did), services, COM+ and ODBC actions (logged and
@@ -1823,7 +1856,7 @@ registry keys go to the 64-bit view and the others' to the 32-bit one
     cd crates/msi
     MSI_X64_OUT=T64.MSI MSI_X64_FILE=HELLO64.EXE cargo test x64_package
 
-(absolute paths; the file becomes `C:\Program Files\T64\T64.EXE`).
+(absolute paths; the file becomes `C:\Program Files\Maker\T64\T64.EXE`).
 
 **Status (December 2026).** The JDK's package installs with MSIEXEC
 (`MSIEXEC /i jdk1.8.0_191.msi /qn /l*v LOG INSTALLDIR=E:\JDK8\`, about
@@ -2524,8 +2557,16 @@ What had to be there, beyond single functions:
 - **Versions**: every Win32 program sees Windows XP SP3.
 - **Signatures**: the setups check their packages. CRYPT32 and WINTRUST
   (crates/authenticode) verify Authenticode on programs, cabinets and MSI
-  files against Microsoft's two roots and whatever is in the registry's
-  stores; revocation is not looked at. ADVAPI32's CryptoAPI is
+  files against Microsoft's roots and whatever is in the registry's
+  stores. The roots are built in (crates/authenticode/roots): the two
+  older ones and, since 2026-12-31, "Microsoft Identity Verification Root
+  Certificate Authority 2020", which programs signed with Microsoft's
+  Trusted Signing need. RFC 3161 time stamps count. When the program asks
+  WinVerifyTrust for revocation, the lists are fetched and checked; with
+  no list to be had the answer is 0x800B010E
+  (CERT_E_REVOCATION_FAILURE), where Windows' defaults may let it pass.
+  The time-stamp signer's own chain is not checked for revocation.
+  ADVAPI32's CryptoAPI is
   crates/cryptoapi (RSA, SHA-2, AES, DES, 3DES, RC2, RC4).
 - **Web servers' certificates**: when a program asks
   CertGetCertificateChain for a chain for server authentication, Mozilla's
@@ -2674,6 +2715,23 @@ its menu only when DefWindowProc sees it.
 `Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
 is, with the return addresses on its stack.
 
+### DirectWrite
+
+W32DWRT.DLL is DWRITE.DLL, for programs that lay out their text themselves
+and want fonts and glyphs only, as Chromium does (`userland/w32dwrt`):
+
+- the installed fonts (Windows' Fonts folder) as collections, families,
+  fonts and font sets, with their names, styles and characters; the font
+  for characters another lacks; a GDI LOGFONT for a font and back;
+- font files by path or from a loader of the program's own;
+- a face's metrics, advances, tables and outlines, and a run of glyphs as
+  an alpha texture. The outlines are TrueType's, drawn by `crates/gpi`
+  without hinting.
+
+Text formats, layouts and the text analyser are missing. A missing method
+fails with E_NOTIMPL and logs its name; `SET W32DWRT=1` logs all calls. The
+vtables come from `tools/scripts/gen_dwrite_vtbl.py`.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,576 functions of the Windows
@@ -2704,6 +2762,10 @@ COMCTL32's flat scroll bar calls that way, and calls them without
 checking. For the DLLs rs2 implements, GetProcAddress of a missing
 function stays NULL: programs probe for optional calls that way.
 Imports by ordinal get no stub.
+
+API sets (`api-ms-win-core-*` and the like) are names for system DLLs:
+`api_set_host` and `win32_import` in `kernel/src/loader/mod.rs` say which,
+W32KERN's `base_name` the same for LoadLibrary.
 
 ### Named objects
 
@@ -2760,7 +2822,9 @@ another process (a target process handle that is not this one) writes
 the handle to a table in named shared memory (`\SHAREMEM\W32\DUPS`,
 dup.rs): the process it is for, its value (from `0x400000` up, from a
 counter) and what it is. That process takes it into its table when it
-first uses the value. Process handles only; others are ERROR_NOT_SUPPORTED.
+first uses the value. Handles of processes, files, pipes, file mappings
+and named or shared objects pass so; a mapping can be passed on for reading
+only. Chromium's processes get all they have from each other this way.
 
 Firebird's local protocol (a database named without a host) needs all
 of it: the client finds the server's window ("FB_Server", "Firebird
@@ -3242,6 +3306,12 @@ looks W32KERN up when it is there and makes OS/2's calls otherwise.
   program's. The codecs are MDM's (docs/MMPM.md): Microsoft Video 1, RLE
   and Ultimotion play, Cinepak and Indeo are refused.
 - **Timers**: a thread for each timeSetEvent.
+- **WASAPI** (MMDEVAPI.DLL, wasapi.rs; Win32 and Win64): one output and one
+  input device, IAudioClient and IAudioClient2 in shared mode with events
+  or polling, the clock and the stream's volume. The mix format is 48 kHz
+  stereo float. Not there: exclusive mode, loopback, IAudioClient3,
+  sessions, IAudioEndpointVolume. `WASAPI32.EXE` and `WASAPI64.EXE` check
+  it, `mmcheck.py out.wav mm32 wasapi` what was played.
 
 `SET W32MMTRACE=1` writes the MCI calls to the serial port.
 

@@ -162,6 +162,14 @@ fn wtext(s: &str) -> Vec<u8> {
     s.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect()
 }
 
+/// Whether this program is a Chromium: that takes the version of Windows
+/// from KERNEL32's, whatever GetVersionEx says, and ends when it is below
+/// 10. (Not for all: Java would name the system so and IntelliJ draw its
+/// frame Windows 10's way.)
+fn chromium() -> bool {
+    cfg!(target_arch = "x86_64") && [&b"CHROME_ELF.DLL\0"[..], b"LIBCEF.DLL\0"].iter().any(|m| unsafe { crate::process::GetModuleHandleA(m.as_ptr()) } != 0)
+}
+
 /// The version resource of a Windows DLL rs2 stands in for.
 fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
     let (ms, ls, text) = match base {
@@ -175,6 +183,7 @@ fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => (6 << 16, 6001 << 16 | 17009, "6.0.6001.17009"),
         b"MSXML6" => (6 << 16 | 20, 1103 << 16, "6.20.1103.0"),
         b"GDIPLUS" => (5 << 16 | 1, 3102 << 16 | 5512, "5.1.3102.5512"),
+        b"KERNEL32" | b"KERNELBASE" if chromium() => (10 << 16, 19041 << 16 | 1, "10.0.19041.1"),
         // (Java's System.getProperty("os.version") is KERNEL32's.)
         _ if cfg!(target_arch = "x86_64") => (6 << 16 | 1, 7601 << 16 | 17514, "6.1.7601.17514"),
         _ => (5 << 16 | 1, 2600 << 16, "5.1.2600.0"),

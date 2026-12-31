@@ -224,6 +224,9 @@ pub fn dos_shutdown(c: &mut Ctx) -> u32 {
     // stopped).
     static ONE: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
     let _one = ONE.lock();
+    if r == 0 {
+        crate::linux::saved::stop_all();
+    }
     let mut n = 0;
     for p in crate::task::process::all() {
         let files: alloc::vec::Vec<_> = p
@@ -243,6 +246,8 @@ pub fn dos_shutdown(c: &mut Ctx) -> u32 {
     if r == 0 {
         // DHCP leases go back to their servers.
         crate::net::shutdown();
+        crate::linux::volume::sync_all();
+        crate::linux::saved::save_all();
         crate::swap::closing();
         // Mark journaled volumes clean.
         for d in 0..26 {

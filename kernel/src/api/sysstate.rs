@@ -327,7 +327,7 @@ pub fn dos_query_sys_state(c: &mut Ctx) -> u32 {
             o.put16(rec + 10, p.ppid as u16);
             o.put32(rec + 12, ptype);
             o.put32(rec + 16, 0); // status
-            o.put32(rec + 20, 1); // screen group
+            o.put32(rec + 20, p.session.load(core::sync::atomic::Ordering::Relaxed)); // screen group
             o.put16(rec + 24, p.exe().hmte);
             o.put16(rec + 26, threads.len() as u16);
             o.put32(rec + 28, private.len() as u32); // c32PSem

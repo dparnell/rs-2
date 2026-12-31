@@ -308,6 +308,9 @@ pub enum Backing {
     Shared(Arc<SharedMem>),
 }
 
+/// The access bits of `Region::flags`.
+const ACCESS: u32 = pag::READ | pag::WRITE | pag::EXECUTE;
+
 #[derive(Clone)]
 pub struct Region {
     pub base: u32,
@@ -321,9 +324,42 @@ pub struct Region {
     pub seg: SegKind,
     /// Explicit 16-bit segment limit for the first tile (DosAllocSeg).
     pub seg_limit: Option<u32>,
+    /// The access (`pag::READ | WRITE | EXECUTE`) of each page once they
+    /// differ (DosSetMem of some of them); empty: `flags`' for all.
+    access: Vec<u8>,
+    /// What private pages have when they are first touched, then zeros (a
+    /// DLL's instance data): a process holds only the pages it uses.
+    contents: Option<Arc<Vec<u8>>>,
 }
 
 impl Region {
+    /// The access page `i` has.
+    pub fn access(&self, i: usize) -> u32 {
+        self.access.get(i).map_or(self.flags & ACCESS, |&a| a as u32)
+    }
+
+    /// Give pages `first..=last` the access `to`. `flags` has PAG_WRITE from
+    /// then on if one of them may be written: what `common` goes by.
+    fn set_access(&mut self, first: usize, last: usize, to: u32) -> Result<(), VmError> {
+        let n = (self.size / PAGE) as usize;
+        if first == 0 && last + 1 == n {
+            self.access = Vec::new();
+            self.flags = self.flags & !ACCESS | to;
+            return Ok(());
+        }
+        if self.access.is_empty() {
+            if self.flags & ACCESS == to {
+                return Ok(());
+            }
+            self.access.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
+        }
+        // (Pages the object got since have the object's.)
+        self.access.resize(n, (self.flags & ACCESS) as u8);
+        self.access[first..=last].fill(to as u8);
+        self.flags |= to & pag::WRITE;
+        Ok(())
+    }
+
     pub fn end(&self) -> u32 {
         self.base + self.size
     }
@@ -351,6 +387,20 @@ impl Region {
             Backing::Shared(s) => !s.device && s.name.is_none() && s.flags & (pag::OBJ_GIVEABLE | pag::OBJ_GETTABLE) == 0,
             Backing::Private => false,
         }
+    }
+
+    /// A frame for private page `i`, touched for the first time.
+    fn fresh(&self, i: usize) -> Option<u64> {
+        let at = i * PAGE as usize;
+        let Some(c) = self.contents.as_ref().and_then(|c| c.get(at..)).filter(|c| !c.is_empty()) else { return phys::alloc_user() };
+        let c = &c[..c.len().min(PAGE as usize)];
+        let frame = phys::alloc_user_unzeroed()?;
+        let page = phys::phys_to_virt(frame);
+        unsafe {
+            core::ptr::copy_nonoverlapping(c.as_ptr(), page, c.len());
+            page.add(c.len()).write_bytes(0, PAGE as usize - c.len());
+        }
+        Some(frame)
     }
 
     fn page_state(&self, i: usize) -> PageState {
@@ -627,6 +677,14 @@ impl AddressSpace {
         Some(s)
     }
 
+    /// An address space with nothing of OS/2 in it: a Linux process's,
+    /// whose user half linux::mm looks after (it empties it again).
+    pub fn bare() -> Option<Self> {
+        let root = paging::new_root()?;
+        let ldt: Box<[u64; LDT_ENTRIES]> = unsafe { Box::new_zeroed().assume_init() };
+        Some(AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false, pinned: false, aliases: Vec::new() })
+    }
+
     fn map_gate(&mut self) {
         let gate = crate::loader::gate::shared();
         self.insert(Region {
@@ -637,6 +695,8 @@ impl AddressSpace {
             backing: Backing::Shared(gate),
             seg: SegKind::Code16,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
     }
 
@@ -780,6 +840,8 @@ impl AddressSpace {
             backing: Backing::Private,
             seg: SegKind::None,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
         Ok(())
     }
@@ -925,6 +987,8 @@ impl AddressSpace {
             backing: Backing::Private,
             seg,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
         Ok(base)
     }
@@ -960,8 +1024,40 @@ impl AddressSpace {
             backing: Backing::Private,
             seg,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
         Ok(base)
+    }
+
+    /// The pages of the instance data at `base` have `contents` when they
+    /// are first touched (none has been).
+    pub fn set_contents(&mut self, base: u32, contents: &Arc<Vec<u8>>) {
+        if let Some(r) = self.region_mut(base) {
+            r.contents = Some(contents.clone());
+        }
+    }
+
+    /// Whether untouched pages at `va` have contents, not zeros.
+    pub fn has_contents(&self, va: u64) -> bool {
+        u32::try_from(va).is_ok_and(|a| self.region(a).is_some_and(|r| r.contents.is_some()))
+    }
+
+    /// The instance data at `base` starts over, as `set_contents` has it:
+    /// the pages that were touched. False if it has no such contents.
+    pub fn restart(&mut self, base: u32) -> bool {
+        let Some((size, Some(c))) = self.region(base).map(|r| (r.size, r.contents.clone())) else { return false };
+        let zeros = [0u8; PAGE as usize];
+        for at in (0..size).step_by(PAGE as usize) {
+            let e = paging::entry(self.root, (base + at) as u64).unwrap_or(0);
+            if e & PRESENT != 0 || crate::swap::is_swapped(e) {
+                let from = c.get(at as usize..).unwrap_or(&[]);
+                let from = &from[..from.len().min(PAGE as usize)];
+                self.poke_bytes(base + at, from);
+                self.poke_bytes(base + at + from.len() as u32, &zeros[from.len()..]);
+            }
+        }
+        true
     }
 
     /// Whether the region at `base` is the DLL object mapped there, not
@@ -980,6 +1076,8 @@ impl AddressSpace {
             backing: Backing::Shared(obj),
             seg,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
     }
 
@@ -1063,6 +1161,15 @@ impl AddressSpace {
         if common && flags & pag::WRITE != 0 && flags & pag::DECOMMIT == 0 && !self.patch_code(b, n, None) {
             return Err(VmError::NoMemory);
         }
+        // (Committed again, they are zeros.)
+        if flags & pag::DECOMMIT != 0 && self.region(b).is_some_and(|r| r.contents.is_some()) {
+            if !self.populate(b, n) {
+                return Err(VmError::NoMemory);
+            }
+            if let Some(r) = self.region_mut(b) {
+                r.contents = None;
+            }
+        }
         if flags & pag::DECOMMIT != 0 {
             self.drop_aliases(addr & !(PAGE - 1), end);
         }
@@ -1120,7 +1227,7 @@ impl AddressSpace {
             }
         }
         if flags & (pag::READ | pag::WRITE | pag::EXECUTE) != 0 && flags & pag::DECOMMIT == 0 {
-            r.flags = (r.flags & !7) | (flags & 7);
+            r.set_access(first as usize, last as usize, flags & ACCESS)?;
             // Re-protect present pages.
             for i in first..=last {
                 let va = (r.base + i * PAGE) as u64;
@@ -1241,8 +1348,9 @@ impl AddressSpace {
             return self.page_bits64(va);
         }
         let Some(r) = self.region(va as u32) else { return 0 };
-        match r.page_state(((va as u32 - r.base) / PAGE) as usize) {
-            PageState::Committed if r.flags & pag::WRITE != 0 => USER | WRITABLE,
+        let i = ((va as u32 - r.base) / PAGE) as usize;
+        match r.page_state(i) {
+            PageState::Committed if r.access(i) & pag::WRITE != 0 => USER | WRITABLE,
             PageState::Committed => USER,
             _ => 0,
         }
@@ -1333,9 +1441,7 @@ impl AddressSpace {
         }
     }
 
-    /// mprotect of committed pages: `set_mem` gives its access to the pages
-    /// of the object that nobody has touched too, this to the range alone
-    /// (whose pages are made present, so that they have their own).
+    /// mprotect of committed pages.
     pub fn protect(&mut self, addr: u32, size: u32, prot: u32) -> Result<(), VmError> {
         let at = addr & !(PAGE - 1);
         let n = size.checked_add(addr - at + PAGE - 1).ok_or(VmError::InvalidAddress)? & !(PAGE - 1);
@@ -1343,18 +1449,7 @@ impl AddressSpace {
             return Ok(());
         }
         self.set_no_access(at, n, prot == 0)?;
-        if prot == 0 {
-            return Ok(());
-        }
-        let before = self.region(at).ok_or(VmError::InvalidAddress)?.flags;
-        if before & 7 != prot && !self.populate(at, n) {
-            return Err(VmError::NoMemory);
-        }
-        self.set_mem(at, n, prot)?;
-        if let Some(r) = self.region_mut(at) {
-            r.flags = before;
-        }
-        Ok(())
+        if prot == 0 { Ok(()) } else { self.set_mem(at, n, prot) }
     }
 
     /// Bring the page containing `addr` in. `write` requests write access.
@@ -1403,11 +1498,9 @@ impl AddressSpace {
             PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
-        if r.flags & (pag::READ | pag::WRITE | pag::EXECUTE) == 0 {
+        if r.access(i) == 0 {
             return Fault::Protection;
         }
-        // (The object's access is that of its last DosSetMem, perhaps for
-        // another part of it: a page that was touched has its own.)
         if let Some(e) = paging::entry(root, va) {
             if e & PRESENT != 0 {
                 // Present but faulted: a protection problem.
@@ -1417,16 +1510,16 @@ impl AddressSpace {
                 return Fault::Swapped;
             }
         }
-        if write && r.flags & pag::WRITE == 0 {
+        if write && r.access(i) & pag::WRITE == 0 {
             return Fault::Protection;
         }
         let frame = match &r.backing {
-            Backing::Private => phys::alloc_user(),
+            Backing::Private => r.fresh(i),
             Backing::Shared(s) => s.frame(i),
         };
         let Some(frame) = frame else { return Fault::NoMemory };
         let mut flags = USER;
-        if r.flags & pag::WRITE != 0 {
+        if r.access(i) & pag::WRITE != 0 {
             flags |= WRITABLE;
         }
         if !paging::map(root, va, frame, flags) {
@@ -1582,9 +1675,9 @@ impl AddressSpace {
         if e & PRESENT != 0 || crate::swap::is_swapped(e) {
             return false;
         }
-        let Some(r) = self.region_mut(va).filter(|r| matches!(r.backing, Backing::Private)) else { return false };
+        let Some(r) = self.region_mut(va).filter(|r| matches!(r.backing, Backing::Private) && r.contents.is_none()) else { return false };
         let i = ((va - r.base) / PAGE) as usize;
-        let writable = r.flags & pag::WRITE != 0;
+        let writable = r.access(i) & pag::WRITE != 0;
         if r.page_state(i) == PageState::Reserved {
             r.set_page_state(i, PageState::Committed);
         }
@@ -1599,9 +1692,9 @@ impl AddressSpace {
         let root = self.root;
         let e = paging::entry(root, va).unwrap_or(0);
         if e & PRESENT == 0 && !crate::swap::is_swapped(e) {
-            if let Some(r) = self.region_mut(va as u32).filter(|r| matches!(r.backing, Backing::Private)) {
+            if let Some(r) = self.region_mut(va as u32).filter(|r| matches!(r.backing, Backing::Private) && r.contents.is_none()) {
                 let i = ((va as u32 - r.base) / PAGE) as usize;
-                let writable = r.flags & pag::WRITE != 0;
+                let writable = r.access(i) & pag::WRITE != 0;
                 if let Some(frame) = phys::alloc_user_unzeroed() {
                     if r.page_state(i) == PageState::Reserved {
                         r.set_page_state(i, PageState::Committed);
@@ -1680,7 +1773,7 @@ impl AddressSpace {
                 continue;
             }
             let frame = match &r.backing {
-                Backing::Private => phys::alloc_user(),
+                Backing::Private => r.fresh(i),
                 Backing::Shared(s) => s.frame(i),
             };
             let Some(frame) = frame else {
@@ -1690,7 +1783,7 @@ impl AddressSpace {
                 return false;
             };
             let mut flags = USER;
-            if r.flags & pag::WRITE != 0 {
+            if r.access(i) & pag::WRITE != 0 {
                 flags |= WRITABLE;
             }
             if !paging::map(root, va, frame, flags) {
@@ -1744,13 +1837,14 @@ impl AddressSpace {
             return Some(((next - addr).min(max.max(PAGE)), pag::FREE));
         };
         let first = ((addr - r.base) / PAGE) as usize;
-        let st = r.page_state(first);
+        let of = |i: usize| (r.page_state(i), r.access(i));
+        let (st, access) = of(first);
         let mut n = 1;
         let total = (r.size / PAGE) as usize;
-        while first + n < total && r.page_state(first + n) == st && (n as u32 + 1) * PAGE <= max {
+        while first + n < total && of(first + n) == (st, access) && (n as u32 + 1) * PAGE <= max {
             n += 1;
         }
-        let mut flags = r.flags & (pag::READ | pag::WRITE | pag::EXECUTE);
+        let mut flags = access;
         match st {
             PageState::Committed => flags |= pag::COMMIT,
             PageState::Guard => flags |= pag::COMMIT | pag::GUARD,
@@ -1786,6 +1880,8 @@ impl AddressSpace {
             backing: Backing::Private,
             seg: SegKind::None,
             seg_limit: None,
+            access: Vec::new(),
+            contents: None,
         });
         self.ldt[(tile >> 16) as usize] = seg_descriptor(base, limit.min(0xffff), kind, pag::READ);
         Ok(tile_selector(tile))
@@ -1881,12 +1977,14 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
         backing: Backing::Shared(obj),
         seg: SegKind::Data,
         seg_limit: None,
+        access: Vec::new(),
+        contents: None,
     });
     Ok(base + (addr - first))
 }
 
 /// Flush the TLBs of the other CPUs that run the process (`cpus`).
-fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
+pub(crate) fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
     // The page-table stores before must be visible before the mask is
     // read (a CPU joining sets its bit, then loads CR3 and walks the
     // tables): a full fence, which a SeqCst load alone is not on x86.

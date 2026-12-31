@@ -118,24 +118,60 @@ fn query(a: usize) -> Option<(u32, u32)> {
     (rc == 0).then_some((size, flags))
 }
 
-/// The base of the allocation `a` is in: down page by page to PAG_BASE.
-fn allocation_base(a: usize) -> Option<usize> {
-    allocation_base_in(a, &query)
+/// The base of the Windows program or DLL whose image `a` is in.
+pub fn image_of(a: usize) -> Option<usize> {
+    // (None lies above 4 GB.)
+    let a = u32::try_from(a).ok()?;
+    let base = crate::process::pe_modules().into_iter().map(|m| m.0).filter(|&b| b <= a).max()?;
+    // Within its SizeOfImage.
+    let pe = base + unsafe { ((base + 0x3c) as *const u32).read() };
+    (a - base < unsafe { ((pe + 0x50) as *const u32).read() }).then_some(base as usize)
 }
 
-fn allocation_base_in(a: usize, query: &dyn Fn(usize) -> Option<(u32, u32)>) -> Option<usize> {
-    let mut p = a & !0xfff;
-    for _ in 0..0x10_0000 {
-        let (_, f) = query(p)?;
-        if f & PAG_FREE != 0 {
-            return None;
+/// The access Windows gives the page at `a` of an image, and where the
+/// section it is in ends: the loader leaves all of an image readable,
+/// writable and executable, and programs check what VirtualProtect says
+/// the access was (Chromium ends if its data was not writable, no more).
+fn section_prot(a: usize) -> Option<(u32, usize)> {
+    let base = image_of(a)?;
+    let rva = (a - base) as u32;
+    let word = |o: usize| unsafe { ((base + o) as *const u32).read_unaligned() };
+    let pe = word(0x3c) as usize;
+    let table = pe + 24 + (word(pe + 20) & 0xffff) as usize;
+    let mut next = usize::MAX;
+    for i in 0..(word(pe + 6) & 0xffff) as usize {
+        let s = table + 40 * i;
+        let (size, at) = (word(s + 8).max(1).next_multiple_of(0x1000), word(s + 12));
+        if rva >= at && rva - at < size {
+            let c = word(s + 36);
+            // IMAGE_SCN_MEM_EXECUTE, READ and WRITE.
+            let p = match (c & 0x2000_0000 != 0, c & 0x8000_0000 != 0) {
+                (true, true) => 0x40,
+                (true, false) => 0x20,
+                (false, true) => PAGE_READWRITE,
+                _ => PAGE_READONLY,
+            };
+            return Some((p, base + (at + size) as usize));
         }
-        if f & PAG_BASE != 0 {
-            return Some(p);
+        if at > rva {
+            next = next.min(base + at as usize);
         }
-        p = p.checked_sub(0x1000)?;
     }
-    None
+    // The headers.
+    (next != usize::MAX).then_some((PAGE_READONLY, next))
+}
+
+unsafe extern "C" {
+    #[link_name = "RS2API.739"]
+    fn Rs2MemBase(pid: u32, addr: u32) -> u32;
+}
+
+/// The base of the allocation `a` is in, in process `pid` (0: this one).
+fn allocation_base(pid: u32, a: usize) -> Option<usize> {
+    match unsafe { Rs2MemBase(pid, u32::try_from(a).ok()?) } {
+        0 => None,
+        b => Some(b as usize),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -231,7 +267,7 @@ pub extern "stdcall" fn VirtualFree(addr: usize, size: usize, ty: u32) -> i32 {
     if ty & MEM_DECOMMIT != 0 {
         let start = addr & !0xfff;
         let len = if size == 0 {
-            let Some(b) = allocation_base(addr) else { return fail(err::INVALID_ADDRESS, FALSE) };
+            let Some(b) = allocation_base(0, addr) else { return fail(err::INVALID_ADDRESS, FALSE) };
             let Some((n, _)) = query(b) else { return fail(err::INVALID_ADDRESS, FALSE) };
             b + n as usize - start
         } else {
@@ -270,15 +306,22 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: usize, info: *mut MemoryBasicI
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if !describe(addr, m, &query, &|base| u32::try_from(base).is_ok_and(|b| crate::debug::pe_image(crate::process::GetCurrentProcessId(), b))) {
+    if !describe(0, addr, m, &query, &|base| u32::try_from(base).is_ok_and(|b| crate::debug::pe_image(crate::process::GetCurrentProcessId(), b))) {
         return fail(err::INVALID_PARAMETER, 0);
+    }
+    if m.ty == MEM_IMAGE
+        && m.protect == 0x40
+        && let Some((p, end)) = section_prot(m.base)
+    {
+        m.protect = p;
+        m.region_size = m.region_size.min(end - m.base);
     }
     (core::mem::size_of::<MemoryBasicInformation>() as u32) as usize
 }
 
 /// MEMORY_BASIC_INFORMATION for `addr` from `query` (DosQueryMem, of this
-/// process or another); `image` tells a PE image's base.
-pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usize) -> Option<(u32, u32)>, image: &dyn Fn(usize) -> bool) -> bool {
+/// process, 0, or another); `image` tells a PE image's base.
+pub fn describe(pid: u32, addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usize) -> Option<(u32, u32)>, image: &dyn Fn(usize) -> bool) -> bool {
     let page = addr & !0xfff;
     // (Only this process's: other ones' calls take 32-bit addresses.)
     #[cfg(target_arch = "x86_64")]
@@ -318,7 +361,7 @@ pub fn describe(addr: usize, m: &mut MemoryBasicInformation, query: &dyn Fn(usiz
         m.protect = PAGE_NOACCESS;
         m.ty = 0;
     } else {
-        let base = allocation_base_in(page, query).unwrap_or(page);
+        let base = allocation_base(pid, page).unwrap_or(page);
         m.allocation_base = base;
         m.allocation_protect = query(base).map_or(PAGE_READWRITE, |(_, f)| win_prot(f));
         m.state = if flags & PAG_COMMIT != 0 { MEM_COMMIT } else { MEM_RESERVE };
@@ -337,7 +380,8 @@ pub unsafe extern "stdcall" fn VirtualProtect(addr: usize, size: usize, prot: u3
     let end = (addr + size.max(1)).next_multiple_of(0x1000);
     let Some((_, f)) = query(start) else { return fail(err::INVALID_ADDRESS, FALSE) };
     if !old.is_null() {
-        unsafe { *old = win_prot(f) };
+        let p = win_prot(f);
+        unsafe { *old = if p == 0x40 { section_prot(start).map_or(p, |s| s.0) } else { p } };
     }
     if prot & 0xff == PAGE_NOACCESS {
         return if unsafe { Rs2W32NoAccess(start, end - start) } == 0 { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) };

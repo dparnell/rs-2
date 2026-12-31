@@ -97,3 +97,65 @@ pub unsafe extern "stdcall" fn QueryAllTracesW(_list: usize, _room: u32, n: *mut
 pub extern "C" fn TraceMessage(_session: u64, _flags: u32, _guid: usize, _number: u32) -> u32 {
     0
 }
+
+// ---- Vista's providers ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn EventRegister(_provider: usize, _enable: usize, _context: usize, h: *mut u64) -> u32 {
+    unsafe { h.write_unaligned(REGISTRATION) };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventUnregister(_h: u64) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventSetInformation(_h: u64, _class: u32, _info: usize, _n: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventWrite(_h: u64, _event: usize, _n: u32, _data: usize) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventWriteTransfer(_h: u64, _event: usize, _id: usize, _related: usize, _n: u32, _data: usize) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventWriteString(_h: u64, _level: u8, _keyword: u64, _text: usize) -> u32 {
+    0
+}
+
+/// No session wants an event.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventEnabled(_h: u64, _event: usize) -> u8 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EventProviderEnabled(_h: u64, _level: u8, _keyword: u64) -> u8 {
+    0
+}
+
+/// The thread's activity: none (EVENT_ACTIVITY_CTRL_GET_ID 1, _CREATE_ID 3,
+/// _GET_SET_ID 4 give a GUID).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn EventActivityIdControl(code: u32, id: *mut [u32; 4]) -> u32 {
+    if matches!(code, 1 | 3 | 4 | 5) && !id.is_null() {
+        unsafe { id.write_unaligned([0; 4]) };
+    }
+    0
+}
+
+/// A number no other call has given.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AllocateLocallyUniqueId(luid: *mut [u32; 2]) -> i32 {
+    static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x1_0000);
+    unsafe { luid.write_unaligned([NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed), 0]) };
+    1
+}

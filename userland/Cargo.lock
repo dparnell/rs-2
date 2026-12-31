@@ -1225,7 +1225,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "w32dwrit-dll"
+name = "w32dwrt-dll"
 version = "0.1.0"
 dependencies = [
  "gpi",
@@ -1273,6 +1273,7 @@ dependencies = [
  "sfntname",
  "szdd",
  "timezone",
+ "vt100",
 ]
 
 [[package]]

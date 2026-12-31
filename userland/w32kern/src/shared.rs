@@ -205,6 +205,11 @@ impl Shared {
             }
         }
     }
+
+    /// Rs2W32HandleType's number for it: 3 event, 4 mutex, 5 semaphore.
+    pub fn type_number(&self) -> u32 {
+        locked(|t| t[self.slot].kind).unwrap_or(EVENT) + 2
+    }
 }
 
 impl Drop for Shared {

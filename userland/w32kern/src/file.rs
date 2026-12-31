@@ -262,7 +262,7 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
-    let at = unsafe { at_offset(hf, ov as u32) };
+    let at = unsafe { at_offset(hf, ov as usize) };
     let mut got = 0u32;
     let mut rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     drop(at);
@@ -292,7 +292,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if crate::overlapped::is(hf) {
         return crate::overlapped::write(hf, buf, n, written, ov);
     }
-    let at = if is_append_only(hf) { Some(at_end(hf)) } else { unsafe { at_offset(hf, ov as u32) } };
+    let at = if is_append_only(hf) { Some(at_end(hf)) } else { unsafe { at_offset(hf, ov as usize) } };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
     drop(at);
@@ -363,7 +363,7 @@ unsafe extern "C" {
 /// offset (Firebird's server reads and writes database pages so from its
 /// worker, cache-writer and garbage-collector threads, and lost pages as
 /// "Table unknown" and "BLOB not found").
-unsafe fn at_offset(hf: u32, ov: u32) -> Option<crate::LockGuard<'static>> {
+unsafe fn at_offset(hf: u32, ov: usize) -> Option<crate::LockGuard<'static>> {
     if ov == 0 {
         return None;
     }
@@ -732,7 +732,8 @@ pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32
 // ---- Paths ----
 
 pub fn path_status(path: &[u8]) -> Result<[u8; 24], u32> {
-    let p = z(&os2_path(path));
+    let p = os2_path(path);
+    let p = z(&crate::process::system_exe(&p).unwrap_or(p));
     let mut b = [0u8; 24];
     match unsafe { os2::DosQueryPathInfo(p.as_ptr(), 1, b.as_mut_ptr(), 24) } {
         0 => Ok(b),
@@ -1284,6 +1285,17 @@ pub unsafe extern "stdcall" fn GetTempPathA(size: u32, buf: *mut u8) -> u32 {
         p.push(b'\\');
     }
     unsafe { put_str(&p, buf, size) }
+}
+
+/// (Windows 11's: another directory only for services.)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTempPath2A(size: u32, buf: *mut u8) -> u32 {
+    unsafe { GetTempPathA(size, buf) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTempPath2W(size: u32, buf: *mut u16) -> u32 {
+    unsafe { GetTempPathW(size, buf) }
 }
 
 #[unsafe(no_mangle)]

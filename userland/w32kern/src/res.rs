@@ -370,7 +370,7 @@ fn whole_file(path: &[u8]) -> Option<Vec<u8>> {
     (ok != 0 && got == n).then_some(b)
 }
 
-fn update(h: u32, ty: Name, name: Name, lang: u16, data: u32, size: u32) -> i32 {
+fn update(h: u32, ty: Name, name: Name, lang: u16, data: usize, size: u32) -> i32 {
     let id = |n: Name| match n {
         Name::Id(i) => peres::Id::Number(i),
         Name::Str(s) => peres::Id::Name(s),
@@ -391,12 +391,12 @@ fn update(h: u32, ty: Name, name: Name, lang: u16, data: u32, size: u32) -> i32 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn UpdateResourceA(h: u32, ty: *const u8, name: *const u8, lang: u16, data: usize, size: u32) -> i32 {
-    unsafe { update(h, Name::a(ty), Name::a(name), lang, data as u32, size) }
+    unsafe { update(h, Name::a(ty), Name::a(name), lang, data as usize, size) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn UpdateResourceW(h: u32, ty: *const u16, name: *const u16, lang: u16, data: usize, size: u32) -> i32 {
-    unsafe { update(h, Name::w(ty), Name::w(name), lang, data as u32, size) }
+    unsafe { update(h, Name::w(ty), Name::w(name), lang, data as usize, size) }
 }
 
 #[unsafe(no_mangle)]

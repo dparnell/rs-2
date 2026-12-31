@@ -750,10 +750,16 @@ fn dump_stack(f: &TrapFrame, p: &Arc<Process>) {
         // recursion that overflowed the stack shows as its cycle).
         if n < 2 && f.cs == 0x5b {
             let mut words = alloc::vec::Vec::new();
+            let mut missed = 0;
             for i in 16..(1u32 << 20) {
                 let at = esp.wrapping_add(4 * i);
-                let Some(w) = rd(&mut sp, at) else { break };
-                words.push((at, w));
+                match rd(&mut sp, at) {
+                    Some(w) => words.push((at, w)),
+                    // (Past the last pages of a stack that overflowed,
+                    // which are not there to be used.)
+                    None if words.is_empty() && missed < 0x1000 => missed += 1,
+                    None => break,
+                }
             }
             drop(sp);
             let mods = crate::loader::all_modules();

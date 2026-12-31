@@ -129,7 +129,7 @@ pub struct Object {
     pub shared: Option<Arc<SharedMem>>,
     /// Fixed-up initial contents for per-process instance data (and for
     /// writable shared data, see `load_global`).
-    pub pristine: Option<Vec<u8>>,
+    pub pristine: Option<Arc<Vec<u8>>>,
 }
 
 impl Object {
@@ -233,6 +233,11 @@ impl Module {
             image: None,
             file_sum: None,
         }
+    }
+
+    /// The program of a process the loader did not load: a Linux one.
+    pub fn foreign(name: String, path: String) -> Arc<Module> {
+        Arc::new(Module { is_dll: false, ..Module::empty(0, name, path) })
     }
 
     /// What is still asked about the program of an ended process (its name,
@@ -937,8 +942,11 @@ fn refresh_instance(m: &Arc<Module>, used: &[u16], seen: &mut Vec<u16>, space: &
         if !m.is_dll || !space.is_dll_object(o.base) {
             continue;
         }
+        if space.restart(o.base) {
+            continue;
+        }
         // (The object's contents, then zeros: not a copy of all of it.)
-        let p = o.pristine.as_deref().unwrap_or_default();
+        let p = o.pristine.as_ref().map_or(&[][..], |p| &p[..]);
         let n = p.len().min(o.size as usize);
         space.poke_bytes(o.base, &p[..n]);
         let zeros = [0u8; 1024];
@@ -983,9 +991,7 @@ pub fn attach(m: &Arc<Module>, space: &mut AddressSpace) -> Result<(), u32> {
                     space.set_seg_limit(o.base, l);
                 }
                 if let Some(img) = &o.pristine {
-                    if !space.poke_bytes(o.base, img) {
-                        return Err(err::NOT_ENOUGH_MEMORY);
-                    }
+                    space.set_contents(o.base, img);
                 }
             }
         }
@@ -1292,6 +1298,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("COMDLG32", "W32USER"),
     ("USP10", "W32USER"),
     ("MSCTF", "W32USER"),
+    // The monitors' scaling.
+    ("SHCORE", "W32USER"),
     // The C runtimes: Windows' own MSVCRT.DLL, Visual C++'s and the UCRT.
     ("MSVCRT", "W32CRT"),
     // Visual C++ 6's C++ library: the few calls programs import (cxx.rs).
@@ -1309,6 +1317,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("VCRUNTIME140_1", "W32CRT"),
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
+    ("COMBASE", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
     // OLEPRO32's functions (the font object...) are OLEAUT32's too.
     ("OLEPRO32", "W32OLE"),
@@ -1325,6 +1334,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHELL32", "W32SHELL"),
     // SHGetFolderPath's own DLL from before SHELL32 had it (.NET uses it).
     ("SHFOLDER", "W32SHELL"),
+    ("USERENV", "W32SHELL"),
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),
@@ -1346,6 +1356,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("HLINK", "W32HLINK"),
     // The Windows Imaging Component (userland/w32wic).
     ("WINDOWSCODECS", "W32WIC"),
+    // DirectWrite (userland/w32dwrt).
+    ("DWRITE", "W32DWRT"),
     // GDI+ (userland/w32gdip).
     ("GDIPLUS", "W32GDIP"),
     ("WINDOWSCODECSEXT", "W32WIC"),
@@ -1407,7 +1419,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WININET", STUB_DLL),
     ("UXTHEME", STUB_DLL),
     ("NETAPI32", STUB_DLL),
-    ("USERENV", "W32KERN"),
     ("SECUR32", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
@@ -1420,18 +1431,23 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DXGI", STUB_DLL),
     ("D3D11", STUB_DLL),
     ("D2D1", STUB_DLL),
-    // DirectWrite: its fonts, not its drawing (userland/w32dwrit).
-    ("DWRITE", "W32DWRIT"),
     ("PRNTVPT", STUB_DLL),
-    ("SHCORE", STUB_DLL),
     ("WINDOWS", STUB_DLL),
     ("CFGMGR32", STUB_DLL),
     ("HID", STUB_DLL),
     ("WINUSB", STUB_DLL),
-    ("MMDEVAPI", "W32MM"),
     ("MSCMS", STUB_DLL),
-    // COM, and the Windows Runtime (whose functions are stubs).
-    ("COMBASE", "W32OLE"),
+    ("DNSAPI", STUB_DLL),
+    ("MF", STUB_DLL),
+    ("MFPLAT", STUB_DLL),
+    ("MFREADWRITE", STUB_DLL),
+    ("NDFAPI", STUB_DLL),
+    ("TBS", STUB_DLL),
+    ("WEVTAPI", STUB_DLL),
+    ("DHCPCSVC", STUB_DLL),
+    ("BTHPROPS", STUB_DLL),
+    ("ESENT", STUB_DLL),
+    ("MMDEVAPI", "W32MM"),
 ];
 
 /// W32STUB, the Win32 layer's polite stubs: "DLL.Function" for every
@@ -1451,23 +1467,26 @@ pub fn prefer_installed(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The DLL behind an API set that is not W32CRT's or W32KERN's (the
-/// Windows Runtime's, the shell's), else `name` itself.
-pub fn api_set(name: &str) -> &str {
-    let has = |p: &str| name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
-    if has("api-ms-win-core-winrt-") {
-        "COMBASE"
-    } else if has("api-ms-win-shcore-") {
-        "SHCORE"
-    } else {
-        name
-    }
+/// The DLL an API set stands for, where that is one DLL (W32KERN's
+/// base_name has the same).
+fn api_set_host(m: String) -> String {
+    const SETS: &[(&str, &str)] = &[
+        ("API-MS-WIN-POWER-", "POWRPROF"),
+        ("API-MS-WIN-SHCORE-", "SHCORE"),
+        ("API-MS-WIN-DOWNLEVEL-SHELL32-", "SHELL32"),
+        ("API-MS-WIN-DOWNLEVEL-SHLWAPI-", "SHLWAPI"),
+        ("API-MS-WIN-DOWNLEVEL-ADVAPI32-", "ADVAPI32"),
+        ("API-MS-WIN-DOWNLEVEL-OLE32-", "OLE32"),
+        ("API-MS-WIN-CORE-WINRT-", "COMBASE"),
+        ("API-MS-WIN-CORE-COM-", "COMBASE"),
+    ];
+    SETS.iter().find(|(s, _)| m.starts_with(s)).map_or(m, |(_, d)| String::from(*d))
 }
 
 /// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
 /// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
-    let m = module_name(api_set(name));
+    let m = api_set_host(module_name(name));
     m.starts_with("API-MS-WIN-CRT-") || m.starts_with("API-MS-WIN-CORE-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
 }
 
@@ -1476,7 +1495,7 @@ pub fn win32_system(name: &str) -> bool {
 /// W32CRT, KERNEL32's, `api-ms-win-core-*`, W32KERN), else the module
 /// name.
 pub fn win32_import(name: &str) -> String {
-    let m = module_name(api_set(name));
+    let m = api_set_host(module_name(name));
     if m.starts_with("API-MS-WIN-CRT-") {
         return String::from("W32CRT");
     }

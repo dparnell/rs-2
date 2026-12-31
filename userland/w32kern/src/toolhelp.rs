@@ -30,6 +30,9 @@ unsafe extern "C" {
 pub struct Proc {
     pid: u32,
     ppid: u32,
+    /// The kind of session (3: PM, 4: none, detached) and its number.
+    kind: u32,
+    session: u32,
     threads: Vec<u32>,
     exe: u16,
     libs: Vec<u16>,
@@ -78,7 +81,7 @@ fn query() -> Option<(Vec<Proc>, Vec<Module>)> {
         let nlib = u16_at(p + 38) as usize;
         let lib = u32_at(p + 48) as usize;
         let libs = (0..nlib).map(|i| u16_at(lib + i * 2)).collect();
-        procs.push(Proc { pid: u16_at(p + 8) as u32, ppid: u16_at(p + 10) as u32, threads, exe: u16_at(p + 24), libs });
+        procs.push(Proc { pid: u16_at(p + 8) as u32, ppid: u16_at(p + 10) as u32, kind: u32_at(p + 12), session: u32_at(p + 20), threads, exe: u16_at(p + 24), libs });
         p = thr + n * QS_THREAD_SIZE;
     }
     let mut mods = Vec::new();
@@ -137,6 +140,12 @@ fn modules_of<'a>(p: &Proc, mods: &'a [Module]) -> Vec<&'a Module> {
 fn file_name(path: &[u8]) -> &[u8] {
     let i = path.iter().rposition(|&c| c == b'\\' || c == b'/' || c == b':').map_or(0, |i| i + 1);
     &path[i..]
+}
+
+/// Of every process: its number, its parent's, its session's, and whether
+/// that has a console (it is not PM's and not detached).
+pub fn sessions() -> Vec<(u32, u32, u32, bool)> {
+    query().map(|(p, _)| p.iter().map(|p| (p.pid, p.ppid, p.session, p.kind != 3 && p.kind != 4)).collect()).unwrap_or_default()
 }
 
 /// The process that started `pid`; 0 if there is no such process.

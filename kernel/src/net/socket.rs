@@ -633,6 +633,8 @@ pub fn poll(pid: u32, items: &[(PollItem, u8)], timeout_ms: i32) -> Result<Vec<u
 
 // ioctl commands.
 pub const FIONBIO: u32 = 0x8004_667e;
+/// FIONBIO's reading form, rs2's own: 1 for a non-blocking socket.
+pub const FIOGNBIO: u32 = 0x4004_667e;
 pub const FIONREAD: u32 = 0x4004_667f;
 pub const SIOCATMARK: u32 = 0x4004_7307;
 
@@ -642,6 +644,7 @@ pub fn ioctl(pid: u32, s: u32, cmd: u32, arg: u32) -> Result<u32> {
     let h = get(pid, s)?;
     match cmd {
         FIONBIO => update(pid, s, |x| x.nonblock = arg != 0).map(|_| 0),
+        FIOGNBIO => Ok(h.nonblock as u32),
         FIONREAD => Ok(stack_h(&h, |st, _| st.available(h.id))?.map_err(Error::errno)? as u32),
         SIOCATMARK => Ok(stack_h(&h, |st, _| st.at_mark(h.id))?.map_err(Error::errno)? as u32),
         _ => Err(EINVAL),
@@ -890,6 +893,26 @@ pub fn list() -> Vec<(tcpip::stack::SocketInfo, u32, u32)> {
             (info, o.map_or(0, |o| o.1), o.map_or(0, |o| o.2))
         })
         .collect()
+}
+
+/// What can be done with the socket without waiting (None: it is closed).
+pub fn ready(pid: u32, s: u32) -> Option<Ready> {
+    let h = get(pid, s).ok()?;
+    stack_h(&h, |st, _| st.ready(h.id)).ok()?.ok()
+}
+
+/// Register `w` for changes of the socket, or (not `on`) end that.
+pub fn watch(pid: u32, s: u32, w: &alloc::sync::Arc<super::Waiter>, on: bool) {
+    if let Ok(h) = get(pid, s) {
+        if on { super::subscribe(&[h.id], w) } else { super::unsubscribe(&[h.id], w) }
+    }
+}
+
+/// End all [`watch`]es of a socket that is about to be closed.
+pub fn unwatch_all(pid: u32, s: u32) {
+    if let Ok(h) = get(pid, s) {
+        super::forget(h.id);
+    }
 }
 
 /// Sockets a process has open.
