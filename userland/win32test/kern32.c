@@ -401,6 +401,20 @@ copies:
         check(p != q, "... have addresses of their own");
     UnmapViewOfFile((void *)p);
     check(q[5] == 41, "... and one stays when the other goes");
+    {
+        BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 16, -16, 1, 32, BI_RGB } };
+        DWORD *bits = 0;
+        HBITMAP h = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&bits, m, 4096);
+        HDC dc = CreateCompatibleDC(0);
+        if (h && bits)
+            bits[17] = 0x00336699;
+        check(h && q[1024 + 17] == 0x00336699, "CreateDIBSection: a bitmap's bits in shared memory");
+        SelectObject(dc, h);
+        check(GetPixel(dc, 1, 1) == RGB(0x33, 0x66, 0x99), "... are the bitmap's");
+        DeleteDC(dc);
+        DeleteObject(h);
+        check(q[1024 + 17] == 0x00336699, "... and stay when it goes");
+    }
     UnmapViewOfFile((void *)q);
     CloseHandle(m);
 

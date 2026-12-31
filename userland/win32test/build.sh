@@ -99,7 +99,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS32.DLL" "$dir/tlsdll.c"
     # BIG32: a program with sections of more than 4 MB.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/BIG32.EXE" "$dir/bigexe.c"
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
     # PTY32: pseudo consoles, as a terminal program uses them.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/PTY32.EXE" "$dir/pty32.c"
     # NTF32: NTDLL's calls for Zig programs, C99's float functions.
@@ -161,7 +161,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/BIG64.EXE" "$dir/bigexe.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/PTY64.EXE" "$dir/pty32.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/NTF64.EXE" "$dir/ntf32.c"
-    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
     # ADV64: ADV32. Its type library is a win64 one;
     # the SLTG one is ADV32's (widl writes them for 32 bits only).
     (cd "$dir/com" && mkdir -p "$dir/obj/x64" && i686-w64-mingw32-widl -I. --win64 -t -o "$dir/obj/x64/stdole2.tlb" stdole2.idl \
