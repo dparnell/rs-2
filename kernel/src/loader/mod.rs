@@ -1428,7 +1428,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("CFGMGR32", STUB_DLL),
     ("HID", STUB_DLL),
     ("WINUSB", STUB_DLL),
-    ("MMDEVAPI", STUB_DLL),
+    ("MMDEVAPI", "W32MM"),
     ("MSCMS", STUB_DLL),
     // COM, and the Windows Runtime (whose functions are stubs).
     ("COMBASE", "W32OLE"),

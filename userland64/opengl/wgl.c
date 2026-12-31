@@ -807,9 +807,9 @@ uint32_t ogl_wglChoosePixelFormatARB(uint32_t hdc, uintptr_t iattr, uintptr_t fa
 
 /* What wglGetProcAddress may give: GL's commands that Mesa has and the
  * WGL extensions here. */
-uint32_t ogl_w32_has(uint32_t pname)
+uint32_t ogl_w32_has(uintptr_t pname)
 {
-    const char *name = P(pname);
+    const char *name = (const char *)pname;
     if (!name)
         return 0;
     if (!strncmp(name, "wgl", 3))

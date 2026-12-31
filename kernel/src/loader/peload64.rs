@@ -106,7 +106,14 @@ pub fn load(path: &str, data: Arc<[u8]>, header: usize, dll: bool, specific: boo
         high.or_else(|| vm::reserve_shared(size, None)).or_else(|| vm::reserve_shared_high(size)).ok_or(err::NOT_ENOUGH_MEMORY)?
     } else {
         let sp = space.as_deref_mut().ok_or(err::BAD_EXE_FORMAT)?;
+        // A large one (Rust's of today have 200 MB and more) goes above
+        // 512 MB: below, it would leave the shared arena, and so
+        // Presentation Manager, no room.
         let mut b = vm::ARENA_START;
+        if size > vm::SHARED_FLOOR && vm::has_high() {
+            let high = (vm::HIGH_BASE..vm::high_private_top()).step_by(TILE as usize).find(|&b| sp.is_free(b, size));
+            b = high.unwrap_or(b);
+        }
         while !sp.is_free(b, size) {
             b += TILE;
             if b.checked_add(size).is_none_or(|e| e > vm::SHARED_FLOOR) {

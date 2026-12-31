@@ -204,6 +204,10 @@ fn free_threaded(g: &Guid) -> bool {
         .is_some_and(|m| m.trim_end_matches('\0').eq_ignore_ascii_case("free"))
 }
 
+/// The sound devices' class, of Windows' own MMDEVAPI (W32MM), which
+/// no installer registers.
+const CLSID_MMDEVICEENUMERATOR: Guid = Guid { d1: 0xbcde_0395, d2: 0xe52f, d3: 0x467c, d4: [0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e] };
+
 /// CoGetClassObject: a class object registered in this process
 /// (CoRegisterClassObject); an in-process server's, from the DLL that
 /// HKCR\CLSID\{clsid}\InprocServer32 names (LoadLibrary, then its
@@ -228,7 +232,8 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
         if let Some(cf) = crate::urlsec::class(g) {
             return unsafe { crate::call_method(cf, 0, &[iid as usize, out as usize]) };
         }
-        if let Some(path) = crate::sxs::class(g).or_else(|| class_value(&class_key(g, "\\InprocServer32"))) {
+        let builtin = || (*g == CLSID_MMDEVICEENUMERATOR).then(|| "MMDEVAPI.DLL\0".encode_utf16().collect());
+        if let Some(path) = crate::sxs::class(g).or_else(|| class_value(&class_key(g, "\\InprocServer32"))).or_else(builtin) {
             let h = unsafe { LoadLibraryW(path.as_ptr()) };
             if h == 0 {
                 r = CO_E_DLLNOTFOUND;
