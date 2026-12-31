@@ -3177,11 +3177,19 @@ area. Since 2026-12-31 W32USER does as Windows does:
   screen coordinates. DefWindowProc makes WM_SYSCOMMAND SC_MOVE or SC_SIZE
   of a press there, and maximizes or restores on a double click in the
   title bar. The same happens when the program sends WM_NCLBUTTONDOWN
-  itself. PM does the moving (`Rs2WinStartDrag`, PMWIN 9046), between
-  WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE.
+  itself.
+- **Moving and sizing** (`track_frame`) is a loop in the program, as
+  Windows' is, also for a press on PM's own title bar or border (the frame
+  gets WM_TRACKFRAME). PM follows the pointer (`Rs2WinStartDrag`,
+  `Rs2WinDragPoint`, PMWIN 9046 and 9048). Between WM_ENTERSIZEMOVE and
+  WM_EXITSIZEMOVE each step is kept in WM_GETMINMAXINFO's limits, shown to
+  the program (WM_SIZING, WM_MOVING), which may change it, and made with
+  SetWindowPos, so WM_WINDOWPOSCHANGING and CHANGED come too. Without full
+  window drag an outline follows and the window goes there at the end;
+  SPI_GETDRAGFULLWINDOWS and SPI_SETDRAGFULLWINDOWS are PM's setting.
+  Windows 3.x programs hear neither WM_SIZING nor WM_MOVING.
 
-Not done: WM_MOVING and WM_SIZING, WM_GETMINMAXINFO's limits while sizing,
-Esc to cancel, dragging a maximized window, HTMINBUTTON, HTMAXBUTTON and
+Not done: the limits when a program sizes its window itself, Esc to cancel, dragging a maximized window, HTMINBUTTON, HTMAXBUTTON and
 HTCLOSE in DefWindowProc (programs with buttons of their own handle them),
 and WM_NCPAINT for a strip a framed window's program keeps (PM paints it).
 DWM's calls still say that there is no composition, so no shadows.

@@ -53,6 +53,8 @@ pub const SC_TASKMANAGER: u32 = 0x8011;
 pub const SC_HIDE: u32 = 0x802a;
 
 const WM_ACTIVATE: u32 = 0x000d;
+/// The frame is to be moved or sized with the mouse (mp1: TF_ flags).
+pub const WM_TRACKFRAME: u32 = 0x0045;
 pub const WM_MINMAXFRAME: u32 = 0x0046;
 pub const WM_SETICON: u32 = 0x0047;
 pub const WM_QUERYICON: u32 = 0x0048;
@@ -896,19 +898,81 @@ pub extern "C" fn WinCreateFrameControls(h: u32, fcd: *const u8, title: *const u
     1
 }
 
-/// Rs2WinStartDrag(hwnd, edges) (PMWIN 9046, rs2's own): with button 1
-/// down, move a window (edges 0) or size it (1 left, 2 right, 4 bottom,
-/// 8 top) until the button is up, as its title bar and sizing border do:
-/// a Windows program's own title bar (W32USER). FALSE when the button is
-/// up already or the window is maximized; the window has the capture
-/// while it lasts.
+/// Rs2WinStartDrag(hwnd, pptl) (PMWIN 9046, rs2's own): with button 1
+/// down, the window gets the capture until it is up, and its program
+/// moves or sizes it by what Rs2WinDragPoint says (W32USER, whose
+/// programs have a say in each step). pptl gets where the button was
+/// pressed (desktop coordinates). FALSE when it is up already or the
+/// window is maximized. pptl 0 ends a drag.
 #[unsafe(no_mangle)]
-pub extern "C" fn Rs2WinStartDrag(h: u32, edges: u32) -> u32 {
-    if h == HWND_DESKTOP || !st().desk.exists(h) {
+pub extern "C" fn Rs2WinStartDrag(h: u32, pptl: *mut crate::gpiapi::PointL) -> u32 {
+    let s = st();
+    if pptl.is_null() {
+        if s.drag.as_ref().is_some_and(|d| d.hwnd == h && d.program) {
+            s.drag = None;
+            s.capture = 0;
+        }
+        s.drag_up = None;
+        return 1;
+    }
+    if h == HWND_DESKTOP || !s.desk.exists(h) || s.buttons & 1 == 0 || s.drag.is_some() {
         return 0;
     }
-    start_drag(h, edges as u8 & 0xf);
-    st().drag.as_ref().is_some_and(|d| d.hwnd == h) as u32
+    if s.desk.get(h).is_none_or(|w| w.style & ws::MAXIMIZED != 0) {
+        return 0;
+    }
+    let ptr = s.pointer;
+    let p = s.my_queue_mut().map_or(ptr, |q| q.msg_pos);
+    s.drag = Some(Drag { hwnd: h, start: p, orig: (0, 0, 0, 0), edges: 0, program: true });
+    s.drag_up = None;
+    s.capture = h;
+    unsafe { pptl.write_unaligned(crate::gpiapi::PointL { x: p.x, y: p.y }) };
+    1
+}
+
+/// Rs2WinDragPoint(hwnd, pptl) (PMWIN 9048, rs2's own): where the pointer
+/// is in a drag of Rs2WinStartDrag's: 1 while it goes on, 2 once at its
+/// end (where the button came up), 0 when there is none (any more).
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinDragPoint(h: u32, pptl: *mut crate::gpiapi::PointL) -> u32 {
+    let s = st();
+    let (r, p) = if s.drag.as_ref().is_some_and(|d| d.hwnd == h && d.program) {
+        (1, s.pointer)
+    } else if let Some((_, p)) = s.drag_up.take_if(|d| d.0 == h) {
+        (2, p)
+    } else {
+        return 0;
+    };
+    unsafe { pptl.write_unaligned(crate::gpiapi::PointL { x: p.x, y: p.y }) };
+    r
+}
+
+/// Rs2WinDragOutline(prcl) (PMWIN 9049, rs2's own): the outline that
+/// stands for a window being moved or sized without full window drag, at
+/// a rectangle of the desktop (0: taken away). FALSE, and nothing shown,
+/// with full window drag on: the window itself follows then.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinDragOutline(prcl: *const crate::gpiapi::RectL) -> u32 {
+    if prcl.is_null() {
+        crate::access::outline(None);
+        return 1;
+    }
+    if crate::access::full_drag() {
+        return 0;
+    }
+    let r = unsafe { prcl.read_unaligned() };
+    crate::access::outline(Some((r.left, r.bottom, r.right - r.left, r.top - r.bottom)));
+    1
+}
+
+/// WM_TRACKFRAME's TF_ flags (TF_LEFT 1, TF_TOP 2, TF_RIGHT 4, TF_BOTTOM
+/// 8; all: TF_MOVE) for start_drag's edges, and back.
+fn tf_flags(e: u8) -> u32 {
+    if e == 0 { 0xf } else { (e & 1 | e >> 2 & 2 | e << 1 & 4 | e << 1 & 8) as u32 }
+}
+fn tf_edges(tf: u32) -> u8 {
+    let tf = tf as u8 & 0xf;
+    if tf == 0xf { 0 } else { tf & 1 | (tf & 2) << 2 | (tf & 4) >> 1 | (tf & 8) >> 1 }
 }
 
 /// Rs2WinSetFrameFlags(hwnd, fcf) (PMWIN 9047, rs2's own): give a frame
@@ -1046,7 +1110,7 @@ pub fn start_drag_at(h: u32, edges: u8, p: Point) {
     if w.style & ws::MAXIMIZED != 0 {
         return;
     }
-    s.drag = Some(Drag { hwnd: h, start: p, orig: (w.x, w.y, w.cx, w.cy), edges });
+    s.drag = Some(Drag { hwnd: h, start: p, orig: (w.x, w.y, w.cx, w.cy), edges, program: false });
     s.capture = h;
     // The tracking catches up with where the pointer is now.
     let (now, buttons) = (s.pointer, s.buttons);
@@ -1060,6 +1124,14 @@ pub fn track(p: Point, buttons: u8) {
     let s = st();
     let Some(d) = s.drag.as_ref() else { return };
     let (h, e) = (d.hwnd, d.edges);
+    if d.program {
+        if buttons & 1 == 0 {
+            s.drag = None;
+            s.capture = 0;
+            s.drag_up = Some((h, p));
+        }
+        return;
+    }
     let (dx, dy) = (p.x - d.start.x, p.y - d.start.y);
     let (mut x, mut y, mut cx, mut cy) = d.orig;
     if buttons & 1 == 0 {
@@ -1175,6 +1247,10 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             1
         }
         WM_QUERYICON => icon(h),
+        WM_TRACKFRAME => {
+            start_drag(h, tf_edges(mp1));
+            1
+        }
         WM_MINMAXFRAME => 0,
         WM_CHAR if is_minimized(h) => {
             let k = Key::from(mp1, mp2);
@@ -1191,7 +1267,7 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             if fcf(h) & FCF_SIZEBORDER != 0 {
                 let e = edges_at(h, ctl::mouse_pos(mp1));
                 if e != 0 {
-                    start_drag(h, e);
+                    send(h, WM_TRACKFRAME, tf_flags(e), 0);
                 }
             }
             1
@@ -1385,7 +1461,11 @@ pub extern "C" fn titlebar_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
         WM_BUTTON1DOWN => {
             let frame = ctl::parent(h);
-            if frame != HWND_DESKTOP {
+            // As IBM's title bar: the frame does it, so a subclassed one
+            // can do it its own way (W32USER's).
+            if is_frame(frame) {
+                send(frame, WM_TRACKFRAME, tf_flags(0), 0);
+            } else if frame != HWND_DESKTOP {
                 start_drag(frame, 0);
             }
             1

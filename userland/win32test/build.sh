@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | bigexe.c | tlsdll.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | bigexe.c | tlsdll.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -102,6 +102,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # BIG32: a program with sections of more than 4 MB.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/BIG32.EXE" "$dir/bigexe.c"
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    # RUST32: what Rust's window programs ask for (DWRITE, internal paints).
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/RUST32.EXE" "$dir/rust32.c" -ldwrite -lcrypt32 -lws2_32 -luuid -lgdi32
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/POOL32.EXE" "$dir/pool32.c"
     # SIG32: CRYPT32 and WINTRUST; with files, their signatures.
@@ -158,6 +160,7 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS64.DLL" "$dir/tlsdll.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/BIG64.EXE" "$dir/bigexe.c"
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/KERN64.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/RUST64.EXE" "$dir/rust32.c" -ldwrite -lcrypt32 -lws2_32 -luuid -lgdi32
     # ADV64: ADV32. Its type library is a win64 one;
     # the SLTG one is ADV32's (widl writes them for 32 bits only).
     (cd "$dir/com" && mkdir -p "$dir/obj/x64" && i686-w64-mingw32-widl -I. --win64 -t -o "$dir/obj/x64/stdole2.tlb" stdole2.idl \

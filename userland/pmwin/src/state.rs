@@ -131,6 +131,9 @@ pub struct Drag {
     pub orig: (i32, i32, i32, i32),
     /// Edges being moved (1 left, 2 right, 4 bottom, 8 top); 0 = move.
     pub edges: u8,
+    /// The window's program places it (Rs2WinStartDrag): only the pointer
+    /// is followed here.
+    pub program: bool,
 }
 
 /// A message sent to a window of another thread.
@@ -173,6 +176,9 @@ pub struct State {
     /// WinSetSysModalWindow's window: it alone gets input (input.rs).
     pub sysmodal: u32,
     pub drag: Option<Drag>,
+    /// A drag its program follows has ended: the window, and where the
+    /// button came up.
+    pub drag_up: Option<(u32, Point)>,
     pub pointer: Point,
     pub buttons: u8,
     /// Pointer image save-under: position and pixels, when drawn.
@@ -342,6 +348,7 @@ pub fn init(surface: Surface, colors256: bool) {
         capture: 0,
         sysmodal: 0,
         drag: None,
+        drag_up: None,
         pointer: Point::new(surface.width / 2, surface.height / 2),
         buttons: 0,
         ptr_saved: None,

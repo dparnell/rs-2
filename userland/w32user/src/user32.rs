@@ -1721,7 +1721,9 @@ pub extern "stdcall" fn ExcludeUpdateRgn(hdc: u32, h: u32) -> i32 {
 }
 
 /// RedrawWindow(hwnd, rect, rgn, flags): RDW_INVALIDATE 1, RDW_VALIDATE
-/// 8, RDW_UPDATENOW 0x100, RDW_ERASENOW 0x200, RDW_ALLCHILDREN 0x80.
+/// 8, RDW_UPDATENOW 0x100, RDW_ERASENOW 0x200, RDW_ALLCHILDREN 0x80,
+/// RDW_INTERNALPAINT 2 (a WM_PAINT with nothing invalid: how winit's
+/// programs ask for their next picture), RDW_NOINTERNALPAINT 0x10.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RedrawWindow(h: u32, r: usize, rgn: u32, fl: u32) -> i32 {
     if h == 0 || h == DESKTOP {
@@ -1754,6 +1756,9 @@ pub extern "stdcall" fn RedrawWindow(h: u32, r: usize, rgn: u32, fl: u32) -> i32
         }
         if fl & 8 != 0 {
             wnd::validate(t, read_rect(r));
+        }
+        if fl & 0x12 != 0 {
+            wnd::set_internal_paint(t, fl & 2 != 0);
         }
         if fl & 0x300 != 0 {
             UpdateWindow(t as u32);
@@ -2947,9 +2952,13 @@ fn spi(act: u32, param: u32, pv: usize, wide: bool) -> i32 {
                 wr32(pv, 4, 0);
             }
         }
+        // SPI_SETDRAGFULLWINDOWS, SPI_GETDRAGFULLWINDOWS: PM's setting
+        // (SV_FULLWINDOWDRAG).
+        0x25 => return unsafe { WinSetSysValue(HWND_DESKTOP, 99, (param != 0) as i32) } as i32,
+        0x26 => put((q(99) != 0) as u32),
         // SPI_GETKEYBOARDPREF, SPI_GETSCREENREADER, SPI_GETFONTSMOOTHING,
-        // SPI_GETDRAGFULLWINDOWS, SPI_GETSHOWSOUNDS
-        68 | 70 | 74 | 38 | 56 => put(0),
+        // SPI_GETSHOWSOUNDS
+        68 | 70 | 74 | 56 => put(0),
         // SPI_GETWHEELSCROLLLINES
         104 => put(3),
         // SPI_GETMENUSHOWDELAY

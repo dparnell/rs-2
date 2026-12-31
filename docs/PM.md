@@ -1147,10 +1147,14 @@ The GPI covers:
   later raises them. W32USER uses it for WS_EX_TOPMOST and
   HWND_TOPMOST.
 - For W32USER's windows with title bars of their own (docs/WIN32.md,
-  "Windows without a frame"): rs2's `Rs2WinStartDrag(hwnd, edges)` (PMWIN
-  9046) moves or sizes a window with the mouse as its title bar and border
-  do, `Rs2WinSetFrameFlags(hwnd, fcf)` (9047) gives a frame another border
-  and other buttons.
+  "Windows without a frame"): rs2's `Rs2WinStartDrag`, `Rs2WinDragPoint`
+  and `Rs2WinDragOutline` (PMWIN 9046, 9048, 9049) let a program follow
+  the mouse and place its window itself, `Rs2WinSetFrameFlags(hwnd, fcf)`
+  (9047) gives a frame another border and other buttons.
+- A press on a title bar or a sizing border sends the frame WM_TRACKFRAME
+  (TF_MOVE, or the edges), as IBM's does; the frame's own procedure then
+  has the PM server's input thread move or size it. WM_QUERYTRACKINFO is
+  not sent: PM programs' own limits do not hold yet.
 - `WinTranslateAccel` sends WM_TRANSLATEACCEL up the parent chain only
   while the parents belong to the same process. The message's mp1 is
   a pointer to the caller's QMSG, which another process cannot read.

@@ -1,0 +1,17 @@
+[package]
+name = "w32dwrit"
+description = "The 64-bit W32DWRIT.DLL: userland/w32dwrit for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32dwrit/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+gpi = { path = "../../crates/gpi" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

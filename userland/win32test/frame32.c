@@ -7,7 +7,9 @@
  *
  * FRAME32 MOUSE then waits for the mouse (tools/scripts/frametest.py):
  * a drag of the title bar, of the right border, a double click on the
- * title bar and a drag begun with WM_NCLBUTTONDOWN from the client.
+ * title bar, a drag begun with WM_NCLBUTTONDOWN from the client, the
+ * limits of WM_GETMINMAXINFO, WM_SIZING and WM_MOVING, and the same with
+ * a standard frame.
  *
  *     i686-w64-mingw32-gcc -O1 -mwindows -o FRAME32.EXE frame32.c
  */
@@ -43,6 +45,7 @@ static void pump(int ms)
 
 static int bare = 1, created, early_size, first_wp = -1, asked, entered, left_, ncdown, ncmove, sizes, ups;
 static LPARAM nc_at;
+static int limits, snap, hold, movings, sizings, sizing_side, posed, limits_asked;
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -90,6 +93,35 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP:
         ups++;
         return 0;
+    case WM_GETMINMAXINFO:
+        if (limits) {
+            MINMAXINFO *i = (MINMAXINFO *)lp;
+            limits_asked++;
+            i->ptMinTrackSize.x = 300;
+            i->ptMinTrackSize.y = 200;
+            i->ptMaxTrackSize.x = 600;
+            i->ptMaxTrackSize.y = 500;
+            return 0;
+        }
+        break;
+    case WM_SIZING: {
+        RECT *r = (RECT *)lp;
+        sizings++;
+        sizing_side = (int)wp;
+        if (snap)
+            r->right = r->left + (r->right - r->left) / 50 * 50;
+        return TRUE;
+    }
+    case WM_MOVING: {
+        RECT *r = (RECT *)lp;
+        movings++;
+        if (hold && r->top < 150)
+            OffsetRect(r, 0, 150 - r->top);
+        return TRUE;
+    }
+    case WM_WINDOWPOSCHANGED:
+        posed++;
+        break;
     case WM_ENTERSIZEMOVE:
         entered++;
         break;
@@ -274,6 +306,44 @@ static void mouse_checks(void)
     GetWindowRect(h, &r);
     check("dragged with WM_NCLBUTTONDOWN from the client", r.left == 260 && r.top == 180 && r.right == 720, r.left, r.top);
     check("no WM_LBUTTONUP, as on Windows", ups == 0, ups, 0);
+    check("WM_MOVING", movings > 0 && sizings > 0, movings, sizings);
+    limits = 1;
+    /* From 717,380 to 400,380. */
+    ready("small");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("WM_GETMINMAXINFO: no smaller", limits_asked > 0 && r.left == 260 && r.right == 560, r.left, r.right);
+    /* From 557,380 to 1000,380. */
+    ready("large");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("WM_GETMINMAXINFO: no bigger", r.left == 260 && r.right == 860, r.left, r.right);
+    snap = 1;
+    posed = 0;
+    /* From 857,380 to 790,380. */
+    ready("snap");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("WM_SIZING changes the size", r.left == 260 && r.right == 760 && sizing_side == WMSZ_RIGHT, r.right, sizing_side);
+    check("WM_WINDOWPOSCHANGED while sizing", posed > 0, posed, 0);
+    snap = 0;
+    hold = 1;
+    /* From 400,190 to 420,100. */
+    ready("hold");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("WM_MOVING changes the place", r.left == 280 && r.top == 150 && r.right == 780 && r.bottom == 450, r.left, r.top);
+    hold = 0;
+    /* Without full window drag: an outline, the window at the end. */
+    SystemParametersInfoA(SPI_SETDRAGFULLWINDOWS, FALSE, NULL, 0);
+    posed = movings = 0;
+    /* From 400,160 to 420,180. */
+    ready("outline");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    SystemParametersInfoA(SPI_SETDRAGFULLWINDOWS, TRUE, NULL, 0);
+    check("an outline, then the window", r.left == 300 && r.top == 170 && posed == 1 && movings > 1, r.left, posed);
+    limits = 0;
     /* A double click at 400,190, twice. */
     ready("double");
     wait_for(&sizes, 1);
@@ -285,7 +355,27 @@ static void mouse_checks(void)
             pump(100);
     }
     GetWindowRect(h, &r);
-    check("and restores", !IsZoomed(h) && r.left == 260 && r.right == 720, r.left, r.right);
+    check("and restores", !IsZoomed(h) && r.left == 300 && r.right == 800, r.left, r.right);
+    DestroyWindow(h);
+    /* PM's own title bar and border. */
+    bare = 0;
+    limits = 1;
+    movings = sizings = entered = left_ = 0;
+    h = make(WS_OVERLAPPEDWINDOW);
+    SetForegroundWindow(h);
+    pump(300);
+    /* From 400,165 to 440,205. */
+    ready("title2");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("a standard frame: moved", r.left == 240 && r.top == 190 && r.right == 640 && r.bottom == 490, r.left, r.top);
+    check("a standard frame: WM_MOVING", movings > 0 && entered == 1 && left_ == 1, movings, entered);
+    /* From 638,488 to 500,350. */
+    ready("corner");
+    wait_for(&left_, 1);
+    GetWindowRect(h, &r);
+    check("a standard frame: no smaller than the limits", r.left == 240 && r.top == 190 && r.right == 540 && r.bottom == 390, r.right, r.bottom);
+    check("a standard frame: WM_SIZING, the corner", sizings > 0 && sizing_side == WMSZ_BOTTOMRIGHT, sizings, sizing_side);
     DestroyWindow(h);
 }
 

@@ -563,6 +563,11 @@ pub extern "stdcall" fn GetFileType(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FlushFileBuffers(h: u32) -> i32 {
+    if let Some(Obj::Dir(_)) = handles::get(h) {
+        // A directory's (programs that rename a file into place flush it
+        // after): the file systems write those themselves.
+        return TRUE;
+    }
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     // (A pipe's: until the other end has read it all.)
     if matches!(handle_type(hf), FILE_TYPE_DISK | FILE_TYPE_PIPE) {

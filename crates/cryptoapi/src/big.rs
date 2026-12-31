@@ -175,7 +175,7 @@ pub fn inverse(a: &[u32], m: &[u32]) -> Option<Big> {
 }
 
 /// a * b / 2^(32 n) mod m (Montgomery), all of n digits.
-fn mont(a: &[u32], b: &[u32], m: &[u32], inv: u32) -> Vec<u32> {
+pub(crate) fn mont(a: &[u32], b: &[u32], m: &[u32], inv: u32) -> Vec<u32> {
     let n = m.len();
     let mut t = vec![0u32; n + 2];
     for i in 0..n {
@@ -213,15 +213,19 @@ fn mont(a: &[u32], b: &[u32], m: &[u32], inv: u32) -> Vec<u32> {
     t
 }
 
+/// -1/m mod 2^32 of an odd m (Newton's iteration): `mont`'s `inv`.
+pub(crate) fn mont_inverse(m: u32) -> u32 {
+    let mut inv = 1u32;
+    for _ in 0..5 {
+        inv = inv.wrapping_mul(2u32.wrapping_sub(m.wrapping_mul(inv)));
+    }
+    inv.wrapping_neg()
+}
+
 /// a^e mod m, m odd and more than 1.
 pub fn power(a: &[u32], e: &[u32], m: &[u32]) -> Big {
     let n = m.len();
-    // -1/m[0] mod 2^32 (Newton's iteration).
-    let mut inv = 1u32;
-    for _ in 0..5 {
-        inv = inv.wrapping_mul(2u32.wrapping_sub(m[0].wrapping_mul(inv)));
-    }
-    let inv = inv.wrapping_neg();
+    let inv = mont_inverse(m[0]);
     let wide = |mut x: Big| {
         x.resize(n, 0);
         x

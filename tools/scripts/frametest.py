@@ -83,6 +83,13 @@ STEPS = {
     'title': lambda: drag(300, 165, 380, 215),
     'border': lambda: drag(677, 400, 737, 400),
     'client': lambda: drag(400, 400, 380, 380),
+    'small': lambda: drag(717, 380, 400, 380),
+    'large': lambda: drag(557, 380, 1000, 380),
+    'snap': lambda: drag(857, 380, 790, 380),
+    'hold': lambda: drag(400, 190, 420, 100),
+    'outline': lambda: drag(400, 160, 420, 180),
+    'title2': lambda: drag(400, 165, 440, 205),
+    'corner': lambda: drag(638, 488, 500, 350),
     'double': lambda: double(400, 190),
     'again': lambda: double(400, 10),
 }

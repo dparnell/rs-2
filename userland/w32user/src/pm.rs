@@ -85,10 +85,15 @@ unsafe extern "C" {
     /// rs2's own: a Windows window region (PMWIN 9035).
     #[link_name = "PMWIN.9035"]
     pub fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32;
-    /// rs2's own: move or size a window with the mouse (PMWIN 9046), and
+    /// rs2's own: follow the mouse to move or size a window (PMWIN 9046,
+    /// 9048, the outline 9049), and
     /// change a frame's border and buttons (9047).
     #[link_name = "PMWIN.9046"]
-    pub fn Rs2WinStartDrag(h: u32, edges: u32) -> u32;
+    pub fn Rs2WinStartDrag(h: u32, start: *mut PointL) -> u32;
+    #[link_name = "PMWIN.9048"]
+    pub fn Rs2WinDragPoint(h: u32, p: *mut PointL) -> u32;
+    #[link_name = "PMWIN.9049"]
+    pub fn Rs2WinDragOutline(r: *const RectL) -> u32;
     #[link_name = "PMWIN.9047"]
     pub fn Rs2WinSetFrameFlags(h: u32, fcf: u32) -> u32;
     /// rs2's own: milliseconds since the last input (PMWIN 9031).
@@ -192,6 +197,8 @@ unsafe extern "C" {
     pub fn WinSetActiveWindow(desk: u32, h: u32) -> u32;
     #[link_name = "PMWIN.829"]
     pub fn WinQuerySysValue(desktop: u32, i: i32) -> i32;
+    #[link_name = "PMWIN.873"]
+    pub fn WinSetSysValue(desk: u32, i: i32, v: i32) -> u32;
     #[link_name = "PMWIN.826"]
     pub fn WinQuerySysColor(desktop: u32, i: i32, reserved: u32) -> i32;
     #[link_name = "PMWIN.789"]
@@ -448,6 +455,7 @@ pub const WM_MENUSELECT: u32 = 0x0034;
 pub const WM_MENUEND: u32 = 0x0035;
 pub const WM_FORMATFRAME: u32 = 0x0041;
 pub const WM_UPDATEFRAME: u32 = 0x0042;
+pub const WM_TRACKFRAME: u32 = 0x0045;
 pub const WM_BUTTON1UP: u32 = 0x0072;
 pub const FID_SYSMENU: u32 = 0x8002;
 pub const FID_TITLEBAR: u32 = 0x8003;

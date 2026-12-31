@@ -14,6 +14,8 @@ pub const ABI: Abi = Abi::V40;
 
 const SOL_SOCKET: i32 = 0xffff;
 const SO_LINGER: i32 = 0x80;
+const SO_SNDTIMEO: i32 = 0x1005;
+const SO_RCVTIMEO: i32 = 0x1006;
 const SO_DONTLINGER: i32 = !0x80;
 const SO_EXCLUSIVEADDRUSE: i32 = !0x4;
 const SO_UPDATE_ACCEPT_CONTEXT: i32 = 0x700b;
@@ -115,9 +117,28 @@ pub extern "stdcall" fn shutdown(s: u32, how: i32) -> i32 {
     ret(sock::shutdown(s32(s), how))
 }
 
+/// A call that waits up to the socket's SO_RCVTIMEO or SO_SNDTIMEO
+/// (`opt`): the kernel says EWOULDBLOCK when the time is over, as BSD
+/// does, Windows WSAETIMEDOUT. (A non-blocking socket's says it at once.)
+fn timed(s: u32, opt: i32, f: impl FnOnce() -> i32) -> i32 {
+    let start = crate::afd::now();
+    let r = f();
+    if r < 0 && WSAGetLastError() == WSAEWOULDBLOCK {
+        let waited = crate::afd::now().wrapping_sub(start);
+        let mut t = [0u32; 2];
+        let mut n = 8;
+        let asked = unsafe { sock::getsockopt(s32(s), SOL_SOCKET, opt, t.as_mut_ptr() as *mut u8, &mut n) } >= 0;
+        let ms = t[0].saturating_mul(1000).saturating_add(t[1] / 1000);
+        // (Clock ticks may take some of it away.)
+        let over = asked && ms > 0 && waited > 0 && waited.saturating_add(40) >= ms;
+        return fail(if over { WSAETIMEDOUT } else { WSAEWOULDBLOCK });
+    }
+    r
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn send(s: u32, buf: *const u8, len: i32, flags: i32) -> i32 {
-    let r = ret(unsafe { sock::send(ABI, s32(s), buf, len, flags & 3) });
+    let r = timed(s, SO_SNDTIMEO, || ret(unsafe { sock::send(ABI, s32(s), buf, len, flags & 3) }));
     if r < 0 && WSAGetLastError() == WSAEWOULDBLOCK {
         crate::events::rearm(s, crate::events::FD_WRITE);
     }
@@ -140,14 +161,14 @@ pub unsafe extern "stdcall" fn sendto(s: u32, buf: *const u8, len: i32, flags: i
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn recv(s: u32, buf: *mut u8, len: i32, flags: i32) -> i32 {
-    let r = ret(unsafe { sock::recvfrom(ABI, s32(s), buf, len, flags & 3, null_mut(), null_mut()) });
+    let r = timed(s, SO_RCVTIMEO, || ret(unsafe { sock::recvfrom(ABI, s32(s), buf, len, flags & 3, null_mut(), null_mut()) }));
     crate::events::rearm(s, crate::events::FD_READ | crate::events::FD_OOB);
     r
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn recvfrom(s: u32, buf: *mut u8, len: i32, flags: i32, from: *mut u8, fromlen: *mut i32) -> i32 {
-    let r = ret(unsafe { sock::recvfrom(ABI, s32(s), buf, len, flags & 3, from, fromlen) });
+    let r = timed(s, SO_RCVTIMEO, || ret(unsafe { sock::recvfrom(ABI, s32(s), buf, len, flags & 3, from, fromlen) }));
     crate::events::rearm(s, crate::events::FD_READ | crate::events::FD_OOB);
     r
 }
@@ -188,6 +209,15 @@ pub unsafe extern "stdcall" fn setsockopt(s: u32, level: i32, opt: i32, val: *co
                 let l = [1 - off, 0];
                 return ret(unsafe { sock::setsockopt(s32(s), level, SO_LINGER, l.as_ptr() as *const u8, 8) });
             }
+            // Milliseconds in a DWORD here, a struct timeval below.
+            SO_SNDTIMEO | SO_RCVTIMEO => {
+                if val.is_null() || len < 4 {
+                    return fail(WSAEFAULT);
+                }
+                let ms = rd32(val as usize, 0);
+                let t = [ms / 1000, ms % 1000 * 1000];
+                return ret(unsafe { sock::setsockopt(s32(s), level, opt, t.as_ptr() as *const u8, 8) });
+            }
             SO_EXCLUSIVEADDRUSE | SO_UPDATE_ACCEPT_CONTEXT | SO_UPDATE_CONNECT_CONTEXT => return 0,
             _ => {}
         }
@@ -225,6 +255,20 @@ pub unsafe extern "stdcall" fn getsockopt(s: u32, level: i32, opt: i32, val: *mu
                     wr32(val as usize, 0, (l[0] == 0) as u32);
                     unsafe { *len = 4 };
                 }
+                return 0;
+            }
+            SO_SNDTIMEO | SO_RCVTIMEO => {
+                if unsafe { *len } < 4 {
+                    return fail(WSAEFAULT);
+                }
+                let mut t = [0u32; 2];
+                let mut n = 8;
+                let r = ret(unsafe { sock::getsockopt(s32(s), level, opt, t.as_mut_ptr() as *mut u8, &mut n) });
+                if r < 0 {
+                    return r;
+                }
+                wr32(val as usize, 0, t[0].saturating_mul(1000).saturating_add(t[1] / 1000));
+                unsafe { *len = 4 };
                 return 0;
             }
             SO_CONNECT_TIME => {

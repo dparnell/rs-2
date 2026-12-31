@@ -90,6 +90,8 @@ const W_NCMOUSEMOVE: u16 = 0x00a0;
 const W_NCLBUTTONDOWN: u16 = 0x00a1;
 const W_NCLBUTTONDBLCLK: u16 = 0x00a3;
 const W_NCMBUTTONDBLCLK: u16 = 0x00a9;
+const W_SIZING: u16 = 0x0214;
+const W_MOVING: u16 = 0x0216;
 const W_ENTERSIZEMOVE: u16 = 0x0231;
 const W_EXITSIZEMOVE: u16 = 0x0232;
 /// WM_NCHITTEST's answers.
@@ -259,6 +261,9 @@ pub struct Wnd {
     pub need_size: bool,
     /// The client origin WM_MOVE last told the program.
     pub moved_to: Option<u32>,
+    /// RedrawWindow asked for a WM_PAINT with nothing invalid
+    /// (RDW_INTERNALPAINT): GetMessage makes it when nothing else waits.
+    pub internal_paint: bool,
     /// The thread that made it.
     pub tid: u32,
     /// The icons of WM_SETICON (big, small).
@@ -445,7 +450,8 @@ pub fn queue_status() -> u32 {
     let pm = unsafe { WinQueryQueueStatus(HWND_DESKTOP) };
     // PM's QS_KEY, _MOUSEMOVE, _MOUSEBUTTON, _POSTMSG, _TIMER, _PAINT and
     // _SENDMSG; posted messages are QS_ALLPOSTMESSAGE too.
-    [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(0, |a, b| a | b.1)
+    let paint = internal_paint(0, false).map_or(0, |_| 0x20);
+    [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(paint, |a, b| a | b.1)
 }
 
 pub fn top_levels() -> Vec<u16> {
@@ -1262,6 +1268,7 @@ pub fn create(c: &Create) -> u16 {
         created: false,
         need_size: style & (WS_CHILD | WS_POPUP) == 0,
         moved_to: None,
+        internal_paint: false,
         tid: tid(),
         icons: (0, 0),
         destroying: false,
@@ -1624,11 +1631,27 @@ fn nc_hit(h: u16, lp: usize) -> usize {
     if menu != 0 && inside(screen_rect(menu)) { 5 } else { HTCAPTION }
 }
 
-/// WM_SYSCOMMAND's SC_MOVE and SC_SIZE from the mouse (WM_NCLBUTTONDOWN
-/// in a title bar or a border of the program's own): PM moves or sizes
-/// the window until the button is up, messages going on meanwhile, as in
-/// Windows' own loop. The release is not seen by the program, which hears
-/// WM_EXITSIZEMOVE.
+/// WM_GETMINMAXINFO: how small and how big a window may be sized with
+/// the mouse (width, height; width, height).
+fn track_limits(h: u16) -> [(i32, i32); 2] {
+    let (sx, sy) = screen_size();
+    let b = wnd(h).map_or(0, |w| frame_insets(w.style & !WS_CAPTION | w.style & WS_DLGFRAME, 0, false).0);
+    // MINMAXINFO: ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize,
+    // ptMaxTrackSize.
+    let (mx, my) = (sx + 2 * b, sy + 2 * b);
+    let mut m: [i32; 10] = [0, 0, mx, my, -b, -b, system_metric(34), system_metric(35), mx, my];
+    send(h, W_GETMINMAXINFO, 0, m.as_mut_ptr() as usize);
+    let min = (m[6].max(1), m[7].max(1));
+    [min, (m[8].max(min.0), m[9].max(min.1))]
+}
+
+/// Move or size a window with the mouse until the button is up (`edges`:
+/// 1 left, 2 top, 4 right, 8 bottom; 0: move): a press on its PM title
+/// bar or border, or WM_SYSCOMMAND's SC_MOVE and SC_SIZE from
+/// WM_NCLBUTTONDOWN in those of the program's own. As in Windows' own
+/// loop, messages go on meanwhile, WM_GETMINMAXINFO's limits hold, the
+/// program sees each step before it is made (WM_MOVING, WM_SIZING) and
+/// may change it, and the release is WM_EXITSIZEMOVE's, not seen as one.
 fn track_frame(h: u16, edges: u32) {
     let Some(f) = wnd(h).map(|w| w.frame) else { return };
     if is_iconic(h) || is_zoomed(h) {
@@ -1637,12 +1660,44 @@ fn track_frame(h: u16, edges: u32) {
     if unsafe { WinQueryCapture(HWND_DESKTOP) } != 0 {
         release_capture();
     }
-    if unsafe { Rs2WinStartDrag(f, edges) } == 0 {
+    let mut start = PointL::default();
+    if unsafe { Rs2WinStartDrag(f, &mut start) } == 0 {
         return;
     }
+    let [min, max] = track_limits(h);
     send(h, W_ENTERSIZEMOVE, 0, 0);
-    let mut quit = None;
-    while wnd(h).is_some() && unsafe { WinQueryCapture(HWND_DESKTOP) } == f {
+    let from = window_screen_rect(h);
+    let (mut now, mut last, mut quit) = (from, start, None);
+    let mut outlined = false;
+    while wnd(h).is_some() {
+        let mut p = PointL::default();
+        let state = unsafe { Rs2WinDragPoint(f, &mut p) };
+        if state == 0 {
+            break;
+        }
+        if (p.x, p.y) != (last.x, last.y) {
+            last = p;
+            // (PM's y goes up.)
+            let mut r = stepped(from, edges, p.x - start.x, start.y - p.y, min, max);
+            // WMSZ_LEFT 1, _RIGHT 2, _TOP 3 (and 4, 5), _BOTTOM 6 (7, 8).
+            let side = if edges & 1 != 0 { 1 } else if edges & 4 != 0 { 2 } else { 0 } + if edges & 2 != 0 { 3 } else if edges & 8 != 0 { 6 } else { 0 };
+            // (Windows 3.x has neither.)
+            if crate::kern::host().is_none() {
+                send(h, if edges == 0 { W_MOVING } else { W_SIZING }, side, r.as_mut_ptr() as usize);
+            }
+            if r != now && wnd(h).is_some() {
+                now = r;
+                let sy = screen_size().1;
+                let o = RectL { l: r[0], b: sy - r[3], r: r[2], t: sy - r[1] };
+                outlined = unsafe { Rs2WinDragOutline(&o) } != 0;
+                if !outlined {
+                    place_dragged(h, r, edges);
+                }
+            }
+        }
+        if state == 2 {
+            break;
+        }
         match get_message(0, 0, 0, Some(1)) {
             Some(m) if m.msg == W_QUIT as u32 => {
                 quit = Some(m.wp);
@@ -1656,12 +1711,47 @@ fn track_frame(h: u16, edges: u32) {
             }
         }
     }
+    unsafe { Rs2WinStartDrag(f, core::ptr::null_mut()) };
+    if outlined {
+        unsafe { Rs2WinDragOutline(core::ptr::null()) };
+        place_dragged(h, now, edges);
+    }
     if wnd(h).is_some() {
         send(h, W_EXITSIZEMOVE, 0, 0);
     }
     if let Some(code) = quit {
         crate::user32::PostQuitMessage(code as i32);
     }
+}
+
+/// A rectangle moved by (dx, dy), or with some edges moved as far as the
+/// limits let them.
+fn stepped(from: [i32; 4], edges: u32, dx: i32, dy: i32, min: (i32, i32), max: (i32, i32)) -> [i32; 4] {
+    let [mut l, mut t, mut r, mut b] = from;
+    if edges == 0 {
+        return [l + dx, t + dy, r + dx, b + dy];
+    }
+    if edges & 1 != 0 {
+        l = r - (r - l - dx).clamp(min.0, max.0);
+    } else if edges & 4 != 0 {
+        r = l + (r - l + dx).clamp(min.0, max.0);
+    }
+    if edges & 2 != 0 {
+        t = b - (b - t - dy).clamp(min.1, max.1);
+    } else if edges & 8 != 0 {
+        b = t + (b - t + dy).clamp(min.1, max.1);
+    }
+    [l, t, r, b]
+}
+
+/// Put a window being moved (`edges` 0) or sized at a rectangle of the
+/// screen, telling it as SetWindowPos does.
+fn place_dragged(h: u16, r: [i32; 4], edges: u32) {
+    let Some((child, parent)) = wnd(h).map(|w| (w.style & WS_CHILD != 0, w.parent)) else { return };
+    let (x, y) = if child { to_client(parent, r[0], r[1]) } else { (r[0], r[1]) };
+    let same = edges == 0 && { let w = window_screen_rect(h); (w[2] - w[0], w[3] - w[1]) == (r[2] - r[0], r[3] - r[1]) };
+    // SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSIZE.
+    set_window_pos(h, 0, x, y, r[2] - r[0], r[3] - r[1], 0x14 | same as u32);
 }
 
 /// Put a plain window without a non-client area into a `Win32Frame` of
@@ -1758,16 +1848,19 @@ extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             return (send_inflight(h, W_SYSCOMMAND, (mp1 & 0xffff) as usize, 0, q)) as u32;
         }
     }
-    // WM_QUERYTRACKINFO (0x4e): a window's minimum size (WM_GETMINMAXINFO).
+    // PM's title bar or sizing border pressed (TF_LEFT 1, TF_TOP 2,
+    // TF_RIGHT 4, TF_BOTTOM 8, all of them to move).
+    if msg == WM_TRACKFRAME {
+        if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying).map(|w| w.hwnd) {
+            let tf = mp1 & 0xf;
+            track_frame(h, if tf == 0xf { 0 } else { tf });
+            return 1;
+        }
+    }
     let r = call_pm_proc(old, pmh, msg, mp1, mp2);
     if msg == WM_FORMATFRAME && mp1 != 0 {
         if let Some(h) = by_frame(pmh).filter(|w| w.created && !w.destroying && w.style & WS_CHILD == 0).map(|w| w.hwnd) {
             nc_format(pmh, h, unsafe { core::slice::from_raw_parts_mut(mp1 as usize as *mut Swp, r as usize) });
-        }
-    }
-    if msg == 0x004e {
-        if let Some(h) = by_frame(pmh).filter(|w| w.created).map(|w| w.hwnd) {
-            min_max_info(h, mp2);
         }
     }
     if msg == WM_ACTIVATE {
@@ -1777,32 +1870,6 @@ extern "C" fn std_frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
     }
     r
-}
-
-/// WM_GETMINMAXINFO when PM asks how far a frame may be sized
-/// (TRACKINFO: cxBorder, cyBorder, cxGrid, cyGrid, cxKeyboard,
-/// cyKeyboard, rclTrack, rclBoundary, ptlMinTrackSize,
-/// ptlMaxTrackSize, fs).
-fn min_max_info(h: u16, ti: u32) {
-    if ti == 0 {
-        return;
-    }
-    let ti = ti as usize;
-    let (sx, sy) = screen_size();
-    // MINMAXINFO: ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize,
-    // ptMaxTrackSize.
-    let mut mmi: [i32; 10] = [0, 0, sx, sy, 0, 0, 100, 26, sx, sy];
-    unsafe {
-        mmi[6] = (*((ti + 56) as *const i32)).max(1);
-        mmi[7] = (*((ti + 60) as *const i32)).max(1);
-    }
-    send(h, W_GETMINMAXINFO, 0, mmi.as_mut_ptr() as usize);
-    unsafe {
-        *((ti + 56) as *mut i32) = mmi[6];
-        *((ti + 60) as *mut i32) = mmi[7];
-        *((ti + 64) as *mut i32) = mmi[8];
-        *((ti + 68) as *mut i32) = mmi[9];
-    }
 }
 
 /// WM_NCACTIVATE and WM_ACTIVATE (wParam WA_ACTIVE or WA_INACTIVE, the
@@ -2895,6 +2962,18 @@ pub fn validate(h: u16, r: Option<[i32; 4]>) {
     unsafe { WinValidateRect(c, pr, 0) };
 }
 
+/// RedrawWindow's RDW_INTERNALPAINT and RDW_NOINTERNALPAINT.
+pub fn set_internal_paint(h: u16, on: bool) {
+    let Some(w) = wnd(h) else { return };
+    let new = on && !w.internal_paint;
+    w.internal_paint = on;
+    let t = w.tid;
+    if new && t != tid() {
+        // Its thread may be waiting for a message (WM_NULL).
+        post_thread(t, 0, 0, 0);
+    }
+}
+
 /// ScrollWindow(Ex): the client area's bits move; what is uncovered is
 /// invalidated (and the child windows move with SW_SCROLLCHILDREN or
 /// when the whole area does).
@@ -3504,6 +3583,22 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
     Some(q)
 }
 
+/// The WM_PAINT RedrawWindow(RDW_INTERNALPAINT) asked for, for `h` or
+/// one of its child windows, or (0) any window of the thread: as PM's
+/// message (taken off if `remove`). Windows makes it when no other
+/// message waits, as it does all its paint messages.
+fn internal_paint(h: u16, remove: bool) -> Option<QMsg> {
+    let t = tid();
+    let wanted = |w: &&Box<Wnd>| w.internal_paint && w.tid == t && w.style & WS_VISIBLE != 0;
+    let k = u().wnds.iter().filter(wanted).map(|w| w.hwnd).find(|&k| h == 0 || k == h || is_child(h, k))?;
+    let w = wnd(k)?;
+    if remove {
+        w.internal_paint = false;
+    }
+    let time = unsafe { WinGetCurrentTime(queue().hab) };
+    Some(QMsg { hwnd: w.client, msg: WM_PAINT, time, ..QMsg::default() })
+}
+
 /// A MSG: hwnd, message, wParam, lParam, time, pt.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -3550,6 +3645,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
     let hab = queue().hab;
     let filter = if h == 0 { 0 } else { wnd(h).map_or(0, |w| w.client) };
     let ranged = lo != 0 || hi != 0;
+    let paints = (lo..=hi.max(lo)).contains(&(W_PAINT as u32));
     // PeekMessage that finds nothing lets the host's other tasks run,
     // then looks once more (unless PM_NOYIELD).
     let mut yielded = crate::kern::host().is_none();
@@ -3558,12 +3654,19 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         let mut q = QMsg::default();
         match peek {
             None if !ranged => {
-                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0 {
+                let idle = unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0;
+                let paint = if idle { internal_paint(h, true) } else { None };
+                if idle && paint.is_none() {
                     crate::kern::poll(true);
                 }
-                crate::kern::wait(|| unsafe { WinGetMsg(hab, &mut q, filter, 0, 0) });
+                match paint {
+                    Some(m) => q = m,
+                    None => {
+                        crate::kern::wait(|| unsafe { WinGetMsg(hab, &mut q, filter, 0, 0) });
+                    }
+                }
             }
-            None => match peek_range(hab, filter, lo, hi.max(lo), true) {
+            None => match peek_range(hab, filter, lo, hi.max(lo), true).or_else(|| paints.then(|| internal_paint(h, true)).flatten()) {
                 Some(m) => q = m,
                 None => {
                     // Wait for anything, then look again.
@@ -3576,7 +3679,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                     continue;
                 }
             },
-            Some(fl) if ranged => match peek_range(hab, filter, lo, hi.max(lo), fl & 1 != 0) {
+            Some(fl) if ranged => match peek_range(hab, filter, lo, hi.max(lo), fl & 1 != 0).or_else(|| paints.then(|| internal_paint(h, fl & 1 != 0)).flatten()) {
                 Some(m) => q = m,
                 None => {
                     if fl & 2 != 0 || yielded {
@@ -3588,17 +3691,20 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 }
             },
             Some(fl) => {
-                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0 {
+                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } != 0 {
+                    let ours = q.msg == WM_QUIT || win_message(&q).is_some();
+                    if !ours || fl & 1 != 0 {
+                        unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_REMOVE) };
+                    }
+                } else if let Some(m) = internal_paint(h, fl & 1 != 0) {
+                    q = m;
+                } else {
                     if fl & 2 != 0 || yielded {
                         return None;
                     }
                     crate::kern::poll(true);
                     yielded = true;
                     continue;
-                }
-                let ours = q.msg == WM_QUIT || win_message(&q).is_some();
-                if !ours || fl & 1 != 0 {
-                    unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_REMOVE) };
                 }
             }
         }
@@ -3625,6 +3731,12 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             continue;
         };
         let mut hit = HTCLIENT as i32;
+        if msg == W_PAINT && peek.is_none_or(|fl| fl & 1 != 0)
+            && let Some(w) = wnd(hwnd)
+        {
+            // One paint does for RedrawWindow's internal one too.
+            w.internal_paint = false;
+        }
         if (0x200..=0x20d).contains(&msg) {
             // The window with the capture has the mouse, whatever PM
             // addressed the message to when it was queued: a release
@@ -3721,7 +3833,7 @@ pub fn message_pos() -> u32 {
 pub fn wait_message() {
     let hab = queue().hab;
     let mut q = QMsg::default();
-    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 {
+    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 && internal_paint(0, false).is_none() {
         crate::kern::poll(true);
         crate::kern::wait(|| unsafe { os2::DosSleep(10) });
     }
@@ -4128,7 +4240,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: usize, lp: usize) -> usize {
                 0xf010 if wp & 0xf != 0 => track_frame(h, 0),
                 0xf000 if (1..=8).contains(&(wp & 0xf)) => {
                     if wnd(h).is_some_and(|w| w.style & WS_THICKFRAME != 0) {
-                        track_frame(h, [1, 2, 8, 9, 10, 4, 5, 6][(wp & 0xf) - 1]);
+                        track_frame(h, [1, 4, 2, 3, 6, 8, 9, 12][(wp & 0xf) - 1]);
                     }
                 }
                 0xf060 => {
@@ -4212,7 +4324,8 @@ pub fn begin_paint(h: u16, ps: usize) -> u16 {
     }
     // A window without WS_CLIPCHILDREN paints over its children: they
     // paint again after it.
-    if wnd(h).is_some_and(|w| w.style & WS_CLIPCHILDREN == 0) {
+    let invalid = rc.r > rc.l && rc.t > rc.b;
+    if invalid && wnd(h).is_some_and(|w| w.style & WS_CLIPCHILDREN == 0) {
         for k in children(h) {
             let Some(f) = wnd(k).filter(|w| w.style & WS_VISIBLE != 0).map(|w| w.frame) else { continue };
             let mut swp = Swp::default();
@@ -4226,7 +4339,10 @@ pub fn begin_paint(h: u16, ps: usize) -> u16 {
     let ch = client_height(c);
     let hdc = own_dc(h).filter(|&d| gdi::begin_own_paint(d, hps)).unwrap_or_else(|| gdi::new_dc(hps, c, ch, gdi::DcKind::Paint));
     crate::caret::hide_for_paint(h);
-    let erased = send(h, W_ERASEBKGND, hdc as usize, 0) != 0;
+    // Nothing invalid (an internal paint, or BeginPaint called out of the
+    // blue): nothing to erase, and no message says so. winit's hidden
+    // window asks for a paint after each message it gets but WM_PAINT.
+    let erased = !invalid || send(h, W_ERASEBKGND, hdc as usize, 0) != 0;
     let mut more = RectL::default();
     if unsafe { WinQueryUpdateRect(c, &mut more) } != 0 && more.r > more.l && more.t > more.b {
         unsafe { WinValidateRect(c, core::ptr::null(), 0) };

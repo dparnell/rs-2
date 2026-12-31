@@ -52,3 +52,5 @@ Rs2LazyPointer 9044
 Rs2MenuHover 9045
 Rs2WinStartDrag 9046
 Rs2WinSetFrameFlags 9047
+Rs2WinDragPoint 9048
+Rs2WinDragOutline 9049
