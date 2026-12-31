@@ -31,7 +31,14 @@ quiet() { # LOG COMMAND...
 }
 
 tar=$dir/emacs-$version.tar.xz
-[ -f "$tar" ] || { curl -fL -o "$tar.part" "https://ftp.gnu.org/gnu/emacs/emacs-$version.tar.xz" && mv "$tar.part" "$tar"; }
+# GNU's own server does not always answer (GitHub, 2027-01-01): mirrors after
+# it. The checksum below says whether it is the right file.
+for from in ${EMACS_FROM:-https://ftp.gnu.org/gnu https://mirrors.kernel.org/gnu https://ftpmirror.gnu.org/gnu}; do
+    [ ! -f "$tar" ] || break
+    curl -fL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 -o "$tar.part" "$from/emacs/emacs-$version.tar.xz" &&
+        mv "$tar.part" "$tar" || echo "build.sh: nothing from $from" >&2
+done
+[ -f "$tar" ] || { echo "build.sh: no server has emacs-$version.tar.xz now" >&2; exit 1; }
 sum=$($sha < "$tar")
 [ "${sum%% *}" = "$tarsha" ] || { echo "build.sh: $tar does not have SHA-256 $tarsha" >&2; exit 1; }
 
