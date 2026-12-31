@@ -855,8 +855,39 @@ static DWORD WINAPI comes_and_goes(void *bad)
     return 0;
 }
 
+/* The program ends while a thread uses shared memory: it may to the end. */
+static DWORD WINAPI goes_on(void *p)
+{
+    for (;;)
+        for (int i = 0; i < 16384; i += 512)
+            InterlockedIncrement((LONG *)p + i);
+}
+
+static int ends_at_work(void)
+{
+    HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+    void *p = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    for (int i = 0; i < 3; i++)
+        CloseHandle(CreateThread(0, 0, goes_on, p, 0, 0));
+    CloseHandle(m);
+    for (int i = 0; i < 300; i++) {
+        m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 65536, 0);
+        MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
+        CloseHandle(m);
+    }
+    Sleep(30);
+    TerminateProcess(GetCurrentProcess(), 9);
+    return 0;
+}
+
 static void comings(void)
 {
+    int ok = 0;
+    for (int i = 0; i < 12; i++)
+        ok += run("atwork", FALSE) == 9;
+    check(ok == 12, "a program ends with threads at work in shared memory");
+
     HANDLE t[4];
     static LONG bad;
     for (int i = 0; i < 4; i++)
@@ -969,6 +1000,8 @@ int main(int argc, char **argv)
         WNDCLASSA wc;
         return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
     }
+    if (argc == 3 && !strcmp(argv[2], "atwork"))
+        return ends_at_work();
     if (argc == 3 && !strcmp(argv[2], "view"))
         return other_view();
     if (argc == 3 && !strcmp(argv[2], "break")) {

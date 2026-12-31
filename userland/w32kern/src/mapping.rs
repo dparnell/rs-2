@@ -427,11 +427,10 @@ pub fn high_view(addr: usize) -> Option<(usize, usize, bool)> {
 }
 
 /// The process ends: what it wrote to views still mapped goes to their
-/// files.
+/// files. The views stay: other threads still run, and may use them until
+/// the process is gone (Chromium's do).
 pub(crate) fn write_all_back() {
-    for v in VIEWS.with(core::mem::take) {
-        write_back(&v, v.addr, v.len as usize);
-    }
+    VIEWS.with(|vs| vs.iter().for_each(|v| write_back(v, v.addr, v.len as usize)));
 }
 
 #[unsafe(no_mangle)]
