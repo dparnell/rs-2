@@ -724,12 +724,11 @@ removed all 18 packages in under three minutes, and nothing was left
 
 What they needed, all of it for any program built with these crates:
 
-- Stub DLLs for DXGI, D3D11, D2D1, UIAUTOMATIONCORE, SHCORE and the
-  Windows Runtime: the import table names them, and the programs go on
+- Stub DLLs for DXGI, D3D11, D2D1, UIAUTOMATIONCORE and the Windows
+  Runtime: the import table names them, and the programs go on
   when the calls fail.
-- **DWRITE** (W32DWRIT.DLL): the font collection only: families, faces,
-  names, files and font tables, from \PSFONTS and \WIN32\FONTS. No text
-  layout, no drawing. `SET W32WIC=1` traces it.
+- **DWRITE** (W32DWRT.DLL; WIN32.md, "DirectWrite"): the fonts there are,
+  with their names, files and tables.
 - **RedrawWindow(RDW_INTERNALPAINT)**: a WM_PAINT with nothing invalid,
   once the queue is empty. winit's loop is made of them. BeginPaint sends
   no WM_ERASEBKGND then, or its hidden window would paint for ever.
@@ -771,8 +770,7 @@ Open:
 - A second start of CADCraft does not find the first (it listens on an
   AF_UNIX socket, which rs2 has not).
 - The launcher's desktop notifications fail (Windows Runtime).
-- Input methods, screen readers (UI Automation) and the monitor's own DPI
-  are stubs.
+- Input methods and screen readers (UI Automation) are stubs.
 
 ## Risks
 
