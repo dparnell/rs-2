@@ -890,6 +890,7 @@ fn rw(c: &Ctx, d: &Arc<dyn BlockDev>, lba: u64, count: u32, data: u32, write: bo
 fn dos_dev(_c: &Ctx, r: &Req) -> u32 {
     if r.function == 0xab {
         crate::drivers::flush_disks();
+        crate::kmod::before_power_off();
         crate::power::reboot();
     }
     err::INVALID_FUNCTION

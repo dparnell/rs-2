@@ -10,7 +10,9 @@
  * and then advances.
  *
  * With the Intel driver running (Rs2GpuOpen gives an i915 handle) the
- * renderer must be Intel's and the Vulkan device vendor 0x8086. Prints
+ * renderer must be Intel's and the Vulkan device vendor 0x8086; with
+ * NVIDIA's (a nouveau handle) the vendor must be 0x10de. "/WAIT", the first
+ * argument, waits up to a minute for a GPU driver to be there. Prints
  * PASS/FAIL lines and "gput64 selftest done: N failure(s)". */
 #include <os2.h>
 #include <stdint.h>
@@ -29,7 +31,7 @@ ULONG APIENTRY Rs2GpuOpen(ULONG *phgpu) __asm__("RS2API.710");
 ULONG APIENTRY Rs2GpuClose(ULONG hgpu) __asm__("RS2API.711");
 ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API.712");
 
-static int failures, intel;
+static int failures, intel, nvidia;
 
 static void check(const char *what, int ok) {
     printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
@@ -301,7 +303,7 @@ static void vk_tests(void) {
     vkGetPhysicalDeviceProperties(phys, &props);
     snprintf(what, sizeof what, "the device: \"%s\", vendor %#x, device %#x, Vulkan %u.%u", props.deviceName, props.vendorID,
              props.deviceID, VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
-    check(what, !intel || props.vendorID == 0x8086);
+    check(what, (!intel || props.vendorID == 0x8086) && (!nvidia || props.vendorID == 0x10de));
 
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, NULL);
@@ -473,11 +475,21 @@ done:
 int main(int argc, char **argv) {
     setenv("RS2DRM_TRACE", "1", 0);
     ULONG h = 0;
+    if (argc > 1 && !strcmp(argv[1], "/WAIT")) {
+        for (int i = 0; i < 600 && Rs2GpuOpen(&h); i++)
+            DosSleep(100);
+        if (h)
+            Rs2GpuClose(h);
+        argc--, argv[1] = argv[0], argv++;
+    }
     if (!Rs2GpuOpen(&h)) {
-        intel = h >= 0x40000000;
+        intel = h >= 0x40000000 && h < 0x60000000;
+        nvidia = h >= 0x60000000;
         Rs2GpuClose(h);
     }
-    printf("gput64: %s\n", intel ? "the Intel GPU driver runs: iris and anv expected" : "no Intel GPU: Mesa's own choice");
+    printf("gput64: %s\n", intel    ? "the Intel GPU driver runs: iris and anv expected"
+                           : nvidia ? "the NVIDIA GPU driver runs: NVK expected"
+                                    : "no Intel or NVIDIA GPU: Mesa's own choice");
     fflush(stdout);
     int only_gl = argc > 1 && !strcmp(argv[1], "/GL"), only_vk = argc > 1 && !strcmp(argv[1], "/VK");
     if (!only_vk)

@@ -9,12 +9,22 @@
 #                                      root (or the start of Linux) gave the
 #                                      card to vfio-pci and you may use its
 #                                      /dev/vfio/GROUP and lock 2 GB of memory
+#   sudo passthrough.sh take [BDF]     only that: the card to vfio-pci, and
+#                                      you may use it, also over ssh, until
+#                                      Linux restarts
 #   passthrough.sh fake ISO            the same VM with a stand-in for the
 #                                      card (any host; tests the VM only)
 #
 # RS2_SECONDS: the most the VM runs (60; it stops earlier once rs2 is up).
 # RS2_UNTIL: "up" is when the log has this ("first program started").
 # RS2_SHOW=1: a window, until closed.
+#
+# A card whose firmware (GSP-RM) still runs when the VM ends may not come
+# back from its reset, which has hung the host. So `run` waits for rs2 to
+# end it: have rs2 power off (poweroff=SECONDS on its command line, below
+# RS2_SECONDS, or SETBOOT /B).
+#
+# RS2_SHOT=FILE: the VM's screen as a picture (PPM), once rs2 is up.
 # RS2_LOG: where the serial log goes (./rs2-nvidia.log).
 #
 # `run` takes a card no driver uses. It never takes one from nouveau or
@@ -141,6 +151,8 @@ bind() {
     done
 }
 
+firmware_runs() { grep -aq "GSP-RM IS UP" "$1" && ! grep -aqE "GSP-RM has ended|GSP-RM's end FAILED" "$1"; }
+
 start() {
     local iso=$1 log=${RS2_LOG:-rs2-nvidia.log} tmp pid i
     shift
@@ -157,17 +169,31 @@ start() {
         -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
         -drive "if=pflash,format=raw,file=$tmp/vars.fd" \
         -fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=131072 \
-        -cdrom "$iso" -vga std -serial "file:$log" -monitor none \
+        -cdrom "$iso" -vga std -serial "file:$log" \
         -device pcie-root-port,id=rp1,chassis=1,slot=1 "$@"
     : > "$log"
-    if [ "${RS2_SHOW:-0}" = 1 ]; then "$@" || die "QEMU failed"; else
-        "$@" -display none & pid=$!
+    if [ "${RS2_SHOW:-0}" = 1 ]; then "$@" -monitor none || die "QEMU failed"; else
+        # QEMU's monitor on a pair of pipes, for the picture.
+        mkfifo "$tmp/monitor.in" "$tmp/monitor.out"
+        "$@" -display none -chardev "pipe,id=mon,path=$tmp/monitor" -mon chardev=mon & pid=$!
         # shellcheck disable=SC2064
         trap "kill $pid 2>/dev/null || true; rm -rf '$tmp'" EXIT
         for ((i = 0; i < ${RS2_SECONDS:-60}; i++)); do
             kill -0 $pid 2>/dev/null || { wait $pid || die "QEMU failed"; break; }
             # The card is looked at before the first program starts.
             if grep -aqE "${RS2_UNTIL:-first program started}" "$log"; then sleep 3; break; fi
+            sleep 1
+        done
+        if [ -n "${RS2_SHOT:-}" ] && kill -0 $pid 2>/dev/null; then
+            echo "screendump $tmp/shot.ppm" > "$tmp/monitor.in"
+            sleep 2
+            mv "$tmp/shot.ppm" "$RS2_SHOT" || echo "passthrough: no picture" >&2
+        fi
+        while kill -0 $pid 2>/dev/null && firmware_runs "$log"; do
+            if ((i++ >= ${RS2_SECONDS:-60} + 60)); then
+                echo "passthrough: rs2 did not end the card's firmware; the card may need Linux restarted" >&2
+                break
+            fi
             sleep 1
         done
         kill $pid 2>/dev/null || true
@@ -177,18 +203,31 @@ start() {
     grep -aE "nvgpu|NVGPU|^pci [0-9a-f:.]+ 10de|panic|PANIC" "$log" || echo "(nothing)"
 }
 
+pick() {
+    card=${1:-$(cards)}
+    [ -n "$card" ] || die "no NVIDIA card found"
+    [ "$(wc -w <<< "$card")" -eq 1 ] || die "more than one card, name one: $(echo $card)"
+    case $card in ????:*) ;; *) card=0000:$card ;; esac
+}
+
 case ${1:-} in
 check) check ;;
 run)
     [ $# -ge 2 ] || die "run needs the ISO"
-    card=${3:-$(cards)}
-    [ -n "$card" ] || die "no NVIDIA card found"
-    [ "$(wc -w <<< "$card")" -eq 1 ] || die "more than one card, name one: $(echo $card)"
-    case $card in ????:*) ;; *) card=0000:$card ;; esac
+    pick "${3:-}"
     bind "$card"
     # rombar=0: the VM's UEFI must not start the card's own screen driver.
     # The module reads the VBIOS through the registers instead.
     start "$2" -accel kvm -cpu host -device "vfio-pci,host=$card,bus=rp1,rombar=0"
+    ;;
+take)
+    [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] || die "take is for sudo"
+    pick "${2:-}"
+    bind "$card"
+    chown "$SUDO_USER" "/dev/vfio/$(basename "$(readlink "$SYS/$card/iommu_group")")"
+    # QEMU locks the VM's memory: for new ssh logins from now on.
+    if pid=$(pgrep -o -x sshd); then prlimit --pid "$pid" --memlock=unlimited; fi
+    echo "$card is ready for $SUDO_USER"
     ;;
 fake)
     [ $# -ge 2 ] || die "fake needs the ISO"

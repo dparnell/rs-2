@@ -25,6 +25,7 @@ pub mod fslog;
 pub mod gpu;
 pub mod gpu3d;
 pub mod gpu_i915;
+pub mod gpu_nouveau;
 pub mod svga;
 pub mod ioctl;
 pub mod cdioctl;

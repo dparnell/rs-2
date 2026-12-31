@@ -971,6 +971,18 @@ pub fn list() -> String {
 /// How long unloading waits for calls under way and for threads.
 const UNLOAD_WAIT_MS: u64 = 5000;
 
+/// Before the machine restarts or goes off: drivers whose device runs
+/// firmware of its own end it. An NVIDIA GPU left with GSP-RM running may
+/// not come back from its next reset (docs/NVIDIA.md).
+pub fn before_power_off() {
+    const FIRMWARE: &str = "NVGPU.KMD";
+    if LOADED.lock().iter().any(|m| m.file == FIRMWARE) {
+        if let Err(e) = unload(FIRMWARE) {
+            crate::println!("kmod: {e}");
+        }
+    }
+}
+
 /// Unload the module `file` ("PCNET.KMD"; KMOD UNLOAD, Rs2ModUnload).
 pub fn unload(file: &str) -> Result<(), String> {
     let file = &*file.to_ascii_uppercase();
@@ -1014,7 +1026,7 @@ pub fn unload(file: &str) -> Result<(), String> {
         crate::task::sched::kill(t);
     }
     unsafe { exit() };
-    if !Gate::wait(UNLOAD_WAIT_MS, || gate.threads.load(Ordering::SeqCst) == 0) {
+    if !Gate::wait(UNLOAD_WAIT_MS * 3, || gate.threads.load(Ordering::SeqCst) == 0) {
         return fail(&alloc::format!("{} of its threads do not end; left loaded but closed", gate.threads.load(Ordering::SeqCst)));
     }
 

@@ -286,6 +286,7 @@ pub mod boot {
             env.retain(|x| !x.split('=').next().unwrap_or("").eq_ignore_ascii_case(key));
             env.push(e.clone());
         }
+        crate::power::off_later(cmdline);
         let init = cmdline.split_whitespace().find_map(|w| w.strip_prefix("init="));
         let args = cmdline.split_once(" -- ").map_or("", |(_, a)| a);
         // "textmode" (the boot loader adds it when T is pressed) boots to

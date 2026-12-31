@@ -1,9 +1,10 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: stages 1, 3 and 4 of 6. On an RTX 5070 Laptop rs2 starts GSP-RM,
-makes a channel and has a copy engine move memory to the card and back
-(2026-12-31, see [Results](#results)). Nothing is drawn yet; no RTX 40 has
-been tried.
+Status: stages 1, 3, 4 and 5 of 6. On an RTX 5070 Laptop Vulkan programs
+run on the card through Mesa's NVK and draw in PM windows (2026-12-31, see
+[Results](#results)), with `nvgsp` on the kernel command line. OpenGL does
+not use the card yet, the firmware's framebuffer stays the screen, and no
+RTX 40 has been tried.
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
@@ -42,7 +43,8 @@ So the driver is rs2's own, as IGFX is:
 |---|---|
 | `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages, page tables, a channel's commands. Tested on the host |
 | `modules/nvgpu` | `NVGPU.KMD`: registers, memory for the card, interrupts, the GPU3D class |
-| `kernel/src/api/gpu_nouveau.rs` (stage 5) | The part of nouveau's DRM interface NVK calls |
+| `kernel/src/api/gpu_nouveau.rs` | The part of nouveau's DRM interface NVK calls, on RS2API 710-712 (the requests are listed at its top) |
+| `NVKVK.DLL` | Mesa's NVK (`userland64/mesa`), which VULKAN.DLL loads when Rs2GpuOpen gives an NVIDIA handle (`RS2_VULKAN=nvidia` to insist) |
 
 ## Firmware
 
@@ -91,42 +93,67 @@ After that both are the same: message queues, then GSP-RM's objects.
    GSP-RM's "init done" and its description of the card. Also the way
    back (unload), without which a warm restart finds WPR2 still set.
 3. **GSP-RM starts on Blackwell** through the FSP (built, run on GB206):
-   with `nvgsp` on the kernel command line only, and it is ended again at
-   once, since nothing uses it yet.
+   with `nvgsp` on the kernel command line only.
 4. **Channels** (built, run on GB206): GSP-RM's client, device and address
    space, page tables, a channel; a copy engine moves memory and signals a
    fence. A test so far, with `nvgsp nvcopy`; see [Channels](#channels).
-5. **Mesa**: nouveau's interface (GEM, VM_BIND, EXEC, sync objects) on RS2API
-   710-712, a fourth kind of GPU in the 3D class, NVK in VULKAN.DLL.
-   NVK's compiler is Rust and has to join Mesa's cross build.
+5. **Mesa** (built, run on GB206): nouveau's interface (GEM, VM_BIND, EXEC,
+   sync objects) on RS2API 710-712, a fourth kind of GPU in the 3D class,
+   NVK with its Rust compiler as NVKVK.DLL. GSP-RM stays up. See
+   [Programs](#programs).
 6. **OpenGL and the screen**: Zink for EGL.DLL, page flips and display
    modes through GSP-RM.
 
-Two things not known yet: whether starting GSP-RM disturbs the firmware's
-framebuffer when the same card drives the screen (stage 2 needs a second
-way to see the log, the stick's `BOOT.LOG`), and how much of nouveau's
-interface NVK needs before it draws.
+Not known yet: whether starting GSP-RM disturbs the firmware's framebuffer
+when the same card drives the screen. That is why it is started only on
+request.
 
 Stage 3 comes before stage 2: the card at hand is a Blackwell one.
 
 ## Channels
 
-What `modules/nvgpu/src/channel.rs` does, for stage 5 to build on:
+What `modules/nvgpu/src/card.rs` does:
 
 - The client, device and subdevice are rs2's own, beside GSP-RM's internal
   ones.
-- The address space is "externally owned": GSP-RM gets the topmost page
+- An address space is "externally owned": GSP-RM gets the topmost page
   table and leaves the rest to rs2. The tables are in system memory, with
-  4 KB and 2 MB pages (`crates/nvhw/src/mmu.rs`).
-- A channel needs one zeroed page of video memory for its state, written
-  through the window at `0x700000` of BAR 0. Its ring, commands, counters
-  and flags are in system memory. rs2 picks its number (33).
-- The copy engine is one that shares no run list with graphics.
+  4 KB and 2 MB pages (`crates/nvhw/src/mmu.rs`). After a change GSP-RM
+  makes the GPU forget what it had read of them.
+- A channel is on the graphics engine (3D, compute, copies) or on a copy
+  engine that shares no run list with it. Its state is a page of video
+  memory; ring, commands, counters and fences are in system memory. The
+  graphics engine's own context buffers are GSP-RM's sizes, set up once.
 - Work is announced at `0xbb0090`: channel number, run list and bit 30.
-- No interrupts yet: the flag in memory is polled.
-- Not there yet: telling the GPU to forget cached page table entries after
-  a change in a space in use (all is mapped before the channel exists),
-  an allocator for video memory, more than one channel.
+- There are no interrupts yet: a fence is polled, first busily, then every
+  millisecond. GSP-RM's messages are looked at every 5 ms, so a channel
+  that did something wrong is known to be dead that long after.
+- `nvcopy` runs a trial before programs are let in, `nvfault` adds an access
+  to an unmapped address to it.
+
+## Programs
+
+- Memory a program can see is always system memory, which the card reads
+  over the bus. Video memory is for the card alone; there is no window on
+  it. It is not cleared for the next program, so a program can find what
+  another left there.
+- VM_BIND is done when the call returns. EXEC waits in the call for work of
+  other channels; work of its own channel is in order anyway.
+- An object stays allocated while it is mapped, whatever the program closes.
+- Presents: the GPU copies the frame into PM's back buffer
+  (`SCREEN_BO`, as on Intel). Without that (`RS2_VK_NO_DIRECT=1`) the
+  frame goes through host memory and PM draws it.
+
+## Ending it
+
+GSP-RM is firmware that runs on when rs2 is gone. `kmod::before_power_off`
+unloads NVGPU, which ends it, before rs2 restarts or powers off. This is
+not a nicety: on 2026-12-31 a virtual machine was simply ended with GSP-RM
+running, as several before it without harm, and the card did not come back
+from its reset (Linux: "not ready 65535ms after FLR; giving up"). Minutes
+later the laptop's USB hung and it had to be switched off by force. That
+the one led to the other is likely, not proven. After a trap in rs2's
+kernel GSP-RM still runs on.
 
 ## Results
 
@@ -179,6 +206,16 @@ round 4 MB to the card, within it and back:
 The times are from the announcement to the flag, so a short copy looks
 slower than it is.
 
+Vulkan on the same card (NVK of Mesa 26.3.1, "NVIDIA GeForce RTX 5070 Laptop
+GPU (NVK GB206)", Vulkan 1.4):
+
+| | |
+|---|---|
+| GPUT64 /VK | 10 of 10; 100 submissions, each waited for: 2 ms |
+| VKDEMO64 /SELFTEST | drawn, read back and presented right; 100 presents in 13 ms (1005 ms through host memory) |
+| VKDEMO64 /SELFTEST /FULL | 100 presents in 34 ms |
+| WGPUTEST /SELFTEST | 0 failures: compute, drawing, a window |
+
 ## Testing
 
 No emulator has these GPUs and VMware Workstation does not pass one
@@ -192,8 +229,13 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
   --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
   the `nvgpu` lines of `\RS2\BOOT.LOG` on it.
 - GSP-RM: the same with `RS2_NVIDIA_FW` set and `nvgsp` added to the command
-  line. In the VM, let it run until the end:
-  `RS2_SECONDS=110 RS2_UNTIL='GSP-RM (started and ended|FAILED|not started)'`.
+  line, and `poweroff=80`, so that rs2 ends GSP-RM before the VM ends
+  ([why](#ending-it)). In the VM: `RS2_SECONDS=110
+  RS2_UNTIL='READY for programs|GSP-RM (FAILED|not started)'`.
+- Vulkan: `--cmdline 'bootlog conlog nvgsp poweroff=80' --init "OS2\CMD.EXE
+  /C RS2\GPUT64.EXE /WAIT /VK & RS2\VKDEMO64.EXE /SELFTEST & OS2\SETBOOT.EXE
+  /B"`. `VKDEMO64 /SCENE` is something to look at, and `RS2_SHOT=FILE` has
+  the script save the VM's screen.
 - Copies: the same with `nvgsp nvcopy`, and `nvfault` for a page fault.
 - On a card in a virtual machine: `tools/nvidia/passthrough.sh`, below.
 
@@ -212,9 +254,9 @@ the VM. The VM's screen is QEMU's, so the card need not show anything.
 4. `sudo tools/nvidia/passthrough.sh run rs2-nvidia.iso` starts rs2 with the
    card, stops once it is up, and prints the card's lines of the log.
 
-Later runs need no root while the card stays with `vfio-pci`: give yourself
-its `/dev/vfio/GROUP` (`sudo chown`) and a limit for locked memory above
-2 GB.
+Later runs need no root, also over ssh, after `sudo passthrough.sh take`:
+it gives the card to `vfio-pci` and you its `/dev/vfio/GROUP`, and lifts the
+limit for locked memory for new ssh logins. All of it until Linux restarts.
 
 The card's HDMI sound goes with it. The desktop's sound server has it open,
 and Linux waits until it lets go: `run` then says to restart the server

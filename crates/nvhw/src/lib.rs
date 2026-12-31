@@ -26,6 +26,7 @@ pub mod msgq;
 pub mod push;
 pub mod ranges;
 pub mod rm;
+pub mod spans;
 #[cfg(any(test, feature = "testrom"))]
 pub mod testrom;
 pub mod vbios;

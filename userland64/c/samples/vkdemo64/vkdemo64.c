@@ -21,7 +21,12 @@
  * does not get them, so the selftest skips the checks of the presented
  * picture.
  *
- * Shaders: tri.vert and tri.frag, compiled with
+ * /SCENE draws a ray-marched scene in a large window in place of the
+ * triangle, says so once 100 frames are drawn, and goes on: work for a
+ * GPU, and something to look at. With /SELFTEST it closes 12 seconds
+ * later.
+ *
+ * Shaders: tri.vert and tri.frag, scene.vert and scene.frag, compiled with
  *   glslangValidator -V --vn tri_vert -o tri_vert.h tri.vert
  *   glslangValidator -V --vn tri_frag -o tri_frag.h tri.frag */
 
@@ -38,12 +43,16 @@
 #define VK_USE_PLATFORM_RS2
 #include <vulkan/vulkan.h>
 
+#include "scene_frag.h"
+#include "scene_vert.h"
 #include "tri_frag.h"
 #include "tri_vert.h"
 
 #define MAX_IMAGES 4
 
-static int selftest, full, failures, frames, closing, still;
+static int scene_closes;
+static ULONG scene_end;
+static int selftest, full, scene, failures, frames, closing, still;
 static HWND frame_hwnd, client_hwnd;
 static ULONG t0, fps_t, fps_frames;
 
@@ -274,7 +283,8 @@ static int make_swapchain(void) {
         VkPipelineLayoutCreateInfo lci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 0, 0, 1, &push};
         vkCreatePipelineLayout(dev, &lci, 0, &layout);
 
-        VkShaderModule vs = shader(tri_vert, sizeof tri_vert), fs = shader(tri_frag, sizeof tri_frag);
+        VkShaderModule vs = scene ? shader(scene_vert, sizeof scene_vert) : shader(tri_vert, sizeof tri_vert);
+        VkShaderModule fs = scene ? shader(scene_frag, sizeof scene_frag) : shader(tri_frag, sizeof tri_frag);
         VkPipelineShaderStageCreateInfo stages[2] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main"},
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main"},
@@ -496,6 +506,19 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     }
     case WM_TIMER:
         draw();
+        if (scene && frames == 100) {
+            ULONG b0 = ms();
+            for (int i = 0; i < 100; i++)
+                draw();
+            vkQueueWaitIdle(queue);
+            printf("vkdemo64: 100 frames of the scene, %u x %u, in %lu ms\n", extent.width, extent.height, (unsigned long)(ms() - b0));
+            fflush(stdout);
+            scene_end = ms() + 12000;
+        }
+        if (scene_end && scene_closes && ms() > scene_end && !closing) {
+            closing = 1;
+            WinPostMsg(hwnd, WM_CLOSE, MPVOID, MPVOID);
+        }
         if (selftest && frames >= 10 && !closing) {
             printf("%d frames in %lu ms\n", frames, (unsigned long)(ms() - t0));
             if (!full)
@@ -518,7 +541,10 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++)
         selftest |= argv[i][0] == '/' && (argv[i][1] == 's' || argv[i][1] == 'S'),
-        full |= argv[i][0] == '/' && (argv[i][1] == 'f' || argv[i][1] == 'F');
+        full |= argv[i][0] == '/' && (argv[i][1] == 'f' || argv[i][1] == 'F'),
+        scene |= !strcmp(argv[i], "/SCENE");
+    scene_closes = scene && selftest;
+    selftest &= !scene;
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     check("WinInitialize, WinCreateMsgQueue", hab && hmq);
@@ -529,7 +555,10 @@ int main(int argc, char **argv) {
     if (full)
         WinSetWindowPos(frame_hwnd, HWND_TOP, 0, 0, WinQuerySysValue(HWND_DESKTOP, SV_CXSCREEN),
                         WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN), SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
-    else
+    else if (scene) {
+        LONG cx = WinQuerySysValue(HWND_DESKTOP, SV_CXSCREEN), cy = WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN);
+        WinSetWindowPos(frame_hwnd, HWND_TOP, cx / 20, cy / 20, cx * 9 / 10, cy * 9 / 10, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    } else
         WinSetWindowPos(frame_hwnd, HWND_TOP, 520, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
     t0 = fps_t = ms();
     int ok = vk_init() && make_swapchain() && make_sync();

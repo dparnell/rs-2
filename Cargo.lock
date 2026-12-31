@@ -329,6 +329,7 @@ dependencies = [
  "keychain",
  "ninep",
  "ntfs",
+ "nvhw",
  "os2-exe",
  "parport",
  "pathcache",

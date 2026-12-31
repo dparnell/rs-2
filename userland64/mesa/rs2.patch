@@ -4439,6 +4439,54 @@ index 029ecbd..e9f943d 100644
    link_whole : [libnvk],
    link_args: [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
    gnu_symbol_visibility : 'hidden',
+diff --git a/src/nouveau/vulkan/nvk_device_memory.c b/src/nouveau/vulkan/nvk_device_memory.c
+index c035c47..9a47219 100644
+--- a/src/nouveau/vulkan/nvk_device_memory.c
++++ b/src/nouveau/vulkan/nvk_device_memory.c
+@@ -9,6 +9,9 @@
+ #include "nvk_image.h"
+ #include "nvk_physical_device.h"
+ #include "nvkmd/nvkmd.h"
++#ifdef __RS2__
++#include "vk_internal_exts.h"
++#endif
+ 
+ #include "util/u_atomic.h"
+ 
+@@ -209,7 +212,32 @@ nvk_AllocateMemory(VkDevice device,
+    const uint64_t aligned_size =
+       align64(pAllocateInfo->allocationSize, alignment);
+ 
+-   const bool is_import = fd_info && fd_info->handleType;
++#ifdef __RS2__
++   const struct wsi_memory_rs2_screen_info *rs2_screen =
++      vk_find_struct_const(pAllocateInfo->pNext, WSI_MEMORY_RS2_SCREEN_MESA);
++   if (vk_find_struct_const(pAllocateInfo->pNext,
++                            WSI_MEMORY_RS2_SCANOUT_MESA)) {
++      result = VK_ERROR_FEATURE_NOT_PRESENT;
++      goto fail_alloc;
++   }
++#else
++   const void *rs2_screen = NULL;
++#endif
++
++   const bool is_import = rs2_screen || (fd_info && fd_info->handleType);
++#ifdef __RS2__
++   if (rs2_screen) {
++      result = nvkmd_dev_import_rs2_screen(dev->nvkmd, &dev->vk.base,
++                                           rs2_screen->stride,
++                                           rs2_screen->rows, &mem->mem);
++      if (result != VK_SUCCESS)
++         goto fail_alloc;
++      if (mem->mem->size_B < pAllocateInfo->allocationSize) {
++         result = vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++         goto fail_mem;
++      }
++   } else
++#endif
+    if (is_import) {
+       assert(fd_info->handleType ==
+                VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
 index ce217ce..24a3f3b 100644
 --- a/src/nouveau/vulkan/nvk_instance.c
@@ -4506,8 +4554,54 @@ index c66a394..5c5376d 100644
        .VALVE_mutable_descriptor_type = true,
     };
  }
+diff --git a/src/nouveau/vulkan/nvk_physical_device.h b/src/nouveau/vulkan/nvk_physical_device.h
+index 69cbe03..57c0aec 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.h
++++ b/src/nouveau/vulkan/nvk_physical_device.h
+@@ -105,7 +105,8 @@ VkExtent2D nvk_max_shading_rate(const struct nvk_physical_device *pdev,
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_DISPLAY_KHR)
++    defined(VK_USE_PLATFORM_DISPLAY_KHR) || \
++    defined(VK_USE_PLATFORM_RS2)
+ #define NVK_USE_WSI_PLATFORM
+ #endif
+ 
+diff --git a/src/nouveau/vulkan/nvk_wsi.c b/src/nouveau/vulkan/nvk_wsi.c
+index ae36a88..0471af8 100644
+--- a/src/nouveau/vulkan/nvk_wsi.c
++++ b/src/nouveau/vulkan/nvk_wsi.c
+@@ -35,6 +35,9 @@ nvk_init_wsi(struct nvk_physical_device *pdev)
+       return result;
+ 
+    pdev->wsi_device.supports_scanout = false;
++#ifdef __RS2__
++   pdev->wsi_device.rs2_screen_import = true;
++#endif
+    pdev->wsi_device.supports_modifiers =
+       pdev->vk.supported_extensions.table.EXT_image_drm_format_modifier;
+ 
+diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau.h b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau.h
+index 582580a..e5c52ba 100644
+--- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau.h
++++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau.h
+@@ -80,6 +80,13 @@ VkResult nvkmd_nouveau_alloc_tiled_mem(struct nvkmd_dev *dev,
+                                        enum nvkmd_mem_flags flags,
+                                        struct nvkmd_mem **mem_out);
+ 
++#ifdef __RS2__
++VkResult nvkmd_nouveau_import_rs2_screen(struct nvkmd_dev *dev,
++                                         struct vk_object_base *log_obj,
++                                         uint32_t stride, uint32_t rows,
++                                         struct nvkmd_mem **mem_out);
++#endif
++
+ VkResult nvkmd_nouveau_import_dma_buf(struct nvkmd_dev *dev,
+                                       struct vk_object_base *log_obj,
+                                       int fd, struct nvkmd_mem **mem_out);
 diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
-index 6bd7d7c..8b3bcc9 100644
+index 6bd7d7c..730ac96 100644
 --- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
 +++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c
 @@ -9,6 +9,12 @@
@@ -4523,6 +4617,35 @@ index 6bd7d7c..8b3bcc9 100644
  
  VkResult
  nvkmd_nouveau_alloc_mem(struct nvkmd_dev *dev,
+@@ -211,6 +217,28 @@ nvkmd_nouveau_import_dma_buf(struct nvkmd_dev *_dev,
+                                  mem_out);
+ }
+ 
++#ifdef __RS2__
++VkResult
++nvkmd_nouveau_import_rs2_screen(struct nvkmd_dev *_dev,
++                                struct vk_object_base *log_obj,
++                                uint32_t stride, uint32_t rows,
++                                struct nvkmd_mem **mem_out)
++{
++   struct nvkmd_nouveau_dev *dev = nvkmd_nouveau_dev(_dev);
++
++   struct nouveau_ws_bo *bo =
++      nouveau_ws_bo_from_rs2_screen(dev->ws_dev, stride, rows);
++   if (bo == NULL)
++      return vk_errorf(log_obj, VK_ERROR_INVALID_EXTERNAL_HANDLE, "%m");
++
++   return create_mem_or_close_bo(dev, log_obj,
++                                 NVKMD_MEM_SHARED | NVKMD_MEM_GART |
++                                 NVKMD_MEM_COHERENT,
++                                 bo, NVKMD_VA_GART, 0 /* va_align_B */,
++                                 mem_out);
++}
++#endif
++
+ static void
+ nvkmd_nouveau_mem_free(struct nvkmd_mem *_mem)
+ {
 diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
 index d25455a..aeeffc7 100644
 --- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
@@ -4565,8 +4688,54 @@ index d25455a..aeeffc7 100644
        .has_compression = (ws_dev->nouveau_version >= 0x01000403 &&
                            ws_dev->info.cls_eng3d >= TURING_A) ||
                           (ws_dev->nouveau_version >= 0x01000402 &&
+diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.c b/src/nouveau/vulkan/nvkmd/nvkmd.c
+index 3dacb0a..c057534 100644
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.c
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
+@@ -152,6 +152,22 @@ nvkmd_dev_alloc_mapped_mem(struct nvkmd_dev *dev,
+    return VK_SUCCESS;
+ }
+ 
++#ifdef __RS2__
++VkResult MUST_CHECK
++nvkmd_dev_import_rs2_screen(struct nvkmd_dev *dev,
++                            struct vk_object_base *log_obj,
++                            uint32_t stride, uint32_t rows,
++                            struct nvkmd_mem **mem_out)
++{
++   VkResult result = nvkmd_nouveau_import_rs2_screen(dev, log_obj, stride,
++                                                     rows, mem_out);
++   if (result == VK_SUCCESS)
++      nvkmd_dev_add_mem(dev, *mem_out);
++
++   return result;
++}
++#endif
++
+ VkResult MUST_CHECK
+ nvkmd_dev_import_dma_buf(struct nvkmd_dev *dev,
+                          struct vk_object_base *log_obj,
+diff --git a/src/nouveau/vulkan/nvkmd/nvkmd.h b/src/nouveau/vulkan/nvkmd/nvkmd.h
+index 06f602f..af3d83f 100644
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.h
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.h
+@@ -458,6 +458,14 @@ nvkmd_dev_alloc_mapped_mem(struct nvkmd_dev *dev,
+                            enum nvkmd_mem_map_flags map_flags,
+                            struct nvkmd_mem **mem_out);
+ 
++#ifdef __RS2__
++VkResult MUST_CHECK
++nvkmd_dev_import_rs2_screen(struct nvkmd_dev *dev,
++                            struct vk_object_base *log_obj,
++                            uint32_t stride, uint32_t rows,
++                            struct nvkmd_mem **mem_out);
++#endif
++
+ VkResult MUST_CHECK
+ nvkmd_dev_import_dma_buf(struct nvkmd_dev *dev,
+                          struct vk_object_base *log_obj,
 diff --git a/src/nouveau/winsys/nouveau_bo.c b/src/nouveau/winsys/nouveau_bo.c
-index 48f53cb..f7952b3 100644
+index 48f53cb..bf61ec7 100644
 --- a/src/nouveau/winsys/nouveau_bo.c
 +++ b/src/nouveau/winsys/nouveau_bo.c
 @@ -13,6 +13,11 @@
@@ -4581,6 +4750,59 @@ index 48f53cb..f7952b3 100644
  void
  nouveau_ws_bo_unbind_vma(struct nouveau_ws_device *dev,
                           uint64_t offset, uint64_t range)
+@@ -235,6 +240,36 @@ nouveau_ws_bo_from_dma_buf(struct nouveau_ws_device *dev, int fd)
+    return bo;
+ }
+ 
++#ifdef __RS2__
++struct nouveau_ws_bo *
++nouveau_ws_bo_from_rs2_screen(struct nouveau_ws_device *dev, uint32_t stride,
++                              uint32_t rows)
++{
++   uint32_t name;
++   if (rs2drmScreenBo(dev->fd, stride, rows, &name))
++      return NULL;
++   struct drm_gem_open req = { .name = name };
++   if (drmIoctl(dev->fd, DRM_IOCTL_GEM_OPEN, &req))
++      return NULL;
++
++   struct nouveau_ws_bo *bo = CALLOC_STRUCT(nouveau_ws_bo);
++   if (!bo) {
++      drmCloseBufferHandle(dev->fd, req.handle);
++      return NULL;
++   }
++   bo->size = req.size;
++   bo->handle = req.handle;
++   bo->dev = dev;
++   bo->flags = NOUVEAU_WS_BO_GART;
++   bo->refcnt = 1;
++
++   simple_mtx_lock(&dev->bos_lock);
++   _mesa_hash_table_insert(dev->bos, (void *)(uintptr_t)bo->handle, bo);
++   simple_mtx_unlock(&dev->bos_lock);
++   return bo;
++}
++#endif
++
+ void
+ nouveau_ws_bo_destroy(struct nouveau_ws_bo *bo)
+ {
+diff --git a/src/nouveau/winsys/nouveau_bo.h b/src/nouveau/winsys/nouveau_bo.h
+index d41d6bb..6532088 100644
+--- a/src/nouveau/winsys/nouveau_bo.h
++++ b/src/nouveau/winsys/nouveau_bo.h
+@@ -60,6 +60,11 @@ struct nouveau_ws_bo *nouveau_ws_bo_new_tiled(struct nouveau_ws_device *,
+                                               enum nouveau_ws_bo_flags);
+ struct nouveau_ws_bo *nouveau_ws_bo_from_dma_buf(struct nouveau_ws_device *,
+                                                  int fd);
++#ifdef __RS2__
++struct nouveau_ws_bo *nouveau_ws_bo_from_rs2_screen(struct nouveau_ws_device *,
++                                                    uint32_t stride,
++                                                    uint32_t rows);
++#endif
+ void nouveau_ws_bo_destroy(struct nouveau_ws_bo *);
+ void *nouveau_ws_bo_map(struct nouveau_ws_bo *,
+                         enum nouveau_ws_bo_map_flags);
 diff --git a/src/nouveau/winsys/nouveau_device.c b/src/nouveau/winsys/nouveau_device.c
 index 6e430b7..2caeef0 100644
 --- a/src/nouveau/winsys/nouveau_device.c

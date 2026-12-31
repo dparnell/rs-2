@@ -24,6 +24,20 @@ pub fn reboot() -> ! {
     arch::halt_forever()
 }
 
+/// `poweroff=SECONDS` on the command line: the machine goes off that long
+/// after the first program is started, whatever runs then. For tests in
+/// virtual machines that must not just be ended.
+pub fn off_later(cmdline: &str) {
+    let Some(s) = cmdline.split_whitespace().find_map(|w| w.strip_prefix("poweroff=")?.parse::<u64>().ok()) else { return };
+    crate::task::kthread::spawn("poweroff", move || {
+        crate::task::sched::sleep_ms(s * 1000);
+        crate::println!("poweroff={s}: the time is up");
+        crate::drivers::flush_disks();
+        crate::kmod::before_power_off();
+        try_power_off();
+    });
+}
+
 /// Power off (QEMU/Bochs ACPI ports; ACPI proper comes later).
 pub fn power_off() -> ! {
     try_power_off();

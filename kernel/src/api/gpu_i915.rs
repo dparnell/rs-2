@@ -292,7 +292,7 @@ struct State {
 
 static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), next_handle: HANDLE_BASE });
 
-type R = Result<(), u32>;
+pub(super) type R = Result<(), u32>;
 
 /// Whether this module serves Rs2GpuOpen.
 pub fn present() -> bool {
@@ -300,7 +300,7 @@ pub fn present() -> bool {
 }
 
 pub fn is_handle(h: u32) -> bool {
-    h >= HANDLE_BASE
+    (HANDLE_BASE..super::gpu_nouveau::HANDLE_BASE).contains(&h)
 }
 
 /// Whether `h` is a handle of process `pid`.
@@ -397,7 +397,7 @@ pub fn process_ended(pid: u32) {
     }
 }
 
-fn read_u32s<const N: usize>(c: &Ctx, at: u64) -> Option<[u32; N]> {
+pub(super) fn read_u32s<const N: usize>(c: &Ctx, at: u64) -> Option<[u32; N]> {
     let b = c.uread_vec(at, (N * 4) as u32)?;
     let mut v = [0u32; N];
     for (i, w) in v.iter_mut().enumerate() {
@@ -406,15 +406,15 @@ fn read_u32s<const N: usize>(c: &Ctx, at: u64) -> Option<[u32; N]> {
     Some(v)
 }
 
-fn u64_at(w: &[u32], i: usize) -> u64 {
+pub(super) fn u64_at(w: &[u32], i: usize) -> u64 {
     w[i] as u64 | (w[i + 1] as u64) << 32
 }
 
-fn put_u64(c: &Ctx, at: u64, v: u64) -> R {
+pub(super) fn put_u64(c: &Ctx, at: u64, v: u64) -> R {
     if c.uwrite(at, &v.to_le_bytes()) { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
-fn put_u32(c: &Ctx, at: u64, v: u32) -> R {
+pub(super) fn put_u32(c: &Ctx, at: u64, v: u32) -> R {
     if c.uwrite_u32(at, v) { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
@@ -1407,7 +1407,7 @@ fn syncobj_destroy(c: &mut Ctx, h: u32, arg: u64) -> R {
     with(h, |cl| cl.syncobjs.remove(&w[0]).map(|_| ()).ok_or(err::INVALID_HANDLE))
 }
 
-fn read_handles_points(c: &Ctx, handles: u64, points: u64, count: u32) -> Result<Vec<(u32, u64)>, u32> {
+pub(super) fn read_handles_points(c: &Ctx, handles: u64, points: u64, count: u32) -> Result<Vec<(u32, u64)>, u32> {
     if count == 0 || count > MAX_SYNCOBJS {
         return Err(err::INVALID_PARAMETER);
     }

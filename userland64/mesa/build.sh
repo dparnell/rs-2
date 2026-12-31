@@ -2,7 +2,7 @@
 # Mesa for rs2 (docs/GPU.md): OpenGL and OpenGL ES through EGL (EGL.DLL) and
 # Vulkan (VULKAN.DLL, lavapipe; VNVK.DLL, venus, which VULKAN.DLL loads when
 # the virtio-gpu host offers it; ANVVK.DLL, anv, which it loads on an Intel
-# GPU), 64-bit DLLs cross-built with cc64 (rs2cc is Meson's compiler),
+# GPU; NVKVK.DLL, NVK, on an NVIDIA one), 64-bit DLLs cross-built with cc64 (rs2cc is Meson's compiler),
 # rendering with llvmpipe (LLVM: userland64/llvm), or iris and anv on the
 # Intel Gen9 GPU (docs/GPU.md).
 #
@@ -82,6 +82,7 @@ cat > "$dir/cross.ini" << EOF
 [binaries]
 c = ['$here/rs2cc', 'c']
 cpp = ['$here/rs2cc', 'cpp']
+rust = ['$here/rs2rustc']
 ar = '$(ls "$sysroot"/lib/rustlib/*/bin/llvm-ar | head -1)'
 strip = 'true'
 [host_machine]
@@ -138,10 +139,23 @@ export PATH
 
 # The C and C++ libraries first (Meson's checks link against them).
 "$root/userland64/c/cc64.sh" --libcxx
+
+# NVK (NVIDIA) is C and Rust: Rust's library for Linux, whose needs
+# src/rs2rust and LIBC64.DLL meet, and the generators of the bindings
+# between the two, which read the C headers with the host LLVM's libclang.
+rustup target add x86_64-unknown-linux-gnu
+for t in bindgen-cli@0.72.1 cbindgen@0.29.0; do
+    b=${t%%@*}
+    "$dir/tools/bin/${b%-cli}" --version 2> /dev/null | grep -qF "${t#*@}" || cargo install --locked --root "$dir/tools" "$t"
+done
+PATH=$dir/tools/bin:$PATH
+LIBCLANG_PATH=$("$hostllvm/bin/llvm-config" --libdir)
+BINDGEN_EXTRA_CLANG_ARGS="$("$root/userland64/c/cc64.sh" --flags C) -idirafter $("$hostllvm/bin/clang" -print-resource-dir)/include -fvisibility=default"
+export PATH LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
 build=$dir/build
 options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled
     -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga,iris
-    -Dvulkan-drivers=swrast,virtio,intel -Dmesa-clc=system -Dprecomp-compiler=system -Dintel-rt=disabled
+    -Dvulkan-drivers=swrast,virtio,intel,nouveau -Dmesa-clc=system -Dprecomp-compiler=system -Dintel-rt=disabled
     -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
     -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=enabled -Dvideo-codecs=
     -Dbuild-tests=false"
@@ -163,6 +177,7 @@ mkdir -p "$out"
 "$strip" --strip-all "$build/src/gallium/targets/lavapipe/VULKAN.DLL" "$out/VULKAN.DLL"
 "$strip" --strip-all "$build/src/virtio/vulkan/VNVK.DLL" "$out/VNVK.DLL"
 "$strip" --strip-all "$build/src/intel/vulkan/ANVVK.DLL" "$out/ANVVK.DLL"
+"$strip" --strip-all "$build/src/nouveau/vulkan/NVKVK.DLL" "$out/NVKVK.DLL"
 # Headers for programs: cc64 -I target/mesa64/include.
 rm -rf "$out/include"
 mkdir -p "$out/include"

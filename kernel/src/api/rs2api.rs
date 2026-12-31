@@ -288,6 +288,7 @@ pub fn rs2_power_off(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     crate::drivers::flush_disks();
+    crate::kmod::before_power_off();
     crate::println!("[Rs2PowerOff: {}]", if action == 1 { "restart" } else { "power off" });
     if action == 1 {
         crate::power::reboot();

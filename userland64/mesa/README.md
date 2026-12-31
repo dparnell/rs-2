@@ -8,7 +8,7 @@ and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
 - `build.sh`: fetches Mesa (https://archive.mesa3d.org, release 26.3.1,
   SHA-256 in the script) into `work/mesa`, applies `rs2.patch`,
   cross-builds it with Meson, and leaves `EGL.DLL`, `VULKAN.DLL`,
-  `VNVK.DLL`, `ANVVK.DLL` and the Khronos headers in `target/mesa64`.
+  `VNVK.DLL`, `ANVVK.DLL`, `NVKVK.DLL` and the Khronos headers in `target/mesa64`.
   `cargo xtask build` puts them and GLDEMO64.EXE, VKDEMO64.EXE and
   GPUT64.EXE (both APIs without a window) on the boot volume when they
   are there.
@@ -58,6 +58,15 @@ and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
     - `futex_wait`/`futex_wake` for rs2 (anv's pools use them): waiters
       sleep on hashed condition variables; `vk_image.drm_format_mod` on
       rs2
+  - NVIDIA GPUs (docs/NVIDIA.md): NVK as NVKVK.DLL, on the kernel's
+    nouveau-shaped interface behind the same `src/rs2drm` (handles from
+    0x60000000 are nouveau's; VULKAN.DLL loads NVKVK.DLL for them,
+    `RS2_VULKAN=nvidia` to insist). Its compiler (NAK) and image layouts
+    (NIL) are Rust: `rs2rustc` is Meson's rustc (rustup's std for x86-64
+    Linux, static libraries only, linked by cc64), `src/rs2rust` the few C
+    library functions that std wants and LIBC64.DLL lacks, and build.sh
+    installs bindgen and cbindgen into `work/mesa/tools`. Presents import
+    PM's back buffer as anv's do
 
 LLVM: build.sh has userland64/llvm/build.sh build the libraries it needs
 into `work/mesa/llvm` (MESA_LLVM_DIR) and hands them to Meson as the `llvm`

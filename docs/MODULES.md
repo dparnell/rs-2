@@ -32,7 +32,8 @@ DDK 2.2's PS/2 port hook VMware's backdoor (absolute pointer and
 `\DEV\VMWARE$`) is `VMWARE.KMD` ([VMware backdoor](#vmware-backdoor)).
 DDK 2.3 adds touch screens to the input class ([Touch
 screens](#touch-screens)); VIOINPUT drives QEMU's virtio multitouch
-device with it.
+device with it. DDK 2.4 adds NVIDIA GPUs to the 3D class (address spaces,
+video memory, channels and page mappings: `GPU3D_NVIDIA`), for `NVGPU.KMD`.
 December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
@@ -1215,7 +1216,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | PCnet, e1000/e1000e, vmxnet3 | `PCNET.KMD`, `E1000.KMD`, `VMXNET3.KMD` | Network: `NicOps` covers them fully |
 | HD Audio, AC'97, ES137x | `HDA.KMD`, `AC97.KMD`, `ES137X.KMD` | Sound: `AudioOutOps`/`AudioInOps`; the first device that comes up is used, so each declines when another is in use |
 | Bochs VGA, Intel Gen9 | `BGA.KMD`, `IGFX.KMD` | Display and GPU classes; the GOP frame buffer remains without them |
-| NVIDIA with a GSP | `NVGPU.KMD` | A probe, and with `nvgsp nvcopy` a test of its firmware, a channel and a copy engine ([NVIDIA.md](NVIDIA.md)); the GOP frame buffer stays the screen |
+| NVIDIA with a GSP | `NVGPU.KMD` | The 3D class (DDK 2.4) for Vulkan through NVK, with `nvgsp` on the command line only ([NVIDIA.md](NVIDIA.md)); the GOP frame buffer stays the screen |
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks |

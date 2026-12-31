@@ -1847,6 +1847,13 @@ fn build_userland64() -> Option<image::FileList> {
             std::fs::copy(mesa.join("ANVVK.DLL"), &anv).ok()?;
             files.push((anv, "RS2\\DLL64\\ANVVK.DLL".to_string()));
         }
+        // NVK, for NVIDIA GPUs (VULKAN.DLL loads it when NVGPU.KMD serves
+        // programs).
+        if mesa.join("NVKVK.DLL").exists() {
+            let nvk = out_dir.join("NVKVK.DLL");
+            std::fs::copy(mesa.join("NVKVK.DLL"), &nvk).ok()?;
+            files.push((nvk, "RS2\\DLL64\\NVKVK.DLL".to_string()));
+        }
         let out = out_dir.join("VKDEMO64.EXE");
         let mut cmd = cc64();
         cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
