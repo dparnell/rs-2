@@ -423,6 +423,30 @@ used where there is one; closing the lid is not covered). Seen on the RTX 5070
 on 2026-12-31: the desktop, and VKDEMO64 /SCENE at 71 frames a second in
 1720x942; Shut Down from the desktop ended GSP-RM and then the VM.
 
+**On a PC with Windows**, from a USB stick that leaves its disks alone.
+Not used on a PC yet; the two scripts were tried in an Ubuntu 26.04 container
+with a small made-up image (2026-12-31).
+
+`tools/nvidia/stick.sh UBUNTU.iso RS2.iso KEY.pub OUT.iso` (on Linux, with
+xorriso) puts rs2 and the scripts on Ubuntu's desktop image and adds a first
+menu entry that keeps nouveau and NVIDIA's driver off the card. Ubuntu's
+signed loader and kernel stay as they are, for Secure Boot. Then, on a laptop:
+
+1. In Windows, have the BitLocker recovery key at hand (`manage-bde
+   -protectors -get C:` as administrator, or the Microsoft account): Windows
+   may ask for it after a change in the PC's setup. Shut down with `shutdown
+   /s /t 0`, so that Windows is not left half asleep.
+2. In the PC's setup, VT-d (Intel) or the IOMMU (AMD) on, and the graphics
+   on hybrid (Optimus), not "discrete only": the laptop's own panel then hangs
+   on the processor's graphics.
+3. Start from the stick, first menu entry. Choose "Try Ubuntu", not
+   "Install", and connect to the network.
+4. In a terminal: `sudo bash /cdrom/rs2/live.sh`. It installs QEMU and ssh
+   into the live system, which is in memory, switches sleep off, gives the
+   card to `vfio-pci`, and prints the address for ssh. Only the key on the
+   stick can log in. rs2 is in `~/rs2-nvgsp`.
+5. When done, restart without the stick: Windows is as it was.
+
 `passthrough.sh fake ISO` runs the same VM with a stand-in device behind a
 PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
 steps with a card ran the same day.
