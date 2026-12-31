@@ -382,6 +382,10 @@ input pipe into keys. CREATE_SUSPENDED does not hold such a program, or any
 other. A console has 20 to 132 columns and 4 to 100 rows: in a wider
 terminal text wraps at 132, and one with more or fewer rows is drawn wrongly.
 CMD's prompt leaves out `$i`, OS/2's line of help over the top line.
+A program without a console of its own can attach itself to another's by
+process (FreeConsole, AttachConsole), but only to list its processes
+(GetConsoleProcessList): terminals ask so whether the shell runs something
+before they close it. IntelliJ IDEA did not end without it.
 
 `PTY32.EXE` and `PTY64.EXE` (`pty32.c`) test it: the output of a program
 to its end, 300 lines through a screen of 25, keys, colours, sizes, exit

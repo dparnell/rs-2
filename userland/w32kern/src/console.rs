@@ -561,14 +561,64 @@ pub extern "stdcall" fn SetConsoleCtrlHandler(_f: usize, _add: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn AllocConsole() -> i32 {
+    CONSOLE.store(OWN, Ordering::Relaxed);
     TRUE
 }
 
-/// AttachConsole(process or -1): a console program has one already (its
-/// session's screen), a PM program's session has none to give.
+/// The session whose console the program has: OWN, NONE (FreeConsole) or
+/// one it attached itself to.
+static CONSOLE: AtomicU32 = AtomicU32::new(OWN);
+const OWN: u32 = u32::MAX;
+const NONE: u32 = u32::MAX - 1;
+const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
+/// AttachConsole(process or -1, the parent): a console program has one (its
+/// session's screen) until FreeConsole; a PM program's session has none to
+/// give. Another session's console is only good for GetConsoleProcessList
+/// (terminals ask so whether their shell runs something): what the program
+/// writes stays on its own, so a parent's in another session is refused,
+/// which programs then do without.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AttachConsole(_pid: u32) -> i32 {
-    fail(if pm_program() { err::INVALID_HANDLE } else { err::ACCESS_DENIED }, FALSE)
+pub extern "stdcall" fn AttachConsole(pid: u32) -> i32 {
+    let has = CONSOLE.load(Ordering::Relaxed);
+    if has != NONE && (has != OWN || !pm_program()) {
+        return fail(err::ACCESS_DENIED, FALSE);
+    }
+    let all = crate::toolhelp::sessions();
+    let find = |pid: u32| all.iter().find(|p| p.0 == pid);
+    let Some(me) = find(crate::shared::pid()) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let parent = pid == ATTACH_PARENT_PROCESS;
+    let Some(&(_, _, session, console)) = find(if parent { me.1 } else { pid }) else {
+        return fail(if parent { err::INVALID_HANDLE } else { err::INVALID_PARAMETER }, FALSE);
+    };
+    if !console || parent && session != me.2 {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    CONSOLE.store(if session == me.2 { OWN } else { session }, Ordering::Relaxed);
+    TRUE
+}
+
+/// GetConsoleProcessList(list, count): the processes with this console, the
+/// caller first. With more than `count` nothing is stored; the number says
+/// how many there are.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32 {
+    if list.is_null() || count == 0 {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let has = CONSOLE.load(Ordering::Relaxed);
+    if has == NONE || has == OWN && pm_program() {
+        return fail(err::INVALID_HANDLE, 0);
+    }
+    let all = crate::toolhelp::sessions();
+    let me = crate::shared::pid();
+    let session = if has == OWN { all.iter().find(|p| p.0 == me).map_or(0, |p| p.2) } else { has };
+    let mut pids = alloc::vec![me];
+    pids.extend(all.iter().filter(|p| p.2 == session && p.3 && p.0 != me).map(|p| p.0));
+    if pids.len() <= count as usize {
+        unsafe { core::ptr::copy_nonoverlapping(pids.as_ptr(), list, pids.len()) };
+    }
+    pids.len() as u32
 }
 
 fn pm_program() -> bool {
@@ -581,6 +631,7 @@ fn pm_program() -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FreeConsole() -> i32 {
+    CONSOLE.store(NONE, Ordering::Relaxed);
     TRUE
 }
 

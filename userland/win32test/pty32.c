@@ -183,7 +183,7 @@ int main(int argc, char **argv)
     char me[MAX_PATH], cmd[MAX_PATH + 40], s[40];
     COORD size = { 100, 40 };
     int i, missing;
-    DWORD t;
+    DWORD t, n, pids[16];
     if (argc > 2) return child(argv[2]);
     create = (Create)GetProcAddress(k, "CreatePseudoConsole");
     resize = (Resize)GetProcAddress(k, "ResizePseudoConsole");
@@ -241,6 +241,24 @@ int main(int argc, char **argv)
     forget(&c);
     type(&c, "echo one^&two\r");
     check(wait_for(&c, "one&two"), "echo");
+    /* what a terminal asks when it is closed: does the shell run something? */
+    check(!AttachConsole(c.pi.dwProcessId) && GetLastError() == ERROR_ACCESS_DENIED, "no second console");
+    check(GetConsoleProcessList(pids, 16) >= 1 && pids[0] == GetCurrentProcessId(), "the own console's processes");
+    FreeConsole();
+    check(GetConsoleProcessList(pids, 16) == 0, "none without a console");
+    check(!AttachConsole(0x7ffffff0) && GetLastError() == ERROR_INVALID_PARAMETER, "a process that is not there");
+    check(AttachConsole(c.pi.dwProcessId), "AttachConsole to the shell's");
+    n = GetConsoleProcessList(pids, 16);
+    for (i = 0; i < (int)n && i < 16 && pids[i] != c.pi.dwProcessId; i++) ;
+    check(n == 2 && i < 2, "the shell and this program");
+    sprintf(cmd, "\"%s\" -child wait\r", me);
+    type(&c, cmd);
+    check(wait_for(&c, "waiting") && GetConsoleProcessList(pids, 16) == 3, "and what the shell runs");
+    check(GetConsoleProcessList(pids, 1) == 3, "a list too short");
+    FreeConsole();
+    AllocConsole();
+    closep(c.pc);
+    check(open_con(&c, 80, 25) && (GetWindowsDirectoryA(cmd, MAX_PATH), strcat(cmd, "\\System32\\cmd.exe"), run(&c, cmd, 0)) && wait_for(&c, ">"), "another cmd.exe");
     type(&c, "exit 5\r");
     /* (IBM's CMD ends with 255 whatever is given) */
     t = code(&c);
