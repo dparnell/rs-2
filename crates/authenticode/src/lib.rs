@@ -12,6 +12,7 @@ pub mod file;
 
 #[cfg(test)]
 mod tests;
+pub mod crl;
 pub mod web;
 
 use alloc::vec::Vec;
@@ -196,12 +197,7 @@ impl Cert {
 
     /// Signed by `issuer`'s key?
     pub fn signed_by(&self, issuer: &Cert) -> bool {
-        let Some(oid) = read(&self.algorithm).and_then(|a| read(a.body)) else { return false };
-        let Some(hash) = Hash::of(oid.body) else { return false };
-        if oid.body.starts_with(&[0x2a, 0x86, 0x48, 0xce, 0x3d]) {
-            return check_ec(issuer, &hash.digest(&self.tbs), &self.signature).unwrap_or(false);
-        }
-        check(issuer, hash, &hash.digest(&self.tbs), &self.signature)
+        signature_by(issuer, &self.algorithm, &self.tbs, &self.signature)
     }
 
     pub fn self_signed(&self) -> bool {
@@ -261,6 +257,16 @@ pub fn key_blob(rsa: &[u8]) -> Option<Vec<u8>> {
     v.extend(e.to_le_bytes());
     v.extend(n.iter().rev());
     Some(v)
+}
+
+/// Signed by `issuer`'s key, with an AlgorithmIdentifier's way?
+fn signature_by(issuer: &Cert, algorithm: &[u8], data: &[u8], signature: &[u8]) -> bool {
+    let Some(oid) = read(algorithm).and_then(|a| read(a.body)) else { return false };
+    let Some(hash) = Hash::of(oid.body) else { return false };
+    if oid.body.starts_with(&[0x2a, 0x86, 0x48, 0xce, 0x3d]) {
+        return check_ec(issuer, &hash.digest(data), signature).unwrap_or(false);
+    }
+    check(issuer, hash, &hash.digest(data), signature)
 }
 
 /// An ECDSA signature (its two numbers' DER) of a hash by a certificate's

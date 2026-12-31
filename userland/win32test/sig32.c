@@ -29,6 +29,28 @@ static void file(const char *name)
     GUID a = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     LONG r = WinVerifyTrust(NULL, &a, &d);
     printf("%s: %08lX\n", name, r);
+    d.dwStateAction = WTD_STATEACTION_VERIFY;
+    WinVerifyTrust(NULL, &a, &d);
+    CRYPT_PROVIDER_DATA *pd = WTHelperProvDataFromStateData(d.hWVTStateData);
+    CRYPT_PROVIDER_SGNR *sg = pd ? WTHelperGetProvSignerFromChain(pd, 0, FALSE, 0) : NULL;
+    if (sg) {
+        CERT_SIMPLE_CHAIN *sc = sg->pChainContext->rgpChain[0];
+        CRYPT_PROVIDER_CERT *leaf = WTHelperGetProvCertFromChain(sg, 0), *top = WTHelperGetProvCertFromChain(sg, sg->csCertChain - 1);
+        char o[80] = "";
+        CertGetNameStringA(top->pCert, CERT_NAME_ATTR_TYPE, 0, szOID_COMMON_NAME, o, sizeof o);
+        printf("  state: %lu certificates, %s; top %s%s\n", sg->csCertChain, pd->csSigners == 1 && pd->pasSigners == sg && sc->cElement == sg->csCertChain && leaf->pCert == sc->rgpElement[0]->pCertContext && top->fTrustedRoot && !strcmp(sg->psSigner->HashAlgorithm.pszObjId, szOID_NIST_sha256) ? "good" : "BAD", o, WTHelperGetProvCertFromChain(sg, sg->csCertChain) ? " BAD" : "");
+    }
+    d.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(NULL, &a, &d);
+    d.dwStateAction = WTD_STATEACTION_IGNORE;
+    d.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    static const DWORD how[] = { WTD_CACHE_ONLY_URL_RETRIEVAL, 0, WTD_CACHE_ONLY_URL_RETRIEVAL };
+    for (int i = 0; i < 3; i++) {
+        d.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | how[i];
+        DWORD t0 = GetTickCount();
+        r = WinVerifyTrust(NULL, &a, &d);
+        printf("  withdrawn? %s: %08lX, %lu ms\n", how[i] ? "kept lists" : "network", r, GetTickCount() - t0);
+    }
     HCERTSTORE s = NULL;
     HCRYPTMSG m = NULL;
     if (!CryptQueryObject(CERT_QUERY_OBJECT_FILE, w, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_ALL, 0, NULL, NULL, NULL, &s, &m, NULL)) {
@@ -150,6 +172,10 @@ int main(int argc, char **argv)
     d.pFile = &f;
     GUID g = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     ok("no signature", WinVerifyTrust(NULL, &g, &d) == (LONG)TRUST_E_NOSIGNATURE);
+    d.dwStateAction = WTD_STATEACTION_VERIFY;
+    ok("no signature's state", WinVerifyTrust(NULL, &g, &d) == (LONG)TRUST_E_NOSIGNATURE && d.hWVTStateData && WTHelperProvDataFromStateData(d.hWVTStateData) && !WTHelperGetProvSignerFromChain(WTHelperProvDataFromStateData(d.hWVTStateData), 0, FALSE, 0));
+    d.dwStateAction = WTD_STATEACTION_CLOSE;
+    ok("closed", WinVerifyTrust(NULL, &g, &d) == 0 && !d.hWVTStateData);
     printf("SIG32: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
