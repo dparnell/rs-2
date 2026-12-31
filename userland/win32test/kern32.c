@@ -783,6 +783,89 @@ static void append(void)
     DeleteFileA(p);
 }
 
+/* Structures and data that a program has high up (above 4 GB in a 64-bit
+ * program, whose large blocks are there). */
+static void high(void)
+{
+    char p[MAX_PATH], me[MAX_PATH];
+    char *mem = VirtualAlloc(0, 64 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    OVERLAPPED *o = (OVERLAPPED *)(mem + (32 << 20));
+    char *b = mem + (33 << 20);
+    DWORD n = 0;
+#ifdef _WIN64
+    check((ULONG_PTR)o >> 32, "a large block is above 4 GB");
+#endif
+    GetTempPathA(sizeof p - 16, p);
+    lstrcatA(p, "high.tmp");
+    HANDLE h = CreateFileA(p, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    WriteFile(h, "0123456789", 10, &n, 0);
+    o->Offset = 4;
+    memcpy(b, "abc", 3);
+    check(WriteFile(h, b, 3, &n, o) && n == 3, "WriteFile with an OVERLAPPED there, of an ordinary file");
+    o->Offset = 2;
+    check(ReadFile(h, b + 100, 6, &n, o) && n == 6 && !memcmp(b + 100, "23abc7", 6), "... and ReadFile");
+    CloseHandle(h);
+
+    BITMAPINFO *bi = (BITMAPINFO *)(mem + (34 << 20));
+    bi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi->bmiHeader.biWidth = bi->bmiHeader.biHeight = 8;
+    bi->bmiHeader.biPlanes = 1;
+    bi->bmiHeader.biBitCount = 32;
+    DWORD *px = (DWORD *)((char *)bi + sizeof(BITMAPINFOHEADER));
+    for (int i = 0; i < 64; i++)
+        px[i] = 0x00336699;
+    LOGBRUSH lb = { BS_DIBPATTERNPT, DIB_RGB_COLORS, (ULONG_PTR)bi };
+    HBRUSH br = CreateBrushIndirect(&lb);
+    HDC screen = GetDC(0), dc = CreateCompatibleDC(screen);
+    HBITMAP bm = CreateCompatibleBitmap(screen, 16, 16);
+    RECT r = { 0, 0, 16, 16 };
+    SelectObject(dc, bm);
+    FillRect(dc, &r, br);
+    check(br && GetPixel(dc, 9, 9) == RGB(0x33, 0x66, 0x99), "CreateBrushIndirect of a bitmap there");
+    DeleteDC(dc), DeleteObject(bm), DeleteObject(br), ReleaseDC(0, screen);
+
+    GetModuleFileNameA(0, me, sizeof me);
+    CopyFileA(me, p, FALSE);
+    h = BeginUpdateResourceA(p, FALSE);
+    strcpy(b, "high data");
+    check(h && UpdateResourceA(h, (char *)RT_RCDATA, (char *)77, 0, b, 10) && EndUpdateResourceA(h, FALSE), "UpdateResource of data there");
+    HMODULE m = LoadLibraryExA(p, 0, LOAD_LIBRARY_AS_DATAFILE);
+    HRSRC rs = FindResourceA(m, (char *)77, (char *)RT_RCDATA);
+    char *got = rs ? LockResource(LoadResource(m, rs)) : 0;
+    check(got && !strcmp(got, "high data"), "... is in the file");
+    FreeLibrary(m);
+    DeleteFileA(p);
+    VirtualFree(mem, 0, MEM_RELEASE);
+}
+
+/* Threads that open shared memory by its name while others let it go. */
+static DWORD WINAPI comes_and_goes(void *bad)
+{
+    for (int i = 0; i < 3000; i++) {
+        HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 8192, "kern32 comes and goes");
+        volatile LONG *p = m ? MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0) : 0;
+        if (!p) {
+            InterlockedIncrement((LONG *)bad);
+        } else {
+            InterlockedIncrement(&p[1030]);
+            UnmapViewOfFile((void *)p);
+        }
+        CloseHandle(m);
+    }
+    return 0;
+}
+
+static void comings(void)
+{
+    HANDLE t[4];
+    static LONG bad;
+    for (int i = 0; i < 4; i++)
+        t[i] = CreateThread(0, 0, comes_and_goes, &bad, 0, 0);
+    check(WaitForMultipleObjects(4, t, TRUE, 60000) == WAIT_OBJECT_0 && !bad, "4 threads that open and close the same shared memory");
+    if (bad)
+        printf("kern32: %ld times without the memory\n", bad);
+}
+
 /* Memory in many pieces, then DLLs: none is put where the program has
  * memory of its own. */
 static DWORD WINAPI one_more(void *p)
@@ -912,6 +995,8 @@ int main(int argc, char **argv)
     late_tls();
     error_mode();
     append();
+    high();
+    comings();
     crowded();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;

@@ -1290,10 +1290,10 @@ pub extern "stdcall" fn CreateDIBPatternBrushPt(p: *const u8, usage: u32) -> usi
 
 /// LOGBRUSH: lbStyle, lbColor, lbHatch (BS_SOLID 0, BS_NULL 1,
 /// BS_HATCHED 2, BS_PATTERN 3, BS_DIBPATTERNPT 6).
-fn brush_from(style: u32, c: u32, hatch: u32) -> u16 {
+fn brush_from(style: u32, c: u32, hatch: usize) -> u16 {
     match style {
         2 => gdi::new_obj(Obj::Brush { color: c & 0xffffff, null: false, pat: Some(Pat::Hatch((hatch as u16).min(5))), src: hatch as u16 }),
-        3 => bitmap::pattern_brush(h16(hatch)),
+        3 => bitmap::pattern_brush(h16(hatch as u32)),
         5 | 6 => bitmap::dib_pattern_brush(hatch as *const u8, c as u16),
         _ => gdi::new_obj(Obj::Brush { color: c & 0xffffff, null: style == 1, pat: None, src: 0 }),
     }
@@ -1304,7 +1304,9 @@ pub extern "stdcall" fn CreateBrushIndirect(p: usize) -> usize {
     if p == 0 {
         return 0;
     }
-    crate::handle(brush_from(crate::rd32(p, 0), crate::rd32(p, 4), crate::rd32(p, 8)) as u32)
+    // (lbHatch may be an address: BS_DIBPATTERNPT.)
+    let hatch = unsafe { ((p + 8) as *const usize).read_unaligned() };
+    crate::handle(brush_from(crate::rd32(p, 0), crate::rd32(p, 4), hatch) as u32)
 }
 
 #[unsafe(no_mangle)]

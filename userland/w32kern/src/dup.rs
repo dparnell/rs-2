@@ -173,18 +173,17 @@ pub fn give(o: &Obj, target: u32) -> Option<u32> {
     let (kind, mut arg, more) = portable(o)?;
     match kind {
         SYNC if !shared::hold(arg as usize, target) => return None,
-        MEMORY | MEMORY_READ => {
-            // The target has the memory from now on, whatever becomes of
-            // ours before it uses the handle.
-            if unsafe { DosGiveSharedMem(arg, target, 3) } != 0 {
-                return None;
-            }
-        }
         FILE | FILEMAP | FILEMAP_READ => arg = dup_file(0, arg, target)?,
         _ => {}
     }
     locked(|t| {
         let i = free(t)?;
+        // The target has the memory from now on, whatever becomes of ours
+        // before it uses the handle. (Under the table's lock: it does not
+        // let the memory go before it sees the entry.)
+        if matches!(kind, MEMORY | MEMORY_READ) && unsafe { DosGiveSharedMem(arg, target, 3) } != 0 {
+            return None;
+        }
         let value = BASE + (t.next % 0x0100_0000) * 4;
         t.next = t.next.wrapping_add(1);
         t.e[i] = Entry { target, value, kind, arg, more };
@@ -205,38 +204,55 @@ fn free(t: &mut Table) -> Option<usize> {
     })
 }
 
-/// A handle made for process `pid`, taken from the table (once).
-fn taken(pid: u32, h: u32) -> Option<(u32, u32, u32)> {
+/// A handle made for process `pid`, taken from the table (once): what
+/// `then` makes of it before the entry goes.
+fn taken<R>(pid: u32, h: u32, then: impl FnOnce(u32, u32, u32) -> R) -> Option<R> {
     if h < BASE {
         return None;
     }
     locked(|t| {
         let e = t.e.iter_mut().find(|e| e.target == pid && e.value == h && e.kind != CLOSE)?;
+        let r = then(e.kind, e.arg, e.more);
         e.target = 0;
-        Some((e.kind, e.arg, e.more))
+        Some(r)
     })
     .flatten()
 }
 
-/// A handle made for this process.
-pub fn take(h: u32) -> Option<Obj> {
-    let (kind, arg, more) = taken(shared::pid(), h)?;
-    object(kind, arg, more)
+/// For `taken`: memory is counted while its entry is still there
+/// (`let_go_memory`); other objects are made outside the lock.
+fn memory(kind: u32, arg: u32, more: u32) -> Result<Option<Obj>, (u32, u32, u32)> {
+    if matches!(kind, MEMORY | MEMORY_READ) { Ok(object(kind, arg, more)) } else { Err((kind, arg, more)) }
 }
 
-/// Whether a handle to the shared memory at `a` waits for this process.
-pub fn given_memory(a: u32) -> bool {
-    if MAP.with(|x| x.0) == 0 {
-        return false;
+/// A handle made for this process.
+pub fn take(h: u32) -> Option<Obj> {
+    match taken(shared::pid(), h, memory)? {
+        Ok(o) => o,
+        Err((kind, arg, more)) => object(kind, arg, more),
+    }
+}
+
+/// A mapping of the shared memory at `a` goes; the memory with the last
+/// one, but not when a handle to it waits for this process.
+pub fn let_go_memory(a: u32) {
+    if MAP.with(|x| x.0) == 0 && !crate::handles::has_family() {
+        return crate::mapping::let_go(a, false);
     }
     let me = shared::pid();
-    locked(|t| t.e.iter().any(|e| e.target == me && matches!(e.kind, MEMORY | MEMORY_READ) && e.arg == a)).unwrap_or(false)
+    let done = locked(|t| {
+        let waits = t.e.iter().any(|e| e.target == me && matches!(e.kind, MEMORY | MEMORY_READ) && e.arg == a);
+        crate::mapping::let_go(a, waits);
+    });
+    if done.is_none() {
+        crate::mapping::let_go(a, false);
+    }
 }
 
 /// Process `pid` is to close its handle `h` (DUPLICATE_CLOSE_SOURCE).
 pub fn ask_close(pid: u32, h: u32) {
     // (One it has not taken yet is only an entry here.)
-    if taken(pid, h).is_some() {
+    if taken(pid, h, |_, _, _| ()).is_some() {
         return;
     }
     locked(|t| {
@@ -347,7 +363,11 @@ pub fn from_other(pid: u32, h: u32) -> Option<Obj> {
         }
         if h >= BASE && o.is_none() {
             // One it was given and has not used.
-            if let Some((kind, arg, more)) = taken(pid, h) {
+            if let Some(r) = taken(pid, h, memory) {
+                let (kind, arg, more) = match r {
+                    Ok(o) => return o,
+                    Err(x) => x,
+                };
                 let arg = if matches!(kind, FILE | FILEMAP | FILEMAP_READ) { dup_file(pid, arg, 0)? } else { arg };
                 if kind == SYNC && !shared::hold(arg as usize, shared::pid()) {
                     return None;

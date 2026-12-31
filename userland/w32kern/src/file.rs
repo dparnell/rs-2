@@ -262,7 +262,7 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
-    let at = unsafe { at_offset(hf, ov as u32) };
+    let at = unsafe { at_offset(hf, ov as usize) };
     let mut got = 0u32;
     let mut rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     drop(at);
@@ -292,7 +292,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if crate::overlapped::is(hf) {
         return crate::overlapped::write(hf, buf, n, written, ov);
     }
-    let at = if is_append_only(hf) { Some(at_end(hf)) } else { unsafe { at_offset(hf, ov as u32) } };
+    let at = if is_append_only(hf) { Some(at_end(hf)) } else { unsafe { at_offset(hf, ov as usize) } };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
     drop(at);
@@ -357,7 +357,7 @@ unsafe extern "C" {
 /// offset (Firebird's server reads and writes database pages so from its
 /// worker, cache-writer and garbage-collector threads, and lost pages as
 /// "Table unknown" and "BLOB not found").
-unsafe fn at_offset(hf: u32, ov: u32) -> Option<crate::LockGuard<'static>> {
+unsafe fn at_offset(hf: u32, ov: usize) -> Option<crate::LockGuard<'static>> {
     if ov == 0 {
         return None;
     }

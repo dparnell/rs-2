@@ -99,7 +99,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -shared -o "$dir/bin/TLS32.DLL" "$dir/tlsdll.c"
     # BIG32: a program with sections of more than 4 MB.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/BIG32.EXE" "$dir/bigexe.c"
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
+    i686-w64-mingw32-gcc -O1 -s -o "$dir/bin/KERN32.EXE" "$dir/kern32.c" -lws2_32 -ladvapi32 -lcrypt32 -lcomctl32 -luser32 -lgdi32
     # PTY32: pseudo consoles, as a terminal program uses them.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/PTY32.EXE" "$dir/pty32.c"
     # NTF32: NTDLL's calls for Zig programs, C99's float functions.
