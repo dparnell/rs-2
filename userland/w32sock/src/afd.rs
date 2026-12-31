@@ -79,7 +79,7 @@ static THREAD: AtomicBool = AtomicBool::new(false);
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static WAKE_TO: AtomicI32 = AtomicI32::new(-1);
 
-fn now() -> u32 {
+pub fn now() -> u32 {
     let mut ms = 0u32;
     // QSV_MS_COUNT
     unsafe { os2::DosQuerySysInfo(14, 14, &mut ms, 4) };

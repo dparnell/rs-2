@@ -142,3 +142,28 @@ fn rsa_new() {
     let sig = key.sign(&[], &[7; 20]).unwrap();
     assert!(key.verify(&[], &[7; 20], &sig));
 }
+
+/// RFC 6979's signatures of "sample" (A.2.5, A.2.6).
+#[test]
+fn ecdsa_vectors() {
+    use crate::ecdsa::{P256, P384};
+    let h = |s: &str| -> alloc::vec::Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() };
+    let q = h("0460FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB67903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299");
+    let mut d = crate::sha2::Sha256::new();
+    d.update(b"sample");
+    let d = d.finish();
+    let r = h("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716");
+    let s = h("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8");
+    assert!(P256.verify(&q, &d, &r, &s));
+    for i in [0, 13, 31] {
+        let (mut d2, mut r2, mut s2) = (d.to_vec(), r.clone(), s.clone());
+        d2[i] ^= 1;
+        r2[i] ^= 1;
+        s2[i] ^= 1;
+        assert!(!P256.verify(&q, &d2, &r, &s) && !P256.verify(&q, &d, &r2, &s) && !P256.verify(&q, &d, &r, &s2));
+    }
+    let mut q2 = q.clone();
+    q2[40] ^= 1;
+    assert!(!P256.verify(&q2, &d, &r, &s), "not on the curve");
+    assert!(!P256.verify(&q, &d, &[0; 32], &s) && !P256.verify(&q, &d, &r, &[]) && !P384.verify(&q, &d, &r, &s));
+}

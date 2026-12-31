@@ -44,3 +44,52 @@ fn signed_data() {
     let cert = bad.certs[0].clone();
     assert_eq!(chain(&cert, &[], &roots, NOW, Some(TIME_STAMPING)).1, Trust::WrongUsage);
 }
+
+/// Web servers' certificates, made with OpenSSL (the keys thrown away).
+#[test]
+fn web_chains() {
+    macro_rules! cert {
+        ($n:literal) => {
+            Cert::parse(include_bytes!(concat!("../tests-data/web/", $n, ".cer"))).unwrap()
+        };
+    }
+    let made = cert!("root");
+    // As from a list of names and keys only.
+    let inner = |d: &[u8]| der::read(d).unwrap().body.to_vec();
+    let root = web::root(&inner(&made.subject), &inner(&made.key_info)).unwrap();
+    assert!(root.subject == made.subject && root.key_info == made.key_info && root.self_signed());
+    let roots = [root];
+    let more = [cert!("int"), cert!("rsaint"), cert!("noca"), cert!("fakeint"), cert!("int2"), cert!("named")];
+    let trust = |c: &Cert| web::chain(c, &more, &roots, NOW);
+    let (v, t) = trust(&cert!("leaf"));
+    assert_eq!((v.len(), t), (3, Trust::Ok));
+    assert_eq!(trust(&cert!("leafrsa")).1, Trust::Ok, "RSA under ECDSA");
+    assert_eq!(web::chain(&cert!("leaf"), &[], &roots, NOW).1, Trust::PartialChain, "no intermediate");
+    assert_eq!(web::chain(&cert!("leaf"), &more, &[], NOW).1, Trust::PartialChain, "no root");
+    assert_eq!(trust(&cert!("forged")).1, Trust::PartialChain, "signed by a server's certificate");
+    assert_eq!(trust(&cert!("leaffake")).1, Trust::PartialChain, "an authority's name, another key");
+    assert_ne!(trust(&cert!("fakeint")).1, Trust::Ok, "self-signed");
+    assert_eq!(trust(&cert!("client")).1, Trust::WrongUsage);
+    assert_eq!(trust(&cert!("old")).1, Trust::Expired);
+    assert_eq!(trust(&cert!("sha1")).1, Trust::PartialChain, "SHA-1");
+    assert_eq!(trust(&cert!("deep")).1, Trust::PartialChain, "deeper than pathLenConstraint");
+    assert_eq!(trust(&cert!("leafnamed")).1, Trust::PartialChain, "nameConstraints");
+    let c = cert!("leaf");
+    for (n, good) in [
+        ("example.test", true),
+        ("EXAMPLE.test.", true),
+        ("a.apps.example.test", true),
+        ("10.1.2.3", true),
+        ("www.example.test", false),
+        ("a.b.apps.example.test", false),
+        ("apps.example.test", false),
+        (".apps.example.test", false),
+        ("example.test.evil.test", false),
+        ("evilexample.test", false),
+        ("10.1.2.4", false),
+        ("", false),
+    ] {
+        assert_eq!(web::is_for(&c, n), good, "{n}");
+    }
+    assert!(!web::is_for(&made, "Test web root"), "no alternative names");
+}

@@ -681,6 +681,18 @@ fn roots() -> Vec<Cert> {
     system_store("ROOT", false)
 }
 
+/// The roots of the web (Mozilla's list, the webpki-roots crate) and the
+/// installed ones, for servers' certificates only: a store opened by a
+/// program does not have them, and no signature of code is trusted by
+/// them. (Not the one that may vouch for some names only.)
+fn web_roots() -> Vec<Cert> {
+    let list = webpki_roots::TLS_SERVER_ROOTS.iter().filter(|r| r.name_constraints.is_none());
+    let mut v: Vec<Cert> = list.filter_map(|r| authenticode::web::root(&r.subject, &r.subject_public_key_info)).collect();
+    load(HKLM, &store_path("ROOT"), &mut v);
+    load(HKCU, &store_path("ROOT"), &mut v);
+    v
+}
+
 fn new_store(certs: Vec<Cert>, kept: Option<(u32, String)>) -> usize {
     Box::into_raw(Box::new(Store { refs: 1, kept, certs })) as usize
 }
@@ -963,7 +975,14 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usi
                 usages.push(cstr(*p.add(i) as *const u8));
             }
         }
-        let (v, mut trust) = authenticode::chain(c, &list, &roots(), t, None);
+        let (mut v, mut trust) = authenticode::chain(c, &list, &roots(), t, None);
+        if trust != Trust::Ok && usages.contains(&&b"1.3.6.1.5.5.7.3.1"[..]) {
+            // A web server's.
+            let web = authenticode::web::chain(c, &list, &web_roots(), t);
+            if web.1 == Trust::Ok || trust == Trust::PartialChain {
+                (v, trust) = web;
+            }
+        }
         if trust == Trust::Ok && !usages.is_empty() {
             let has = |u: &&[u8]| match c.extension(&[0x55, 0x1d, 0x25]) {
                 Some(e) => read(&e.value).is_some_and(|s| s.items().any(|o| der::oid_text(o.body).as_bytes() == *u)),
@@ -1064,6 +1083,18 @@ pub unsafe extern "stdcall" fn CertVerifyCertificateChainPolicy(policy: usize, c
             let ours = top.is_some_and(|t| authenticode::ROOTS.iter().any(|r| *r == &t.raw[..]));
             if !ours {
                 e = 0x800b_0109;
+            }
+        }
+        if policy == 4 && e == 0 && flags & 0x40 == 0 && !para.is_null() {
+            // HTTPSPolicyCallbackData { size, client's (1) or server's (2)
+            // certificate, checks not wanted, the server's name }
+            let extra = addr(para, 8) as *const u32;
+            if !extra.is_null() && *extra.add(1) == 2 && *extra.add(2) & 0x1000 == 0 {
+                let name = addr(extra, crate::at(12, 16)) as *const u16;
+                let leaf = c.elements.first().and_then(|e| cert_of(e.cert));
+                if !name.is_null() && !leaf.is_some_and(|l| authenticode::web::is_for(l, &String::from_utf16_lossy(wstr(name)))) {
+                    e = 0x800b_010f; // CERT_E_CN_NO_MATCH
+                }
             }
         }
         // CERT_CHAIN_POLICY_STATUS { size, error, chain, element, extra }

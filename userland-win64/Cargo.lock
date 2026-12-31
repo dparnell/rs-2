@@ -118,6 +118,12 @@ name = "rs2crypto"
 version = "0.1.0"
 
 [[package]]
+name = "rustls-pki-types"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+
+[[package]]
 name = "setupinf"
 version = "0.1.0"
 
@@ -153,6 +159,7 @@ dependencies = [
  "os2",
  "rs2crypto",
  "w64build",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -179,6 +186,15 @@ version = "0.1.0"
 dependencies = [
  "os2",
  "timezone",
+ "w64build",
+]
+
+[[package]]
+name = "w32dwrit"
+version = "0.1.0"
+dependencies = [
+ "gpi",
+ "os2",
  "w64build",
 ]
 
@@ -339,6 +355,7 @@ dependencies = [
  "os2",
  "pmwin",
  "w64build",
+ "wic",
 ]
 
 [[package]]
@@ -364,6 +381,15 @@ name = "w64build"
 version = "0.1.0"
 dependencies = [
  "ar_archive_writer",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

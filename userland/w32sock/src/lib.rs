@@ -64,6 +64,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use tcpipcore::errno;
 
 pub const WSAEINVAL: i32 = 10022;
+pub const WSAETIMEDOUT: i32 = 10060;
 pub const WSAEFAULT: i32 = 10014;
 pub const WSAENOTSOCK: i32 = 10038;
 pub const WSAEOPNOTSUPP: i32 = 10045;

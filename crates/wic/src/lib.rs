@@ -14,7 +14,7 @@ pub mod codec;
 pub mod encode;
 pub mod format;
 pub mod ops;
-mod png;
+pub mod png;
 
 #[cfg(test)]
 mod tests;

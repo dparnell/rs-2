@@ -12,6 +12,7 @@ pub mod file;
 
 #[cfg(test)]
 mod tests;
+pub mod web;
 
 use alloc::vec::Vec;
 use cryptoapi::rsa::Key;
@@ -44,6 +45,10 @@ impl Hash {
             [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1] | [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11] => Hash::Sha256,
             [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 2] | [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 12] => Hash::Sha384,
             [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 3] | [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 13] => Hash::Sha512,
+            // ecdsa-with-SHA256, -SHA384 and -SHA512
+            [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2] => Hash::Sha256,
+            [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3] => Hash::Sha384,
+            [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 4] => Hash::Sha512,
             _ => return None,
         })
     }
@@ -185,7 +190,11 @@ impl Cert {
 
     /// Signed by `issuer`'s key?
     pub fn signed_by(&self, issuer: &Cert) -> bool {
-        let Some(hash) = read(&self.algorithm).and_then(|a| read(a.body)).and_then(|o| Hash::of(o.body)) else { return false };
+        let Some(oid) = read(&self.algorithm).and_then(|a| read(a.body)) else { return false };
+        let Some(hash) = Hash::of(oid.body) else { return false };
+        if oid.body.starts_with(&[0x2a, 0x86, 0x48, 0xce, 0x3d]) {
+            return check_ec(issuer, &hash.digest(&self.tbs), &self.signature).unwrap_or(false);
+        }
         check(issuer, hash, &hash.digest(&self.tbs), &self.signature)
     }
 
@@ -246,6 +255,30 @@ pub fn key_blob(rsa: &[u8]) -> Option<Vec<u8>> {
     v.extend(e.to_le_bytes());
     v.extend(n.iter().rev());
     Some(v)
+}
+
+/// An ECDSA signature (its two numbers' DER) of a hash by a certificate's
+/// key, on P-256 or P-384.
+fn check_ec(cert: &Cert, digest: &[u8], signature: &[u8]) -> Option<bool> {
+    let mut it = read(&cert.key_info)?.items();
+    let mut a = it.next()?.items();
+    // 1.2.840.10045.2.1, then the curve
+    if a.next()?.body != [0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1] {
+        return None;
+    }
+    let curve = match a.next()?.expect(der::OID)?.body {
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7] => &cryptoapi::ecdsa::P256,
+        [0x2b, 0x81, 4, 0, 0x22] => &cryptoapi::ecdsa::P384,
+        _ => return None,
+    };
+    let point = it.next()?.expect(der::BIT_STRING)?.body.get(1..)?;
+    let mut rs = read(signature)?.expect(der::SEQUENCE)?.items();
+    let (r, s) = (rs.next()?.expect(der::INTEGER)?, rs.next()?.expect(der::INTEGER)?);
+    // (Negative numbers are none.)
+    if r.body.first()? & 0x80 != 0 || s.body.first()? & 0x80 != 0 {
+        return None;
+    }
+    Some(curve.verify(point, digest, r.body, s.body))
 }
 
 /// A signature (highest byte first) of a hash by a certificate's key.

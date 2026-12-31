@@ -84,7 +84,13 @@ fn rd16(b: &[u8], o: usize) -> u16 {
 
 /// An icon or cursor image (a DIB whose height counts the XOR image and
 /// the AND mask, the XOR image first) as an icon.
+///
+/// Since Windows Vista the image may be a PNG file: the large ones of
+/// an icon file, and what winit makes a window's icon of.
 pub fn from_image(dib: &[u8], hot: (i32, i32), cursor: bool) -> u16 {
+    if dib.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return png_dib(dib).map_or(0, |d| from_image(&d, hot, cursor));
+    }
     if dib.len() < 40 {
         return 0;
     }
@@ -127,6 +133,33 @@ pub fn from_image(dib: &[u8], hot: (i32, i32), cursor: bool) -> u16 {
         return 0;
     }
     add(Icon { w, h, hot, and, xor, cursor, pm: 0, res: None, small: 0 })
+}
+
+/// A PNG file as the DIB an icon image is: 32 bits with alpha, and the
+/// AND mask of what is wholly transparent.
+fn png_dib(d: &[u8]) -> Option<Vec<u8>> {
+    let f = wic::png::decode(d).ok()?.to(wic::format::BGRA32, &[])?;
+    let (w, h) = (f.w as usize, f.h as usize);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let mut o = Vec::with_capacity(40 + (4 * w + w.div_ceil(32) * 4) * h);
+    for v in [40, w as u32, 2 * h as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+        o.extend_from_slice(&v.to_le_bytes());
+    }
+    for y in (0..f.h).rev() {
+        o.extend_from_slice(&f.row(y)[..4 * w]);
+    }
+    for y in (0..f.h).rev() {
+        let mut m = alloc::vec![0u8; w.div_ceil(32) * 4];
+        for (x, p) in f.row(y).chunks_exact(4).take(w).enumerate() {
+            if p[3] == 0 {
+                m[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        o.extend_from_slice(&m);
+    }
+    Some(o)
 }
 
 /// The best image of an icon or cursor group (the one nearest `size`

@@ -1,5 +1,5 @@
 //! What CryptoAPI's software providers compute, for W32ADV (ADVAPI32,
-//! docs/WIN32.md): RSA with the key blobs' formats, SHA-2, and the
+//! docs/WIN32.md): RSA with the key blobs' formats, ECDSA, SHA-2, and the
 //! symmetric ciphers with their modes. (SHA-1 and MD5 are rs2crypto's.)
 //!
 //! Not constant time: rs2 gives a program's keys to nobody but the
@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod big;
 pub mod cipher;
+pub mod ecdsa;
 pub mod rsa;
 pub mod sha2;
 

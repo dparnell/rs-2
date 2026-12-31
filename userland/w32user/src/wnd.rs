@@ -250,6 +250,9 @@ pub struct Wnd {
     pub need_size: bool,
     /// The client origin WM_MOVE last told the program.
     pub moved_to: Option<u32>,
+    /// RedrawWindow asked for a WM_PAINT with nothing invalid
+    /// (RDW_INTERNALPAINT): GetMessage makes it when nothing else waits.
+    pub internal_paint: bool,
     /// The thread that made it.
     pub tid: u32,
     /// The icons of WM_SETICON (big, small).
@@ -431,7 +434,8 @@ pub fn queue_status() -> u32 {
     let pm = unsafe { WinQueryQueueStatus(HWND_DESKTOP) };
     // PM's QS_KEY, _MOUSEMOVE, _MOUSEBUTTON, _POSTMSG, _TIMER, _PAINT and
     // _SENDMSG; posted messages are QS_ALLPOSTMESSAGE too.
-    [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(0, |a, b| a | b.1)
+    let paint = internal_paint(0, false).map_or(0, |_| 0x20);
+    [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(paint, |a, b| a | b.1)
 }
 
 pub fn top_levels() -> Vec<u16> {
@@ -1248,6 +1252,7 @@ pub fn create(c: &Create) -> u16 {
         created: false,
         need_size: style & (WS_CHILD | WS_POPUP) == 0,
         moved_to: None,
+        internal_paint: false,
         tid: tid(),
         icons: (0, 0),
         destroying: false,
@@ -2643,6 +2648,18 @@ pub fn validate(h: u16, r: Option<[i32; 4]>) {
     unsafe { WinValidateRect(c, pr, 0) };
 }
 
+/// RedrawWindow's RDW_INTERNALPAINT and RDW_NOINTERNALPAINT.
+pub fn set_internal_paint(h: u16, on: bool) {
+    let Some(w) = wnd(h) else { return };
+    let new = on && !w.internal_paint;
+    w.internal_paint = on;
+    let t = w.tid;
+    if new && t != tid() {
+        // Its thread may be waiting for a message (WM_NULL).
+        post_thread(t, 0, 0, 0);
+    }
+}
+
 /// ScrollWindow(Ex): the client area's bits move; what is uncovered is
 /// invalidated (and the child windows move with SW_SCROLLCHILDREN or
 /// when the whole area does).
@@ -3252,6 +3269,22 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
     Some(q)
 }
 
+/// The WM_PAINT RedrawWindow(RDW_INTERNALPAINT) asked for, for `h` or
+/// one of its child windows, or (0) any window of the thread: as PM's
+/// message (taken off if `remove`). Windows makes it when no other
+/// message waits, as it does all its paint messages.
+fn internal_paint(h: u16, remove: bool) -> Option<QMsg> {
+    let t = tid();
+    let wanted = |w: &&Box<Wnd>| w.internal_paint && w.tid == t && w.style & WS_VISIBLE != 0;
+    let k = u().wnds.iter().filter(wanted).map(|w| w.hwnd).find(|&k| h == 0 || k == h || is_child(h, k))?;
+    let w = wnd(k)?;
+    if remove {
+        w.internal_paint = false;
+    }
+    let time = unsafe { WinGetCurrentTime(queue().hab) };
+    Some(QMsg { hwnd: w.client, msg: WM_PAINT, time, ..QMsg::default() })
+}
+
 /// A MSG: hwnd, message, wParam, lParam, time, pt.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -3298,6 +3331,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
     let hab = queue().hab;
     let filter = if h == 0 { 0 } else { wnd(h).map_or(0, |w| w.client) };
     let ranged = lo != 0 || hi != 0;
+    let paints = (lo..=hi.max(lo)).contains(&(W_PAINT as u32));
     // PeekMessage that finds nothing lets the host's other tasks run,
     // then looks once more (unless PM_NOYIELD).
     let mut yielded = crate::kern::host().is_none();
@@ -3306,12 +3340,19 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         let mut q = QMsg::default();
         match peek {
             None if !ranged => {
-                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0 {
+                let idle = unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0;
+                let paint = if idle { internal_paint(h, true) } else { None };
+                if idle && paint.is_none() {
                     crate::kern::poll(true);
                 }
-                crate::kern::wait(|| unsafe { WinGetMsg(hab, &mut q, filter, 0, 0) });
+                match paint {
+                    Some(m) => q = m,
+                    None => {
+                        crate::kern::wait(|| unsafe { WinGetMsg(hab, &mut q, filter, 0, 0) });
+                    }
+                }
             }
-            None => match peek_range(hab, filter, lo, hi.max(lo), true) {
+            None => match peek_range(hab, filter, lo, hi.max(lo), true).or_else(|| paints.then(|| internal_paint(h, true)).flatten()) {
                 Some(m) => q = m,
                 None => {
                     // Wait for anything, then look again.
@@ -3324,7 +3365,7 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                     continue;
                 }
             },
-            Some(fl) if ranged => match peek_range(hab, filter, lo, hi.max(lo), fl & 1 != 0) {
+            Some(fl) if ranged => match peek_range(hab, filter, lo, hi.max(lo), fl & 1 != 0).or_else(|| paints.then(|| internal_paint(h, fl & 1 != 0)).flatten()) {
                 Some(m) => q = m,
                 None => {
                     if fl & 2 != 0 || yielded {
@@ -3336,17 +3377,20 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 }
             },
             Some(fl) => {
-                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0 {
+                if unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } != 0 {
+                    let ours = q.msg == WM_QUIT || win_message(&q).is_some();
+                    if !ours || fl & 1 != 0 {
+                        unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_REMOVE) };
+                    }
+                } else if let Some(m) = internal_paint(h, fl & 1 != 0) {
+                    q = m;
+                } else {
                     if fl & 2 != 0 || yielded {
                         return None;
                     }
                     crate::kern::poll(true);
                     yielded = true;
                     continue;
-                }
-                let ours = q.msg == WM_QUIT || win_message(&q).is_some();
-                if !ours || fl & 1 != 0 {
-                    unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_REMOVE) };
                 }
             }
         }
@@ -3372,6 +3416,12 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             unsafe { WinDispatchMsg(hab, &q) };
             continue;
         };
+        if msg == W_PAINT && peek.is_none_or(|fl| fl & 1 != 0)
+            && let Some(w) = wnd(hwnd)
+        {
+            // One paint does for RedrawWindow's internal one too.
+            w.internal_paint = false;
+        }
         if (0x200..=0x20d).contains(&msg) {
             // The window with the capture has the mouse, whatever PM
             // addressed the message to when it was queued: a release
@@ -3460,7 +3510,7 @@ pub fn message_pos() -> u32 {
 pub fn wait_message() {
     let hab = queue().hab;
     let mut q = QMsg::default();
-    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 {
+    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 && internal_paint(0, false).is_none() {
         crate::kern::poll(true);
         crate::kern::wait(|| unsafe { os2::DosSleep(10) });
     }
@@ -3915,7 +3965,8 @@ pub fn begin_paint(h: u16, ps: usize) -> u16 {
     }
     // A window without WS_CLIPCHILDREN paints over its children: they
     // paint again after it.
-    if wnd(h).is_some_and(|w| w.style & WS_CLIPCHILDREN == 0) {
+    let invalid = rc.r > rc.l && rc.t > rc.b;
+    if invalid && wnd(h).is_some_and(|w| w.style & WS_CLIPCHILDREN == 0) {
         for k in children(h) {
             let Some(f) = wnd(k).filter(|w| w.style & WS_VISIBLE != 0).map(|w| w.frame) else { continue };
             let mut swp = Swp::default();
@@ -3929,7 +3980,10 @@ pub fn begin_paint(h: u16, ps: usize) -> u16 {
     let ch = client_height(c);
     let hdc = own_dc(h).filter(|&d| gdi::begin_own_paint(d, hps)).unwrap_or_else(|| gdi::new_dc(hps, c, ch, gdi::DcKind::Paint));
     crate::caret::hide_for_paint(h);
-    let erased = send(h, W_ERASEBKGND, hdc as usize, 0) != 0;
+    // Nothing invalid (an internal paint, or BeginPaint called out of the
+    // blue): nothing to erase, and no message says so. winit's hidden
+    // window asks for a paint after each message it gets but WM_PAINT.
+    let erased = !invalid || send(h, W_ERASEBKGND, hdc as usize, 0) != 0;
     let mut more = RectL::default();
     if unsafe { WinQueryUpdateRect(c, &mut more) } != 0 && more.r > more.l && more.t > more.b {
         unsafe { WinValidateRect(c, core::ptr::null(), 0) };

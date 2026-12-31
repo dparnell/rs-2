@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 os2 = { path = "../../userland/os2" }
 gpi = { path = "../../crates/gpi" }
 pmwin = { path = "../../crates/pmwin" }
+wic = { path = "../../crates/wic" }
 
 [build-dependencies]
 w64build = { path = "../w64build" }

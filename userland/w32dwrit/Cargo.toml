@@ -1,0 +1,15 @@
+[package]
+name = "w32dwrit-dll"
+description = "W32DWRIT.DLL: DWRITE of rs2's Win32 layer: the fonts there are (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32dwrit"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+gpi = { path = "../../crates/gpi" }

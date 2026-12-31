@@ -14,3 +14,4 @@ path = "src/lib.rs"
 os2 = { path = "../os2", features = ["heap"] }
 gpi = { path = "../../crates/gpi" }
 pmwin = { path = "../../crates/pmwin" }
+wic = { path = "../../crates/wic" }

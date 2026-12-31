@@ -1420,7 +1420,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DXGI", STUB_DLL),
     ("D3D11", STUB_DLL),
     ("D2D1", STUB_DLL),
-    ("DWRITE", STUB_DLL),
+    // DirectWrite: its fonts, not its drawing (userland/w32dwrit).
+    ("DWRITE", "W32DWRIT"),
     ("PRNTVPT", STUB_DLL),
     ("SHCORE", STUB_DLL),
     ("WINDOWS", STUB_DLL),
