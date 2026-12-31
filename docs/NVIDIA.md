@@ -147,6 +147,10 @@ from the [stick](#in-a-virtual-machine-with-the-real-card), Secure Boot on,
 | The screen's trial, nothing attached | passed at 1920x1080: 120 flips of 16666666 ns, checksums |
 | A 4K monitor on HDMI (AORUS FO32U2P) | found by GSP-RM, EDID read; 3840x2160 at 30 Hz, the trial passed; VKDEMO64 /SCENE /FULL 297 page flips. Seen on the monitor. The HDMI port hangs on the NVIDIA GPU, the built-in panels on Intel's |
 
+The same image passed on both cards afterwards (139 checks each, 0 failures,
+110 page flips for each full-screen program), and the 5070 still drives its 4K
+monitor on DisplayPort (419 page flips of the scene).
+
 What the card showed that the sources did not say:
 
 - SEC2 is held in reset at first. Its mailboxes can be read, its other
