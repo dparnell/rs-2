@@ -132,14 +132,15 @@ impl Monitor {
         most == 0 || (least.saturating_sub(1) * 1000..=(most + 1) * 1000).contains(&t.millihertz())
     }
 
-    /// The timing for it, of those that can be sent: its first choice, or
-    /// else the largest picture, the one with most frames; what it does not
-    /// take only if there is no other.
+    /// The timing for it, of those that can be sent: its own size (its
+    /// first choice's) with the most frames, also fewer than it says it
+    /// takes; or else the largest picture it takes; or any.
     pub fn best(&self, sent: impl Fn(&Timing) -> bool) -> Option<Timing> {
-        let good = |t: &&Timing| self.takes(t) && sent(t);
-        let first = self.timings.first().filter(good);
-        let largest = || self.timings.iter().filter(good).max_by_key(|t| (t.w * t.h, t.millihertz()));
-        first.or_else(largest).or_else(|| self.timings.iter().find(|t| sent(t))).copied().or_else(|| sent(&SAFE).then_some(SAFE))
+        let most = |good: &dyn Fn(&Timing) -> bool| self.timings.iter().filter(|t| sent(t) && good(t)).max_by_key(|t| (t.w * t.h, self.takes(t), t.millihertz()));
+        let own = self.timings.first().map(|t| (t.w, t.h));
+        let first = self.timings.first().filter(|t| sent(t) && self.takes(t));
+        let found = first.or_else(|| most(&|t| Some((t.w, t.h)) == own)).or_else(|| most(&|t| self.takes(t))).or_else(|| most(&|_| true));
+        found.copied().or_else(|| sent(&SAFE).then_some(SAFE))
     }
 }
 
@@ -308,8 +309,9 @@ mod tests {
         let (uhd, slow, full, wide) = (k(3840, 2160, 97), k(3840, 2160, 95), k(1920, 1080, 16), Timing { khz: 241_500, w: 2560, h: 1440, whole_w: 2720, whole_h: 1481, ..Default::default() });
         let m = Monitor { rates: (48, 240), timings: alloc::vec![uhd, slow, full, wide], ..Default::default() };
         assert_eq!(m.best(|_| true), Some(uhd));
-        assert_eq!(m.best(|t| t.khz < 300_000), Some(wide));
-        assert_eq!(m.best(|t| *t == slow), Some(slow));
+        assert_eq!(m.best(|t| t.khz < 300_000), Some(slow));
+        assert_eq!(m.best(|t| t.khz < 290_000), Some(wide));
+        assert_eq!(m.best(|t| t.khz < 200_000), Some(full));
         assert_eq!(Monitor::default().best(|_| true), Some(SAFE));
         assert_eq!(m.best(|_| false), None);
     }
