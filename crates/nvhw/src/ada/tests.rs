@@ -31,6 +31,8 @@ struct Core {
     halted: bool,
     riscv: bool,
     running: bool,
+    /// In reset, as SEC2 is after power-on: only the mailboxes answer.
+    held: bool,
     regs: BTreeMap<u32, u32>,
 }
 
@@ -53,7 +55,7 @@ impl Fake {
             memory: programs.iter().map(|p| (p.at, p.image.bytes.clone())).collect(),
             regs: RefCell::new(regs.into()),
             gsp: RefCell::default(),
-            sec2: RefCell::default(),
+            sec2: RefCell::new(Core { held: true, ..Core::default() }),
             ran: RefCell::default(),
             time: Cell::new(0),
             fail: Cell::new(("", 0)),
@@ -147,6 +149,7 @@ impl Regs for Fake {
         let Some((c, _, at)) = self.core(reg) else { return self.regs.borrow().get(&reg).copied().unwrap_or(0) };
         let c = c.borrow();
         match at {
+            0x100.. if c.held && at != 0x3c0 => 0xbadf_5620,
             0xf4 => 0x8000_0000,
             0x100 => u32::from(c.halted) << 4,
             0x118 => 2,
@@ -245,7 +248,7 @@ impl All {
         start(io, &s, &self.places, |_| {})
     }
     fn stop(&self, io: &Fake, told: bool) -> Outcome<()> {
-        stop(io, &Stop { sb: &self.sb, unload: &self.unload }, told)
+        stop(io, &Stop { sb: &self.sb, unload: &self.unload }, told, |_| ())
     }
 }
 

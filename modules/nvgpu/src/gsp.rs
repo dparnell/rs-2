@@ -179,10 +179,11 @@ impl Regs for Mmio {
         Mmio::w(self, reg, v);
     }
     fn pause(&self, us: u32) {
-        if us >= 1000 {
-            return time::sleep_ms(us.div_ceil(1000).into());
-        }
         let end = rs2_ddk::kernel::rdtsc() + u64::from(us) * rs2_ddk::kernel::tsc_per_ms() / 1000;
+        if us >= 1000 {
+            // While rs2 shuts down this comes back at once: the clock decides.
+            time::sleep_ms(us.div_ceil(1000).into());
+        }
         while rs2_ddk::kernel::rdtsc() < end {
             core::hint::spin_loop();
         }
@@ -628,7 +629,12 @@ impl Gsp {
         let io = self.io;
         if let Way::Booter(b) = &self.way {
             // Also after a start that failed half way.
-            ada::stop(&io, &ada::Stop { sb: &b.sb, unload: &b.unload }, told.is_ok()).map_err(fault)?;
+            let begin = rs2_ddk::kernel::rdtsc();
+            let step = |what: &str| {
+                let ms = (rs2_ddk::kernel::rdtsc() - begin) / rs2_ddk::kernel::tsc_per_ms();
+                log!("nvgpu {}: {what} ({ms} ms)", self.name);
+            };
+            ada::stop(&io, &ada::Stop { sb: &b.sb, unload: &b.unload }, told.is_ok(), step).map_err(fault)?;
             log!("nvgpu {}: GSP-RM has ended, WPR2 free ({:08x})", self.name, io.r(layout::WPR2_HI));
             return if up { told } else { Ok(()) };
         }

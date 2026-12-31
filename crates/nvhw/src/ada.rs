@@ -102,15 +102,17 @@ pub fn start(io: &impl Regs, s: &Start, p: &Places, mut step: impl FnMut(&str)) 
 /// After GSP-RM was told to end: WPR2 is given back, so that it can be
 /// started again without a reset of the card. `told`: GSP-RM was up and
 /// will say goodbye.
-pub fn stop(io: &impl Regs, s: &Stop, told: bool) -> Outcome<()> {
+pub fn stop(io: &impl Regs, s: &Stop, told: bool, mut step: impl FnMut(&str)) -> Outcome<()> {
     let gone = !told || until(io, 5000, || GSP.r(io, MAILBOX0) == 0x8000_0000);
     let last = GSP.r(io, MAILBOX0);
+    step(if gone { "GSP-RM has said goodbye" } else { "GSP-RM has not said goodbye" });
     // The GSP runs its own small programs again. What fails here must not
     // keep the Booter from its part.
     let sb = GSP.run(io, &s.sb.image, s.sb.at, (0, None)).and_then(|()| match io.r(SB_ERROR) & 0xffff {
         0 => Ok(()),
         e => fault("FWSEC did not restore the GSP", e),
     });
+    step(if sb.is_ok() { "FWSEC has restored the GSP" } else { "FWSEC has not restored the GSP" });
     if io.r(layout::WPR2_HI) != 0 {
         SEC2.run(io, &s.unload.image, s.unload.at, (0xff, Some(0xff)))?;
         let v = io.r(layout::WPR2_HI);
