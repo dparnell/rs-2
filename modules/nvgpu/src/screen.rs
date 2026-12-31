@@ -310,8 +310,19 @@ impl Screen {
             io.w(evo::PACKET, io.r(evo::PACKET) | 1);
         }
         let (w, h) = (timing.w, timing.h);
+        // The windows' owners first, on their own: Ada takes no window along in
+        // the update that gives it to a head (error 0x25), and NVIDIA's driver
+        // and nouveau do the same.
         let mut c = Commands::new(engine);
         c.begin(s.windows, s.heads, 4);
+        c.core_update(notes.addr(0), 0);
+        if !(core.send(&c) && until(2000, || evo::finished(r32(&notes, 0)))) {
+            let state = core.state();
+            core::mem::forget(notes);
+            return Err(format!("the display engine does not take its set-up: core {state}"));
+        }
+        w32(&notes, 0, 0);
+        let mut c = Commands::new(engine);
         c.head(&Head { head: HEAD, output: p.display, sor, protocol: output.protocol, timing, table: tables.at() });
         c.view(HEAD, w, h, &timing);
         c.core_update(notes.addr(0), 1 << WINDOW);

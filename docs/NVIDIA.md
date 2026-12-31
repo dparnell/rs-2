@@ -1,8 +1,8 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: all stages are built; on an RTX 40 **nothing has run yet** (stage 2
-and what differs after it are written from NVIDIA's and nouveau's sources and
-tested without the card, see [RTX 40](#rtx-40-ada-not-run-yet)). On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
+Status: all stages are built and run on both families. On an RTX 4050 Laptop
+(AD107, 2027-01-01, see [RTX 40](#rtx-40-ada)) GSP-RM starts and ends, and
+Vulkan and OpenGL pass their tests. On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
 OpenGL 4.6 (Zink on it) run on the card, in PM windows and full screen with
 page flips, and the card's own output can be the screen (2026-12-31, see
 [Results](#results)), with `nvgsp` on the kernel command line. A 4K monitor
@@ -90,7 +90,7 @@ test ISO; `DIR` has the unpacked files under their own names, Ada's in
 
 After that both are the same: message queues, then GSP-RM's objects.
 
-## RTX 40 (Ada): not run yet
+## RTX 40 (Ada)
 
 The start is in `crates/nvhw/src/ada.rs`, in the order of NVIDIA's
 `kgspBootstrap_TU102` and `kgspTeardown_TU102`:
@@ -129,15 +129,34 @@ Tested without a card:
   nothing there runs it. The files, the patching, the places in video memory
   and the clean-up are the module's own.
 
-So what a real card may show wrong is the programs' and registers' behaviour,
-and anything the sources do not say. A failed start writes the GSP's and SEC2's
-state, FWSEC's results and the size of GSP-RM's logs to the log.
+A failed start writes the GSP's and SEC2's state, FWSEC's results and the size
+of GSP-RM's logs to the log.
+
+On a card: an ASUS Zenbook UX8402VU with an RTX 4050 Laptop (AD107M,
+10de:28a1, 6 GB), VBIOS 95.07.21.00.1b, given to a VM by Ubuntu's live system
+from the [stick](#in-a-virtual-machine-with-the-real-card), Secure Boot on,
+2027-01-01:
+
+| | |
+|---|---|
+| GSP-RM is up | after 1.0 s; the scrubber is needed |
+| At the end | goodbye at once, FWSEC's part 33 ms, WPR2 free |
+| Copies, and a page fault on purpose | pass; the fault stops its own channel only |
+| GPUT64 /VK, VKDEMO64 and GLDEMO64 /SELFTEST | 94 checks pass, 0 failures; "zink Vulkan 1.4 (NVIDIA GeForce RTX 4050 Laptop GPU (NVK AD107))" |
+| VKDEMO64 /SCENE | 100 frames in 1456 ms at 1144 x 690 |
+
+What the card showed that the sources did not say:
+
+- SEC2 is held in reset at first. Its mailboxes can be read, its other
+  registers give `badf5620` until the driver has reset it.
+- Sleeping returns at once while rs2 shuts down, so a wait that counts its
+  sleeps is over in no time. FWSEC then seemed not to end. Waits go by the clock.
 
 ## Stages
 
 1. **Probe** (built, run on GB206): chip, start-up state, memory
    size and layout, WPR2, VBIOS, FWSEC and which of its signatures fits.
-2. **GSP-RM starts on Ada** (built, not run on a card): FWSEC, the Booter, message queues, up to
+2. **GSP-RM starts on Ada** (runs on an AD107): FWSEC, the Booter, message queues, up to
    GSP-RM's "init done" and its description of the card. Also the way
    back (unload), without which a warm restart finds WPR2 still set.
 3. **GSP-RM starts on Blackwell** through the FSP (built, run on GB206):
@@ -361,7 +380,7 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
 - On the host: `cargo test -p nvhw`.
 - In QEMU: `cargo xtask run --headless --cmdline nvgputest` runs the
   module's code on a made-up AD104 and GB203; with `nvgsp`, `--mem 3072` and
-  `RS2_NVIDIA_FW` set, also [the start on the AD104](#rtx-40-ada-not-run-yet).
+  `RS2_NVIDIA_FW` set, also [the start on the AD104](#rtx-40-ada).
 - On a card: `cargo xtask iso --dist --release -o work/rs2-nvidia.iso
   --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
   the `nvgpu` lines of `\RS2\BOOT.LOG` on it.
