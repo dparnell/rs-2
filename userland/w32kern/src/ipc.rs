@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::handles::{self, Obj};
-use crate::sync::{Kind, Waitable};
+use crate::sync::{Kind, Waitable, INFINITE};
 use crate::{cstr, err, fail, Global, FALSE, TRUE};
 
 const INVALID_HANDLE_VALUE: u32 = u32::MAX;
@@ -298,26 +298,57 @@ pub extern "stdcall" fn SetMailslotInfo(_h: u32, _timeout: u32) -> i32 {
     fail(err::INVALID_HANDLE, FALSE)
 }
 
-// ---- Waitable timers: an event a thread of the timer's sets when it is
-// due (and again each period). A completion routine is not called. A
+// ---- Waitable timers: events the process's timer thread sets when they
+// are due (and again each period). A completion routine is not called. A
 // timer's name is known in its process only. ----
 
 struct Timer {
     ev: Arc<Waitable>,
-    /// Changed by each SetWaitableTimer and CancelWaitableTimer: a
-    /// timer thread of an older generation stops.
-    generation: u32,
+    /// When it is due ([`now`]), while it is set.
+    due: Option<u64>,
+    /// In 100 ns; 0: once.
+    period: u64,
 }
 
-static TIMERS: Global<Vec<(usize, Timer)>> = Global::new(Vec::new());
+struct Timers {
+    list: Vec<Timer>,
+    /// What wakes the timer thread, once there is one, and when it wakes
+    /// by itself.
+    wake: Option<Arc<Waitable>>,
+    next: u64,
+}
+
+static TIMERS: Global<Timers> = Global::new(Timers { list: Vec::new(), wake: None, next: 0 });
 static NAMES: Global<Vec<(Vec<u8>, Arc<Waitable>)>> = Global::new(Vec::new());
 
 fn timer_of(h: u32) -> Option<Arc<Waitable>> {
     let o = handles::waitable(h)?;
-    TIMERS.with(|t| t.iter().any(|(_, x)| Arc::ptr_eq(&x.ev, &o))).then_some(o)
+    TIMERS.with(|t| t.list.iter().any(|x| Arc::ptr_eq(&x.ev, &o))).then_some(o)
+}
+
+/// The time in 100 ns, from the performance counter.
+fn now() -> u64 {
+    let mut t = 0;
+    unsafe { crate::win8::QueryUnbiasedInterruptTime(&mut t) };
+    t
+}
+
+/// Timers without a handle (and without anybody waiting) go.
+fn forget_closed() {
+    NAMES.with(|n| n.retain(|(_, ev)| Arc::strong_count(ev) > 2));
+    TIMERS.with(|t| t.list.retain(|x| Arc::strong_count(&x.ev) > 1));
+}
+
+fn signal(ev: &Waitable, on: bool) {
+    ev.update(|k| {
+        if let Kind::Event { signaled, .. } = k {
+            *signaled = on;
+        }
+    });
 }
 
 fn new_timer(manual: bool, name: &[u8]) -> u32 {
+    forget_closed();
     if !name.is_empty() {
         if let Some(ev) = NAMES.with(|n| n.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|x| x.1.clone())) {
             // ERROR_ALREADY_EXISTS
@@ -330,7 +361,7 @@ fn new_timer(manual: bool, name: &[u8]) -> u32 {
     if !name.is_empty() {
         NAMES.with(|n| n.push((name.to_vec(), ev.clone())));
     }
-    TIMERS.with(|t| t.push((Arc::as_ptr(&ev) as usize, Timer { ev: ev.clone(), generation: 0 })));
+    TIMERS.with(|t| t.list.push(Timer { ev: ev.clone(), due: None, period: 0 }));
     crate::set_error(0);
     handles::add(Obj::Wait(ev))
 }
@@ -353,6 +384,7 @@ pub unsafe extern "stdcall" fn OpenWaitableTimerA(_access: u32, _inherit: i32, n
         return fail(err::INVALID_PARAMETER, 0);
     }
     let n = unsafe { cstr(name) };
+    forget_closed();
     match NAMES.with(|t| t.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|x| x.1.clone())) {
         Some(ev) => crate::handle(handles::add(Obj::Wait(ev))),
         None => fail(err::FILE_NOT_FOUND, 0),
@@ -365,34 +397,25 @@ pub unsafe extern "stdcall" fn OpenWaitableTimerW(access: u32, inherit: i32, nam
     unsafe { OpenWaitableTimerA(access, inherit, ptr(&n)) }
 }
 
-struct Run {
-    ev: Arc<Waitable>,
-    generation: u32,
-    first: u32,
-    period: u32,
-}
-
-fn current(ev: &Arc<Waitable>, generation: u32) -> bool {
-    TIMERS.with(|t| t.iter().any(|(_, x)| Arc::ptr_eq(&x.ev, ev) && x.generation == generation))
-}
-
-extern "stdcall" fn timer_thread(p: usize) -> u32 {
-    let r = unsafe { Box::from_raw(p as *mut Run) };
-    let mut wait = r.first;
+extern "stdcall" fn timer_thread(_: usize) -> u32 {
+    let Some(wake) = TIMERS.with(|t| t.wake.clone()) else { return 0 };
     loop {
-        crate::sync::Sleep(wait);
-        if !current(&r.ev, r.generation) {
-            return 0;
-        }
-        r.ev.update(|k| {
-            if let Kind::Event { signaled, .. } = k {
-                *signaled = true;
+        let ms = TIMERS.with(|t| {
+            let n = now();
+            t.next = u64::MAX;
+            for x in &mut t.list {
+                let Some(due) = x.due else { continue };
+                if due <= n {
+                    // (Under the lock: SetWaitableTimer after this makes
+                    // it non-signaled again.)
+                    signal(&x.ev, true);
+                    x.due = (x.period != 0).then(|| (due + x.period).max(n + 1));
+                }
+                t.next = t.next.min(x.due.unwrap_or(u64::MAX));
             }
+            if t.next == u64::MAX { INFINITE } else { (t.next - n).div_ceil(10_000).min(INFINITE as u64 - 1) as u32 }
         });
-        if r.period == 0 {
-            return 0;
-        }
-        wait = r.period;
+        crate::sync::wait(core::slice::from_ref(&wake), false, ms);
     }
 }
 
@@ -406,32 +429,41 @@ pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period:
     }
     let d = unsafe { due.read_unaligned() };
     let ticks = if d < 0 {
-        -d
+        d.saturating_neg()
     } else {
         let mut now = [0u32; 2];
         unsafe { crate::time::GetSystemTimeAsFileTime(now.as_mut_ptr()) };
         (d - ((now[1] as i64) << 32 | now[0] as i64)).max(0)
     };
-    let first = (ticks / 10_000).min(u32::MAX as i64 - 1) as u32;
-    let generation = TIMERS.with(|t| {
-        let x = t.iter_mut().find(|(_, x)| Arc::ptr_eq(&x.ev, &ev)).map(|x| &mut x.1).unwrap();
-        x.generation = x.generation.wrapping_add(1);
-        x.generation
-    });
-    // Setting a timer makes it non-signaled.
-    ev.update(|k| {
-        if let Kind::Event { signaled, .. } = k {
-            *signaled = false;
+    let started = TIMERS.with(|t| {
+        if t.wake.is_some() {
+            return true;
         }
+        t.wake = Some(Waitable::new(Kind::Event { manual: false, signaled: false }));
+        t.next = u64::MAX;
+        false
     });
-    let run = Box::into_raw(Box::new(Run { ev, generation, first, period: period.max(0) as u32 }));
-    let mut tid = 0;
-    let th = crate::sync::CreateThread(0, 0, timer_thread as *const () as usize, run as usize, 0, &mut tid);
-    if th == 0 {
-        drop(unsafe { Box::from_raw(run) });
-        return FALSE;
+    if !started {
+        let th = crate::sync::CreateThread(0, 0, timer_thread as *const () as usize, 0, 0, core::ptr::null_mut());
+        if th == 0 {
+            TIMERS.with(|t| t.wake = None);
+            return FALSE;
+        }
+        crate::handles::CloseHandle(th as u32);
     }
-    crate::handles::CloseHandle(th as u32);
+    let due = now().saturating_add(ticks as u64);
+    let wake = TIMERS.with(|t| {
+        if let Some(x) = t.list.iter_mut().find(|x| Arc::ptr_eq(&x.ev, &ev)) {
+            // Setting a timer makes it non-signaled.
+            signal(&ev, false);
+            x.due = Some(due);
+            x.period = period.max(0) as u64 * 10_000;
+        }
+        if due < t.next { t.wake.clone() } else { None }
+    });
+    if let Some(w) = wake {
+        signal(&w, true);
+    }
     TRUE
 }
 
@@ -439,8 +471,8 @@ pub unsafe extern "stdcall" fn SetWaitableTimer(h: u32, due: *const i64, period:
 pub extern "stdcall" fn CancelWaitableTimer(h: u32) -> i32 {
     let Some(ev) = timer_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     TIMERS.with(|t| {
-        if let Some(x) = t.iter_mut().find(|(_, x)| Arc::ptr_eq(&x.ev, &ev)) {
-            x.1.generation = x.1.generation.wrapping_add(1);
+        if let Some(x) = t.list.iter_mut().find(|x| Arc::ptr_eq(&x.ev, &ev)) {
+            x.due = None;
         }
     });
     TRUE

@@ -2481,7 +2481,7 @@ const SHIFTED_DIGITS: &[u8; 10] = b")!@#$%^&*(";
 
 /// The character a virtual key types on a US keyboard, with Shift, Caps
 /// Lock and Ctrl as given (Ctrl with a letter: its control character).
-fn vk_char(vk: u32, shift: bool, caps: bool, ctrl: bool) -> Option<u8> {
+pub fn vk_char(vk: u32, shift: bool, caps: bool, ctrl: bool) -> Option<u8> {
     let vk = vk as u8;
     let c = match vk {
         b'A'..=b'Z' => {

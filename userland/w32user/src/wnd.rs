@@ -298,6 +298,8 @@ struct User {
     /// TranslateMessage: (PM time, hwnd, wParam, lParam, WM_CHAR or
     /// WM_SYSCHAR, the character).
     chars: Vec<(u32, u16, usize, usize, u16, u32)>,
+    /// TranslateMessage's WM_CHARs (thread, message) not yet fetched.
+    ready: Vec<(u32, QMsg)>,
     timers: Vec<Timer>,
     next_timer: u32,
     cascade: i32,
@@ -334,6 +336,7 @@ static USER: Global<User> = Global::new(User {
     active_threads: Vec::new(),
     was_active: 0,
     chars: Vec::new(),
+    ready: Vec::new(),
     timers: Vec::new(),
     next_timer: 0x7000,
     cascade: 0,
@@ -423,7 +426,7 @@ pub fn owned_popups(h: u16) -> Vec<u16> {
 /// answered on the way.)
 pub fn input_waiting() -> bool {
     let mut q = QMsg::default();
-    unsafe { WinPeekMsg(queue().hab, &mut q, 0, 0, 0, PM_NOREMOVE) != 0 }
+    unsafe { WinPeekMsg(queue().hab, &mut q, 0, 0, 0, PM_NOREMOVE) != 0 || ready_char(0, 0, 0, false).is_some() }
 }
 
 /// GetQueueStatus's QS_* bits: the kinds of messages waiting. Only those:
@@ -434,7 +437,7 @@ pub fn queue_status() -> u32 {
     let pm = unsafe { WinQueryQueueStatus(HWND_DESKTOP) };
     // PM's QS_KEY, _MOUSEMOVE, _MOUSEBUTTON, _POSTMSG, _TIMER, _PAINT and
     // _SENDMSG; posted messages are QS_ALLPOSTMESSAGE too.
-    let paint = internal_paint(0, false).map_or(0, |_| 0x20);
+    let paint = internal_paint(0, false).map_or(0, |_| 0x20) | ready_char(0, 0, 0, false).map_or(0, |_| 0x108);
     [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(paint, |a, b| a | b.1)
 }
 
@@ -3269,6 +3272,24 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
     Some(q)
 }
 
+/// The character TranslateMessage made that comes next, for `h` or one of
+/// its child windows, or (0) any window of the thread, of the message
+/// range (0, 0: all): as PM's message (taken off if `remove`).
+fn ready_char(h: u16, lo: u32, hi: u32, remove: bool) -> Option<QMsg> {
+    if u().ready.is_empty() {
+        return None;
+    }
+    let t = tid();
+    let ours = |q: &QMsg| hwnd_of(q.hwnd);
+    u().ready.retain(|(_, q)| ours(q) != 0);
+    let wanted = |q: &QMsg| {
+        let (k, m) = (ours(q), q.msg & 0xffff);
+        (h == 0 || k == h || is_child(h, k)) && (lo == 0 && hi == 0 || (lo..=hi.max(lo)).contains(&m))
+    };
+    let i = u().ready.iter().position(|(x, q)| *x == t && wanted(q))?;
+    Some(if remove { u().ready.remove(i).1 } else { u().ready[i].1 })
+}
+
 /// The WM_PAINT RedrawWindow(RDW_INTERNALPAINT) asked for, for `h` or
 /// one of its child windows, or (0) any window of the thread: as PM's
 /// message (taken off if `remove`). Windows makes it when no other
@@ -3338,7 +3359,9 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
     loop {
         crate::kern::poll(false);
         let mut q = QMsg::default();
+        let ready = ready_char(h, lo, hi, peek.is_none_or(|fl| fl & 1 != 0));
         match peek {
+            _ if ready.is_some() => q = ready?,
             None if !ranged => {
                 let idle = unsafe { WinPeekMsg(hab, &mut q, filter, 0, 0, PM_NOREMOVE) } == 0;
                 let paint = if idle { internal_paint(h, true) } else { None };
@@ -3491,6 +3514,22 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         // WH_GETMESSAGE hooks see (and may change) the message.
         crate::hook::got(&mut m, peek.is_none_or(|fl| fl & 1 != 0));
         crate::kern::observe(crate::hook::WH_GETMESSAGE, &m);
+        if matches!(msg, W_KEYDOWN | W_SYSKEYDOWN)
+            && matches!(q.msg & 0xffff_0000, POSTED | POSTED_FAR)
+            && peek.is_none_or(|fl| fl & 1 != 0)
+            && crate::kern::host().is_none()
+        {
+            // A key a program posts: TranslateMessage makes its character
+            // of the virtual key and the keyboard's state.
+            let (ctrl, alt) = (key_down(0x11), key_down(0x12));
+            if let Some(c) = crate::user32::vk_char(wp as u32, key_down(0x10), key_state(0x14) & 1 != 0, ctrl && !alt) {
+                let cs = &mut u().chars;
+                if cs.len() >= 32 {
+                    cs.remove(0);
+                }
+                cs.push((q.time, hwnd, wp, lp, if msg == W_KEYDOWN { W_CHAR } else { W_SYSCHAR }, c as u32));
+            }
+        }
         u().msg_time = q.time;
         u().msg_pos = (m.y as u32 & 0xffff) << 16 | m.x as u32 & 0xffff;
         u().last = Some((hwnd, msg, q));
@@ -3510,7 +3549,7 @@ pub fn message_pos() -> u32 {
 pub fn wait_message() {
     let hab = queue().hab;
     let mut q = QMsg::default();
-    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 && internal_paint(0, false).is_none() {
+    while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_NOREMOVE) } == 0 && internal_paint(0, false).is_none() && ready_char(0, 0, 0, false).is_none() {
         crate::kern::poll(true);
         crate::kern::wait(|| unsafe { os2::DosSleep(10) });
     }
@@ -3549,7 +3588,15 @@ pub fn translate(m: &Msg) -> bool {
     let Some(i) = cs.iter().position(|x| same(x) && x.0 == m.time).or_else(|| cs.iter().rposition(same)) else { return false };
     let (_, _, _, _, cm, c) = cs.remove(i);
     let pm = wnd(h).map_or(0, |w| w.client);
-    pm_post(Some(pm), 0, cm, c as usize, m.lp)
+    if crate::kern::host().is_some() {
+        return pm_post(Some(pm), 0, cm, c as usize, m.lp);
+    }
+    // Before all input that waits, as Windows' posted messages are: in
+    // PM's queue it would come after the key's release and the next keys
+    // (winit wants to see it when the key is pressed, and drops one that
+    // comes later).
+    u().ready.push((tid(), QMsg { hwnd: pm, msg: POSTED | cm as u32, mp1: c, mp2: m.lp as u32, time: m.time, x: m.x, y: screen_size().1 - 1 - m.y, reserved: 0 }));
+    true
 }
 
 /// DispatchMessage(A or W).

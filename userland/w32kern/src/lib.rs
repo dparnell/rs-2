@@ -441,6 +441,8 @@ core::arch::global_asm!(
     "push ebx",
     "push esi",
     "push edi",
+    // (Rust's own thread functions want 16 bytes, SSE.)
+    "and esp, -16",
     "push dword ptr [ebp+24]",
     "push dword ptr [ebp+20]",
     "push dword ptr [ebp+16]",
