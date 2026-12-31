@@ -207,7 +207,6 @@ pub const STATIC_INFO: usize = 1656;
 pub struct StaticInfo {
     pub name: alloc::string::String,
     pub memory: u64,
-    pub bus_width: u32,
     pub client: u32,
     pub device: u32,
     pub subdevice: u32,
@@ -220,7 +219,6 @@ pub fn static_info(b: &[u8]) -> crate::Result<StaticInfo> {
     Ok(StaticInfo {
         name: name.iter().map(|&c| if (0x20..0x7f).contains(&c) { c as char } else { '?' }).collect(),
         memory: u64::from(d(1224)?) | u64::from(d(1228)?) << 32,
-        bus_width: d(1240)?,
         client: d(1600)?,
         device: d(1604)?,
         subdevice: d(1608)?,

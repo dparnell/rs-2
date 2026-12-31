@@ -2164,7 +2164,28 @@ fn firmware() -> image::FileList {
             eprintln!("warning: no {upstream} (WiFi on that chip will not start)");
         }
     }
+    v.extend(nvidia_firmware());
     v
+}
+
+/// NVIDIA's firmware for NVGPU.KMD (docs/NVIDIA.md), 64 MB, only when
+/// RS2_NVIDIA_FW names the directory with it: for test ISOs.
+fn nvidia_firmware() -> image::FileList {
+    let Some(dir) = std::env::var_os("RS2_NVIDIA_FW").map(PathBuf::from) else { return Vec::new() };
+    let files = [
+        ("gsp-570.144.bin", "GSP570.BIN"),
+        ("fmc-570.144.bin", "FMC570.BIN"),
+        ("bootloader-570.144.bin", "BOOT570.BIN"),
+        ("LICENCE.nvidia", "LICENCE.NV"),
+    ];
+    files
+        .into_iter()
+        .map(|(name, dest)| {
+            let p = dir.join(name);
+            assert!(p.is_file(), "RS2_NVIDIA_FW: no {}", p.display());
+            (p, format!("RS2\\FIRMWARE\\NVIDIA\\{dest}"))
+        })
+        .collect()
 }
 
 /// The Windows 3.x test programs (userland/win16test, built with Open

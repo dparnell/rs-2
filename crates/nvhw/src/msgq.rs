@@ -33,6 +33,17 @@ pub const SET_REGISTRY: u32 = 73;
 pub const INIT_DONE: u32 = 0x1001;
 pub const RUN_SEQUENCER: u32 = 0x1002;
 pub const OS_ERROR_LOG: u32 = 0x1006;
+/// Text of a unit's firmware (the PMU's).
+pub const UCODE_PRINT: u32 = 0x100c;
+/// GSP-RM closes or opens the GSP's registers to the CPU: harmless.
+pub const LOCKDOWN_NOTICE: u32 = 0x101c;
+/// A diagnostic record: numbers and names.
+pub const NOCAT_RECORD: u32 = 0x1020;
+
+/// The readable parts of a message, four characters and more.
+pub fn texts(b: &[u8]) -> Vec<alloc::string::String> {
+    b.split(|c| !(0x20..0x7f).contains(c)).filter(|s| s.len() >= 4).map(|s| s.iter().map(|&c| c as char).collect()).collect()
+}
 
 /// Memory both sides see: volatile dwords, and copies.
 pub trait Shared {
@@ -242,6 +253,12 @@ mod tests {
         fn copy_out(&self, at: usize, b: &mut [u8]) {
             Shared::copy_out(&self, at, b);
         }
+    }
+
+    #[test]
+    fn readable() {
+        assert_eq!(texts(b"\x01abc\0name of it\0\xff\xffmore"), ["name of it", "more"]);
+        assert!(texts(&[]).is_empty());
     }
 
     #[test]

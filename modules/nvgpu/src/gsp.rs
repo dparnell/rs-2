@@ -312,8 +312,15 @@ impl Gsp {
             let text: String = m.data.iter().skip(8).take_while(|&&c| c != 0).map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect();
             return log!("nvgpu {name}: GSP-RM says: {text}");
         }
-        let what = if m.function == msgq::RUN_SEQUENCER { " (register writes for the CPU, not done)" } else { "" };
-        log!("nvgpu {name}: GSP-RM event {:#x}, {} bytes{what}", m.function, m.data.len());
+        match m.function {
+            msgq::LOCKDOWN_NOTICE => {}
+            msgq::NOCAT_RECORD | msgq::UCODE_PRINT => {
+                let what = if m.function == msgq::NOCAT_RECORD { "record" } else { "PMU" };
+                log!("nvgpu {name}: GSP-RM {what}: {}", msgq::texts(&m.data).join(" | "));
+            }
+            msgq::RUN_SEQUENCER => log!("nvgpu {name}: GSP-RM wants register writes from the CPU: NOT DONE"),
+            f => log!("nvgpu {name}: GSP-RM event {f:#x}, {} bytes", m.data.len()),
+        }
     }
 
     fn call(&mut self, function: u32, data: &[u8], ms: u64) -> Result<Message> {
@@ -331,11 +338,10 @@ impl Gsp {
         let m = self.call(msgq::GET_STATIC_INFO, &[0; boot::STATIC_INFO], 5000)?;
         let i = boot::static_info(&m.data).map_err(|e| format!("card description: {e:?} ({} bytes)", m.data.len()))?;
         log!(
-            "nvgpu {}: \"{}\", {} MB, {} bits; client {:#x}, device {:#x}, subdevice {:#x}",
+            "nvgpu {}: \"{}\", {} MB; client {:#x}, device {:#x}, subdevice {:#x}",
             self.name,
             i.name,
             i.memory >> 20,
-            i.bus_width,
             i.client,
             i.device,
             i.subdevice

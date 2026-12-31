@@ -1,8 +1,8 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: stage 1 of 6, a probe that reads the card and logs what the next
-stages need. It ran on a real card on 2026-12-31 (an RTX 5070 Laptop, see
-[Results](#results)); no RTX 40 has been tried yet.
+Status: stages 1 and 3 of 6. On an RTX 5070 Laptop rs2 starts GSP-RM, asks
+it what the card is, and ends it again (2026-12-31, see
+[Results](#results)). Nothing is drawn yet; no RTX 40 has been tried.
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
@@ -39,7 +39,7 @@ So the driver is rs2's own, as IGFX is:
 
 | Part | What |
 |---|---|
-| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout. Tested on the host |
+| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages. Tested on the host |
 | `modules/nvgpu` | `NVGPU.KMD`: registers, memory for the card, interrupts, the GPU3D class |
 | `kernel/src/api/gpu_nouveau.rs` (stage 5) | The part of nouveau's DRM interface NVK calls |
 
@@ -57,8 +57,18 @@ not from nvdriver.
 | Ada | `ad102/gsp/`: `bootloader`, `booter_load`, `booter_unload`, `scrubber` |
 | Blackwell | `gb202/gsp/`: `bootloader`, `fmc` |
 
-They are not in the repository or on the ISO. Whether the ISO carries them
-or the user copies them is open.
+They are not in the repository or on the released ISO. Whether that one
+carries them (52 MB packed) or the user copies them is open. The module
+looks on each drive from C: on for `\RS2\FIRMWARE\NVIDIA` with, unpacked:
+
+| File | From |
+|---|---|
+| `GSP570.BIN` | `gsp-570.144.bin` |
+| `FMC570.BIN` | `fmc-570.144.bin` |
+| `BOOT570.BIN` | `bootloader-570.144.bin` |
+
+`RS2_NVIDIA_FW=DIR cargo xtask iso ...` puts them, and the licence, on a
+test ISO; `DIR` has the unpacked files under their own names.
 
 ## How the two generations start
 
@@ -79,7 +89,9 @@ After that both are the same: message queues, then GSP-RM's objects.
 2. **GSP-RM starts on Ada**: FWSEC, the Booter, message queues, up to
    GSP-RM's "init done" and its description of the card. Also the way
    back (unload), without which a warm restart finds WPR2 still set.
-3. **GSP-RM starts on Blackwell** through the FSP.
+3. **GSP-RM starts on Blackwell** through the FSP (built, run on GB206):
+   with `nvgsp` on the kernel command line only, and it is ended again at
+   once, since nothing uses it yet.
 4. **Channels**: GSP-RM's client, device and address space, page tables,
    a channel; a copy engine moves memory and signals a fence.
 5. **Mesa**: nouveau's interface (GEM, VM_BIND, EXEC, sync objects) on RS2API
@@ -113,6 +125,24 @@ RTX 5070 Laptop (GB206M, 10de:2d58, subsystem f111:000e, Framework Laptop
 The VBIOS is not needed here: the FSP starts GSP-RM without FWSEC. Why the
 window does not show it on this card is not known.
 
+GSP-RM on the same card, four runs, all alike:
+
+| | |
+|---|---|
+| The FSP's answer to the start message | accepted |
+| WPR2 while it runs | `0x1ef820000` to `0x1fbae0000` |
+| Reading the files to "init done" | 4.0 s |
+| It says | "NVIDIA GeForce RTX 5070 Laptop GPU", 8151 MB |
+| Its internal client, device, subdevice | `0xc2000006`, `0xabcd0080`, `0xabcd2080` |
+| After it is ended | GSP halted, WPR2 free, so it can be started again |
+
+Open: during the start GSP-RM sends a diagnostic record of an assertion
+about the card's own start-up progress
+(`NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_0_GFW_BOOT_PROGRESS`, cut off there).
+It goes on regardless. Whether it does so under Linux too is not known.
+The card was reset by the VM before each run; a start without that, on a PC
+rs2 runs on directly, has not been tried.
+
 ## Testing
 
 No emulator has these GPUs and VMware Workstation does not pass one
@@ -125,6 +155,9 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
 - On a card: `cargo xtask iso --dist --release -o work/rs2-nvidia.iso
   --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
   the `nvgpu` lines of `\RS2\BOOT.LOG` on it.
+- GSP-RM: the same with `RS2_NVIDIA_FW` set and `nvgsp` added to the command
+  line. In the VM, let it run until the end:
+  `RS2_SECONDS=110 RS2_UNTIL='GSP-RM (started and ended|FAILED|not started)'`.
 - On a card in a virtual machine: `tools/nvidia/passthrough.sh`, below.
 
 ### In a virtual machine, with the real card
@@ -142,6 +175,10 @@ the VM. The VM's screen is QEMU's, so the card need not show anything.
 4. `sudo tools/nvidia/passthrough.sh run rs2-nvidia.iso` starts rs2 with the
    card, stops once it is up, and prints the card's lines of the log.
 
+Later runs need no root while the card stays with `vfio-pci`: give yourself
+its `/dev/vfio/GROUP` (`sudo chown`) and a limit for locked memory above
+2 GB.
+
 The card's HDMI sound goes with it. The desktop's sound server has it open,
 and Linux waits until it lets go: `run` then says to restart the server
 (`systemctl --user restart wireplumber pipewire pipewire-pulse`) and goes on
@@ -154,7 +191,7 @@ work is done over ssh. The card stays with `vfio-pci` until Linux restarts.
 PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
 steps with a card ran the same day.
 
-Stage 1 writes nothing to the card's registers. It may switch on memory
+Without `nvgsp` nothing is written to the card's registers. It may switch on memory
 decoding for a card the firmware left off, and before Blackwell it clears
 the flash's shadow bit (configuration register 0x50) while it reads a
 hidden VBIOS, then puts it back. `nonvgpu` or `rs2nomod=NVGPU.KMD` leaves

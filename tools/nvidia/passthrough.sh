@@ -5,10 +5,16 @@
 #
 #   passthrough.sh check               look at the PC, change nothing
 #   sudo passthrough.sh run ISO [BDF]  start rs2 with the card, print its log
+#   passthrough.sh run ISO [BDF]       the same without root, once a run as
+#                                      root (or the start of Linux) gave the
+#                                      card to vfio-pci and you may use its
+#                                      /dev/vfio/GROUP and lock 2 GB of memory
 #   passthrough.sh fake ISO            the same VM with a stand-in for the
 #                                      card (any host; tests the VM only)
 #
-# RS2_SECONDS: the most the VM runs (60; it stops earlier once rs2 is up). RS2_SHOW=1: a window, until closed.
+# RS2_SECONDS: the most the VM runs (60; it stops earlier once rs2 is up).
+# RS2_UNTIL: "up" is when the log has this ("first program started").
+# RS2_SHOW=1: a window, until closed.
 # RS2_LOG: where the serial log goes (./rs2-nvidia.log).
 #
 # `run` takes a card no driver uses. It never takes one from nouveau or
@@ -105,7 +111,6 @@ release() {
 # Give the card and its other functions (sound, USB) to vfio-pci.
 bind() {
     local d drv
-    [ "$(id -u)" = 0 ] || die "run needs root"
     [ -e "$SYS/$1" ] || die "no device $1"
     [ "$(attr "$1" vendor)" = 0x10de ] || die "$1 is not an NVIDIA card"
     [ -e "$SYS/$1/iommu_group" ] || die "the IOMMU is off (see: passthrough.sh check)"
@@ -116,6 +121,16 @@ bind() {
         case $drv in none | vfio-pci | snd_hda_intel | xhci_hcd | xhci_pci | i2c-nvidia-gpu | nvidia-gpu) ;;
         *) die "$drv uses $d (see: passthrough.sh check)" ;; esac
     done
+    if [ "$(id -u)" != 0 ]; then
+        for d in $(group "$1"); do
+            [ "$(driver "$d")" = vfio-pci ] || die "run needs root: $d is not with vfio-pci yet"
+        done
+        d=/dev/vfio/$(basename "$(readlink "$SYS/$1/iommu_group")")
+        [ -r "$d" ] && [ -w "$d" ] || die "run needs root, or: sudo chown $(id -un) $d"
+        d=$(ulimit -l)
+        [ "$d" = unlimited ] || [ "$d" -gt 2300000 ] || die "run needs root, or a higher limit for locked memory (ulimit -l is $d KB)"
+        return
+    fi
     modprobe vfio-pci
     for d in $(group "$1"); do
         [ "$(driver "$d")" = vfio-pci ] && continue
@@ -152,7 +167,7 @@ start() {
         for ((i = 0; i < ${RS2_SECONDS:-60}; i++)); do
             kill -0 $pid 2>/dev/null || { wait $pid || die "QEMU failed"; break; }
             # The card is looked at before the first program starts.
-            if grep -aq 'first program started' "$log"; then sleep 3; break; fi
+            if grep -aqE "${RS2_UNTIL:-first program started}" "$log"; then sleep 3; break; fi
             sleep 1
         done
         kill $pid 2>/dev/null || true
