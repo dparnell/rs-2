@@ -1,7 +1,8 @@
 //! What NVGPU.KMD (docs/NVIDIA.md) knows about NVIDIA's GPUs and that
 //! needs no hardware: which chip it is, the VBIOS's images and the FWSEC
 //! microcode in it, where GSP-RM's boot puts things in video memory, the
-//! firmware files, and the messages to the FSP and to GSP-RM.
+//! firmware files, and the messages to the FSP and to GSP-RM, its
+//! objects, page tables and the commands of a channel.
 //! Registers are read through a closure, so all of it runs in tests on the
 //! host.
 //!
@@ -20,7 +21,10 @@ pub mod chip;
 pub mod fsp;
 pub mod fw;
 pub mod layout;
+pub mod mmu;
 pub mod msgq;
+pub mod push;
+pub mod rm;
 #[cfg(any(test, feature = "testrom"))]
 pub mod testrom;
 pub mod vbios;

@@ -11,21 +11,22 @@ use alloc::vec::Vec;
 use nvhw::boot::{self, Card, Pieces};
 use nvhw::fw::{self, Radix3, PAGE};
 use nvhw::msgq::{self, Message, Queue, Shared};
+use nvhw::rm::{self, ChannelError};
 use nvhw::{fsp, is_error, layout};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::{log, pci, time};
 
-use crate::Mmio;
+use crate::{channel, Mmio};
 
 /// Any address below this is good for the card (it has 47 bits and more).
-const LIMIT: u64 = 1 << 46;
+pub const LIMIT: u64 = 1 << 46;
 /// GSP-RM's image is copied to blocks of this size.
 const BLOCK: usize = 2 << 20;
 /// Bus mastering and "no INTx" in the PCI command register.
 const MASTER: u16 = 4;
 const NO_INTX: u16 = 0x400;
 
-type Result<T> = core::result::Result<T, String>;
+pub type Result<T> = core::result::Result<T, String>;
 
 struct Rings(Dma);
 
@@ -100,11 +101,13 @@ fn files() -> Result<Files> {
     }
 }
 
-struct Gsp {
+pub struct Gsp {
     io: Mmio,
     name: String,
     queue: Queue<Rings>,
     logs: Vec<Dma>,
+    /// The last channel's error.
+    error: Option<ChannelError>,
     /// What the card reads while it starts and runs.
     _memory: Vec<Dma>,
 }
@@ -119,7 +122,10 @@ pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32) {
     let began = time::uptime_ms();
     let r = Gsp::prepare(&d, &name, io, fb_mb, &files).and_then(|(mut g, message, params)| {
         drop(files);
-        let r = g.start(&message, params).and_then(|()| g.describe(began));
+        let mut memory = None;
+        let r = g.start(&message, params).and_then(|()| g.describe(began)).and_then(|info| {
+            if rs2_ddk::kernel::cmdline_has("nvcopy") { channel::run(&mut g, &info, &mut memory) } else { Ok(()) }
+        });
         // Also after a failure: GSP-RM may run all the same.
         let end = g.stop();
         if r.is_err() || end.is_err() {
@@ -211,7 +217,7 @@ impl Gsp {
         let message = fsp::packet(fsp::COT, &message).map_err(bad("the FSP's message"))?;
         memory.push(table);
         log!("nvgpu {name}: GSP-RM 570.144, {} KB in {} blocks, is in memory", image.len() >> 10, image.len().div_ceil(BLOCK));
-        Ok((Gsp { io, name: name.into(), queue, logs, _memory: memory }, message, params))
+        Ok((Gsp { io, name: name.into(), queue, logs, error: None, _memory: memory }, message, params))
     }
 
     fn start(&mut self, message: &[u32], params: u64) -> Result<()> {
@@ -305,8 +311,13 @@ impl Gsp {
         }
     }
 
-    fn event(&self, m: &Message) {
+    fn event(&mut self, m: &Message) {
         let name = &self.name;
+        if m.function == rm::CHANNEL_ERROR {
+            log!("nvgpu {name}: a channel stopped: {:x?}", rm::channel_error(&m.data));
+            self.error = rm::channel_error(&m.data).ok();
+            return;
+        }
         if m.function == msgq::OS_ERROR_LOG {
             // Kind, run list, then text.
             let text: String = m.data.iter().skip(8).take_while(|&&c| c != 0).map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect();
@@ -323,7 +334,45 @@ impl Gsp {
         }
     }
 
-    fn call(&mut self, function: u32, data: &[u8], ms: u64) -> Result<Message> {
+    pub fn io(&self) -> Mmio {
+        self.io
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Take what GSP-RM has to say; a channel's error if there was one.
+    pub fn channel_error(&mut self) -> Result<Option<ChannelError>> {
+        while let Some(m) = self.queue.receive().map_err(|e| format!("GSP-RM's ring: {e:?}"))? {
+            self.event(&m);
+        }
+        Ok(self.error)
+    }
+
+    /// Make an object of GSP-RM's.
+    pub fn alloc(&mut self, client: u32, parent: u32, object: u32, class: u32, params: &[u8]) -> Result<()> {
+        let m = self.call(rm::ALLOC, &rm::alloc(client, parent, object, class, params), 5000)?;
+        match rm::allocated(&m.data) {
+            Ok(0) => Ok(()),
+            s => Err(format!("class {class:#x} refused: {s:x?}")),
+        }
+    }
+
+    /// Ask an object for something.
+    pub fn control(&mut self, client: u32, object: u32, request: u32, params: &[u8]) -> Result<Vec<u8>> {
+        let m = self.call(rm::CONTROL, &rm::control(client, object, request, params), 5000)?;
+        match rm::controlled(&m.data) {
+            Ok((0, a)) => Ok(a.to_vec()),
+            s => Err(format!("request {request:#x} refused: {:x?}", s.map(|s| s.0))),
+        }
+    }
+
+    pub fn free(&mut self, client: u32, parent: u32, object: u32) -> Result<()> {
+        self.call(rm::FREE, &rm::free(client, parent, object), 5000).map(|_| ()).map_err(|e| format!("free {object:#x}: {e}"))
+    }
+
+    pub fn call(&mut self, function: u32, data: &[u8], ms: u64) -> Result<Message> {
         self.queue.send(function, data).map_err(|e| format!("message {function:#x} not sent: {e:?}"))?;
         self.io.w(boot::DOORBELL, 0);
         let m = self.expect(function, ms)?;
@@ -333,7 +382,7 @@ impl Gsp {
         Ok(m)
     }
 
-    fn describe(&mut self, began: u64) -> Result<()> {
+    fn describe(&mut self, began: u64) -> Result<boot::StaticInfo> {
         log!("nvgpu {}: GSP-RM IS UP, after {} ms", self.name, time::uptime_ms() - began);
         let m = self.call(msgq::GET_STATIC_INFO, &[0; boot::STATIC_INFO], 5000)?;
         let i = boot::static_info(&m.data).map_err(|e| format!("card description: {e:?} ({} bytes)", m.data.len()))?;
@@ -346,7 +395,7 @@ impl Gsp {
             i.device,
             i.subdevice
         );
-        Ok(())
+        Ok(i)
     }
 
     /// GSP-RM ends, and the FMC gives its memory back.

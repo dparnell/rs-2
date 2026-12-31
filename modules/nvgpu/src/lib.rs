@@ -6,7 +6,8 @@
 //! screen stays the firmware's.
 //!
 //! `nvgsp` on the kernel command line also starts GSP-RM on a Blackwell
-//! card and ends it again ([`gsp`]).
+//! card and ends it again ([`gsp`]). With `nvcopy` too, the card copies
+//! memory in between ([`channel`]), and with `nvfault` makes a page fault.
 //!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
 //! module loads (no emulator has one of these GPUs). `nonvgpu` on the kernel command line, or `rs2nomod=NVGPU.KMD`, leaves
@@ -16,6 +17,7 @@
 
 extern crate alloc;
 
+mod channel;
 mod gsp;
 
 use alloc::string::String;

@@ -210,15 +210,29 @@ pub struct StaticInfo {
     pub client: u32,
     pub device: u32,
     pub subdevice: u32,
+    /// The largest part of video memory that is free to use.
+    pub free: (u64, u64),
 }
 
 pub fn static_info(b: &[u8]) -> crate::Result<StaticInfo> {
     let d = |at| crate::rd32(b, at);
     let name = b.get(1260..1324).ok_or(crate::Error::Truncated)?;
     let name = name.split(|&c| c == 0).next().unwrap_or_default();
+    let q = |at| Ok(u64::from(d(at)?) | u64::from(d(at + 4)?) << 32);
+    let mut free = (0, 0);
+    for i in 0..d(344)?.min(16) as usize {
+        let at = 352 + i * 48;
+        // First and last byte; how much of it is taken; protected.
+        let (base, last, taken) = (q(at)?, q(at + 8)?, q(at + 16)?);
+        let len = last.checked_sub(base).ok_or(crate::Error::BadLayout)?.saturating_add(1);
+        if taken == 0 && b.get(at + 30) == Some(&0) && len > free.1 {
+            free = (base, len);
+        }
+    }
     Ok(StaticInfo {
+        free,
         name: name.iter().map(|&c| if (0x20..0x7f).contains(&c) { c as char } else { '?' }).collect(),
-        memory: u64::from(d(1224)?) | u64::from(d(1228)?) << 32,
+        memory: q(1224)?,
         client: d(1600)?,
         device: d(1604)?,
         subdevice: d(1608)?,
@@ -259,7 +273,15 @@ mod tests {
         let mut b = alloc::vec![0u8; STATIC_INFO];
         b[1260..1268].copy_from_slice(b"RTX\x015070");
         b[1229] = 2;
+        // Three parts of video memory, the largest one taken.
+        b[344] = 3;
+        for (i, (base, last, taken)) in [(0u64, 0x0fffu64, 0u64), (0x1000, 0x2fff, 0), (0x3000, 0xffff, 1)].into_iter().enumerate() {
+            for (n, v) in [base, last, taken].into_iter().enumerate() {
+                b[352 + i * 48 + n * 8..][..8].copy_from_slice(&v.to_le_bytes());
+            }
+        }
         let i = static_info(&b).unwrap();
+        assert_eq!(i.free, (0x1000, 0x2000));
         assert_eq!((i.name.as_str(), i.memory), ("RTX?5070", 0x200_0000_0000));
         assert!(static_info(&b[..1600]).is_err());
     }

@@ -1,8 +1,9 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: stages 1 and 3 of 6. On an RTX 5070 Laptop rs2 starts GSP-RM, asks
-it what the card is, and ends it again (2026-12-31, see
-[Results](#results)). Nothing is drawn yet; no RTX 40 has been tried.
+Status: stages 1, 3 and 4 of 6. On an RTX 5070 Laptop rs2 starts GSP-RM,
+makes a channel and has a copy engine move memory to the card and back
+(2026-12-31, see [Results](#results)). Nothing is drawn yet; no RTX 40 has
+been tried.
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
 
@@ -39,7 +40,7 @@ So the driver is rs2's own, as IGFX is:
 
 | Part | What |
 |---|---|
-| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages. Tested on the host |
+| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages, page tables, a channel's commands. Tested on the host |
 | `modules/nvgpu` | `NVGPU.KMD`: registers, memory for the card, interrupts, the GPU3D class |
 | `kernel/src/api/gpu_nouveau.rs` (stage 5) | The part of nouveau's DRM interface NVK calls |
 
@@ -92,8 +93,9 @@ After that both are the same: message queues, then GSP-RM's objects.
 3. **GSP-RM starts on Blackwell** through the FSP (built, run on GB206):
    with `nvgsp` on the kernel command line only, and it is ended again at
    once, since nothing uses it yet.
-4. **Channels**: GSP-RM's client, device and address space, page tables,
-   a channel; a copy engine moves memory and signals a fence.
+4. **Channels** (built, run on GB206): GSP-RM's client, device and address
+   space, page tables, a channel; a copy engine moves memory and signals a
+   fence. A test so far, with `nvgsp nvcopy`; see [Channels](#channels).
 5. **Mesa**: nouveau's interface (GEM, VM_BIND, EXEC, sync objects) on RS2API
    710-712, a fourth kind of GPU in the 3D class, NVK in VULKAN.DLL.
    NVK's compiler is Rust and has to join Mesa's cross build.
@@ -106,6 +108,25 @@ way to see the log, the stick's `BOOT.LOG`), and how much of nouveau's
 interface NVK needs before it draws.
 
 Stage 3 comes before stage 2: the card at hand is a Blackwell one.
+
+## Channels
+
+What `modules/nvgpu/src/channel.rs` does, for stage 5 to build on:
+
+- The client, device and subdevice are rs2's own, beside GSP-RM's internal
+  ones.
+- The address space is "externally owned": GSP-RM gets the topmost page
+  table and leaves the rest to rs2. The tables are in system memory, with
+  4 KB and 2 MB pages (`crates/nvhw/src/mmu.rs`).
+- A channel needs one zeroed page of video memory for its state, written
+  through the window at `0x700000` of BAR 0. Its ring, commands, counters
+  and flags are in system memory. rs2 picks its number (33).
+- The copy engine is one that shares no run list with graphics.
+- Work is announced at `0xbb0090`: channel number, run list and bit 30.
+- No interrupts yet: the flag in memory is polled.
+- Not there yet: telling the GPU to forget cached page table entries after
+  a change in a space in use (all is mapped before the channel exists),
+  an allocator for video memory, more than one channel.
 
 ## Results
 
@@ -143,6 +164,21 @@ It goes on regardless. Whether it does so under Linux too is not known.
 The card was reset by the VM before each run; a start without that, on a PC
 rs2 runs on directly, has not been tried.
 
+Copies on the same card, four runs (the first with 3 rounds, then 12), each
+round 4 MB to the card, within it and back:
+
+| | |
+|---|---|
+| Copy engine | 4, run list 13 (of 10 engines) |
+| Free video memory | 0 to `0x1e9330000` |
+| To the card, back | 11 to 12 GB/s, 12 GB/s |
+| Within the card | 46 to 113 GB/s |
+| Compared | every word that came back, a word of each page in video memory, the page after the end |
+| A copy to an unmapped address (`nvfault`) | stops the channel; GSP-RM reports error 31 and the address |
+
+The times are from the announcement to the flag, so a short copy looks
+slower than it is.
+
 ## Testing
 
 No emulator has these GPUs and VMware Workstation does not pass one
@@ -158,6 +194,7 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
 - GSP-RM: the same with `RS2_NVIDIA_FW` set and `nvgsp` added to the command
   line. In the VM, let it run until the end:
   `RS2_SECONDS=110 RS2_UNTIL='GSP-RM (started and ended|FAILED|not started)'`.
+- Copies: the same with `nvgsp nvcopy`, and `nvfault` for a page fault.
 - On a card in a virtual machine: `tools/nvidia/passthrough.sh`, below.
 
 ### In a virtual machine, with the real card
