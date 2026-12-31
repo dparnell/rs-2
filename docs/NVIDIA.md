@@ -212,8 +212,10 @@ GPU (NVK GB206)", Vulkan 1.4):
 | | |
 |---|---|
 | GPUT64 /VK | 10 of 10; 100 submissions, each waited for: 2 ms |
-| VKDEMO64 /SELFTEST | drawn, read back and presented right; 100 presents in 13 ms (1005 ms through host memory) |
-| VKDEMO64 /SELFTEST /FULL | 100 presents in 34 ms |
+| VKDEMO64 /SELFTEST | 0 failures, also by the slower ways; 100 presents in 13 to 14 ms (1005 to 1505 ms with the images in host memory) |
+| VKDEMO64 /SCENE | 6 ms a frame at 913 x 661, four samples a pixel (lavapipe under QEMU: over a second) |
+| At the end | GSP-RM ended before the machine went off (`poweroff=80`), WPR2 free |
+| VKDEMO64 /SELFTEST /FULL | 0 failures; 100 presents in 34 to 38 ms |
 | WGPUTEST /SELFTEST | 0 failures: compute, drawing, a window |
 
 ## Testing
