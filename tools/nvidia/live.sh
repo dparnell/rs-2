@@ -12,7 +12,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 die() { echo "live: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] || die "start it with: sudo bash $0"
-grep -qw boot=casper /proc/cmdline || [ -d /run/casper ] || [ "${RS2_ANYWHERE:-0}" = 1 ] ||
+[ "$(findmnt -no SOURCE /)" = /cow ] || [ "${RS2_ANYWHERE:-0}" = 1 ] ||
     die "this is not Ubuntu's live system; it would change the installed one"
 home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 work=$home/rs2-nvgsp
@@ -31,14 +31,22 @@ done
 echo "3. QEMU and ssh (a few minutes)"
 export DEBIAN_FRONTEND=noninteractive
 # Before ssh is there: only the key may come in, and it may lock the VM's memory.
-mkdir -p /etc/ssh/sshd_config.d
-printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/00-rs2.conf
+# The whole file: cloud-init has made one with "PasswordAuthentication yes" and
+# nothing else, and Ubuntu's package would keep that.
+mkdir -p /etc/ssh
+cat > /etc/ssh/sshd_config <<'C'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM yes
+Subsystem sftp /usr/lib/openssh/sftp-server
+C
 echo "$SUDO_USER - memlock unlimited" > /etc/security/limits.d/rs2.conf
 install -d -m 700 -o "$SUDO_USER" -g "$SUDO_USER" "$home/.ssh"
 install -m 600 -o "$SUDO_USER" -g "$SUDO_USER" "$HERE/key.pub" "$home/.ssh/authorized_keys"
 { apt-get -q update && apt-get -qy install --no-install-recommends qemu-system-x86 ovmf openssh-server; } > /tmp/rs2-apt.log 2>&1 ||
     { tail -5 /tmp/rs2-apt.log; die "the packages were not installed (all of it: /tmp/rs2-apt.log)"; }
-systemctl start ssh
+systemctl restart ssh
 
 echo "4. rs2's files, to $work"
 install -d -o "$SUDO_USER" -g "$SUDO_USER" "$work"

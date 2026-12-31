@@ -424,8 +424,9 @@ on 2026-12-31: the desktop, and VKDEMO64 /SCENE at 71 frames a second in
 1720x942; Shut Down from the desktop ended GSP-RM and then the VM.
 
 **On a PC with Windows**, from a USB stick that leaves its disks alone.
-Not used on a PC yet; the two scripts were tried in an Ubuntu 26.04 container
-with a small made-up image (2026-12-31).
+Not used on a PC yet. Tried in QEMU on 2026-12-31 with Ubuntu 26.04.1: the
+image starts as a USB disk with Secure Boot on (Microsoft's keys), and
+`live.sh` works there up to the card, which that VM has not.
 
 `tools/nvidia/stick.sh UBUNTU.iso RS2.iso KEY.pub OUT.iso` (on Linux, with
 xorriso) puts rs2 and the scripts on Ubuntu's desktop image and adds a first
@@ -439,9 +440,9 @@ signed loader and kernel stay as they are, for Secure Boot. Then, on a laptop:
 2. In the PC's setup, VT-d (Intel) or the IOMMU (AMD) on, and the graphics
    on hybrid (Optimus), not "discrete only": the laptop's own panel then hangs
    on the processor's graphics.
-3. Start from the stick, first menu entry. Choose "Try Ubuntu", not
-   "Install", and connect to the network.
-4. In a terminal: `sudo bash /cdrom/rs2/live.sh`. It installs QEMU and ssh
+3. Start from the stick, first menu entry. Close the installer's window
+   ("Welcome to Ubuntu") and connect to the network, top right.
+4. In a terminal (Ctrl+Alt+T): `sudo bash /cdrom/rs2/live.sh`. It installs QEMU and ssh
    into the live system, which is in memory, switches sleep off, gives the
    card to `vfio-pci`, and prints the address for ssh. Only the key on the
    stick can log in. rs2 is in `~/rs2-nvgsp`.
