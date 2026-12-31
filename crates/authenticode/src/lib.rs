@@ -12,6 +12,7 @@ pub mod file;
 
 #[cfg(test)]
 mod tests;
+pub mod crl;
 pub mod web;
 
 use alloc::vec::Vec;
@@ -19,8 +20,14 @@ use cryptoapi::rsa::Key;
 use der::{Der, read};
 
 /// Microsoft's public root certificates, which its programs' signatures
-/// end at (both are in many programs of Microsoft's).
-pub const ROOTS: [&[u8]; 2] = [include_bytes!("../roots/microsoft-root-authority.cer"), include_bytes!("../roots/microsoft-root-certificate-authority.cer")];
+/// end at (the first two are in many programs of Microsoft's); the third (SHA-1 F40042E2...BFA2, as on Microsoft's PKI
+/// repository page) also those of other publishers whom Microsoft has
+/// identified (Azure's signing service).
+pub const ROOTS: [&[u8]; 3] = [
+    include_bytes!("../roots/microsoft-root-authority.cer"),
+    include_bytes!("../roots/microsoft-root-certificate-authority.cer"),
+    include_bytes!("../roots/microsoft-identity-verification-root-2020.cer"),
+];
 
 /// Who is believed about the time of a signature besides those, and only
 /// about that: VeriSign's time stamping service up to 2008 (its own root,
@@ -190,12 +197,7 @@ impl Cert {
 
     /// Signed by `issuer`'s key?
     pub fn signed_by(&self, issuer: &Cert) -> bool {
-        let Some(oid) = read(&self.algorithm).and_then(|a| read(a.body)) else { return false };
-        let Some(hash) = Hash::of(oid.body) else { return false };
-        if oid.body.starts_with(&[0x2a, 0x86, 0x48, 0xce, 0x3d]) {
-            return check_ec(issuer, &hash.digest(&self.tbs), &self.signature).unwrap_or(false);
-        }
-        check(issuer, hash, &hash.digest(&self.tbs), &self.signature)
+        signature_by(issuer, &self.algorithm, &self.tbs, &self.signature)
     }
 
     pub fn self_signed(&self) -> bool {
@@ -257,6 +259,16 @@ pub fn key_blob(rsa: &[u8]) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Signed by `issuer`'s key, with an AlgorithmIdentifier's way?
+fn signature_by(issuer: &Cert, algorithm: &[u8], data: &[u8], signature: &[u8]) -> bool {
+    let Some(oid) = read(algorithm).and_then(|a| read(a.body)) else { return false };
+    let Some(hash) = Hash::of(oid.body) else { return false };
+    if oid.body.starts_with(&[0x2a, 0x86, 0x48, 0xce, 0x3d]) {
+        return check_ec(issuer, &hash.digest(data), signature).unwrap_or(false);
+    }
+    check(issuer, hash, &hash.digest(data), signature)
+}
+
 /// An ECDSA signature (its two numbers' DER) of a hash by a certificate's
 /// key, on P-256 or P-384.
 fn check_ec(cert: &Cert, digest: &[u8], signature: &[u8]) -> Option<bool> {
@@ -312,6 +324,11 @@ const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 3];
 const MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 4];
 const SIGNING_TIME: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 5];
 const COUNTER_SIGNATURE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 6];
+
+/// Microsoft's name for an RFC 3161 time stamp of the signature, and the
+/// type of what is signed in one (TSTInfo).
+const TIME_TOKEN: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 3, 3, 1];
+const TST_INFO: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 16, 1, 4];
 
 fn attributes(d: &Der) -> Option<Vec<(Vec<u8>, Vec<Vec<u8>>)>> {
     d.items()
@@ -378,6 +395,29 @@ impl Signer {
         let t = der::time(&read(s.attribute(SIGNING_TIME)?)?)?;
         Some((s, t))
     }
+}
+
+/// An RFC 3161 token as a time stamp of `signature`: its signer's
+/// certificate and the time, if the token's signature is good and it is
+/// one of that signature. (Whether its signer is to be believed is not
+/// looked at here.)
+fn time_token(token: &Signed, signature: &[u8]) -> Option<(Cert, u64)> {
+    let by = token.signers.first()?;
+    if token.content_type != TST_INFO || by.attributes.is_empty() || !token.signed(by) {
+        return None;
+    }
+    // TSTInfo { version, policy, { algorithm, hash }, serial number, time, ... }
+    let mut it = read(read(&token.content)?.expect(der::OCTET_STRING)?.body)?.expect(der::SEQUENCE)?.items();
+    let mut imprint = it.nth(2)?.expect(der::SEQUENCE)?.items();
+    let hash = Hash::of(read(imprint.next()?.body)?.body)?;
+    if matches!(hash, Hash::Md5) || imprint.next()?.expect(der::OCTET_STRING)?.body != hash.digest(signature) {
+        return None;
+    }
+    let t = it.nth(1)?;
+    let cert = by.cert(&token.certs)?;
+    // The certificate must say that it is for this.
+    cert.extension(&[0x55, 0x1d, 0x25])?;
+    Some((cert.clone(), (t.tag == 0x18).then(|| der::time(&t))??))
 }
 
 /// PKCS #7 signed data.
@@ -494,6 +534,14 @@ pub fn trusted(s: &Signed, roots: &[Cert], now: u64) -> Result<Verified, Trust> 
     if let Some((by, t)) = signer.time_stamp(&s.certs)
         && let Some(c) = by.cert(&s.certs)
         && chain(c, &s.certs, &clocks, t, Some(TIME_STAMPING)).1 == Trust::Ok
+    {
+        time = Some(t);
+    }
+    if time.is_none()
+        && let Some(raw) = signer.unsigned.iter().find(|a| a.0 == TIME_TOKEN).and_then(|a| a.1.first())
+        && let Some(token) = Signed::parse(raw)
+        && let Some((c, t)) = time_token(&token, &signer.signature)
+        && chain(&c, &token.certs, &clocks, t, Some(TIME_STAMPING)).1 == Trust::Ok
     {
         time = Some(t);
     }

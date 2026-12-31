@@ -93,3 +93,83 @@ fn web_chains() {
     }
     assert!(!web::is_for(&made, "Test web root"), "no alternative names");
 }
+
+/// Code signed with a certificate good to 2027, and RFC 3161 time stamps
+/// (of 2026) of that signature and of another (made with OpenSSL).
+#[test]
+fn time_tokens() {
+    let root = Cert::parse(include_bytes!("../tests-data/time/root.cer")).unwrap();
+    let roots = [root];
+    let code = Signed::parse(include_bytes!("../tests-data/time/code.p7")).unwrap();
+    let with = |token: &[u8]| {
+        let mut s = code.clone();
+        s.signers[0].unsigned.push((TIME_TOKEN.to_vec(), alloc::vec![token.to_vec()]));
+        s
+    };
+    let good = include_bytes!("../tests-data/time/good.tst");
+    assert_eq!(trusted(&code, &roots, NOW).unwrap_err(), Trust::Expired);
+    let v = trusted(&with(good), &roots, NOW).unwrap();
+    assert!(v.time.is_some_and(|t| t < NOW && t > NOW - 5 * 366 * 864_000_000_000));
+    // Another signature's; one by a clock nobody here trusts; a changed
+    // time; none.
+    assert_eq!(trusted(&with(include_bytes!("../tests-data/time/other.tst")), &roots, NOW).unwrap_err(), Trust::Expired);
+    assert_eq!(trusted(&with(include_bytes!("../tests-data/time/stranger.tst")), &roots, NOW).unwrap_err(), Trust::Expired);
+    let at = good.windows(6).position(|w| w[..2] == [0x18, 15] && w[2..] == *b"2026").unwrap();
+    let mut bad = good.to_vec();
+    bad[at + 5] = b'5';
+    assert_eq!(trusted(&with(&bad), &roots, NOW).unwrap_err(), Trust::Expired);
+    assert_eq!(trusted(&with(&good[..good.len() / 2]), &roots, NOW).unwrap_err(), Trust::Expired);
+}
+
+/// Lists made with OpenSSL by the root of crl/: one with nothing, one with
+/// the certificate withdrawn in June 2026, one that has run out, and one
+/// by another authority of the same name.
+#[test]
+fn withdrawn() {
+    struct Net(Option<&'static [u8]>, Option<Vec<u8>>, u32);
+    impl crl::Source for Net {
+        fn kept(&mut self, _: &str) -> Option<Vec<u8>> {
+            self.1.clone()
+        }
+        fn fetch(&mut self, a: &str) -> Option<Vec<u8>> {
+            assert_eq!(a, "http://crl.test/a.crl");
+            self.2 += 1;
+            self.0.map(|d| d.to_vec())
+        }
+        fn keep(&mut self, _: &str, d: &[u8]) {
+            self.1 = Some(d.to_vec());
+        }
+    }
+    use crl::Status::*;
+    let c = |d: &[u8]| Cert::parse(d).unwrap();
+    let chain = [c(include_bytes!("../tests-data/crl/leaf.cer")), c(include_bytes!("../tests-data/crl/root.cer"))];
+    assert_eq!(crl::addresses(&chain[0]), ["http://crl.test/a.crl"]);
+    let day = |s: &str| der::time(&der::read(&der::wrap(0x17, s.as_bytes())).unwrap()).unwrap();
+    let (may, july, now) = (day("260501000000Z"), day("260701000000Z"), day("261201000000Z"));
+    let none: &[u8] = include_bytes!("../tests-data/crl/none.crl");
+    let one: &[u8] = include_bytes!("../tests-data/crl/one.crl");
+    let ask = |n: &mut Net, signed| crl::check(&chain, false, signed, now, n);
+    // Fetched once, then kept.
+    let mut n = Net(Some(none), None, 0);
+    assert_eq!((ask(&mut n, None), ask(&mut n, None), n.2), (Good, Good, 1));
+    // Withdrawn: but what was signed before stays good.
+    for (signed, want) in [(None, Withdrawn), (Some(july), Withdrawn), (Some(may), Good)] {
+        assert_eq!(ask(&mut Net(Some(one), None, 0), signed), want);
+    }
+    // No list, an old one, a stranger's, a damaged one: no answer, and
+    // none of them kept.
+    let mut bad = none.to_vec();
+    let at = bad.len() - 9;
+    bad[at] ^= 1;
+    let bad: &'static [u8] = bad.leak();
+    for l in [None, Some(&include_bytes!("../tests-data/crl/old.crl")[..]), Some(&include_bytes!("../tests-data/crl/stranger.crl")[..]), Some(bad), Some(&b"<html>"[..])] {
+        let mut n = Net(l, None, 0);
+        assert_eq!((ask(&mut n, None), n.1.is_none()), (Unknown, true));
+    }
+    // A kept one that is no good is fetched again.
+    assert_eq!(ask(&mut Net(Some(one), Some(bad.to_vec()), 0), None), Withdrawn);
+    // The root is on no list; one that names none.
+    assert_eq!(crl::check(&chain[1..], false, None, now, &mut Net(None, None, 0)), Good);
+    let code = Signed::parse(include_bytes!("../tests-data/time/code.p7")).unwrap().certs[0].clone();
+    assert_eq!(crl::check(&[code, chain[1].clone()], false, None, now, &mut Net(None, None, 0)), NoList);
+}

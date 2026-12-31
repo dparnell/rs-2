@@ -23,6 +23,10 @@ pub struct Storage {
     pub streams: BTreeMap<String, Vec<u8>>,
     pub storages: BTreeMap<String, Storage>,
     pub clsid: [u8; 16],
+    /// As read (not written): the state bits, and those with the times of
+    /// creation and change (4, 8 and 8 bytes) of what is in it, by name.
+    pub state: [u8; 4],
+    pub details: BTreeMap<String, [u8; 20]>,
 }
 
 fn u16_at(d: &[u8], o: usize) -> u16 {
@@ -39,6 +43,7 @@ struct Entry {
     right: u32,
     child: u32,
     clsid: [u8; 16],
+    details: [u8; 20],
     start: u32,
     size: u64,
 }
@@ -140,6 +145,7 @@ pub fn read(d: &[u8]) -> Option<Storage> {
             right: u32_at(e, 72),
             child: u32_at(e, 76),
             clsid,
+            details: e[96..116].try_into().ok()?,
             start: u32_at(e, 116),
             size,
         });
@@ -182,7 +188,7 @@ pub fn read(d: &[u8]) -> Option<Storage> {
         walk(ents, e.right, out, depth + 1);
     }
     fn build(ents: &[Entry], at: u32, stream: &dyn Fn(&Entry) -> Option<Vec<u8>>, depth: usize) -> Option<Storage> {
-        let mut st = Storage { clsid: ents[at as usize].clsid, ..Default::default() };
+        let mut st = Storage { clsid: ents[at as usize].clsid, state: ents[at as usize].details[..4].try_into().ok()?, ..Default::default() };
         if depth > 64 {
             return Some(st);
         }
@@ -190,6 +196,7 @@ pub fn read(d: &[u8]) -> Option<Storage> {
         walk(ents, ents[at as usize].child, &mut kids, 0);
         for k in kids {
             let e = &ents[k as usize];
+            st.details.insert(e.name.clone(), e.details);
             match e.kind {
                 2 => {
                     st.streams.insert(e.name.clone(), stream(e)?);

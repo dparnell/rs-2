@@ -781,6 +781,27 @@ pub unsafe extern "stdcall" fn PathCchSkipRoot(path: *const u16, end: *mut *cons
     }
 }
 
+/// PathCchStripPrefix: `\\?\C:\x` is `C:\x`, `\\?\UNC\x` is `\\x`; S_FALSE
+/// when there is no such prefix.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn PathCchStripPrefix(path: *mut u16, size: usize) -> u32 {
+    if path.is_null() || size == 0 || size > 0x8000 {
+        return 0x8007_0057;
+    }
+    let s = unsafe { core::slice::from_raw_parts_mut(path, size) };
+    let Some(n) = s.iter().position(|&c| c == 0) else { return 0x8007_0057 };
+    let is = |at: usize, t: &[u8]| at + t.len() <= n && t.iter().enumerate().all(|(i, &c)| s[at + i] < 128 && (s[at + i] as u8).eq_ignore_ascii_case(&c));
+    let (from, to) = if is(0, b"\\\\?\\UNC\\") {
+        (8, 2)
+    } else if is(0, b"\\\\?\\") && n > 5 && s[5] == b':' as u16 {
+        (4, 0)
+    } else {
+        return 1;
+    };
+    s.copy_within(from..=n, to);
+    0
+}
+
 /// PathCchCombineEx: `more` after `path`, "." and ".." worked out.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn PathCchCombineEx(out: *mut u16, size: usize, path: *const u16, more: *const u16, flags: u32) -> u32 {

@@ -131,7 +131,7 @@ uint32_t ogl_wglGetSwapIntervalEXT(void);
 uint32_t ogl_wglMakeContextCurrentARB(uint32_t a0, uint32_t a1, uint32_t a2);
 uint32_t ogl_wglGetCurrentReadDCARB(void);
 uint32_t ogl_w32_init(uint32_t dcwindow);
-uint32_t ogl_w32_has(uint32_t name);
+uint32_t ogl_w32_has(uintptr_t name);
 void ogl_glDebugMessageCallback(uintptr_t fn, uintptr_t user);
 void ogl_glDebugMessageCallbackARB(uintptr_t fn, uintptr_t user);
 /* A single-buffered WGL window shows what was drawn (wgl.c). */

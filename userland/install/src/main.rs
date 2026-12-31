@@ -145,6 +145,9 @@ fn layout_text(fs: Fs) -> &'static str {
 }
 
 fn main(s: &Startup) -> u32 {
+    // The other files may be on any CD: an empty drive is no question.
+    // (FERR_DISABLEHARDERR)
+    unsafe { os2::DosError(0) };
     let args: String = s.args().iter().map(|&b| b as char).collect();
     let rc = match parse(&args) {
         Ok(o) => run(o),

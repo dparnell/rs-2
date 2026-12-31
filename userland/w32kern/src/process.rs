@@ -99,6 +99,11 @@ pub fn init() {
             }
         }
     }
+    // wgpu (the graphics library of Rust's programs) would try Direct3D 12
+    // first, and some programs nothing after it: OpenGL is what is here.
+    if !env.iter().any(|e| key_of(e).eq_ignore_ascii_case(b"WGPU_BACKEND")) {
+        env.push(b"WGPU_BACKEND=gl".to_vec());
+    }
     // The starter's STARTUPINFO show state travels as SHOW_VAR (a
     // shortcut's "Run" setting, CreateProcess's wShowWindow); the
     // program does not see it, and its own children do not inherit it.
@@ -950,7 +955,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     }
     match &b[..] {
         b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
-        b"WINMM" => Some(b"W32MM"),
+        b"WINMM" | b"MMDEVAPI" => Some(b"W32MM"),
         b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type

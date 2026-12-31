@@ -109,6 +109,9 @@ fn layout_text(fs: Fs) -> &'static str {
 }
 
 fn main(_s: &os2::Startup) -> u32 {
+    // The other files may be on any CD: an empty drive is no question.
+    // (FERR_DISABLEHARDERR)
+    unsafe { os2::DosError(0) };
     let hab = unsafe { WinInitialize(0) };
     let hmq = unsafe { WinCreateMsgQueue(hab, 0) };
     unsafe {

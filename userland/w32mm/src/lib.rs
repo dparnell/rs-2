@@ -14,6 +14,7 @@
 //! - mmio.rs: RIFF files; mmio16.rs: the same for 16-bit programs;
 //! - mm16.rs: a 16-bit program's opens and headers;
 //! - mci.rs: MCI, on rs2's MDM.DLL;
+//! - wasapi.rs: MMDEVAPI, the sound of Windows since Vista;
 //! - wavemix.rs: WAVEMIX's sessions and channels;
 //! - driver.rs: installable drivers (there are none).
 //!
@@ -47,6 +48,7 @@ pub mod sys;
 #[cfg(target_arch = "x86")]
 mod thunks;
 mod time;
+mod wasapi;
 mod wavein;
 #[cfg(target_arch = "x86")]
 mod wavemix;

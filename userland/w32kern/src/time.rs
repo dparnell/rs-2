@@ -332,6 +332,22 @@ pub unsafe extern "stdcall" fn GetTimeZoneInformation(tz: *mut Tzi) -> u32 {
     if z.dst.is_none() { 0 } else { 1 + s.dst as u32 }
 }
 
+/// The rules of `year`, which are this year's: rs2's time zone is one TZ
+/// value. (`dynamic`: a DYNAMIC_TIME_ZONE_INFORMATION, which starts as a
+/// TIME_ZONE_INFORMATION; null: the current zone.)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTimeZoneInformationForYear(year: u32, dynamic: *const Tzi, tz: *mut Tzi) -> i32 {
+    let year = year as u16 as i64;
+    if tz.is_null() || !(1601..=30827).contains(&year) {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        let t = if dynamic.is_null() { Tzi::of(&zone(), year) } else { dynamic.read_unaligned() };
+        tz.write_unaligned(t);
+    }
+    TRUE
+}
+
 unsafe fn zone_or_ours(tz: *const Tzi) -> Zone {
     if tz.is_null() { zone() } else { unsafe { tz.read_unaligned() }.zone() }
 }

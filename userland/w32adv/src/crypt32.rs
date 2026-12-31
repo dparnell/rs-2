@@ -5,7 +5,8 @@
 //! A system store ("ROOT", "CA", "MY"...) is what Windows has in the
 //! registry, Software\Microsoft\SystemCertificates\<store>\Certificates\
 //! <thumbprint>, value Blob, of the machine and the user; "ROOT" has
-//! Microsoft's two roots too. Revocation lists are not looked at.
+//! Microsoft's roots too. Revocation lists are looked at for
+//! WinVerifyTrust (wintrust.rs) only.
 //!
 //! What CERT_CONTEXTs, CERT_CHAIN_CONTEXTs and CMSG_SIGNER_INFOs point to
 //! is written by `Out`, which makes a structure for a given address, so
@@ -340,14 +341,15 @@ pub unsafe extern "stdcall" fn CertFreeCertificateContext(p: usize) -> i32 {
     TRUE
 }
 
-/// The certificate's properties that follow from it: its SHA-1 (3) and
-/// MD5 (4) hashes, its key's (25: in the signed sense; 15: the issuer's).
+/// The certificate's properties that follow from it: its SHA-1 (3),
+/// MD5 (4) and SHA-256 (107) hashes, its key's (25: in the signed sense; 15: the issuer's).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CertGetCertificateContextProperty(p: usize, id: u32, data: *mut u8, cb: *mut u32) -> i32 {
     let Some(c) = (unsafe { cert_of(p) }) else { return fail(E_INVALIDARG, FALSE) };
     let v = match id {
         3 => Hash::Sha1.digest(&c.raw),
         4 => Hash::Md5.digest(&c.raw),
+        107 => Hash::Sha256.digest(&c.raw),
         20 => c.extension(&[0x55, 0x1d, 0x0e]).and_then(|e| read(&e.value)).map_or_else(|| Hash::Sha1.digest(&c.key_info), |d| d.body.to_vec()),
         25 => Hash::Md5.digest(read(&c.key_info).and_then(|k| k.items().nth(1)).map_or(&[], |b| &b.body[1..])),
         _ => return fail(CRYPT_E_NOT_FOUND, FALSE),
@@ -992,29 +994,34 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usi
                 trust = Trust::WrongUsage;
             }
         }
-        let bits = trust_bits(trust);
-        let n = v.len();
-        let mut elements = Vec::new();
-        for (i, c) in v.into_iter().enumerate() {
-            let own = match trust {
-                Trust::Expired => (t < c.not_before || t > c.not_after) as u32,
-                Trust::WrongUsage => if i == 0 { bits } else { 0 },
-                _ => if i == n - 1 { bits } else { 0 },
-            };
-            // CERT_TRUST_HAS_NAME_MATCH_ISSUER | HAS_PREFERRED_ISSUER,
-            // IS_SELF_SIGNED
-            let info = if c.self_signed() { 8 } else { 4 } | 0x100;
-            elements.push(Element { size: size_of::<Element>() as u32, cert: context(c, 0), errors: own, info, revocation: 0, issuance: 0, application: 0, extended: 0 });
-        }
-        let pointers: Vec<usize> = elements.iter().map(|e| e as *const Element as usize).collect();
-        let simple = SimpleChain { size: size_of::<SimpleChain>() as u32, errors: bits, info: 0x100, count: n as u32, elements: pointers.as_ptr() as usize, list: 0, has_freshness: 0, freshness: 0 };
-        let context = ChainContext { size: size_of::<ChainContext>() as u32, errors: bits, info: 0x100, count: 1, chains: 0, lower_count: 0, lower: 0, has_freshness: 0, freshness: 0, flags: 0, id: [0; 4] };
-        let mut b = Box::new(Chain { context, simple, chains: [0], refs: 1, pointers, elements });
-        b.chains = [&b.simple as *const SimpleChain as usize];
-        b.context.chains = b.chains.as_ptr() as usize;
-        *out = Box::into_raw(b) as usize;
+        *out = new_chain(v, trust, t);
         TRUE
     }
+}
+
+/// The CERT_CHAIN_CONTEXT of certificates, for CertFreeCertificateChain.
+fn new_chain(v: Vec<Cert>, trust: Trust, t: u64) -> usize {
+    let bits = trust_bits(trust);
+    let n = v.len();
+    let mut elements = Vec::new();
+    for (i, c) in v.into_iter().enumerate() {
+        let own = match trust {
+            Trust::Expired => (t < c.not_before || t > c.not_after) as u32,
+            Trust::WrongUsage => if i == 0 { bits } else { 0 },
+            _ => if i == n - 1 { bits } else { 0 },
+        };
+        // CERT_TRUST_HAS_NAME_MATCH_ISSUER | HAS_PREFERRED_ISSUER,
+        // IS_SELF_SIGNED
+        let info = if c.self_signed() { 8 } else { 4 } | 0x100;
+        elements.push(Element { size: size_of::<Element>() as u32, cert: context(c, 0), errors: own, info, revocation: 0, issuance: 0, application: 0, extended: 0 });
+    }
+    let pointers: Vec<usize> = elements.iter().map(|e| e as *const Element as usize).collect();
+    let simple = SimpleChain { size: size_of::<SimpleChain>() as u32, errors: bits, info: 0x100, count: n as u32, elements: pointers.as_ptr() as usize, list: 0, has_freshness: 0, freshness: 0 };
+    let context = ChainContext { size: size_of::<ChainContext>() as u32, errors: bits, info: 0x100, count: 1, chains: 0, lower_count: 0, lower: 0, has_freshness: 0, freshness: 0, flags: 0, id: [0; 4] };
+    let mut b = Box::new(Chain { context, simple, chains: [0], refs: 1, pointers, elements });
+    b.chains = [&b.simple as *const SimpleChain as usize];
+    b.context.chains = b.chains.as_ptr() as usize;
+    Box::into_raw(b) as usize
 }
 
 #[unsafe(no_mangle)]
@@ -1880,61 +1887,7 @@ pub unsafe extern "stdcall" fn CryptUnprotectData(data: *const u32, description:
 
 // ---- WINTRUST ----
 
-/// WINTRUST_ACTION_GENERIC_VERIFY_V2, and the same for a chain, a driver
-/// and a published program (SOFTPUB's).
-const GENERIC_VERIFY: [u32; 4] = [0x00aa_c56b, 0x11d0_cd44, 0xc000_c28c, 0xee95_c24f];
-const PUBLISHED: [u32; 4] = [0x64b9_d180, 0x11cf_8da2, 0xaa00_3687, 0xee56_a700];
-
-/// WinVerifyTrust: is a file's Authenticode signature good, and its
-/// signer's certificate from a root that is trusted? Nothing is shown.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WinVerifyTrust(_hwnd: u32, action: *const [u32; 4], data: *const u32) -> i32 {
-    let t = unsafe { verify_trust(action, data) };
-    crate::set_error(t);
-    t as i32
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WinVerifyTrustEx(hwnd: u32, action: *const [u32; 4], data: *const u32) -> i32 {
-    unsafe { WinVerifyTrust(hwnd, action, data) }
-}
-
-unsafe fn verify_trust(action: *const [u32; 4], data: *const u32) -> u32 {
-    unsafe {
-        let a = action.read_unaligned();
-        if a[0] != GENERIC_VERIFY[0] && a[0] != PUBLISHED[0] {
-            return 0x800b_0002; // TRUST_E_ACTION_UNKNOWN
-        }
-        // WINTRUST_DATA: after 3 pointers' and 2 numbers' room the kind of
-        // thing (1 a file), it, the state's action (2: close).
-        const KIND: usize = at(20, 32);
-        if data.is_null() || (*data as usize) < at(40, 72) {
-            return E_INVALIDARG;
-        }
-        if *data.byte_add(KIND + 2 * PTR) == 2 {
-            return 0;
-        }
-        if *data.byte_add(KIND) != 1 {
-            return 0x800b_0003; // TRUST_E_SUBJECT_FORM_UNKNOWN
-        }
-        // WINTRUST_FILE_INFO { size, path, handle, subject }
-        let f = addr(data, KIND + PTR) as *const u32;
-        let Some(mut file) = File::open(addr(f, PTR) as *const u16, addr(f, 2 * PTR) as u32) else { return 0x8009_2003 /* CRYPT_E_FILE_ERROR */ };
-        match authenticode::file::verify(&mut file, &roots(), now()) {
-            Ok(_) => 0,
-            Err(e) => match e {
-                Trust::Ok => 0,
-                Trust::NoSignature => 0x800b_0100,
-                Trust::BadDigest => 0x8009_6010,
-                Trust::BadSignature => 0x8009_6004,
-                Trust::UntrustedRoot => 0x800b_0109,
-                Trust::PartialChain => 0x800b_010a,
-                Trust::Expired => 0x800b_0101,
-                Trust::WrongUsage => 0x800b_0110,
-            },
-        }
-    }
-}
+mod wintrust;
 
 /// CertAddStoreToCollection: the store's certificates now, not those it
 /// gets later; each once (the user's and the machine's store have many in
