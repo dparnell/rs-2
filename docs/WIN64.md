@@ -9,7 +9,7 @@ Windows programs are tested locally.
 
 The first goal is programs written for Windows XP x64 to Windows 7:
 console tools, then GUI programs of the PuTTY and 7-Zip kind. Current
-programs that need Direct3D 11, Direct2D, DirectWrite, WinRT or AVX-512
+programs that need Direct3D 11, Direct2D, WinRT or AVX-512
 are not part of this plan ("Not in this plan").
 
 ## What there is to build on
@@ -595,8 +595,8 @@ failed (the dialog class was not there yet), and the PM server sent
 programs WM_DRAWITEM with an address in its own stack (GUI32 crashed on it
 now and then).
 
-KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, 72 checks
-each.
+KERN64 and KERN32 (`userland/win32test/kern32.c`) test these, among 103
+and 96 checks.
 
 ReadDirectoryChangesW (`w32kern/src/dirwatch.rs`) came after: the kernel
 keeps a log of the last 4096 changes to files from the first look at it on
@@ -659,13 +659,12 @@ host's, and starting the IDE takes minutes.
 
 Known gaps:
 
-- The web browser inside the IDE (JCEF, Chromium) does not start; the IDE
-  reports "IDE error occurred" once and goes on. Previews of Markdown and
-  HTML need it.
+- The browser draws without the graphics card: Chromium's ANGLE wants
+  Direct3D 11, and its GPU process ends and leaves the work to the
+  processor. It asks KERNEL32.DLL's version resource which Windows it is
+  on, and rs2 answers a Chromium with Windows 10's; it refuses 7.
 - The background program for JetBrains accounts (jetbrainsd) starts but
   does not answer the IDE, which gives up after ten tries.
-- `air-ide` (JetBrains' AI features) wants SHCORE.DLL, which rs2 does not
-  have.
 - Nothing that needs a JetBrains account or a subscription was tried, and
   no Git, Maven or Gradle.
 
@@ -684,7 +683,9 @@ Known gaps:
 
 ## Not in this plan
 
-- Direct3D, Direct2D, DirectWrite, DXGI, UI Automation, WinRT.
+- Direct3D, Direct2D, DXGI, UI Automation, WinRT: their DLLs are stubs, so
+  that programs which can do without them start. DirectWrite is there in
+  part ([WIN32.md](WIN32.md#directwrite)).
 - 64-bit .NET, and 64-bit Office or Visual Studio.
 - AVX-512: the kernel leaves it off, and programs are told it is not there.
 - Drivers and the native NT API, as for Win32.

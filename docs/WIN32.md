@@ -2684,6 +2684,23 @@ its menu only when DefWindowProc sees it.
 `Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
 is, with the return addresses on its stack.
 
+### DirectWrite
+
+W32DWRT.DLL is DWRITE.DLL, for programs that lay out their text themselves
+and want fonts and glyphs only, as Chromium does (`userland/w32dwrt`):
+
+- the installed fonts (Windows' Fonts folder) as collections, families,
+  fonts and font sets, with their names, styles and characters; the font
+  for characters another lacks; a GDI LOGFONT for a font and back;
+- font files by path or from a loader of the program's own;
+- a face's metrics, advances, tables and outlines, and a run of glyphs as
+  an alpha texture. The outlines are TrueType's, drawn by `crates/gpi`
+  without hinting.
+
+Text formats, layouts and the text analyser are missing. A missing method
+fails with E_NOTIMPL and logs its name; `SET W32DWRT=1` logs all calls. The
+vtables come from `tools/scripts/gen_dwrite_vtbl.py`.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,576 functions of the Windows
@@ -2714,6 +2731,10 @@ COMCTL32's flat scroll bar calls that way, and calls them without
 checking. For the DLLs rs2 implements, GetProcAddress of a missing
 function stays NULL: programs probe for optional calls that way.
 Imports by ordinal get no stub.
+
+API sets (`api-ms-win-core-*` and the like) are names for system DLLs:
+`api_set_host` and `win32_import` in `kernel/src/loader/mod.rs` say which,
+W32KERN's `base_name` the same for LoadLibrary.
 
 ### Named objects
 
