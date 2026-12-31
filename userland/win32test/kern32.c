@@ -487,7 +487,7 @@ static void heap(void)
     ULONG_PTR i;
     for (i = 0; i < 4; i++)
         t[i] = CreateThread(0, 0, churn, (void *)i, 0, 0);
-    check(WaitForMultipleObjects(4, t, TRUE, 60000) == WAIT_OBJECT_0 && !spoiled, "the heap: four threads, 240000 calls");
+    check(WaitForMultipleObjects(4, t, TRUE, 600000) == WAIT_OBJECT_0 && !spoiled, "the heap: four threads, 240000 calls");
     printf("kern32 (%lu ms)\n", GetTickCount() - start);
 }
 

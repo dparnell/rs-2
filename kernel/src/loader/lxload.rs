@@ -337,11 +337,11 @@ pub fn load(
                 if o.flags & oflags::WRITE != 0 {
                     let mut copy = super::zeroed(img.len())?;
                     copy.copy_from_slice(&img);
-                    obj.pristine = Some(copy);
+                    obj.pristine = Some(Arc::new(copy));
                 }
                 obj.shared = Some(SharedMem::filled(base, size, prot, img).ok_or(err::NOT_ENOUGH_MEMORY)?);
             } else {
-                obj.pristine = Some(img);
+                obj.pristine = Some(Arc::new(img));
             }
         } else if let Some(sm) = (o.flags & (oflags::EXEC | oflags::WRITE) == oflags::EXEC && ps == PAGE as usize)
             .then(|| -> Result<Arc<SharedMem>, u32> {

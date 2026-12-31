@@ -129,7 +129,7 @@ pub struct Object {
     pub shared: Option<Arc<SharedMem>>,
     /// Fixed-up initial contents for per-process instance data (and for
     /// writable shared data, see `load_global`).
-    pub pristine: Option<Vec<u8>>,
+    pub pristine: Option<Arc<Vec<u8>>>,
 }
 
 impl Object {
@@ -942,8 +942,11 @@ fn refresh_instance(m: &Arc<Module>, used: &[u16], seen: &mut Vec<u16>, space: &
         if !m.is_dll || !space.is_dll_object(o.base) {
             continue;
         }
+        if space.restart(o.base) {
+            continue;
+        }
         // (The object's contents, then zeros: not a copy of all of it.)
-        let p = o.pristine.as_deref().unwrap_or_default();
+        let p = o.pristine.as_ref().map_or(&[][..], |p| &p[..]);
         let n = p.len().min(o.size as usize);
         space.poke_bytes(o.base, &p[..n]);
         let zeros = [0u8; 1024];
@@ -988,9 +991,7 @@ pub fn attach(m: &Arc<Module>, space: &mut AddressSpace) -> Result<(), u32> {
                     space.set_seg_limit(o.base, l);
                 }
                 if let Some(img) = &o.pristine {
-                    if !space.poke_bytes(o.base, img) {
-                        return Err(err::NOT_ENOUGH_MEMORY);
-                    }
+                    space.set_contents(o.base, img);
                 }
             }
         }

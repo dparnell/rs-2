@@ -152,6 +152,9 @@ pub fn thread_report() -> alloc::string::String {
         };
         let name = &p.exe().name;
         let name = &name[name.rfind('\\').map_or(0, |i| i + 1)..];
+        if let Some((private, resident, shared)) = crate::api::procinfo::memory_kb(&p) {
+            emit!("pid {} ({}) memory: {} MB in use of {} MB of its own, {} MB shared", p.pid, name, resident >> 10, private >> 10, shared >> 10);
+        }
         for t in threads {
             let state = t.state();
             let f = t.user_frame();

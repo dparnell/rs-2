@@ -356,7 +356,7 @@ pub fn load(
     let prot = pag::READ | pag::WRITE | pag::EXECUTE;
     let mut obj = Object { base, size, prot, seg: SegKind::Data, is16: false, code: true, limit: None, shared: None, pristine: None };
     if dll {
-        obj.pristine = Some(img);
+        obj.pristine = Some(Arc::new(img));
     } else {
         let sp = space.as_deref_mut().unwrap();
         sp.alloc(size, prot | pag::COMMIT, SegKind::Data, Some(base)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;

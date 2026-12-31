@@ -18,7 +18,8 @@
 //! Under the address space's lock they are unmapped, the other CPUs' TLBs
 //! flushed, and the contents copied to a buffer; the frames are free at
 //! once, and the buffer is written with no lock held. A page of zeros takes
-//! no room: it becomes one that was never touched.
+//! no room: it becomes one that was never touched (not in a DLL's data,
+//! whose untouched pages have contents).
 //!
 //! **In** (`AddressSpace::bring_in`, the thread that touches the page): the
 //! lock of the address space is let go for the disk's time
@@ -460,7 +461,7 @@ fn step(h: &mut Hand, any: bool) -> Step {
                 let data = unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE as usize / 8) };
                 if sp.let_go64(va) {
                     dropped += 1;
-                } else if usual && data.iter().all(|&w| w == 0) || sp.is_file64(va) {
+                } else if usual && data.iter().all(|&w| w == 0) && !sp.has_contents(va) || sp.is_file64(va) {
                     frames.push(f);
                 } else {
                     let slot = places[flight.len()];

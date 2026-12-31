@@ -587,7 +587,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
                 }
                 obj.shared = Some(sm);
             }
-            Store::Buf(bytes) if dll => obj.pristine = Some(bytes),
+            Store::Buf(bytes) if dll => obj.pristine = Some(Arc::new(bytes)),
             Store::Buf(bytes) => {
                 let sp = space.as_deref_mut().unwrap();
                 sp.alloc(size, obj.prot | pag::COMMIT, SegKind::Data, Some(obase)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;

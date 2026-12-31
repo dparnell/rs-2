@@ -145,6 +145,14 @@ fn memory(p: &Process) -> Memory {
     m
 }
 
+/// A process's own memory, what of it is in RAM, and shared memory, in KB
+/// (the thread report); None while its memory is being changed.
+pub fn memory_kb(p: &Process) -> Option<(u32, u32, u32)> {
+    drop(p.space.try_lock()?);
+    let m = memory(p);
+    Some((kb(m.private), kb(m.resident), kb(m.shared)))
+}
+
 fn live_threads(p: &Process) -> Vec<Arc<Thread>> {
     p.threads.lock().iter().filter(|t| t.state() != State::Dead).cloned().collect()
 }
