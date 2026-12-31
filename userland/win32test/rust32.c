@@ -163,6 +163,36 @@ static void internal(void)
     DestroyWindow(h);
 }
 
+/* A key's character comes right after it, before its release and the
+ * next keys, which wait already. */
+static void keys(void)
+{
+    HWND h = CreateWindowW(L"rust32", L"RUST32", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 300, 200, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    MSG m, next;
+    char got[32];
+    int n = 0;
+    DWORD t;
+    pump();
+    for (t = 'A'; t < 'D'; t++) {
+        PostMessageW(h, WM_KEYDOWN, t, 1 | MapVirtualKeyW(t, 0) << 16);
+        PostMessageW(h, WM_KEYUP, t, 0xc0000001 | MapVirtualKeyW(t, 0) << 16);
+    }
+    for (t = GetTickCount(); GetTickCount() - t < 1000 && n < 28; Sleep(1))
+        while (n < 28 && PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            if (m.message == WM_KEYDOWN) {
+                got[n++] = 'd';
+                got[n++] = PeekMessageW(&next, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) && next.message == WM_CHAR ? '+' : '-';
+            }
+            else if (m.message == WM_CHAR) got[n++] = (char)m.wParam;
+            else if (m.message == WM_KEYUP) got[n++] = 'u';
+            DispatchMessageW(&m);
+        }
+    got[n] = 0;
+    CHECK(!strcmp(got, "d+aud+bud+cu"), "keys and characters: %s", got);
+    DestroyWindow(h);
+}
+
 /* ---- Icons, sockets, files ---- */
 /* A 2 x 2 PNG: red, green, blue, transparent. */
 static const BYTE png[] = {
@@ -277,15 +307,58 @@ static void certificates(void)
     CHECK(ch && policy(ch, L"example.test") != 0, "root gone");
 }
 
+/* Waitable timers: many of them, set again and again (Rust's sleep and
+ * winit's loop do), are no threads that stay. */
+static void timers(void)
+{
+    LARGE_INTEGER due, f, a, b;
+    HANDLE t = CreateWaitableTimerW(NULL, TRUE, NULL), p = CreateWaitableTimerW(NULL, FALSE, NULL);
+    int i, n = 0;
+    double ms;
+    QueryPerformanceFrequency(&f);
+    due.QuadPart = -100000000; /* 10 s */
+    for (i = 0; i < 3000; i++) n += SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE);
+    CHECK(n == 3000 && WaitForSingleObject(t, 0) == WAIT_TIMEOUT, "set again %d times", n);
+    for (i = n = 0; i < 1500; i++) {
+        HANDLE x = CreateWaitableTimerW(NULL, TRUE, NULL);
+        n += x && SetWaitableTimer(x, &due, 0, NULL, NULL, FALSE);
+        CloseHandle(x);
+    }
+    CHECK(n == 1500, "%d timers closed while they run", n);
+    due.QuadPart = -200000; /* 20 ms */
+    QueryPerformanceCounter(&a);
+    SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE);
+    n = WaitForSingleObject(t, 2000);
+    QueryPerformanceCounter(&b);
+    ms = (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart;
+    CHECK(n == 0 && ms >= 20 && ms < 60, "20 ms: %d.%02d", (int)ms, (int)(ms * 100) % 100);
+    CHECK(WaitForSingleObject(t, 0) == 0, "stays signaled (manual reset)");
+    SetWaitableTimer(p, &due, 20, NULL, NULL, FALSE);
+    for (i = n = 0; i < 5; i++) n += WaitForSingleObject(p, 1000) == 0;
+    QueryPerformanceCounter(&a);
+    ms = (a.QuadPart - b.QuadPart) * 1000.0 / f.QuadPart;
+    CHECK(n == 5 && ms >= 100 && ms < 200, "five periods of 20 ms: %d ms", (int)ms);
+    CancelWaitableTimer(p);
+    WaitForSingleObject(p, 0);
+    CHECK(WaitForSingleObject(p, 60) == WAIT_TIMEOUT, "cancelled");
+    due.QuadPart = 0;
+    SetWaitableTimer(p, &due, 0, NULL, NULL, FALSE);
+    CHECK(WaitForSingleObject(p, 500) == 0, "due at once");
+    CloseHandle(t);
+    CloseHandle(p);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     dwrite();
     internal();
+    keys();
     icon();
     timeouts();
     files();
     certificates();
+    timers();
     printf("RUST: %d failed\n", failed);
     return failed != 0;
 }
