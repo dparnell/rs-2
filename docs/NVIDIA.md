@@ -372,7 +372,7 @@ The window cannot be closed: Shut Down in rs2 ends it, and the card's firmware
 before that. Do not kill QEMU, and do not let the PC sleep (`kde-inhibit` is
 used where there is one; closing the lid is not covered). Seen on the RTX 5070
 on 2026-12-31: the desktop, and VKDEMO64 /SCENE at 71 frames a second in
-1720x942. Shut Down from the desktop was tried with the stand-in only.
+1720x942; Shut Down from the desktop ended GSP-RM and then the VM.
 
 `passthrough.sh fake ISO` runs the same VM with a stand-in device behind a
 PCI Express port with a 32 GB BAR; rs2 started with it on 2026-12-31. The
