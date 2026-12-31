@@ -60,6 +60,8 @@ pub fn known(w: u32, h: u32) -> Option<Timing> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Monitor {
+    /// The fewest and the most frames a second it takes; 0, 0: not said.
+    pub rates: (u32, u32),
     /// The best one first, as far as the monitor says.
     pub timings: Vec<Timing>,
     /// It takes HDMI's packets, not DVI only.
@@ -122,6 +124,25 @@ fn display_id(d: &[u8], unit: u32) -> Option<(Timing, bool)> {
     r.sound().then_some((r, d[3] & 0x80 != 0))
 }
 
+impl Monitor {
+    /// Whether it takes this many frames a second. Its list may
+    /// have slower ones all the same, as 4K at 30 Hz.
+    fn takes(&self, t: &Timing) -> bool {
+        let (least, most) = self.rates;
+        most == 0 || (least.saturating_sub(1) * 1000..=(most + 1) * 1000).contains(&t.millihertz())
+    }
+
+    /// The timing for it, of those that can be sent: its first choice, or
+    /// else the largest picture, the one with most frames; what it does not
+    /// take only if there is no other.
+    pub fn best(&self, sent: impl Fn(&Timing) -> bool) -> Option<Timing> {
+        let good = |t: &&Timing| self.takes(t) && sent(t);
+        let first = self.timings.first().filter(good);
+        let largest = || self.timings.iter().filter(good).max_by_key(|t| (t.w * t.h, t.millihertz()));
+        first.or_else(largest).or_else(|| self.timings.iter().find(|t| sent(t))).copied().or_else(|| sent(&SAFE).then_some(SAFE))
+    }
+}
+
 /// What the EDID `b` says; nothing if it is not one. Blocks with a wrong
 /// sum are left out.
 pub fn monitor(b: &[u8]) -> Option<Monitor> {
@@ -134,6 +155,10 @@ pub fn monitor(b: &[u8]) -> Option<Monitor> {
     for d in base[54..126].chunks_exact(18) {
         if d[..4] == [0, 0, 0, 0xfc] {
             m.name = d[5..].iter().copied().take_while(|c| *c != b'\n').filter(|c| (32..127).contains(c)).collect();
+        }
+        if d[..4] == [0, 0, 0, 0xfd] {
+            let more = |bit: u8| if d[4] & bit != 0 { 255 } else { 0 };
+            m.rates = (u32::from(d[5]) + more(1), u32::from(d[6]) + more(2));
         }
         m.timings.extend(detailed(d));
     }
@@ -274,5 +299,18 @@ mod tests {
             b.extend(x);
             assert!(monitor(&b).unwrap().timings.iter().all(Timing::sound));
         }
+    }
+
+    /// A 4K monitor that lists 4K at 30 Hz, and takes 48 and more.
+    #[test]
+    fn rates() {
+        let k = |w, h, n: u8| CTA.iter().find(|c| c.0 == n && (c.1.w, c.1.h) == (w, h)).unwrap().1;
+        let (uhd, slow, full, wide) = (k(3840, 2160, 97), k(3840, 2160, 95), k(1920, 1080, 16), Timing { khz: 241_500, w: 2560, h: 1440, whole_w: 2720, whole_h: 1481, ..Default::default() });
+        let m = Monitor { rates: (48, 240), timings: alloc::vec![uhd, slow, full, wide], ..Default::default() };
+        assert_eq!(m.best(|_| true), Some(uhd));
+        assert_eq!(m.best(|t| t.khz < 300_000), Some(wide));
+        assert_eq!(m.best(|t| *t == slow), Some(slow));
+        assert_eq!(Monitor::default().best(|_| true), Some(SAFE));
+        assert_eq!(m.best(|_| false), None);
     }
 }

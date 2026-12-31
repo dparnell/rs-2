@@ -180,10 +180,9 @@ fn choose(g: &mut Gsp, p: &Port, forced: Option<(u32, u32)>) -> Result<(Timing, 
         return Ok((t, false, None));
     }
     let m = mode::monitor(&p.edid).unwrap_or_default();
-    let all = || m.timings.iter().copied().chain([mode::SAFE]);
     if !p.output.displayport() {
         let most = if m.hdmi { MOST_HDMI } else { MOST_DVI };
-        return Ok((all().find(|t| t.khz <= most).ok_or("no timing")?, m.hdmi, None));
+        return Ok((m.best(|t| t.khz <= most).ok_or("no timing")?, m.hdmi, None));
     }
     // Awake, then what it can do.
     let _ = aux(g, CLIENT, &disp::aux_write(p.display, 0x600, &[1]));
@@ -222,7 +221,7 @@ fn choose(g: &mut Gsp, p: &Port, forced: Option<(u32, u32)>) -> Result<(Timing, 
             }
         }
         if works {
-            let t = all().find(|t| link.carries(t)).ok_or("no timing the link carries")?;
+            let t = m.best(|t| link.carries(t)).ok_or("no timing the link carries")?;
             log!("nvgpu {}: DisplayPort: {} lanes at {} MHz, {repeaters} repeaters", g.name(), link.lanes, link.rate * 270);
             return Ok((t, false, Some(link)));
         }

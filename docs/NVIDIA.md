@@ -188,8 +188,10 @@ frame is presented by NVK's window code, as a Vulkan program's is, so
 - **DisplayPort.** The best link the monitor offers is tried first, then
   slower ones. Repeaters on the way (a laptop's USB-C port has one) are
   switched to be trained one by one, from the card on, before the monitor;
-  without that GSP-RM refuses every link. The timing is the first in the
-  monitor's list that the link carries.
+  without that GSP-RM refuses every link.
+- **Which signal.** The first in the monitor's list, if the link carries it
+  and it is within the refresh rates the monitor says it takes; else the
+  largest that is both; else the first the link carries.
 
 ### Open about the screen
 
@@ -294,8 +296,9 @@ A 4K monitor (AORUS FO32U2) on the laptop's DisplayPort output, 2026-12-31:
 | | |
 |---|---|
 | Found | by GSP-RM; EDID read over the side channel |
-| Link | one repeater, 2 lanes at 5.4 GHz (all that arrives there); the monitor reports it locked |
-| Signal | 3840x2160 at 30 Hz: two lanes do not carry 60 |
+| Link | one repeater, 2 lanes at 5.4 GHz (all that arrives there) |
+| Signal | 3840x2160 at 30 Hz: two lanes do not carry 60. Seen on the monitor: right colours, the whole panel, the pointer |
+| Signal since it keeps to the monitor's 48 to 240 Hz | 2560x1440 at 60 Hz; the screen's trial passed |
 | The screen's trial | passed |
 | VKDEMO64, GLDEMO64 /SELFTEST /FULL | 0 failures, 110 page flips each, 100 frames in 3333 to 3339 ms |
 
