@@ -216,6 +216,9 @@ pub fn run(card: &Card) -> Result<()> {
     if card.left() != left {
         return Err(format!("{} bytes of video memory are lost", left - card.left()));
     }
+    if let Some(s) = card.screen() {
+        s.trial(card)?;
+    }
     log!("nvgpu {}: THE TRIAL IS PASSED; its channels and address space are gone again", card.name);
     Ok(())
 }

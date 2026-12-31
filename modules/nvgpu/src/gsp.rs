@@ -18,6 +18,7 @@ use rs2_ddk::dma::Dma;
 use rs2_ddk::{log, pci, time};
 
 use crate::card::{Card as Running, Class};
+use crate::screen::{Adapter, Screen};
 use crate::{trial, Mmio};
 
 /// Any address below this is good for the card (it has 47 bits and more).
@@ -56,6 +57,34 @@ impl Shared for Rings {
     fn fence(&self) {
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// Whether the card's monitor is to be the screen: the size to send
+/// without one.
+fn wanted(d: &pci::Device) -> Option<Option<(u32, u32)>> {
+    let line = rs2_ddk::kernel::cmdline();
+    if let Some(v) = line.split_whitespace().find_map(|w| w.strip_prefix("nvdisplay=")) {
+        let (w, h) = v.split_once('x')?;
+        return Some(Some((w.parse().ok()?, h.parse().ok()?)));
+    }
+    // The firmware's picture is at the start of the card's memory.
+    let ours = |f: rs2_ddk::display::Framebuffer| f.base.checked_sub(d.bar(1)).is_some_and(|o| o < 256 << 20) && d.bar(1) != 0;
+    let word = line.split_whitespace().any(|w| w == "nvdisplay");
+    (word || rs2_ddk::kernel::framebuffer().is_none_or(ours)).then_some(None)
+}
+
+/// The kernel's screens and PM on the card's own output.
+fn take_over(card: &Arc<Running>, s: Arc<Screen>) {
+    let name = &card.name;
+    let (c, t) = (card.clone(), s.clone());
+    if !rs2_ddk::thread::spawn("nvscreen", move || t.serve(&c)) {
+        return log!("nvgpu {name}: no thread for the screen");
+    }
+    if !s.take_over() {
+        return log!("nvgpu {name}: the kernel did not take the screen");
+    }
+    let ok = rs2_ddk::display::register(Adapter(card.clone(), s));
+    log!("nvgpu {name}: {}", if ok { "this card's output is THE SCREEN" } else { "another display driver runs: no other modes, no pointer" });
 }
 
 /// Wait for `done`, looking every millisecond.
@@ -142,6 +171,9 @@ pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32, about: rs2_ddk::N
             return log!("nvgpu {name}: GSP-RM FAILED: {e}");
         }
     };
+    if let Some(forced) = wanted(&d) {
+        card.light(forced);
+    }
     // Its messages are heard while the trial runs, and from then on.
     let tried = Arc::new(AtomicU32::new(TRYING));
     if rs2_ddk::kernel::cmdline_has("nvcopy") {
@@ -165,6 +197,9 @@ pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32, about: rs2_ddk::N
         if waiting && tried.load(Ordering::SeqCst) != TRYING {
             waiting = false;
             if tried.load(Ordering::SeqCst) == PASSED {
+                if let Some(s) = card.screen() {
+                    take_over(&card, s);
+                }
                 let ok = rs2_ddk::gpu3d::register(Class(card.clone()));
                 log!("nvgpu {name}: {}", if ok { "READY for programs" } else { "another GPU serves programs already" });
             }
@@ -367,9 +402,10 @@ impl Gsp {
             return;
         }
         if m.function == msgq::OS_ERROR_LOG {
-            // Kind, run list, then text.
-            let text: String = m.data.iter().skip(8).take_while(|&&c| c != 0).map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect();
-            return log!("nvgpu {name}: GSP-RM says: {text}");
+            // Kind (NVIDIA's "Xid"), run list, channel, then text.
+            let kind = m.data.first_chunk::<4>().map_or(0, |b| u32::from_le_bytes(*b));
+            let text: String = m.data.iter().skip(12).take_while(|&&c| c != 0).map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect();
+            return log!("nvgpu {name}: GSP-RM says: error {kind}: {text}");
         }
         match m.function {
             msgq::LOCKDOWN_NOTICE => {}

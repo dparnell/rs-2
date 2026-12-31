@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use nvhw::boot::StaticInfo;
+use nvhw::disp;
 use nvhw::fw::PAGE;
 use nvhw::mmu::{self, AddressSpace, Place, Tables};
 use nvhw::push::{self, Push};
@@ -23,17 +24,19 @@ use nvhw::ranges::Ranges;
 use nvhw::rm::{self, ContextBuffer, Engine, Promoted};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::gpu3d::{self, *};
-use rs2_ddk::sync::{Mutex, SpinLock};
+use rs2_ddk::sync::{Mutex, MutexGuard, SpinLock};
 use rs2_ddk::{log, time};
 
+use crate::disp::Port;
 use crate::gsp::{Gsp, LIMIT};
+use crate::screen::Screen;
 use crate::Mmio;
 
 /// rs2's names for GSP-RM's objects. Each address space is a client of
 /// its own (`CLIENT` and its number), whose end is that of all it has;
 /// number 0 asks about the card.
-const CLIENT: u32 = 0xc1d0_0000;
-const DEVICE: u32 = 0xde1d_0000;
+pub const CLIENT: u32 = 0xc1d0_0000;
+pub const DEVICE: u32 = 0xde1d_0000;
 const SUBDEVICE: u32 = 0x5d1d_0000;
 const SPACE: u32 = 0x90f1_0000;
 /// These with the channel's number.
@@ -138,8 +141,17 @@ impl Video {
         self.pieces[0].0
     }
 
-    fn len(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.pieces.iter().map(|p| p.1).sum()
+    }
+}
+
+impl Video {
+    /// Its address, if it is in one piece, as the display engine needs it.
+    pub fn one_piece(&self) -> Option<u64> {
+        let &(first, mut end) = self.pieces.first()?;
+        end += first;
+        self.pieces[1..].iter().all(|&(at, len)| core::mem::replace(&mut end, at + len) == at).then_some(first)
     }
 }
 
@@ -206,6 +218,10 @@ pub struct Card {
     shared: SpinLock<Option<Arc<Vec<Video>>>>,
     memory: Arc<SpinLock<Ranges>>,
     window: SpinLock<()>,
+    display_memory: SpinLock<Option<Video>>,
+    /// The display engine, if GSP-RM started it, and the outputs.
+    outputs: SpinLock<Option<(disp::Static, Vec<Port>)>>,
+    screen: SpinLock<Option<Arc<Screen>>>,
     forget: Mutex<()>,
     spaces: SpinLock<BTreeMap<u64, Arc<Space>>>,
     channels: SpinLock<BTreeMap<u64, Arc<Channel>>>,
@@ -307,6 +323,9 @@ impl Card {
             shared: SpinLock::new(None),
             memory: Arc::new(SpinLock::new(Ranges::new(free, len))),
             window: SpinLock::new(()),
+            display_memory: SpinLock::new(None),
+            outputs: SpinLock::new(None),
+            screen: SpinLock::new(None),
             forget: Mutex::new(()),
             spaces: SpinLock::new(BTreeMap::new()),
             channels: SpinLock::new(BTreeMap::new()),
@@ -318,7 +337,54 @@ impl Card {
         if r.is_err() {
             card.stop();
         }
-        r.map(|()| card)
+        r.map(|()| {
+            card.look_at_outputs();
+            card
+        })
+    }
+
+    /// Which outputs there are; programs can use the card without any.
+    fn look_at_outputs(&self) {
+        let memory = match self.piece(disp::INSTANCE_SIZE, disp::INSTANCE_SIZE) {
+            Ok(m) => m,
+            Err(e) => return log!("nvgpu {}: no video memory for the display engine: error {e}", self.name),
+        };
+        let mut g = self.gsp.lock();
+        let r = crate::disp::start(&mut g, (self.info.client, self.info.subdevice), CLIENT, DEVICE, memory.at());
+        // The engine has the memory from here on.
+        *self.display_memory.lock() = Some(memory);
+        match r.and_then(|s| Ok((s, crate::disp::ports(&mut g, CLIENT)?))) {
+            Ok((s, ports)) => {
+                crate::disp::tell(self, &s, &ports);
+                *self.outputs.lock() = Some((s, ports));
+            }
+            Err(e) => log!("nvgpu {}: outputs: {e}", self.name),
+        }
+    }
+
+    pub fn gsp(&self) -> MutexGuard<'_, Gsp> {
+        self.gsp.lock()
+    }
+
+    pub fn screen(&self) -> Option<Arc<Screen>> {
+        self.screen.lock().clone()
+    }
+
+    /// Have a monitor's output lit; or, `forced`, HDMI's with nothing on
+    /// it.
+    pub fn light(&self, forced: Option<(u32, u32)>) {
+        let Some((s, ports)) = self.outputs.lock().clone() else { return };
+        let port = match forced {
+            Some(_) => ports.iter().find(|p| !p.output.displayport()),
+            None => ports.iter().find(|p| p.connected),
+        };
+        let Some(port) = port else {
+            return log!("nvgpu {}: no output to light", self.name);
+        };
+        match Screen::new(self, port, forced, &s) {
+            Ok(s) => *self.screen.lock() = Some(Arc::new(s)),
+            Err(e) => log!("nvgpu {}: output {:#x}: {e}", self.name, port.display),
+        }
     }
 
     /// The first graphics channel fills what all later ones share.
@@ -352,6 +418,9 @@ impl Card {
 
     /// End GSP-RM, and with it all there is.
     pub fn stop(&self) {
+        if let Some(s) = self.screen() {
+            s.dark(self);
+        }
         self.up.store(false, Ordering::SeqCst);
         let mut g = self.gsp.lock();
         match g.stop() {
@@ -379,7 +448,7 @@ impl Card {
     // ---- Video memory ----
 
     /// One piece, zeroed.
-    fn piece(&self, len: u64, align: u64) -> R<Video> {
+    pub fn piece(&self, len: u64, align: u64) -> R<Video> {
         let len = len.next_multiple_of(PAGE as u64);
         let at = no_memory(self.memory.lock().take(len, align))?;
         let v = Video { pieces: alloc::vec![(at, len)], from: self.memory.clone() };
@@ -403,6 +472,13 @@ impl Card {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.videos.lock().insert(id, Arc::new(Video { pieces, from: self.memory.clone() }));
         Ok(id)
+    }
+
+    /// A piece with a name, for [`Card::bind`] and [`Card::end_video`].
+    pub fn keep(&self, v: Video) -> (u64, Arc<Video>) {
+        let (id, v) = (self.next.fetch_add(1, Ordering::Relaxed), Arc::new(v));
+        self.videos.lock().insert(id, v.clone());
+        (id, v)
     }
 
     pub fn end_video(&self, id: u64) -> R<()> {
@@ -833,12 +909,17 @@ impl Gpu3d for Class {
         GPU3D_NVIDIA
     }
 
+    fn flags(&self) -> u32 {
+        if self.0.screen().is_some() { GPU3D_F_FLIP } else { 0 }
+    }
+
     fn query(&self, what: u32, _arg: u64) -> Option<Vec<u8>> {
         let c = &self.0;
         match what {
             _ if c.check().is_err() => None,
             GPU3D_Q_NVIDIA_INFO => Some(gpu3d::bytes(&c.about)),
             GPU3D_Q_NVIDIA_USED => Some(gpu3d::bytes(&(c.info.memory - c.left()))),
+            GPU3D_Q_FLIPPED => c.screen().map(|s| gpu3d::bytes(&s.flipped())),
             GPU3D_Q_TIMESTAMP => Some(gpu3d::bytes(&c.time())),
             _ => None,
         }
@@ -898,5 +979,23 @@ impl Gpu3d for Class {
     /// Each channel has its own: there is no last one of all.
     fn last_fence(&self, _submitted: bool) -> u64 {
         0
+    }
+
+    /// `handle` names video memory ([`GPU3D_O_VIDEO`]).
+    fn flip(&self, handle: u64, stride: u32, w: u32, h: u32) -> bool {
+        self.0.screen().zip(self.0.video(handle).ok()).is_some_and(|(s, v)| s.flip(handle, &v, stride, w, h))
+    }
+
+    fn end_flip(&self, from_tick: bool) -> bool {
+        self.0.screen.try_lock().and_then(|s| s.clone()).is_some_and(|s| s.end_flip(from_tick))
+    }
+
+    /// The screen keeps the memory it shows until it shows something else.
+    fn flip_release(&self, handle: u64, _bytes: u64) -> bool {
+        self.0.screen().is_some_and(|s| s.flipped() == handle && s.end_flip(false))
+    }
+
+    fn flips(&self) -> u64 {
+        self.0.screen().map_or(0, |s| s.flips())
     }
 }

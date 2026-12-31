@@ -18,10 +18,13 @@ extern crate alloc;
 
 pub mod boot;
 pub mod chip;
+pub mod disp;
+pub mod evo;
 pub mod fsp;
 pub mod fw;
 pub mod layout;
 pub mod mmu;
+pub mod mode;
 pub mod msgq;
 pub mod push;
 pub mod ranges;

@@ -9,6 +9,9 @@
 //! card ([`gsp`]), and the card then runs programs' Vulkan ([`card`]).
 //! With `nvcopy` too its engines are tried out before ([`trial`]), and
 //! with `nvfault` a page fault is one of the trials.
+//! A monitor on the card is the screen ([`screen`]) if the firmware's
+//! screen is this card's, or with `nvdisplay`; `nvdisplay=1920x1080` sends
+//! that to the HDMI output with no monitor there, for tests.
 //!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
 //! module loads (no emulator has one of these GPUs). `nonvgpu` on the kernel command line, or `rs2nomod=NVGPU.KMD`, leaves
@@ -19,7 +22,9 @@
 extern crate alloc;
 
 mod card;
+mod disp;
 mod gsp;
+mod screen;
 mod trial;
 
 use alloc::string::String;

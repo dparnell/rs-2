@@ -64,6 +64,14 @@ impl Push {
         self.methods(COPY, LAUNCH, &[2 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 26]);
     }
 
+    /// Copy a rectangle: `lines` of `len` bytes, each `pitches` bytes after
+    /// the one before it, on the side it is read from and the other.
+    pub fn copy_rectangle(&mut self, from: u64, to: u64, pitches: (u32, u32), len: u32, lines: u32) {
+        let hi = |a: u64| (a >> 32) as u32;
+        self.methods(COPY, OFFSETS, &[hi(from), from as u32, hi(to), to as u32, pitches.0, pitches.1, len, lines]);
+        self.methods(COPY, LAUNCH, &[2 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 26]);
+    }
+
     /// Once all the channel did before is done and to be seen by the
     /// processor, write `done` to the 8 bytes at `flag`.
     pub fn fence(&mut self, flag: u64, done: u64) {
@@ -100,6 +108,13 @@ mod tests {
         assert_eq!(p.0[7..9], [0x2001_8106, 0x40_0000]);
         assert_eq!(p.0[9..13], [0x2003_8090, 1, 0x10, 7]);
         assert_eq!(p.0[13..], [0x2001_80c0, 0x0400_018e]);
+    }
+
+    #[test]
+    fn rectangle() {
+        let mut p = Push::default();
+        p.copy_rectangle(0x1000, 0x1_0000_2000, (7680, 8192), 400, 30);
+        assert_eq!(p.0, [0x2008_8100, 0, 0x1000, 1, 0x2000, 7680, 8192, 400, 30, 0x2001_80c0, 0x0400_0386]);
     }
 
     #[test]

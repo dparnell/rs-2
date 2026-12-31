@@ -4938,20 +4938,22 @@ index 029ecbd..e9f943d 100644
    link_args: [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
    gnu_symbol_visibility : 'hidden',
 diff --git a/src/nouveau/vulkan/nvk_device_memory.c b/src/nouveau/vulkan/nvk_device_memory.c
-index c035c47..9a47219 100644
+index c035c47..2e1cc3a 100644
 --- a/src/nouveau/vulkan/nvk_device_memory.c
 +++ b/src/nouveau/vulkan/nvk_device_memory.c
-@@ -9,6 +9,9 @@
+@@ -9,6 +9,11 @@
  #include "nvk_image.h"
  #include "nvk_physical_device.h"
  #include "nvkmd/nvkmd.h"
 +#ifdef __RS2__
 +#include "vk_internal_exts.h"
++#include <errno.h>
++#include <xf86drm.h>
 +#endif
  
  #include "util/u_atomic.h"
  
-@@ -209,7 +212,32 @@ nvk_AllocateMemory(VkDevice device,
+@@ -209,7 +214,29 @@ nvk_AllocateMemory(VkDevice device,
     const uint64_t aligned_size =
        align64(pAllocateInfo->allocationSize, alignment);
  
@@ -4959,11 +4961,8 @@ index c035c47..9a47219 100644
 +#ifdef __RS2__
 +   const struct wsi_memory_rs2_screen_info *rs2_screen =
 +      vk_find_struct_const(pAllocateInfo->pNext, WSI_MEMORY_RS2_SCREEN_MESA);
-+   if (vk_find_struct_const(pAllocateInfo->pNext,
-+                            WSI_MEMORY_RS2_SCANOUT_MESA)) {
-+      result = VK_ERROR_FEATURE_NOT_PRESENT;
-+      goto fail_alloc;
-+   }
++   const struct wsi_memory_rs2_scanout_info *rs2_scanout =
++      vk_find_struct_const(pAllocateInfo->pNext, WSI_MEMORY_RS2_SCANOUT_MESA);
 +#else
 +   const void *rs2_screen = NULL;
 +#endif
@@ -4985,6 +4984,27 @@ index c035c47..9a47219 100644
     if (is_import) {
        assert(fd_info->handleType ==
                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+@@ -240,6 +267,20 @@ nvk_AllocateMemory(VkDevice device,
+          goto fail_alloc;
+    }
+ 
++#ifdef __RS2__
++   if (rs2_scanout) {
++      const int fd = nvkmd_dev_get_drm_fd(dev->nvkmd);
++      const uint32_t handle = mem->mem->ops->log_handle(mem->mem);
++      if (rs2drmScanout(fd, handle, 0, 0, 0) == 0 || errno != EINVAL) {
++         result = VK_ERROR_FEATURE_NOT_PRESENT;
++         goto fail_mem;
++      }
++      *rs2_scanout->gem_handle = handle;
++      *rs2_scanout->fd = fd;
++      *rs2_scanout->scanout = rs2drmScanout;
++   }
++#endif
++
+    enum nvk_memory_init init;
+    if (is_import) {
+       /* From the Vulkan 1.4.315 spec:
 diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
 index ce217ce..24a3f3b 100644
 --- a/src/nouveau/vulkan/nvk_instance.c

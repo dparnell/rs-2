@@ -20,6 +20,7 @@
 //! | 0x42 GEM_CPU_PREP, 0x43 GEM_CPU_FINI | | nothing: work is waited for with sync objects |
 //! | 0x80 GEM_CLOSE | drm_gem_close | |
 //! | 0x81 SCREEN_BO, 0x82 GEM_OPEN | | an object over PM's back buffer, as gpu_i915.rs's |
+//! | 0x84 SCANOUT | ULONG handle, width, height, stride | page flip, as gpu_i915.rs's; the frame must be done |
 //! | 0x85 GEM_MAP | { u64 map_handle in, u64 address out } | rs2's: the object in the caller's memory |
 //! | 0x86 PCI_INFO | ULONG[4] out | rs2's: device << 16 \| vendor, subsystem << 16 \| its vendor, revision, bus << 16 \| device << 8 \| function |
 //! | 0x90-0x95 | | sync objects, as gpu_i915.rs's |
@@ -33,6 +34,7 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use nvhw::spans::Spans;
 use rs2_ddk::{NvidiaBind, NvidiaContext, NvidiaInfo, NvidiaPush, GPU3D_NVIDIA as NVIDIA};
@@ -61,6 +63,7 @@ const GEM_INFO: u32 = 0x44;
 const GEM_CLOSE: u32 = 0x80;
 const SCREEN_BO: u32 = 0x81;
 const GEM_OPEN: u32 = 0x82;
+const SCANOUT: u32 = 0x84;
 const GEM_MAP: u32 = 0x85;
 const PCI_INFO: u32 = 0x86;
 const SYNCOBJ_CREATE: u32 = 0x90;
@@ -106,11 +109,16 @@ struct Bo {
     size: u64,
     tile_mode: u32,
     tile_flags: u32,
+    /// It was on the display ([`scanout`]).
+    scanned: AtomicBool,
 }
 
 impl Drop for Bo {
     fn drop(&mut self) {
         if let Memory::Video(id, epoch) = self.memory {
+            if *self.scanned.get_mut() && gpu3d::generation() == epoch {
+                gpu3d::release(id, self.size);
+            }
             let _ = gpu3d::destroy(NVIDIA, epoch, rs2_ddk::GPU3D_O_VIDEO, id);
         }
     }
@@ -177,6 +185,8 @@ struct Client {
     /// SCREEN_BO's: bytes a row, rows; its name; the object.
     screen: Option<((u32, u32), u32, Arc<Bo>)>,
     next: u32,
+    /// Frames of its shown by [`scanout`].
+    flips: u32,
 }
 
 impl Client {
@@ -235,7 +245,7 @@ pub fn open(c: &mut Ctx) -> u32 {
         let mut s = STATE.lock();
         let h = s.next_handle;
         s.next_handle += 1;
-        let client = Client { pid: c.process.pid, epoch, space, bos: BTreeMap::new(), channels: BTreeMap::new(), syncobjs: BTreeMap::new(), screen: None, next: 0 };
+        let client = Client { pid: c.process.pid, epoch, space, bos: BTreeMap::new(), channels: BTreeMap::new(), syncobjs: BTreeMap::new(), screen: None, next: 0, flips: 0 };
         s.clients.insert(h, client);
         h
     };
@@ -269,6 +279,9 @@ pub fn close(c: &mut Ctx) -> u32 {
 /// then the memory.
 fn release(cl: Option<Client>) {
     let Some(cl) = cl else { return };
+    if cl.flips != 0 {
+        crate::println!("nouveau: pid {}: {} page flips", cl.pid, cl.flips);
+    }
     for ch in cl.channels.values() {
         let _ = gpu3d::destroy(NVIDIA, cl.epoch, rs2_ddk::GPU3D_O_CONTEXT, ch.id);
     }
@@ -321,6 +334,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         GEM_CLOSE => gem_close(c, h, arg),
         SCREEN_BO => screen_bo(c, h, arg),
         GEM_OPEN => gem_open(c, h, arg),
+        SCANOUT => scanout(c, h, arg),
         GEM_MAP => gem_map(c, h, arg),
         PCI_INFO => pci_info(c, arg),
         SYNCOBJ_CREATE => syncobj_create(c, h, arg),
@@ -500,7 +514,7 @@ fn gem_new(c: &mut Ctx, h: u32, arg: u64) -> R {
         Some(v) => v,
         None => system(size)?,
     };
-    let bo = Arc::new(Bo { memory, size, tile_mode, tile_flags });
+    let bo = Arc::new(Bo { memory, size, tile_mode, tile_flags, scanned: AtomicBool::new(false) });
     let name = with(h, |cl| {
         let n = cl.name();
         cl.bos.insert(n, (bo.clone(), false));
@@ -611,7 +625,7 @@ fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
         }
         let pages: Vec<u64> = (phys..phys + bytes).step_by(PAGE as usize).collect();
         let size = pages.len() as u64 * PAGE;
-        let bo = Arc::new(Bo { memory: Memory::Screen(pages, obj), size, tile_mode: 0, tile_flags: 0 });
+        let bo = Arc::new(Bo { memory: Memory::Screen(pages, obj), size, tile_mode: 0, tile_flags: 0, scanned: AtomicBool::new(false) });
         let name = cl.name();
         Ok((name, size, cl.screen.replace((key, name, bo))))
     })?;
@@ -634,6 +648,36 @@ fn gem_open(c: &mut Ctx, h: u32, arg: u64) -> R {
     })?;
     put_u32(c, arg + 4, handle)?;
     put_u64(c, arg + 8, size)
+}
+
+/// SCANOUT: the object's frame (linear XRGB, `width` x `height` the
+/// display mode's) in place of PM's framebuffer, from the next refresh
+/// on, once the frame before it is on the screen. For a full-screen
+/// window, with PMWIN's lock held (Rs2WinDirectBegin). What drew the frame
+/// must be done. NOT_SUPPORTED when it cannot be shown now;
+/// INVALID_PARAMETER for a size of 0 says that the card runs the display.
+fn scanout(c: &mut Ctx, h: u32, arg: u64) -> R {
+    let [name, width, height, stride] = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    if gpu3d::kind() != Some(NVIDIA) || gpu3d::flags() & rs2_ddk::GPU3D_F_FLIP == 0 {
+        return Err(err::NOT_SUPPORTED);
+    }
+    let b = bo(h, name)?;
+    let row = width.checked_mul(4).ok_or(err::INVALID_PARAMETER)?;
+    if width == 0 || height == 0 || stride % 64 != 0 || stride < row || u64::from(stride) * u64::from(height) > b.size {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let Memory::Video(id, epoch) = b.memory else { return Err(err::NOT_SUPPORTED) };
+    if epoch != gpu3d::generation() || !crate::display::pm_shown() || crate::display::back_buffer().is_none() {
+        return Err(err::NOT_SUPPORTED);
+    }
+    b.scanned.store(true, Ordering::Relaxed);
+    if !gpu3d::flip(id, stride, width, height) {
+        return Err(err::NOT_SUPPORTED);
+    }
+    with(h, |cl| {
+        cl.flips += 1;
+        Ok(())
+    })
 }
 
 fn vm_init(c: &mut Ctx, arg: u64) -> R {
