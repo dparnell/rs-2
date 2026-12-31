@@ -186,8 +186,18 @@ a 64 KB tile below 512 MB for each thread.)
 
 MapViewOfFile of a file on disk is a view above 4 GB that the kernel fills
 as it is touched (`kernel/src/vmfile.rs`), so that a file of a gigabyte
-costs only what is read of it. ReadFile and WriteFile see what a program
-wrote into a view and the other way round. RS2API, 64-bit programs only:
+costs only what is read of it. The pages belong to the file: all processes
+that map it have the same ones, so what one writes the others see at once,
+and locks in such memory work (boost::interprocess, by which IntelliJ and
+its browser hand each other pictures). ReadFile and WriteFile see what a
+program wrote into a view and the other way round.
+
+A view of shared memory (a mapping of the paging file) is at one address
+in all processes, below 4 GB. When a program maps the same memory again,
+the second view gets an address of its own above 4 GB (Rs2MapShared):
+Chromium keeps its views by address.
+
+RS2API, 64-bit programs only:
 
 | No. | Call |
 |-----|------|
@@ -195,6 +205,14 @@ wrote into a view and the other way round. RS2API, 64-bit programs only:
 | 730 | `Rs2SyncFile(pv, cb)`: writes back what was changed there |
 | 731 | `Rs2UnmapFile(pv, cb)`: the view goes |
 | 732 | `Rs2FsChanges`: what has changed below a directory, for ReadDirectoryChangesW |
+| 738 | `Rs2MapShared(ppv, addr, cb, prot)`: another view of shared memory the process has; Rs2UnmapFile ends it |
+
+Two more are for all programs: 737, `Rs2DupFileHandle(pidFrom, hf, pidTo,
+phfNew)`, a file handle for another process, and 739, `ULONG Rs2MemBase(pid,
+addr)`, the start of the memory object that `addr` is in (0: none; pid 0:
+the caller). VirtualQuery has to tell that, and DosQueryMem only says
+whether an address is one: a question about the last page of a DLL of
+260 MB took 60,000 calls.
 
 ### Programs with large sections
 

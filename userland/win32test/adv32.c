@@ -1868,26 +1868,26 @@ static void kernel_more(void)
         DeleteFileA(ini);
     }
 
-    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "ADV32MAP");
     check("CreateFileMapping of the paging file", m != NULL && GetLastError() == 0);
     v1 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
-    v2 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 4096, 0) : NULL;
+    v2 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0x10000, 0) : NULL; /* (a multiple of 64 KB) */
     if (v1 && v2) {
-        strcpy(v1 + 4096, "shared");
+        strcpy(v1 + 0x10000, "shared");
         check("MapViewOfFile: two views, the same memory", strcmp(v2, "shared") == 0);
     } else {
         check("MapViewOfFile", 0);
     }
     m2 = OpenFileMappingA(FILE_MAP_READ, FALSE, "ADV32MAP");
     v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
-    check("OpenFileMapping by name", v2 && strcmp(v2 + 4096, "shared") == 0);
-    m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    check("OpenFileMapping by name", v2 && strcmp(v2 + 0x10000, "shared") == 0);
+    m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "ADV32MAP");
     check("CreateFileMapping of one there: ERROR_ALREADY_EXISTS", m2 != NULL && GetLastError() == ERROR_ALREADY_EXISTS);
     v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
     if (v2)
         UnmapViewOfFile(v2);
     CloseHandle(m2);
-    check("the first mapping's view stays when a second one is closed", v1 && !IsBadReadPtr(v1 + 4096, 7) && strcmp(v1 + 4096, "shared") == 0);
+    check("the first mapping's view stays when a second one is closed", v1 && !IsBadReadPtr(v1 + 0x10000, 7) && strcmp(v1 + 0x10000, "shared") == 0);
     if (v1)
         check("UnmapViewOfFile", UnmapViewOfFile(v1));
     CloseHandle(m);

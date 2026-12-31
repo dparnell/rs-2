@@ -1072,7 +1072,8 @@ small commits with W16TEST and the real programs in docs/WIN16.md
 - **GDI**: 32-bit coordinates (GPI's are 32 bits too; the 16-bit limits
   go), world transforms on NT (SetWorldTransform, GPI's model transform),
   paths (BeginPath ... StrokeAndFillPath, GPI's paths), DIB sections
-  (CreateDIBSection: a bitmap whose bits the program writes directly),
+  (CreateDIBSection: a bitmap whose bits the program writes directly,
+  also in a file mapping of its own that another process has too),
   extended pens (ExtCreatePen), enhanced metafiles (done, emf.rs).
 
 ### COMDLG32
@@ -2769,7 +2770,9 @@ another process (a target process handle that is not this one) writes
 the handle to a table in named shared memory (`\SHAREMEM\W32\DUPS`,
 dup.rs): the process it is for, its value (from `0x400000` up, from a
 counter) and what it is. That process takes it into its table when it
-first uses the value. Process handles only; others are ERROR_NOT_SUPPORTED.
+first uses the value. Handles of processes, files, pipes, file mappings
+and named or shared objects pass so; a mapping can be passed on for reading
+only. Chromium's processes get all they have from each other this way.
 
 Firebird's local protocol (a database named without a host) needs all
 of it: the client finds the server's window ("FB_Server", "Firebird
