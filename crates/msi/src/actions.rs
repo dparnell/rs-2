@@ -1492,6 +1492,77 @@ pub fn font_full_name(d: &[u8]) -> Option<String> {
     best.map(|b| b.1).filter(|n| !n.is_empty())
 }
 
+/// A GUID as Windows Installer names registry keys with it: the first
+/// three groups backwards, then each two digits of the others.
+pub fn packed(guid: &str) -> Option<String> {
+    let h: Vec<char> = guid.chars().filter(|c| c.is_ascii_hexdigit()).map(|c| c.to_ascii_uppercase()).collect();
+    if h.len() != 32 {
+        return None;
+    }
+    let mut at = 0;
+    let mut out = String::new();
+    for n in [8, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2] {
+        out.extend(h[at..at + n].iter().rev());
+        at += n;
+    }
+    Some(out)
+}
+
+/// The keys other programs look for installed products in (ArtCraft's
+/// launcher: who a product is installed for), as Windows Installer has
+/// them: `Products\packed product code`, `UpgradeCodes\packed upgrade code`.
+/// For everyone they are in HKLM, for one user in HKCU.
+fn advertised(everyone: bool) -> (u32, &'static str) {
+    if everyone { (HKLM, "SOFTWARE\\Classes\\Installer") } else { (HKCU, "Software\\Microsoft\\Installer") }
+}
+
+fn advertise(se: &Session, host: &mut dyn Host) {
+    let everyone = !se.get("ALLUSERS").is_empty();
+    let (root, at) = advertised(everyone);
+    let Some(pc) = packed(&se.get("ProductCode")) else { return };
+    let key = format!("{at}\\Products\\{pc}");
+    let v = se.get("ProductVersion");
+    let mut v = v.split('.').map(|x| x.trim().parse::<u32>().unwrap_or(0));
+    let mut part = || v.next().unwrap_or(0);
+    let version = part() << 24 | (part() & 0xff) << 16 | part() & 0xffff;
+    let mut set = |k: &str, n: &str, v: RegVal| {
+        host.reg_set(root, k, n, Some(&v));
+    };
+    set(&key, "ProductName", s(&se.get("ProductName")));
+    set(&key, "PackageCode", s(&packed(&se.get("PackageCode")).unwrap_or_default()));
+    set(&key, "Language", RegVal::Dword(se.get("ProductLanguage").trim().parse().unwrap_or(0)));
+    set(&key, "Version", RegVal::Dword(version));
+    set(&key, "Assignment", RegVal::Dword(everyone as u32));
+    set(&key, "AdvertiseFlags", RegVal::Dword(0x184));
+    set(&key, "InstanceType", RegVal::Dword(0));
+    set(&key, "AuthorizedLUAApp", RegVal::Dword(0));
+    set(&key, "DeploymentFlags", RegVal::Dword(3));
+    let list = format!("{key}\\SourceList");
+    let file = se.package_path.rsplit('\\').next().unwrap_or("").to_string();
+    set(&list, "PackageName", s(&file));
+    set(&list, "LastUsedSource", RegVal::ExpandSz(format!("n;1;{}", se.get("SourceDir"))));
+    set(&format!("{list}\\Net"), "1", RegVal::ExpandSz(se.get("SourceDir")));
+    if let Some(up) = packed(&se.get("UpgradeCode")) {
+        set(&format!("{at}\\UpgradeCodes\\{up}"), &pc, s(""));
+    }
+}
+
+/// Take product `pc` out of them again, whoever it was installed for.
+fn unadvertise(host: &mut dyn Host, pc: &str, upgrade: &str) {
+    let Some(pc) = packed(pc) else { return };
+    for everyone in [true, false] {
+        let (root, at) = advertised(everyone);
+        host.reg_delete_key(root, &format!("{at}\\Products\\{pc}"));
+        if let Some(up) = packed(upgrade) {
+            let k = format!("{at}\\UpgradeCodes\\{up}");
+            host.reg_delete_value(root, &k, &pc);
+            if host.reg_enum(root, &k, false).is_empty() {
+                host.reg_delete_key(root, &k);
+            }
+        }
+    }
+}
+
 fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {
     let pc = se.get("ProductCode");
     if pc.is_empty() || se.get("REMOVE") == "ALL" {
@@ -1530,6 +1601,7 @@ fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {
     if !up.is_empty() {
         host.reg_set(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &pc, Some(&s("")));
     }
+    advertise(se, host);
     // Add/Remove Programs.
     if se.prop("ARPSYSTEMCOMPONENT").is_none() {
         let u = format!("{}\\{}", UNINSTALL, pc);
@@ -1617,6 +1689,7 @@ fn unregister_product(se: &mut Session, host: &mut dyn Host) -> u32 {
     if !up.is_empty() {
         host.reg_delete_value(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &pc);
     }
+    unadvertise(host, &pc, &up);
     ERROR_SUCCESS
 }
 
@@ -1631,6 +1704,8 @@ fn remove_existing(se: &mut Session, host: &mut dyn Host) -> u32 {
         }
         for p in se.get(&prop).split(';').filter(|p| !p.is_empty()).map(|p| p.to_string()).collect::<Vec<_>>() {
             host.log(&format!("RemoveExistingProducts: {} (registration only)", p));
+            let up = host.reg_get(HKLM, &format!("{}\\{}", PRODUCTS, p), "UpgradeCode").map_or(String::new(), |v| v.text());
+            unadvertise(host, &p, &up);
             host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, p));
             if se.views {

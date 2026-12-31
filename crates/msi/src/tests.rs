@@ -529,7 +529,8 @@ fn x64_package() {
     table(&mut db, "Property", "`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL", "`Property`", &[
         "'ProductCode', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F64}'",
         "'ProductName', 'rs2 x64 Test'",
-        "'ProductVersion', '1.0.0'",
+        "'ProductVersion', '1.2.3'",
+        "'UpgradeCode', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F68}'",
         "'Manufacturer', 'rs2'",
         "'ProductLanguage', '1033'",
         "'ALLUSERS', '1'",
@@ -645,7 +646,15 @@ fn x64_package() {
     // Add/Remove Programs: an x64 package's entry is in the installer's own view.
     let un = |h: &TestHost| h.reg.keys().filter(|k| k.1.contains("\\uninstall\\")).map(|k| k.0).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(un(&h).into_iter().collect::<Vec<_>>(), [host::HKLM]);
+    // Windows Installer's own keys, where other programs look.
+    let (product, upgrade) = ("11C0A7C5B2E255C4B9E1A0C5D1E2F346", "11C0A7C5B2E255C4B9E1A0C5D1E2F386");
+    let adv = |h: &TestHost, k: &str, n: &str| h.reg.get(&(host::HKLM, format!("software\\classes\\installer\\{k}").to_lowercase(), n.to_lowercase())).cloned();
+    assert_eq!(adv(&h, &format!("Products\\{product}"), "ProductName"), Some(host::RegVal::Sz("rs2 x64 Test".into())));
+    assert_eq!(adv(&h, &format!("Products\\{product}"), "Version"), Some(host::RegVal::Dword(0x0102_0003)));
+    assert_eq!(adv(&h, &format!("Products\\{product}"), "Assignment"), Some(host::RegVal::Dword(1)));
+    assert_eq!(adv(&h, &format!("UpgradeCodes\\{upgrade}"), product), Some(host::RegVal::Sz(String::new())));
     assert_eq!(run(&mut h, &[("REMOVE".into(), "ALL".into())]), 0);
+    assert!(!h.reg.keys().any(|k| k.1.contains("classes\\installer")), "{:?}", h.reg.keys().filter(|k| k.1.contains("installer")).collect::<Vec<_>>());
     assert!(!exe.exists() && !txt.exists() && !lnk.exists(), "log {:?}", h.log);
     assert_eq!((val(&h, r64, "view"), val(&h, r32, "view")), (None, None));
     assert!(un(&h).is_empty());
