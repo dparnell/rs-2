@@ -16,12 +16,13 @@ use alloc::vec::Vec;
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use nvhw::boot::StaticInfo;
+use nvhw::chip::Family;
 use nvhw::disp;
 use nvhw::fw::PAGE;
 use nvhw::mmu::{self, AddressSpace, Place, Tables};
 use nvhw::push::{self, Push};
 use nvhw::ranges::Ranges;
-use nvhw::rm::{self, ContextBuffer, Engine, Promoted};
+use nvhw::rm::{self, ContextBuffer, Engine, Generation, Promoted};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::gpu3d::{self, *};
 use rs2_ddk::sync::{Mutex, MutexGuard, SpinLock};
@@ -41,13 +42,12 @@ const SUBDEVICE: u32 = 0x5d1d_0000;
 const SPACE: u32 = 0x90f1_0000;
 /// These with the channel's number.
 const CHANNEL: u32 = 0xf1f0_0000;
-const OBJECTS: [(u32, u32); 4] = [(0x3d00_0000, rm::THREE_D), (0xc000_0000, rm::COMPUTE), (0x4000_0000, rm::INLINE), (0x2d00_0000, rm::TWO_D)];
+const OBJECTS: [u32; 4] = [0x3d00_0000, 0xc000_0000, 0x4000_0000, 0x2d00_0000];
 const COPY: u32 = 0xcab5_0000;
 /// Channels' numbers in their engine's list, beyond any of GSP-RM's own.
 const NUMBERS: core::ops::Range<u32> = 33..33 + 255;
 
-/// The window on video memory in BAR 0: its 64 KB steps, its place.
-const WINDOW: u32 = 0x10_fd40;
+/// The window on video memory in BAR 0.
 const WINDOW_AT: u32 = 0x70_0000;
 
 /// Above the programs' addresses: what all graphics channels share, then
@@ -207,6 +207,7 @@ pub struct Card {
     pub name: String,
     pub info: StaticInfo,
     about: NvidiaInfo,
+    kind: &'static Generation,
     gsp: Mutex<Gsp>,
     graphics: Engine,
     copy: Engine,
@@ -264,7 +265,7 @@ impl Card {
     /// Ask GSP-RM about the card, and have the graphics engine set up its
     /// context once.
     pub fn new(mut gsp: Gsp, info: StaticInfo, mut about: NvidiaInfo) -> crate::gsp::Result<Card> {
-        let (io, name) = (gsp.io(), gsp.name().to_string());
+        let (io, name, kind) = (gsp.io(), gsp.name().to_string(), gsp.kind());
         client(&mut gsp, CLIENT)?;
         let mut all = Vec::new();
         loop {
@@ -306,14 +307,15 @@ impl Card {
         about.tpcs = tpcs;
         about.memory = info.memory;
         about.usable = len;
-        about.graphics = [rm::THREE_D, rm::COMPUTE, rm::INLINE, rm::TWO_D, if graphics_copy.is_some() { rm::COPY } else { 0 }, 0];
-        about.copy = [rm::COPY, 0];
+        about.graphics = [kind.three_d, kind.compute, kind.inline, rm::TWO_D, if graphics_copy.is_some() { kind.copy } else { 0 }, 0];
+        about.copy = [kind.copy, 0];
         about.name.iter_mut().zip(info.name.bytes()).take(63).for_each(|(c, b)| *c = b);
         let card = Card {
             io,
             name,
             info,
             about,
+            kind,
             gsp: Mutex::new(gsp),
             graphics,
             copy,
@@ -360,6 +362,20 @@ impl Card {
             }
             Err(e) => log!("nvgpu {}: outputs: {e}", self.name),
         }
+    }
+
+    pub fn family(&self) -> Family {
+        self.gsp.lock().family()
+    }
+
+    /// Write the beginning of the display engine's own memory.
+    pub fn display_memory(&self, words: &[u32]) -> Option<()> {
+        let memory = self.display_memory.lock();
+        let at = memory.as_ref()?.at();
+        words.iter().enumerate().for_each(|(i, &v)| self.with_window(at + i as u64 * 4, |io, reg| io.w(reg, v)));
+        // Read back: it is there before the engine is told of it.
+        self.with_window(at, |io, reg| io.r(reg));
+        Some(())
     }
 
     pub fn gsp(&self) -> MutexGuard<'_, Gsp> {
@@ -462,7 +478,7 @@ impl Card {
     /// follows on its page.
     pub fn with_window<T>(&self, at: u64, f: impl FnOnce(Mmio, u32) -> T) -> T {
         let _w = self.window.lock();
-        self.io.w(WINDOW, (at >> 16) as u32);
+        self.io.w(self.kind.window, (at >> 16) as u32);
         f(self.io, WINDOW_AT + (at & 0xffff) as u32)
     }
 
@@ -501,12 +517,12 @@ impl Card {
         self.check()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let client = CLIENT | (id as u32 & 0xffff);
-        let tables = AddressSpace::new(Pages::default()).map_err(|_| GPU_E_NO_MEMORY)?;
+        let tables = AddressSpace::new(Pages::default(), self.kind.tables).map_err(|_| GPU_E_NO_MEMORY)?;
         fence(Ordering::SeqCst);
         let mut g = self.gsp.lock();
         let made = self::client(&mut g, client).and_then(|()| {
             g.alloc(client, DEVICE, SPACE, rm::ADDRESS_SPACE, &rm::address_space_params())?;
-            g.call(rm::SET_PAGE_DIRECTORY, &rm::page_directory(client, DEVICE, SPACE, tables.root), 5000)
+            g.call(rm::SET_PAGE_DIRECTORY, &rm::page_directory(client, DEVICE, SPACE, tables.root, self.kind.tables), 5000)
         });
         if let Err(e) = made {
             if g.free(client, client, client).is_err() {
@@ -668,18 +684,18 @@ impl Card {
         let promoted = if graphics { Some(self.context(c)?) } else { None };
         let mut g = self.gsp.lock();
         let r = (|| {
-            g.alloc(client, DEVICE, object, rm::CHANNEL, &p)?;
+            g.alloc(client, DEVICE, object, self.kind.channel, &p)?;
             g.control(client, object, rm::BIND, &rm::bind_params(engine.kind))?;
             g.control(client, object, rm::SCHEDULE, &rm::schedule_params())?;
             if let Some(buffers) = promoted {
                 let p = rm::promote_params(client, object, &buffers).map_err(|e| format!("context: {e:?}"))?;
                 g.control(client, SUBDEVICE, rm::PROMOTE_CONTEXT, &p)?;
-                for (name, class) in OBJECTS {
+                for (name, class) in OBJECTS.into_iter().zip(self.about.graphics) {
                     g.alloc(client, object, name | c.number, class, &[])?;
                 }
             }
             if let Some(e) = if graphics { self.graphics_copy } else { Some(engine) } {
-                g.alloc(client, object, COPY | c.number, rm::COPY, &rm::copy_params(e.kind))?;
+                g.alloc(client, object, COPY | c.number, self.kind.copy, &rm::copy_params(e.kind))?;
             }
             Ok(())
         })();
@@ -689,10 +705,10 @@ impl Card {
         // Which engines there are; that they answer shows the channel works.
         let mut p = Push::default();
         if graphics {
-            p.use_graphics();
+            p.use_graphics(self.kind);
         }
         if !graphics || self.graphics_copy.is_some() {
-            p.use_copy();
+            p.use_copy(self.kind);
         }
         assert!(p.0.len() * 4 <= PAGE);
         p.0.iter().enumerate().for_each(|(i, &v)| w32(&c.own, BEGIN + i * 4, v));
@@ -836,7 +852,7 @@ impl Card {
         fence(Ordering::SeqCst);
         w32(&c.own, USER + rm::GP_PUT, (r.put % ENTRIES) as u32);
         fence(Ordering::SeqCst);
-        self.io.w(rm::DOORBELL, rm::doorbell(c.number, c.runlist));
+        self.io.w(rm::DOORBELL, rm::doorbell(self.kind, c.number, c.runlist));
         Ok(c.id << WORK_BITS | work)
     }
 

@@ -3,6 +3,8 @@
 
 use alloc::vec::Vec;
 
+use crate::chip::Family;
+use crate::mmu::Version;
 use crate::{rd32, Error, Result};
 
 /// Functions in the rings.
@@ -18,15 +20,57 @@ pub const CLIENT: u32 = 0;
 pub const DEVICE: u32 = 0x80;
 pub const SUBDEVICE: u32 = 0x2080;
 pub const ADDRESS_SPACE: u32 = 0x90f1;
-/// Blackwell's (GB20x) channel and copy engine.
-pub const CHANNEL: u32 = 0xca6f;
-pub const COPY: u32 = 0xcab5;
-/// Blackwell's (GB20x) graphics engine: 3D, compute, memory from commands,
-/// and Fermi's 2D.
-pub const THREE_D: u32 = 0xce97;
-pub const COMPUTE: u32 = 0xcec0;
-pub const INLINE: u32 = 0xcd40;
+/// Fermi's 2D engine, which all have.
 pub const TWO_D: u32 = 0x902d;
+
+/// What differs from one family to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generation {
+    /// Classes: a channel, the copy engine, and the graphics engine's 3D,
+    /// compute and memory from commands.
+    pub channel: u32,
+    pub copy: u32,
+    pub three_d: u32,
+    pub compute: u32,
+    pub inline: u32,
+    /// Bits that go with every [`doorbell`].
+    pub doorbell: u32,
+    /// The register that moves the window on video memory in BAR 0, in
+    /// 64 KB steps.
+    pub window: u32,
+    pub tables: Version,
+}
+
+const BLACKWELL: Generation = Generation {
+    channel: 0xca6f,
+    copy: 0xcab5,
+    three_d: 0xce97,
+    compute: 0xcec0,
+    inline: 0xcd40,
+    doorbell: 1 << 30,
+    window: 0x10_fd40,
+    tables: Version::V3,
+};
+
+const ADA: Generation = Generation {
+    channel: 0xc56f,
+    copy: 0xc7b5,
+    three_d: 0xc997,
+    compute: 0xc9c0,
+    inline: 0xa140,
+    doorbell: 0,
+    window: 0x1700,
+    tables: Version::V2,
+};
+
+/// `None`: GSP-RM is not started on this family.
+pub fn generation(f: Family) -> Option<&'static Generation> {
+    match f {
+        Family::Ada => Some(&ADA),
+        Family::Blackwell => Some(&BLACKWELL),
+        Family::Turing | Family::Ampere => None,
+    }
+}
 
 /// Requests, each to the object named.
 pub const ENGINES: u32 = 0x2080_1112; // subdevice
@@ -107,12 +151,12 @@ pub fn address_space_params() -> Vec<u8> {
 }
 
 /// `rpc_set_page_directory`: the topmost table, in system memory.
-pub fn page_directory(client: u32, device: u32, space: u32, root: u64) -> Vec<u8> {
+pub fn page_directory(client: u32, device: u32, space: u32, root: u64, version: Version) -> Vec<u8> {
     let mut m = alloc::vec![0; 48];
     put(&mut m, 0, client);
     put(&mut m, 4, device);
     put64(&mut m, 16, root);
-    put(&mut m, 24, crate::mmu::TOP);
+    put(&mut m, 24, version.top());
     // System memory, coherent; for all channels.
     put(&mut m, 28, 1 | 1 << 3);
     put(&mut m, 32, space);
@@ -331,8 +375,8 @@ pub fn copy_params(engine: u32) -> Vec<u8> {
 /// `NV_VIRTUAL_FUNCTION_DOORBELL` and what is written there when a
 /// channel has new work.
 pub const DOORBELL: u32 = 0xbb_0090;
-pub fn doorbell(channel: u32, runlist: u32) -> u32 {
-    1 << 30 | (runlist & 0x7f) << 16 | channel & 0xfff
+pub fn doorbell(g: &Generation, channel: u32, runlist: u32) -> u32 {
+    g.doorbell | (runlist & 0x7f) << 16 | channel & 0xfff
 }
 
 /// The GPU's time in nanoseconds: low part, high part.
@@ -373,14 +417,14 @@ mod tests {
 
     #[test]
     fn messages() {
-        let m = alloc(1, 2, 3, COPY, &copy_params(11));
+        let m = alloc(1, 2, 3, BLACKWELL.copy, &copy_params(11));
         assert_eq!((m.len(), rd32(&m, 12), rd32(&m, 20), rd32(&m, 36)), (40, Ok(0xcab5), Ok(8), Ok(11)));
         let m = control(1, 2, SCHEDULE, &schedule_params());
         assert_eq!((m.len(), rd32(&m, 16)), (26, Ok(2)));
         assert_eq!(controlled(&m).unwrap(), (0, &[1u8, 0][..]));
-        let m = page_directory(1, 2, 3, 0x1_2345_6000);
+        let m = page_directory(1, 2, 3, 0x1_2345_6000, Version::V3);
         assert_eq!((rd32(&m, 16), rd32(&m, 20), rd32(&m, 24), rd32(&m, 28), rd32(&m, 32)), (Ok(0x2345_6000), Ok(1), Ok(2), Ok(9), Ok(3)));
-        assert_eq!(doorbell(33, 5), 0x4005_0021);
+        assert_eq!((doorbell(&BLACKWELL, 33, 5), doorbell(&ADA, 33, 5)), (0x4005_0021, 0x0005_0021));
     }
 
     #[test]

@@ -1,6 +1,8 @@
-//! Starting GSP-RM on Blackwell and ending it (docs/NVIDIA.md, stage 3): the FSP checks and starts NVIDIA's `fmc` on the GSP, that
-//! sets up the protected memory and starts GSP-RM, which then answers in
-//! the message rings. With `nvgsp` on the kernel command line, on a thread
+//! Starting GSP-RM and ending it (docs/NVIDIA.md, stages 2 and 3). On
+//! Blackwell the FSP checks and starts NVIDIA's `fmc` on the GSP, that sets
+//! up the protected memory and starts GSP-RM; on Ada the CPU runs FWSEC
+//! and the Booter for that ([`nvhw::ada`]). GSP-RM then answers in the
+//! message rings. With `nvgsp` on the kernel command line, on a thread
 //! of its own once the firmware files can be read.
 
 use alloc::format;
@@ -9,10 +11,14 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use nvhw::ada::{self, Program};
 use nvhw::boot::{self, Card, Pieces};
+use nvhw::chip::Family;
+use nvhw::falcon::{self, Fault, Image, Order, Regs};
 use nvhw::fw::{self, Radix3, PAGE};
 use nvhw::msgq::{self, Message, Queue, Shared};
-use nvhw::rm::{self, ChannelError};
+use nvhw::rm::{self, ChannelError, Generation};
+use nvhw::vbios::Vbios;
 use nvhw::{fsp, is_error, layout};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::{log, pci, time};
@@ -109,31 +115,98 @@ fn place(b: &[u8]) -> Result<Dma> {
 
 struct Files {
     gsp: Vec<u8>,
-    fmc: Vec<u8>,
     bootloader: Vec<u8>,
+    first: First,
+}
+
+/// What starts GSP-RM.
+enum First {
+    Fmc(Vec<u8>),
+    Booter { load: Vec<u8>, unload: Vec<u8>, scrubber: Vec<u8> },
 }
 
 /// The firmware, from `\RS2\FIRMWARE\NVIDIA` of the first drive with it.
-fn files() -> Result<Files> {
+fn files(family: Family) -> Result<Files> {
+    let ada = family == Family::Ada;
+    let (key, boot) = if ada { ("LOADADA.BIN", "BOOTADA.BIN") } else { ("FMC570.BIN", "BOOT570.BIN") };
     let end = time::uptime_ms() + 60_000;
     loop {
         for drive in 'C'..='Z' {
             let read = |n: &str| rs2_ddk::fs::read(&format!("{drive}:\\RS2\\FIRMWARE\\NVIDIA\\{n}"));
-            let Some(fmc) = read("FMC570.BIN") else { continue };
+            let need = |n: &str| read(n).ok_or_else(|| format!("{n} is not there"));
+            let Some(first) = read(key) else { continue };
             log!("nvgpu: firmware from {drive}:\\RS2\\FIRMWARE\\NVIDIA");
-            let bootloader = read("BOOT570.BIN").ok_or("BOOT570.BIN is not there")?;
+            let first = if ada { First::Booter { load: first, unload: need("UNLDADA.BIN")?, scrubber: need("SCRBADA.BIN")? } } else { First::Fmc(first) };
+            let bootloader = need(boot)?;
             let gsp = read("GSP570.BIN").ok_or("GSP570.BIN is not there, or too little memory for it")?;
-            return Ok(Files { gsp, fmc, bootloader });
+            return Ok(Files { gsp, bootloader, first });
         }
         if time::uptime_ms() >= end {
-            return Err("no drive has \\RS2\\FIRMWARE\\NVIDIA\\FMC570.BIN".into());
+            return Err(format!("no drive has \\RS2\\FIRMWARE\\NVIDIA\\{key}"));
         }
         time::sleep_ms(500);
     }
 }
 
+/// The start and the end of it, with all in memory.
+enum Way {
+    /// The message for the FSP, and where the FMC's parameters are.
+    Fsp { message: Vec<u32>, params: u64 },
+    Booter(alloc::boxed::Box<Booter>),
+}
+
+struct Booter {
+    frts: Program,
+    sb: Program,
+    scrubber: Program,
+    load: Program,
+    unload: Program,
+    places: layout::Places,
+    meta: u64,
+    areas: u64,
+    version: u32,
+}
+
+fn fault(f: Fault) -> String {
+    format!("{}: {} ({:08x})", f.who, f.what, f.value)
+}
+
+impl Regs for Mmio {
+    fn r(&self, reg: u32) -> u32 {
+        Mmio::r(self, reg)
+    }
+    fn w(&self, reg: u32, v: u32) {
+        Mmio::w(self, reg, v);
+    }
+    fn pause(&self, us: u32) {
+        if us >= 1000 {
+            return time::sleep_ms(us.div_ceil(1000).into());
+        }
+        let end = rs2_ddk::kernel::rdtsc() + u64::from(us) * rs2_ddk::kernel::tsc_per_ms() / 1000;
+        while rs2_ddk::kernel::rdtsc() < end {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// The card as `lib.rs` found it.
+pub struct Found {
+    pub family: Family,
+    pub kind: &'static Generation,
+    pub about: rs2_ddk::NvidiaInfo,
+    pub fb_mb: u32,
+    /// Where FRTS goes, and the VBIOS with FWSEC: for the Booter's way.
+    pub layout: Option<layout::Layout>,
+    pub rom: Vec<u8>,
+}
+
 pub struct Gsp {
     io: Mmio,
+    family: Family,
+    kind: &'static Generation,
+    way: Way,
+    /// The start has begun: there is something to end.
+    begun: bool,
     name: String,
     queue: Queue<Rings>,
     logs: Vec<Dma>,
@@ -143,17 +216,17 @@ pub struct Gsp {
     _memory: Vec<Dma>,
 }
 
-pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32, about: rs2_ddk::NvidiaInfo) {
-    let files = match files() {
+pub fn run(d: pci::Device, name: String, io: Mmio, found: Found) {
+    let files = match files(found.family) {
         Ok(f) => f,
         Err(e) => return log!("nvgpu {name}: GSP-RM not started: {e}"),
     };
     let command = d.read16(4);
     d.write16(4, command | MASTER | NO_INTX);
     let began = time::uptime_ms();
-    let r = Gsp::prepare(&d, &name, io, fb_mb, &files).and_then(|(mut g, message, params)| {
+    let r = Gsp::prepare(&d, &name, io, &found, &files).and_then(|mut g| {
         drop(files);
-        let info = g.start(&message, params).and_then(|()| g.describe(began));
+        let info = g.start().and_then(|()| g.describe(began));
         let info = info.inspect_err(|_| {
             // GSP-RM may run all the same.
             if let Err(e) = g.stop() {
@@ -162,7 +235,7 @@ pub fn run(d: pci::Device, name: String, io: Mmio, fb_mb: u32, about: rs2_ddk::N
             g.report();
             quiet(&d);
         })?;
-        Running::new(g, info, about).inspect_err(|_| quiet(&d))
+        Running::new(g, info, found.about).inspect_err(|_| quiet(&d))
     });
     let card = match r {
         Ok(c) => Arc::new(c),
@@ -227,18 +300,17 @@ fn quiet(d: &pci::Device) {
 }
 
 impl Gsp {
-    /// All the card is given, in memory; the FSP's message; where the
-    /// FMC's parameters are.
-    fn prepare(d: &pci::Device, name: &str, io: Mmio, fb_mb: u32, f: &Files) -> Result<(Gsp, Vec<u32>, u64)> {
+    /// All the card is given, in memory.
+    fn prepare(d: &pci::Device, name: &str, io: Mmio, found: &Found, f: &Files) -> Result<Gsp> {
         let bad = |what: &'static str| move |e: nvhw::Error| format!("{what}: {e:?}");
         let version = fw::section(&f.gsp, ".fwversion").map_err(bad("GSP570.BIN"))?;
         if version != b"570.144\0" {
             return Err("GSP570.BIN is not release 570.144".into());
         }
         let image = fw::section(&f.gsp, ".fwimage").map_err(bad("GSP570.BIN"))?;
-        let signature = fw::section(&f.gsp, ".fwsignature_gb20x").map_err(bad("GSP570.BIN"))?;
-        let fmc = fw::fmc(&f.fmc).map_err(bad("FMC570.BIN"))?;
-        let bl = fw::bootloader(&f.bootloader).map_err(bad("BOOT570.BIN"))?;
+        let signature = if found.family == Family::Ada { ".fwsignature_ad10x" } else { ".fwsignature_gb20x" };
+        let signature = fw::section(&f.gsp, signature).map_err(bad("GSP570.BIN"))?;
+        let bl = fw::bootloader(&f.bootloader).map_err(bad("GSP-RM's boot loader"))?;
 
         let mut memory = Vec::new();
         let mut pages = Vec::new();
@@ -272,7 +344,7 @@ impl Gsp {
             // The PCI Express capability's link capabilities.
             link: d.find_cap(0x10).map_or(0, |c| d.read(c + 12)),
         };
-        queue.send(msgq::SET_SYSTEM_INFO, &boot::system_info(&card)).map_err(bad("system information"))?;
+        queue.send(msgq::SET_SYSTEM_INFO, &boot::system_info(&card, found.family.boot_path())).map_err(bad("system information"))?;
         queue.send(msgq::SET_REGISTRY, &boot::registry()).map_err(bad("registry"))?;
 
         let mut keep = |b: &[u8]| -> Result<u64> {
@@ -294,21 +366,74 @@ impl Gsp {
             signature: keep(signature)?,
             signature_size: signature.len() as u64,
         };
-        let meta = keep(&boot::wpr_meta(&pieces, fb_mb))?;
-        let params = keep(&boot::fmc_params(meta, areas))?;
-        let message = fsp::chain_of_trust(&fmc, keep(fmc.image)?, params, boot::frts_offset(), boot::FRTS_SIZE);
-        let message = fsp::packet(fsp::COT, &message).map_err(bad("the FSP's message"))?;
+        let way = match &f.first {
+            First::Fmc(fmc) => {
+                let fmc = fw::fmc(fmc).map_err(bad("FMC570.BIN"))?;
+                let meta = keep(&boot::wpr_meta(&pieces, found.fb_mb))?;
+                let params = keep(&boot::fmc_params(meta, areas))?;
+                let message = fsp::chain_of_trust(&fmc, keep(fmc.image)?, params, boot::frts_offset(), boot::FRTS_SIZE);
+                Way::Fsp { message: fsp::packet(fsp::COT, &message).map_err(bad("the FSP's message"))?, params }
+            }
+            First::Booter { load, unload, scrubber } => {
+                let l = found.layout.as_ref().ok_or("the card's memory is not understood")?;
+                let heap = boot::heap(found.fb_mb, found.family.boot_path());
+                let places = layout::places(l, pieces.gsp_size, pieces.bootloader_size, heap).map_err(bad("places in video memory"))?;
+                let bios = Vbios::parse(&found.rom).map_err(bad("VBIOS"))?;
+                let fwsec = bios.fwsec(found.family.fwsec_version()).map_err(bad("FWSEC"))?;
+                let fuse = |reg| io.r(reg);
+                let mut program = |image: Image| -> Result<Program> {
+                    let at = keep(&image.bytes)?;
+                    Ok(Program { image, at })
+                };
+                let frts = Order::Frts(places.frts, places.frts_size);
+                Way::Booter(alloc::boxed::Box::new(Booter {
+                    frts: program(Image::fwsec(&found.rom, &fwsec, frts, fuse).map_err(bad("FWSEC for FRTS"))?)?,
+                    sb: program(Image::fwsec(&found.rom, &fwsec, Order::Sb, fuse).map_err(bad("FWSEC for the end"))?)?,
+                    scrubber: program(Image::booter("scrubber", scrubber, fuse).map_err(bad("SCRBADA.BIN"))?)?,
+                    load: program(Image::booter("Booter (load)", load, fuse).map_err(bad("LOADADA.BIN"))?)?,
+                    unload: program(Image::booter("Booter (unload)", unload, fuse).map_err(bad("UNLDADA.BIN"))?)?,
+                    meta: keep(&boot::wpr_meta_at(&pieces, &places))?,
+                    places,
+                    areas,
+                    version: bl.version,
+                }))
+            }
+        };
         memory.push(table);
         log!("nvgpu {name}: GSP-RM 570.144, {} KB in {} blocks, is in memory", image.len() >> 10, image.len().div_ceil(BLOCK));
-        Ok((Gsp { io, name: name.into(), queue, logs, errors: Vec::new(), _memory: memory }, message, params))
+        let (family, kind) = (found.family, found.kind);
+        Ok(Gsp { io, family, kind, way, begun: false, name: name.into(), queue, logs, errors: Vec::new(), _memory: memory })
     }
 
-    fn start(&mut self, message: &[u32], params: u64) -> Result<()> {
+    fn start(&mut self) -> Result<()> {
         let io = self.io;
-        let name = &self.name;
         if layout::wpr2(io.r(layout::WPR2_LO), io.r(layout::WPR2_HI)).is_some() {
             return Err("WPR2 is set: GSP-RM was started before; the card needs a reset".into());
         }
+        self.begun = true;
+        let name = &self.name;
+        match &self.way {
+            Way::Fsp { message, params } => self.start_by_fsp(message, *params)?,
+            Way::Booter(b) => {
+                log!("nvgpu {name}: {:x?}", b.places);
+                let s = ada::Start { frts: &b.frts, scrubber: &b.scrubber, load: &b.load, meta: b.meta, areas: b.areas, version: b.version };
+                ada::start(&io, &s, &b.places, |what| log!("nvgpu {name}: {what}")).map_err(fault)?;
+            }
+        }
+        log!("nvgpu {name}: the GSP runs ({:08x}); waiting for GSP-RM", io.r(boot::CPUCTL));
+        if let Some((a, b)) = layout::wpr2(io.r(layout::WPR2_LO), io.r(layout::WPR2_HI)) {
+            log!("nvgpu {name}: WPR2 is {a:#x} to {b:#x}");
+        }
+        io.w(boot::DOORBELL, 0);
+        let m = self.expect(msgq::INIT_DONE, 20_000)?;
+        if m.result != 0 {
+            return Err(format!("GSP-RM's start ended with {:#x}", m.result));
+        }
+        Ok(())
+    }
+
+    fn start_by_fsp(&self, message: &[u32], params: u64) -> Result<()> {
+        let (io, name) = (self.io, &self.name);
         if !wait(5000, || io.r(layout::FSP_BOOT) == 0xff) {
             return Err(format!("the FSP is not ready ({:08x})", io.r(layout::FSP_BOOT)));
         }
@@ -365,15 +490,6 @@ impl Gsp {
         if is_error(cpu) || cpu & boot::ACTIVE == 0 {
             return Err(format!("the GSP does not run ({cpu:08x})"));
         }
-        log!("nvgpu {name}: the GSP runs ({cpu:08x}); waiting for GSP-RM");
-        if let Some((a, b)) = layout::wpr2(io.r(layout::WPR2_LO), io.r(layout::WPR2_HI)) {
-            log!("nvgpu {name}: WPR2 is {a:#x} to {b:#x}");
-        }
-        io.w(boot::DOORBELL, 0);
-        let m = self.expect(msgq::INIT_DONE, 20_000)?;
-        if m.result != 0 {
-            return Err(format!("GSP-RM's start ended with {:#x}", m.result));
-        }
         Ok(())
     }
 
@@ -413,13 +529,27 @@ impl Gsp {
                 let what = if m.function == msgq::NOCAT_RECORD { "record" } else { "PMU" };
                 log!("nvgpu {name}: GSP-RM {what}: {}", msgq::texts(&m.data).join(" | "));
             }
-            msgq::RUN_SEQUENCER => log!("nvgpu {name}: GSP-RM wants register writes from the CPU: NOT DONE"),
+            msgq::RUN_SEQUENCER => match &self.way {
+                Way::Booter(b) => match ada::sequence(&self.io, &m.data, b.areas, b.version) {
+                    Ok(()) => log!("nvgpu {name}: GSP-RM's list of register writes is done"),
+                    Err(f) => log!("nvgpu {name}: GSP-RM's list of register writes FAILED: {}", fault(f)),
+                },
+                Way::Fsp { .. } => log!("nvgpu {name}: GSP-RM wants register writes from the CPU: NOT DONE"),
+            },
             f => log!("nvgpu {name}: GSP-RM event {f:#x}, {} bytes", m.data.len()),
         }
     }
 
     pub fn io(&self) -> Mmio {
         self.io
+    }
+
+    pub fn family(&self) -> Family {
+        self.family
+    }
+
+    pub fn kind(&self) -> &'static Generation {
+        self.kind
     }
 
     pub fn name(&self) -> &str {
@@ -488,13 +618,21 @@ impl Gsp {
         Ok(i)
     }
 
-    /// GSP-RM ends, and the FMC gives its memory back.
+    /// GSP-RM ends, and the FMC or the Booter gives its memory back.
     pub fn stop(&mut self) -> Result<()> {
-        if !self.queue.linked() {
-            return Err("GSP-RM never came up, so it cannot be ended".into());
+        if !self.begun {
+            return Err("nothing was started".into());
         }
-        self.call(msgq::UNLOADING, &boot::unloading(), 5000)?;
+        let up = self.queue.linked();
+        let told = if up { self.call(msgq::UNLOADING, &boot::unloading(), 5000).map(|_| ()) } else { Err("GSP-RM never came up".into()) };
         let io = self.io;
+        if let Way::Booter(b) = &self.way {
+            // Also after a start that failed half way.
+            ada::stop(&io, &ada::Stop { sb: &b.sb, unload: &b.unload }, told.is_ok()).map_err(fault)?;
+            log!("nvgpu {}: GSP-RM has ended, WPR2 free ({:08x})", self.name, io.r(layout::WPR2_HI));
+            return if up { told } else { Ok(()) };
+        }
+        told?;
         if !wait(5000, || !is_error(io.r(boot::CPUCTL)) && io.r(boot::CPUCTL) & boot::HALTED != 0) {
             return Err(format!("the GSP does not stop ({:08x})", io.r(boot::CPUCTL)));
         }
@@ -515,8 +653,16 @@ impl Gsp {
             io.r(layout::WPR2_LO),
             io.r(layout::WPR2_HI)
         );
-        let s: Vec<u32> = (0..4).map(|i| io.r(fsp::SCRATCH + i * 4)).collect();
-        log!("nvgpu {name}: FSP {s:08x?}");
+        match self.way {
+            Way::Fsp { .. } => {
+                let s: Vec<u32> = (0..4).map(|i| io.r(fsp::SCRATCH + i * 4)).collect();
+                log!("nvgpu {name}: FSP {s:08x?}");
+            }
+            Way::Booter(_) => {
+                let s = [falcon::MAILBOX0, falcon::MAILBOX1, falcon::CPU].map(|r| falcon::SEC2.r(&io, r));
+                log!("nvgpu {name}: SEC2's mailboxes and state {s:08x?}, FWSEC's results {:08x} {:08x}", io.r(ada::FRTS_ERROR), io.r(ada::SB_ERROR));
+            }
+        }
         for (l, n) in self.logs.iter().zip(boot::LOGS) {
             // SAFETY: the block's first dword; the card writes to it.
             let count = unsafe { l.ptr(0).cast::<u32>().read_volatile() };

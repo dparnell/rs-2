@@ -1,10 +1,12 @@
 # NVIDIA GPUs (RTX 40 and 50)
 
-Status: all stages but 2. On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
+Status: all stages are built; on an RTX 40 **nothing has run yet** (stage 2
+and what differs after it are written from NVIDIA's and nouveau's sources and
+tested without the card, see [RTX 40](#rtx-40-ada-not-run-yet)). On an RTX 5070 Laptop Vulkan (Mesa's NVK) and
 OpenGL 4.6 (Zink on it) run on the card, in PM windows and full screen with
 page flips, and the card's own output can be the screen (2026-12-31, see
 [Results](#results)), with `nvgsp` on the kernel command line. A 4K monitor
-on DisplayPort is found and driven. No RTX 40 has been tried; see also
+on DisplayPort is found and driven. See also
 [what is open about the screen](#open-about-the-screen).
 Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
 RTX 50 (Blackwell).
@@ -42,7 +44,7 @@ So the driver is rs2's own, as IGFX is:
 
 | Part | What |
 |---|---|
-| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages, page tables, a channel's commands. Tested on the host |
+| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout, firmware files, the FSP's and GSP-RM's messages, page tables, a channel's commands, and the whole start and end on Ada (`falcon.rs`, `ada.rs`). Tested on the host |
 | `modules/nvgpu` | `NVGPU.KMD`: registers, memory for the card, interrupts, the GPU3D class |
 | `kernel/src/api/gpu_nouveau.rs` | The part of nouveau's DRM interface NVK calls, on RS2API 710-712 (the requests are listed at its top) |
 | `NVKVK.DLL` | Mesa's NVK (`userland64/mesa`), which VULKAN.DLL loads when Rs2GpuOpen gives an NVIDIA handle (`RS2_VULKAN=nvidia` to insist) |
@@ -67,12 +69,14 @@ looks on each drive from C: on for `\RS2\FIRMWARE\NVIDIA` with, unpacked:
 
 | File | From |
 |---|---|
-| `GSP570.BIN` | `gsp-570.144.bin` |
-| `FMC570.BIN` | `fmc-570.144.bin` |
-| `BOOT570.BIN` | `bootloader-570.144.bin` |
+| `GSP570.BIN` | `gsp-570.144.bin`, for both |
+| `FMC570.BIN`, `BOOT570.BIN` | Blackwell's `fmc-570.144.bin`, `bootloader-570.144.bin` |
+| `LOADADA.BIN`, `UNLDADA.BIN` | Ada's `booter_load-570.144.bin`, `booter_unload-570.144.bin` |
+| `SCRBADA.BIN`, `BOOTADA.BIN` | Ada's `scrubber-570.144.bin`, `bootloader-570.144.bin` |
 
 `RS2_NVIDIA_FW=DIR cargo xtask iso ...` puts them, and the licence, on a
-test ISO; `DIR` has the unpacked files under their own names.
+test ISO; `DIR` has the unpacked files under their own names, Ada's in
+`DIR/ad102`.
 
 ## How the two generations start
 
@@ -86,11 +90,54 @@ test ISO; `DIR` has the unpacked files under their own names.
 
 After that both are the same: message queues, then GSP-RM's objects.
 
+## RTX 40 (Ada): not run yet
+
+The start is in `crates/nvhw/src/ada.rs`, in the order of NVIDIA's
+`kgspBootstrap_TU102` and `kgspTeardown_TU102`:
+
+1. The card's own start-up has to be finished, WPR2 not set.
+2. FWSEC, taken from the VBIOS, with the signature the card's fuses ask for
+   and the order "FRTS", runs on the GSP. WPR2 must then be where it was told.
+3. The GSP is reset into its RISC-V core and given the memory areas' address.
+4. If the memory is not cleared yet, the scrubber runs on SEC2.
+5. The Booter runs on SEC2 with the description of where all goes.
+6. While GSP-RM starts it sends lists of register writes the CPU has to do,
+   among them its own processor's restart (`ada::sequence`).
+
+The end: GSP-RM is told and says goodbye, FWSEC with the order "SB", the
+Booter's other half, WPR2 is free. The same after a start that failed half way.
+
+What else differs, by family in `rm::generation` and `evo::engine`:
+
+| | Ada | Blackwell |
+|---|---|---|
+| Page tables | version 2, 49 address bits | version 3, 57 |
+| Classes: channel, copy, 3D, compute | `c56f`, `c7b5`, `c997`, `c9c0` | `ca6f`, `cab5`, `ce97`, `cec0` |
+| Work is announced with | channel, run list | the same and bit 30 |
+| The window on video memory | register `0x1700` | `0x10fd40` |
+| Display commands name memory by | a context: an entry in the display engine's own memory, and a place in it | an address |
+| One head's commands to the next's | `0x400` | `0x800` |
+
+Tested without a card:
+
+- `cargo test -p nvhw` has a stand-in for the card (`ada/tests.rs`) that
+  goes through start and end twice, panics when it is used otherwise than the
+  real one, and lets each step fail. With `RS2_NVIDIA_FW` set the real firmware
+  files are read and patched too.
+- `nvgputest nvgsp` in QEMU starts the made-up AD104 with the real files. It
+  ends with "FWSEC: the Falcon does not fetch its program", which is right:
+  nothing there runs it. The files, the patching, the places in video memory
+  and the clean-up are the module's own.
+
+So what a real card may show wrong is the programs' and registers' behaviour,
+and anything the sources do not say. A failed start writes the GSP's and SEC2's
+state, FWSEC's results and the size of GSP-RM's logs to the log.
+
 ## Stages
 
 1. **Probe** (built, run on GB206): chip, start-up state, memory
    size and layout, WPR2, VBIOS, FWSEC and which of its signatures fits.
-2. **GSP-RM starts on Ada**: FWSEC, the Booter, message queues, up to
+2. **GSP-RM starts on Ada** (built, not run on a card): FWSEC, the Booter, message queues, up to
    GSP-RM's "init done" and its description of the card. Also the way
    back (unload), without which a warm restart finds WPR2 still set.
 3. **GSP-RM starts on Blackwell** through the FSP (built, run on GB206):
@@ -110,7 +157,7 @@ Not known yet: whether starting GSP-RM disturbs the firmware's framebuffer
 when the same card drives the screen. That is why it is started only on
 request.
 
-Stage 3 comes before stage 2: the card at hand is a Blackwell one.
+Stage 3 came before stage 2: the card at hand is a Blackwell one.
 
 ## Channels
 
@@ -126,7 +173,8 @@ What `modules/nvgpu/src/card.rs` does:
   engine that shares no run list with it. Its state is a page of video
   memory; ring, commands, counters and fences are in system memory. The
   graphics engine's own context buffers are GSP-RM's sizes, set up once.
-- Work is announced at `0xbb0090`: channel number, run list and bit 30.
+- Work is announced at `0xbb0090`: channel number, run list and, on
+  Blackwell, bit 30.
 - There are no interrupts yet: a fence is polled, first busily, then every
   millisecond. GSP-RM's messages are looked at every 5 ms, so a channel
   that did something wrong is known to be dead that long after.
@@ -312,7 +360,8 @@ off, or a virtual machine on Linux (KVM) that is given the real card.
 
 - On the host: `cargo test -p nvhw`.
 - In QEMU: `cargo xtask run --headless --cmdline nvgputest` runs the
-  module's code on a made-up AD104 and GB203.
+  module's code on a made-up AD104 and GB203; with `nvgsp`, `--mem 3072` and
+  `RS2_NVIDIA_FW` set, also [the start on the AD104](#rtx-40-ada-not-run-yet).
 - On a card: `cargo xtask iso --dist --release -o work/rs2-nvidia.iso
   --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
   the `nvgpu` lines of `\RS2\BOOT.LOG` on it.

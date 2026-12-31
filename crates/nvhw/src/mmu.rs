@@ -8,17 +8,62 @@
 //! | 1 to 3 | 47, 38, 29 | 512 |
 //! | 4 | 21 | 256 of 16 bytes: big pages' table or a 2 MB page, small pages' table |
 //! | 5 | 12 | 512 |
+//!
+//! Pascal to Ada (version 2) have 49 address bits and begin at level 1, of
+//! which four entries are used. Addresses are four bits lower in their
+//! entries, and a page's rights are bits of their own.
 
 use crate::{Error, Result};
 
 pub const SMALL: u64 = 1 << 12;
 pub const LARGE: u64 = 1 << 21;
-const LIMIT: u64 = 1 << 57;
 const SHIFT: [u32; 6] = [56, 47, 38, 29, 21, 12];
-/// Entries of the topmost level.
-pub const TOP: u32 = 2;
 
-const ADDRESS: u64 = 0xf_ffff_ffff_f000;
+/// Which layout the GPU's page walk reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// Pascal to Ada.
+    V2,
+    /// Hopper and Blackwell.
+    V3,
+}
+
+impl Version {
+    /// Entries of the topmost table.
+    pub fn top(self) -> u32 {
+        if self == Version::V2 { 4 } else { 2 }
+    }
+
+    fn limit(self) -> u64 {
+        1 << if self == Version::V2 { 49 } else { 57 }
+    }
+
+    /// The level of the topmost table.
+    fn first(self) -> usize {
+        usize::from(self == Version::V2)
+    }
+
+    /// An address as it is in an entry, and back.
+    fn put(self, at: u64) -> u64 {
+        if self == Version::V2 { at >> 4 } else { at }
+    }
+
+    fn address(self, e: u64) -> u64 {
+        if self == Version::V2 { (e & 0x3f_ffff_ffff_ff00) << 4 } else { e & 0xf_ffff_ffff_f000 }
+    }
+
+    fn table(self, at: u64) -> u64 {
+        TABLE | self.put(at)
+    }
+
+    fn page(self, at: u64, p: Page) -> u64 {
+        match self {
+            Version::V2 => page2(at, p),
+            Version::V3 => page3(at, p),
+        }
+    }
+}
+
 const VALID: u64 = 1;
 const APERTURE: u64 = 3 << 1;
 /// A table in system memory, not kept in the GPU's cache.
@@ -53,7 +98,17 @@ impl From<Place> for Page {
     }
 }
 
-fn page(at: u64, p: Page) -> u64 {
+fn page2(at: u64, p: Page) -> u64 {
+    // As below; read-only pages again without atomics.
+    let rights = match p.place {
+        Place::Video => 0,
+        Place::System => 2 << 1 | 1 << 3,
+    };
+    let rights = rights | u64::from(p.privileged) << 5 | if p.read_only { 3 << 6 } else { 0 };
+    VALID | rights | Version::V2.put(at) | u64::from(p.kind) << 56
+}
+
+fn page3(at: u64, p: Page) -> u64 {
     // Read, write and atomics, no access counting; video memory through
     // the GPU's cache, system memory past it.
     let (aperture, rights) = match p.place {
@@ -78,6 +133,7 @@ pub trait Tables {
 
 pub struct AddressSpace<T> {
     pub tables: T,
+    version: Version,
     /// The topmost table, which GSP-RM is told.
     pub root: u64,
 }
@@ -93,15 +149,15 @@ fn index(level: usize, va: u64) -> usize {
 }
 
 impl<T: Tables> AddressSpace<T> {
-    pub fn new(mut tables: T) -> Result<AddressSpace<T>> {
+    pub fn new(mut tables: T, version: Version) -> Result<AddressSpace<T>> {
         let root = tables.new_table()?;
-        Ok(AddressSpace { tables, root })
+        Ok(AddressSpace { tables, version, root })
     }
 
     /// The table of `level` for `va`, made if it is not there.
     fn table(&mut self, va: u64, level: usize) -> Result<u64> {
         let mut t = self.root;
-        for l in 0..level {
+        for l in self.version.first()..level {
             // Of the two halves of the last directory's entries, the
             // second is the small pages' table.
             let i = index(l, va) + usize::from(l == 4);
@@ -111,7 +167,7 @@ impl<T: Tables> AddressSpace<T> {
             }
             let e = self.tables.get(t, i);
             t = if e & APERTURE != 0 {
-                e & ADDRESS
+                self.version.address(e)
             } else {
                 let n = self.tables.new_table()?;
                 if l == 4 && first != 0 {
@@ -119,7 +175,7 @@ impl<T: Tables> AddressSpace<T> {
                     (0..512).for_each(|p| self.tables.set(n, p, first));
                     self.tables.set(t, index(l, va), 0);
                 }
-                self.tables.set(t, i, TABLE | n);
+                self.tables.set(t, i, self.version.table(n));
                 n
             };
         }
@@ -132,7 +188,7 @@ impl<T: Tables> AddressSpace<T> {
     /// use, the caller has the GPU forget its cached entries.
     pub fn map(&mut self, va: u64, at: u64, len: u64, how: impl Into<Page>) -> Result<()> {
         let how = how.into();
-        let end = va.checked_add(len).filter(|&e| e <= LIMIT).ok_or(Error::BadLayout)?;
+        let end = va.checked_add(len).filter(|&e| e <= self.version.limit()).ok_or(Error::BadLayout)?;
         let width = if how.place == Place::Video { 40 } else { 52 };
         if (va | at | len) % SMALL != 0 || at.checked_add(len).is_none_or(|e| e > 1 << width) {
             return Err(Error::BadLayout);
@@ -152,7 +208,7 @@ impl<T: Tables> AddressSpace<T> {
             if self.tables.get(t, i) & VALID != 0 {
                 return Err(Error::BadLayout);
             }
-            self.tables.set(t, i, page(at, how));
+            self.tables.set(t, i, self.version.page(at, how));
             let step = if large { LARGE } else { SMALL };
             va += step;
             at += step;
@@ -163,12 +219,12 @@ impl<T: Tables> AddressSpace<T> {
     /// The table of `level` for `va`, if there is one.
     fn seek(&self, va: u64, level: usize) -> Option<u64> {
         let mut t = self.root;
-        for l in 0..level {
+        for l in self.version.first()..level {
             let e = self.tables.get(t, index(l, va) + usize::from(l == 4));
             if e & APERTURE == 0 || l == 3 && e & VALID != 0 {
                 return None;
             }
-            t = e & ADDRESS;
+            t = self.version.address(e);
         }
         Some(t)
     }
@@ -177,7 +233,7 @@ impl<T: Tables> AddressSpace<T> {
     /// without memory there if `sparse`. The caller then has the GPU
     /// forget its cached entries, also after an error.
     pub fn unmap(&mut self, va: u64, len: u64, sparse: bool) -> Result<()> {
-        let end = va.checked_add(len).filter(|&e| e <= LIMIT).ok_or(Error::BadLayout)?;
+        let end = va.checked_add(len).filter(|&e| e <= self.version.limit()).ok_or(Error::BadLayout)?;
         if (va | len) % SMALL != 0 {
             return Err(Error::BadLayout);
         }
@@ -197,7 +253,7 @@ impl<T: Tables> AddressSpace<T> {
                 self.tables.set(t, i, empty);
                 self.tables.set(t, i + 1, 0);
                 if small & APERTURE != 0 {
-                    self.tables.retire(small & ADDRESS);
+                    self.tables.retire(self.version.address(small));
                 }
                 va = next;
                 continue;
@@ -206,11 +262,11 @@ impl<T: Tables> AddressSpace<T> {
                 // A part of a large page: small ones for the rest of it.
                 let n = self.tables.new_table()?;
                 for p in 0..(LARGE / SMALL) as usize {
-                    let v = if big & VALID != 0 { big + p as u64 * SMALL } else { big };
+                    let v = if big & VALID != 0 { big + self.version.put(p as u64 * SMALL) } else { big };
                     self.tables.set(n, p, v);
                 }
                 self.tables.set(t, i, 0);
-                self.tables.set(t, i + 1, TABLE | n);
+                self.tables.set(t, i + 1, self.version.table(n));
             }
             if let Some(t) = self.seek(va, 5) {
                 (index(5, va)..index(5, next - 1) + 1).for_each(|p| self.tables.set(t, p, empty));
@@ -228,22 +284,22 @@ impl<T: Tables> AddressSpace<T> {
 
     /// Where the GPU finds `va`: what its page walk gives.
     pub fn find(&self, va: u64) -> Option<(u64, Place)> {
-        if va >= LIMIT {
+        if va >= self.version.limit() {
             return None;
         }
         let mut t = self.root;
-        for l in 0..6 {
+        for l in self.version.first()..6 {
             let i = index(l, va);
             let e = self.tables.get(t, i);
             if e & VALID != 0 {
                 let place = if e & APERTURE == 0 { Place::Video } else { Place::System };
-                return (l >= 4).then(|| ((e & ADDRESS) + va % (1 << SHIFT[l]), place));
+                return (l >= 4).then(|| (self.version.address(e) + va % (1 << SHIFT[l]), place));
             }
             let e = if l == 4 { self.tables.get(t, i + 1) } else { e };
             if l == 5 || e & APERTURE == 0 {
                 return None;
             }
-            t = e & ADDRESS;
+            t = self.version.address(e);
         }
         None
     }
@@ -254,6 +310,9 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+    use Version::{V2, V3};
+
+    const LIMIT: u64 = 1 << 57;
 
     #[derive(Default)]
     struct Mem(Vec<[u64; 512]>);
@@ -278,7 +337,7 @@ mod tests {
 
     #[test]
     fn small_and_large() {
-        let mut s = AddressSpace::new(Mem::default()).unwrap();
+        let mut s = AddressSpace::new(Mem::default(), V3).unwrap();
         s.map(0x1_0000_0000, 0x1234_5000, 0x3000, Place::System).unwrap();
         // Root, four directories, a table.
         assert_eq!(s.tables.0.len(), 6);
@@ -305,7 +364,7 @@ mod tests {
     /// The entries themselves, as NVIDIA's uvm_hopper_mmu.c makes them.
     #[test]
     fn entries() {
-        let mut s = AddressSpace::new(Mem::default()).unwrap();
+        let mut s = AddressSpace::new(Mem::default(), V3).unwrap();
         s.map(0x20_3000, 0xabc_d000, 0x1000, Place::System).unwrap();
         assert_eq!(s.tables.0[0][0], 0x2000 | 0xc);
         assert_eq!((s.tables.0[4][2], s.tables.0[4][3]), (0, 0x6000 | 0xc));
@@ -314,9 +373,33 @@ mod tests {
         assert_eq!((s.tables.0[4][4], s.tables.0[4][5]), (0x20_0000 | 0x600 | 0x80 | 1, 0));
     }
 
+    /// Version 2's entries, as NVIDIA's uvm_pascal_mmu.c makes them.
+    #[test]
+    fn older_entries() {
+        let mut s = AddressSpace::new(Mem::default(), V2).unwrap();
+        s.map(0x20_3000, 0xabc_d000, 0x1000, Page { privileged: true, ..Place::System.into() }).unwrap();
+        // Root, three directories, a table.
+        assert_eq!((s.tables.0.len(), s.tables.0[0][0]), (5, 0x200 | 0xc));
+        assert_eq!((s.tables.0[3][2], s.tables.0[3][3]), (0, 0x500 | 0xc));
+        assert_eq!(s.tables.0[4][3], 6 << 56 | 0xab_cd00 | 1 << 5 | 1 << 3 | 2 << 1 | 1);
+        s.map(0x40_0000, 0x20_0000, LARGE, Page { read_only: true, kind: 1, ..Place::Video.into() }).unwrap();
+        assert_eq!((s.tables.0[3][4], s.tables.0[3][5]), (1 << 56 | 0x2_0000 | 0xc0 | 1, 0));
+        assert_eq!(s.find(0x20_3abc), Some((0xabc_dabc, Place::System)));
+        // Its highest address, by the last of four entries.
+        s.map((1 << 49) - 0x1000, 0x7000, 0x1000, Place::Video).unwrap();
+        assert!(s.tables.0[0][3] != 0 && s.find((1 << 49) - 1) == Some((0x7fff, Place::Video)));
+        assert!(s.map(1 << 49, 0, 0x1000, Place::Video).is_err());
+        assert_eq!((V2.top(), V3.top()), (4, 2));
+    }
+
     #[test]
     fn taken_away() {
-        let mut s = AddressSpace::new(Mem::default()).unwrap();
+        [V2, V3].into_iter().for_each(taken_away_in);
+    }
+
+    fn taken_away_in(version: Version) {
+        let limit = version.limit();
+        let mut s = AddressSpace::new(Mem::default(), version).unwrap();
         s.map(0x20_0000, 0x4000_0000, 3 * LARGE, Place::Video).unwrap();
         // The middle: the end of one large page, one whole, the start of one.
         s.unmap(0x3f_f000, LARGE + 0x2000, false).unwrap();
@@ -334,12 +417,16 @@ mod tests {
         let n = s.tables.0.len();
         s.unmap(1 << 40, 1 << 38, false).unwrap();
         assert_eq!(s.tables.0.len(), n);
-        assert!(s.unmap(1, 0x1000, false).is_err() && s.unmap(LIMIT, 0x1000, false).is_err());
+        assert!(s.unmap(1, 0x1000, false).is_err() && s.unmap(limit, 0x1000, false).is_err());
     }
 
     #[test]
     fn without_memory() {
-        let mut s = AddressSpace::new(Mem::default()).unwrap();
+        [V2, V3].into_iter().for_each(without_memory_in);
+    }
+
+    fn without_memory_in(version: Version) {
+        let mut s = AddressSpace::new(Mem::default(), version).unwrap();
         s.unmap(0x1f_f000, 0x1000 + 2 * LARGE, true).unwrap();
         assert!(s.is_sparse(0x1f_f000) && s.is_sparse(0x20_0000) && s.is_sparse(0x5f_ffff));
         assert!(!s.is_sparse(0x1f_e000) && !s.is_sparse(0x60_0000));
@@ -356,18 +443,18 @@ mod tests {
 
     #[test]
     fn rights() {
-        let at = |p| page(0, p) >> 3 & 0x1f;
+        let at = |p| page3(0, p) >> 3 & 0x1f;
         let v = Page::from(Place::Video);
         // As NV_MMU_VER3_PTE_PCF_* numbers them.
         assert_eq!((at(v), at(Page { privileged: true, ..v })), (0x10, 0x12));
         assert_eq!(at(Page { privileged: true, read_only: true, ..v }), 0x1e);
         assert_eq!(at(Page { read_only: true, ..Place::System.into() }), 0x1d);
-        assert_eq!(page(0, Page { kind: 0, ..v }) >> 8 & 15, 0);
+        assert_eq!(page3(0, Page { kind: 0, ..v }) >> 8 & 15, 0);
     }
 
     #[test]
     fn no_memory() {
-        let mut s = AddressSpace::new(Mem::default()).unwrap();
+        let mut s = AddressSpace::new(Mem::default(), V3).unwrap();
         let r = (0..40).try_for_each(|i| s.map(i << 38, 0, 0x1000, Place::Video));
         assert_eq!(r, Err(Error::Truncated));
     }

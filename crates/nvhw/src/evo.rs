@@ -1,18 +1,93 @@
-//! Commands for the display engine's channels on Blackwell: the core
-//! channel (heads, outputs), a window's, and its position's. Numbers from
-//! NVIDIA's open class headers clca7b.h, clca7d.h and clca7e.h; the order
-//! as Linux's nouveau has it.
+//! Commands for the display engine's channels on Ada and Blackwell: the
+//! core channel (heads, outputs), a window's, and its position's. Numbers
+//! from NVIDIA's open class headers clc67b.h, clc77d.h and clc67e.h, and
+//! clca7b.h, clca7d.h and clca7e.h; the order as Linux's nouveau has it.
+//!
+//! Blackwell's commands have addresses. Ada's name a context, a stretch of
+//! memory described in the engine's own memory ([`contexts`]), and a place
+//! in it.
 
 use alloc::vec::Vec;
 
+use crate::chip::Family;
 use crate::mode::Timing;
 
-/// The object the channels belong to.
-pub const ROOT: u32 = 0xca70;
-pub const CORE: u32 = 0xca7d;
-pub const WINDOW: u32 = 0xca7e;
-pub const POSITION: u32 = 0xca7b;
-pub const CURSOR: u32 = 0xca7a;
+/// What differs from one family to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Engine {
+    /// Classes: the object the channels belong to, then the channels.
+    pub root: u32,
+    pub core: u32,
+    pub window: u32,
+    pub position: u32,
+    pub cursor: u32,
+    /// Memory is named by [`contexts`].
+    pub contexts: bool,
+    /// From one head's commands to the next one's.
+    head: u32,
+}
+
+const ADA: Engine =
+    Engine { root: 0xc770, core: 0xc77d, window: 0xc67e, position: 0xc67b, cursor: 0xc67a, contexts: true, head: 0x400 };
+const BLACKWELL: Engine =
+    Engine { root: 0xca70, core: 0xca7d, window: 0xca7e, position: 0xca7b, cursor: 0xca7a, contexts: false, head: 0x800 };
+
+/// `None`: the driver makes no picture on this family.
+pub fn engine(f: Family) -> Option<&'static Engine> {
+    match f {
+        Family::Ada => Some(&ADA),
+        Family::Blackwell => Some(&BLACKWELL),
+        Family::Turing | Family::Ampere => None,
+    }
+}
+
+/// The kind of channel, in a class's low byte.
+const CORE: u32 = 0x7d;
+const WINDOW: u32 = 0x7e;
+const POSITION: u32 = 0x7b;
+const CURSOR: u32 = 0x7a;
+
+/// The contexts' names: all of video memory, the notes, the checksums.
+pub const ALL_VIDEO: u32 = 0xf000_0001;
+pub const NOTES: u32 = 0xf000_0002;
+pub const SUMS: u32 = 0xf000_0003;
+
+/// A stretch of memory the channels of these numbers (0: the core's; one
+/// more than its own: a window's) may use, on 256 byte boundaries.
+#[derive(Clone, Copy, Debug)]
+pub struct Context {
+    pub name: u32,
+    pub channels: &'static [u32],
+    pub system: bool,
+    pub at: u64,
+    pub len: u64,
+}
+
+/// The engine's own memory with these contexts, for `client`'s channels:
+/// from its start, the rest stays as it is. A table of 1024 names, found
+/// by a hash (`instmemHashFunc_v03_00`), then what they stand for.
+pub fn contexts(client: u32, all: &[Context]) -> Vec<u32> {
+    const NAMES: usize = 1024;
+    const READ_WRITE: u32 = 1 << 2;
+    let mut m = alloc::vec![0; NAMES * 2];
+    for c in all {
+        let object = m.len() as u32 * 4;
+        let (from, to) = (c.at >> 8, (c.at + c.len - 1) >> 8);
+        let place = if c.system { 3 } else { 1 };
+        m.extend([place | READ_WRITE, from as u32, hi(from), to as u32, hi(to), 0, 0, 0]);
+        for &channel in c.channels {
+            let n = c.name;
+            let hash = n ^ n >> 10 ^ n >> 20 ^ ((client & 0xff) << 2 | n >> 30) ^ ((channel & 0xf) << 6 | client >> 8 & 0x3f) ^ channel >> 4 & 7;
+            let mut i = hash as usize % NAMES;
+            while m[i * 2] != 0 {
+                i = (i + 1) % NAMES;
+            }
+            m[i * 2] = n;
+            m[i * 2 + 1] = client & 0x3fff | object >> 5 << 14 | channel << 25;
+        }
+    }
+    m
+}
 
 /// Request to GSP-RM's own subdevice: where a channel's commands are.
 pub const PUSH_BUFFER: u32 = 0x2080_0a58;
@@ -22,7 +97,7 @@ pub const PUSH_SIZE: usize = 4096;
 /// A channel's registers.
 pub fn registers(class: u32, instance: u32) -> u32 {
     instance * 0x1000
-        + match class {
+        + match class & 0xff {
             CORE => 0x68_0000,
             WINDOW => 0x69_0000,
             POSITION => 0x6b_0000,
@@ -57,7 +132,7 @@ pub fn channel_params(class: u32, instance: u32) -> Vec<u8> {
     let mut d = [0; 10];
     d[0] = instance;
     d[8] = 1;
-    crate::disp::dwords(if class == CURSOR { &d[..4] } else { &d })
+    crate::disp::dwords(if class & 0xff == CURSOR { &d[..4] } else { &d })
 }
 
 /// Tables of 1024 colours, each to itself: eight bytes an entry, after a
@@ -127,13 +202,24 @@ pub fn fit(w: u32, h: u32, t: &Timing) -> (u32, u32) {
     }
 }
 
-#[derive(Default)]
-pub struct Commands(pub Vec<u32>);
+pub struct Commands {
+    pub words: Vec<u32>,
+    engine: &'static Engine,
+}
 
 impl Commands {
+    pub fn new(engine: &'static Engine) -> Commands {
+        Commands { words: Vec::new(), engine }
+    }
+
     fn m(&mut self, method: u32, values: &[u32]) {
-        self.0.push((values.len() as u32) << 18 | method);
-        self.0.extend(values);
+        self.words.push((values.len() as u32) << 18 | method);
+        self.words.extend(values);
+    }
+
+    /// Where a note at `at` is in the page [`NOTES`] names.
+    fn note(at: u64) -> u32 {
+        at as u32 & 0xff0
     }
 
     /// Back to the beginning.
@@ -148,14 +234,19 @@ impl Commands {
             // Owner; formats; no rotated ones; the most pixels a line, a
             // table, two scaler taps; the same window in the hardware.
             self.m(at, &[i >> 1, 0xf, 0]);
-            self.m(at + 0x10, &[0x7fff | 1 << 16 | 1 << 20, 1 << i]);
+            self.m(at + 0x10, &[0x7fff | 1 << 16 | 1 << 20]);
+            if !self.engine.contexts {
+                self.m(at + 0x14, &[1 << i]);
+            }
         }
         for i in 0..heads {
-            let at = i * 0x800;
+            let at = i * self.engine.head;
             // A cursor of 256, a table, scaling up, two taps.
             self.m(0x2030 + at, &[4 | 1 << 4 | 1 << 8 | 1 << 12]);
-            self.m(0x2060 + at, &[1 << i]);
-            self.m(0x6000 + i * 0x200, &[0]);
+            if !self.engine.contexts {
+                self.m(0x2060 + at, &[1 << i]);
+                self.m(0x6000 + i * 0x200, &[0]);
+            }
             self.no_cursor(i);
         }
         for i in 0..sors {
@@ -168,7 +259,7 @@ impl Commands {
     }
 
     pub fn head(&mut self, h: &Head) {
-        let (at, t) = (h.head * 0x800, &h.timing);
+        let (at, t) = (h.head * self.engine.head, &h.timing);
         // The engine counts from one step into the sync pulses.
         let part = |shown: u32, (a, b): (u32, u32), whole: u32| (b - a - 1, whole - a - 1, whole - a - 1 + shown);
         let x = part(t.w, t.hsync, t.whole_w);
@@ -179,54 +270,70 @@ impl Commands {
         self.m(0x2008 + at, &[0]);
         self.m(0x200c + at, &[low]);
         self.m(0x2028 + at, &[low]);
-        self.m(0x20c0 + at, &[high, high]);
+        if !self.engine.contexts {
+            self.m(0x20c0 + at, &[high, high]);
+        }
         // RGB, full range; 8 bits a colour, no packet's window.
         self.m(0x2000 + at, &[0]);
         self.m(0x2004 + at, &[u32::from(!t.positive.0) << 2 | u32::from(!t.positive.1) << 3 | 4 << 4 | 0x3f << 26]);
         self.m(0x2014 + at, &[1 | 1 << 4]);
         self.m(0x2018 + at, &[0]);
         self.m(0x2020 + at, &[h.output]);
-        self.m(0x2158 + at, &[hi(h.table), h.table as u32 | VIDEO | ENABLE]);
         self.m(0x2280 + at, &[1 | DIRECT_10 | TABLE_ENTRIES << 8, !0]);
+        if self.engine.contexts {
+            self.m(0x2288 + at, &[ALL_VIDEO, (h.table >> 8) as u32]);
+        } else {
+            self.m(0x2158 + at, &[hi(h.table), h.table as u32 | VIDEO | ENABLE]);
+        }
         self.m(0x300 + h.sor * 0x20, &[1 << h.head | h.protocol << 8]);
     }
 
     /// The head shows `w` x `h` of the windows, scaled to the timing.
     pub fn view(&mut self, head: u32, w: u32, h: u32, t: &Timing) {
         let (ow, oh) = fit(w, h, t);
-        self.m(0x204c + head * 0x800, &[h << 16 | w]);
-        self.m(0x2058 + head * 0x800, &[oh << 16 | ow]);
+        self.m(0x204c + head * self.engine.head, &[h << 16 | w]);
+        self.m(0x2058 + head * self.engine.head, &[oh << 16 | ow]);
     }
 
     pub fn no_cursor(&mut self, head: u32) {
-        self.m(0x209c + head * 0x800, &[0xcf]);
-        self.m(0x2178 + head * 0x800, &[0]);
+        let o = head * self.engine.head;
+        self.m(0x209c + o, &[0xcf]);
+        self.m(if self.engine.contexts { 0x2088 } else { 0x2178 } + o, &[0]);
     }
 
     /// The pointer: `side` (32, 64, 128 or 256) squared, in video memory.
     pub fn cursor(&mut self, head: u32, at: u64, side: u32, hot: (u32, u32)) {
-        let o = head * 0x800;
+        let o = head * self.engine.head;
         let size = side.trailing_zeros() - 5;
-        self.m(0x2170 + o, &[hi(at)]);
-        self.m(0x2178 + o, &[at as u32 | VIDEO | ENABLE]);
+        if self.engine.contexts {
+            self.m(0x2088 + o, &[ALL_VIDEO]);
+            self.m(0x2090 + o, &[(at >> 8) as u32]);
+        } else {
+            self.m(0x2170 + o, &[hi(at)]);
+            self.m(0x2178 + o, &[at as u32 | VIDEO | ENABLE]);
+        }
         // Its colours have their opacity in them; what is under it is
         // dimmed by it.
         self.m(0x209c + o, &[1 << 31 | 0xcf | size << 8 | hot.0 << 12 | hot.1 << 20, 0xff | 2 << 8 | 7 << 12]);
     }
 
     /// Checksums of what leaves `sor` (None: what a DisplayPort link is
-    /// given, whose output makes none), written to video memory at `to`;
-    /// or no more of them.
+    /// given, whose output makes none), written to video memory at `to`
+    /// (with contexts, to [`SUMS`]); or no more of them.
     pub fn checksums(&mut self, head: u32, sor: Option<u32>, to: Option<u64>) {
-        let o = head * 0x800;
+        let o = head * self.engine.head;
         match to {
             Some(a) => {
-                self.m(0x2150 + o, &[hi(a), a as u32 | VIDEO | ENABLE]);
+                if self.engine.contexts {
+                    self.m(0x2180 + o, &[SUMS]);
+                } else {
+                    self.m(0x2150 + o, &[hi(a), a as u32 | VIDEO | ENABLE]);
+                }
                 self.m(0x2184 + o, &[0x20 | sor.map_or(0x30, |s| 0x50 + s) << 12]);
             }
             None => {
                 self.m(0x2184 + o, &[0]);
-                self.m(0x2154 + o, &[0]);
+                self.m(if self.engine.contexts { 0x2180 } else { 0x2154 } + o, &[0]);
             }
         }
     }
@@ -234,8 +341,12 @@ impl Commands {
     /// Make the core's changes, together with those of `windows`; then
     /// write to the 16 bytes at `notify`, in system memory.
     pub fn core_update(&mut self, notify: u64, windows: u32) {
-        self.m(0x260, &[hi(notify), notify as u32 | COHERENT | ENABLE]);
-        self.m(0x20c, &[1 << 12]);
+        if self.engine.contexts {
+            self.m(0x208, &[NOTES, Self::note(notify) | 1 << 12]);
+        } else {
+            self.m(0x260, &[hi(notify), notify as u32 | COHERENT | ENABLE]);
+            self.m(0x20c, &[1 << 12]);
+        }
         self.m(0x218, &[0, windows]);
         self.m(0x200, &[1]);
         self.m(0x20c, &[0]);
@@ -247,8 +358,12 @@ impl Commands {
     pub fn window_begin(&mut self, table: u64) {
         const ONE: u32 = 0x1_0000;
         self.m(0x400, &[ONE, 0, 0, 0, 0, ONE, 0, 0, 0, 0, ONE, 0]);
-        self.m(0x688, &[hi(table), table as u32 | VIDEO | ENABLE]);
         self.m(0x440, &[DIRECT_10 | TABLE_ENTRIES << 8]);
+        if self.engine.contexts {
+            self.m(0x444, &[ALL_VIDEO, (table >> 8) as u32]);
+        } else {
+            self.m(0x688, &[hi(table), table as u32 | VIDEO | ENABLE]);
+        }
         self.m(0x2ec, &[255 << 4, 255, 0x11]);
         self.m(0x2f8, &[0xffff_0000; 4]);
     }
@@ -266,21 +381,28 @@ impl Commands {
     /// Show the picture at `at` from the next frame on, and say so at
     /// `notify`; with the core channel's changes if `core`.
     pub fn show(&mut self, at: u64, notify: u64, core: bool) {
-        self.m(0x658, &[hi(at)]);
-        self.m(0x670, &[at as u32 | VIDEO | ENABLE]);
+        if self.engine.contexts {
+            self.m(0x240, &[ALL_VIDEO]);
+            self.m(0x260, &[(at >> 8) as u32]);
+            self.m(0x21c, &[NOTES, Self::note(notify)]);
+        } else {
+            self.m(0x658, &[hi(at)]);
+            self.m(0x670, &[at as u32 | VIDEO | ENABLE]);
+            self.m(0x650, &[hi(notify), notify as u32 | COHERENT | ENABLE]);
+            self.m(0x220, &[0]);
+        }
         // At most one picture a frame, changed between frames.
         self.m(0x308, &[1]);
-        self.m(0x650, &[hi(notify), notify as u32 | COHERENT | ENABLE]);
-        self.m(0x220, &[0]);
         self.m(0x370, &[u32::from(core), 0]);
         self.m(0x200, &[1]);
     }
 
     /// Nothing in the window.
     pub fn hide(&mut self, core: bool) {
-        self.m(0x670, &[0]);
+        let (picture, notify) = if self.engine.contexts { (0x240, 0x21c) } else { (0x670, 0x654) };
+        self.m(picture, &[0]);
         self.m(0x308, &[0]);
-        self.m(0x654, &[0]);
+        self.m(notify, &[0]);
         self.m(0x370, &[u32::from(core), 0]);
         self.m(0x200, &[1]);
     }
@@ -389,14 +511,80 @@ mod tests {
     #[test]
     fn head() {
         let t = known(1920, 1080).unwrap();
-        let mut c = Commands::default();
+        let mut c = Commands::new(&BLACKWELL);
         c.head(&Head { head: 1, output: 0x400, sor: 2, protocol: 1, timing: t, table: 0x1_0000_2000 });
-        assert_eq!(c.0[..5], [4 << 18 | 0x2864, 1125 << 16 | 2200, 4 << 16 | 43, 40 << 16 | 191, 1120 << 16 | 2111]);
-        assert_eq!(c.0[c.0.len() - 2..], [1 << 18 | 0x340, 0x102]);
-        assert!(c.0.windows(3).any(|w| w == [2 << 18 | 0x2958, 1, 0x2005]));
+        assert_eq!(c.words[..5], [4 << 18 | 0x2864, 1125 << 16 | 2200, 4 << 16 | 43, 40 << 16 | 191, 1120 << 16 | 2111]);
+        assert_eq!(c.words[c.words.len() - 2..], [1 << 18 | 0x340, 0x102]);
+        assert!(c.words.windows(3).any(|w| w == [2 << 18 | 0x2958, 1, 0x2005]));
         // Every command fits in the buffer with the next beside it.
         c.begin(0xff, 4, 4);
-        assert!(c.0.len() * 4 < PUSH_SIZE / 2);
+        assert!(c.words.len() * 4 < PUSH_SIZE / 2);
+    }
+
+    /// Method and values of each command.
+    fn split(c: &Commands) -> Vec<(u32, Vec<u32>)> {
+        let mut out = Vec::new();
+        let mut w = &c.words[..];
+        while let Some((&m, rest)) = w.split_first() {
+            let n = (m >> 18) as usize;
+            out.push((m & 0x3_ffff, rest[..n].to_vec()));
+            w = &rest[n..];
+        }
+        out
+    }
+
+    #[test]
+    fn with_contexts() {
+        let t = known(1920, 1080).unwrap();
+        let mut c = Commands::new(&ADA);
+        c.begin(0xff, 4, 4);
+        c.head(&Head { head: 1, output: 0x400, sor: 2, protocol: 1, timing: t, table: 0x1_0000_2000 });
+        c.view(1, 1920, 1080, &t);
+        c.cursor(1, 0x2_0000_4000, 32, (3, 4));
+        c.checksums(1, Some(2), Some(0));
+        c.core_update(0x9_8765_4030, 1);
+        assert!(c.words.len() * 4 < PUSH_SIZE / 2);
+        let all = split(&c);
+        // What Ada's core channel has: outputs, windows, four heads.
+        assert!(all.iter().all(|(m, v)| m + v.len() as u32 * 4 <= 0x3000));
+        for (m, v) in [
+            (0x2464, &[1125 << 16 | 2200, 4 << 16 | 43, 40 << 16 | 191, 1120 << 16 | 2111][..]),
+            (0x2688, &[ALL_VIDEO, 0x100_0020]),
+            (0x2488, &[ALL_VIDEO]),
+            (0x2490, &[0x200_0040]),
+            (0x2580, &[SUMS]),
+            (0x208, &[NOTES, 0x1030]),
+            (0x340, &[0x102]),
+        ] {
+            assert!(all.iter().any(|a| a.0 == m && a.1 == v), "{m:#x} in {all:x?}");
+        }
+        let mut c = Commands::new(&ADA);
+        c.show(0x1_2345_6700, 0x9_8765_4120, true);
+        assert_eq!(split(&c)[..3], [(0x240, [ALL_VIDEO].to_vec()), (0x260, [0x123_4567].to_vec()), (0x21c, [NOTES, 0x120].to_vec())]);
+        assert!((ADA.contexts, BLACKWELL.contexts) == (true, false) && engine(Family::Ampere).is_none());
+    }
+
+    #[test]
+    fn names() {
+        let c = |name, channels, system, at, len| Context { name, channels, system, at, len };
+        let all = [c(ALL_VIDEO, &[0, 1], false, 0, 12 << 30), c(NOTES, &[0, 1], true, 0x9_8765_4000, 0x1000), c(SUMS, &[0], false, 0x1_0000, 0x1_0000)];
+        let m = contexts(0xc1d0_0123, &all);
+        assert_eq!(m.len(), 2048 + 3 * 8);
+        // Found as the engine looks for it: from the hash on, no gap.
+        let find = |name: u32, channel: u32| {
+            let h = (name & 0x3ff) ^ (name >> 10 & 0x3ff) ^ (name >> 20 & 0x3ff) ^ (0x23 << 2 | name >> 30) ^ (channel << 6 | 1);
+            let i = (h..h + 1024).map(|i| i as usize % 1024).take_while(|i| m[i * 2] != 0);
+            i.map(|i| (m[i * 2], m[i * 2 + 1])).find(|e| e.0 == name && e.1 >> 25 == channel).map(|e| e.1)
+        };
+        let object = |e: u32| &m[(e >> 14 & 0x7ff) as usize * 8..][..5];
+        let e = find(NOTES, 1).unwrap();
+        assert_eq!((e & 0x3fff, object(e)), (0x123, &[7, 0x987_6540, 0, 0x987_654f, 0][..]));
+        assert_eq!(object(find(ALL_VIDEO, 0).unwrap()), [5, 0, 0, 0x2ff_ffff, 0]);
+        assert!(find(SUMS, 0).is_some() && find(SUMS, 1).is_none());
+        assert_eq!(m[..2048].chunks(2).filter(|e| e[0] != 0).count(), 5);
+        // Two of the same hash.
+        let two = contexts(0, &[c(1, &[0], false, 0, 256), c(1 << 10, &[0], false, 0, 256)]);
+        assert_eq!((two[2], two[4]), (1, 1 << 10));
     }
 
     #[test]
@@ -420,9 +608,9 @@ mod tests {
         let p = picture_packet(16);
         let sum = p.iter().flat_map(|w| w.to_le_bytes()).fold(0u8, |a, b| a.wrapping_add(b));
         assert_eq!((sum, p[0], p[2]), (0, 0x0d0282, 16));
-        let b = push_buffer_params(CORE, 0, Some(0x1_2345_6000));
+        let b = push_buffer_params(BLACKWELL.core, 0, Some(0x1_2345_6000));
         assert_eq!((b.len(), b[36], b[40]), (56, 1, 3));
-        assert_eq!(channel_params(WINDOW, 3).len(), 40);
+        assert_eq!(channel_params(BLACKWELL.window, 3).len(), 40);
     }
 
     #[test]

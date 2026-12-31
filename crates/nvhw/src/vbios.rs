@@ -149,6 +149,9 @@ pub struct Fwsec {
     pub image: u32,
     pub imem: u32,
     pub dmem: u32,
+    /// Where they go in the Falcon (version 3).
+    pub imem_base: u32,
+    pub dmem_base: u32,
     /// The application interface table, in the data.
     pub interface: u32,
     /// Version 3 only: the signatures in the ROM, how many, the fuse
@@ -278,6 +281,8 @@ impl<'a> Vbios<'a> {
                     image: 0,
                     imem,
                     dmem: d(48)?,
+                    imem_base: 0,
+                    dmem_base: 0,
                     interface: d(16)?,
                     signatures: 0,
                     signature_count: 0,
@@ -293,6 +298,8 @@ impl<'a> Vbios<'a> {
                 image: 0,
                 imem: d(20)?,
                 dmem: d(32)?,
+                imem_base: d(16)?,
+                dmem_base: d(28)?,
                 interface: d(12)?,
                 signatures: desc + 44,
                 signature_count: rd8(self.rom, desc as usize + 39)?,

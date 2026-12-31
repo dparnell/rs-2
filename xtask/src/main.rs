@@ -2183,6 +2183,10 @@ fn nvidia_firmware() -> image::FileList {
         ("gsp-570.144.bin", "GSP570.BIN"),
         ("fmc-570.144.bin", "FMC570.BIN"),
         ("bootloader-570.144.bin", "BOOT570.BIN"),
+        ("ad102/bootloader-570.144.bin", "BOOTADA.BIN"),
+        ("ad102/booter_load-570.144.bin", "LOADADA.BIN"),
+        ("ad102/booter_unload-570.144.bin", "UNLDADA.BIN"),
+        ("ad102/scrubber-570.144.bin", "SCRBADA.BIN"),
         ("LICENCE.nvidia", "LICENCE.NV"),
     ];
     files

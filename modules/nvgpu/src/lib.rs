@@ -5,8 +5,8 @@
 //! one bit put back at once when the VBIOS is hidden ([`flash`]); the
 //! screen stays the firmware's.
 //!
-//! `nvgsp` on the kernel command line also starts GSP-RM on a Blackwell
-//! card ([`gsp`]), and the card then runs programs' Vulkan ([`card`]).
+//! `nvgsp` on the kernel command line also starts GSP-RM on an Ada or a
+//! Blackwell card ([`gsp`]), and the card then runs programs' Vulkan ([`card`]).
 //! With `nvcopy` too its engines are tried out before ([`trial`]), and
 //! with `nvfault` a page fault is one of the trials.
 //! A monitor on the card is the screen ([`screen`]) if the firmware's
@@ -14,8 +14,9 @@
 //! that to the HDMI output with no monitor there, for tests.
 //!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
-//! module loads (no emulator has one of these GPUs). `nonvgpu` on the kernel command line, or `rs2nomod=NVGPU.KMD`, leaves
-//! the card alone.
+//! module loads (no emulator has one of these GPUs); with `nvgsp` the first
+//! is started too, which must fail in good order. `nonvgpu` on the kernel
+//! command line, or `rs2nomod=NVGPU.KMD`, leaves the card alone.
 
 #![no_std]
 
@@ -113,8 +114,15 @@ fn made_up(name: &str, boot42: u32, mb: u32) {
         progif: 0,
         _reserved: 0,
     });
-    let ok = look(&d, name, Mmio(bar.as_mut_ptr().cast()));
+    let io = Mmio(bar.as_mut_ptr().cast());
+    let ok = look(&d, name, io);
     log!("nvgputest: {name} {}", if ok { "recognised" } else { "FAILED" });
+    // Only as far as the first processor that does not run: all the files
+    // are read and patched, and the way back is gone.
+    if ok && rs2_ddk::kernel::cmdline_has("nvgsp") && boot42 >> 20 == 0x194 {
+        core::mem::forget(bar);
+        start(&d, name.into(), io);
+    }
 }
 
 fn probe(d: &pci::Device) -> bool {
@@ -148,13 +156,17 @@ fn exit() {}
 
 /// GSP-RM, on its own thread: the firmware files come later than this.
 fn start(d: &pci::Device, name: String, io: Mmio) {
-    let Some(chip) = chip::identify(io.r(chip::BOOT_42)).filter(|c| c.family == Family::Blackwell) else {
-        return log!("nvgpu {name}: nvgsp is for Blackwell only so far");
+    let chip = chip::identify(io.r(chip::BOOT_42));
+    let Some((chip, kind)) = chip.and_then(|c| Some((c, nvhw::rm::generation(c.family)?))) else {
+        return log!("nvgpu {name}: nvgsp is for Ada and Blackwell only");
     };
+    let family = chip.family;
+    // The FSP starts GSP-RM without the VBIOS.
+    let rom = if family.boot_path() == BootPath::Booter { flash(d, &name, io, family).unwrap_or_default() } else { Vec::new() };
     let d = pci::Device(d.0);
     let about = card::about(&d, chip.name, chip.id);
-    let mb = io.r(layout::USABLE_FB_MB);
-    if !rs2_ddk::thread::spawn("nvgsp", move || gsp::run(d, name, io, mb, about)) {
+    let found = gsp::Found { family, kind, about, fb_mb: io.r(layout::USABLE_FB_MB), layout: regions(io, family).ok(), rom };
+    if !rs2_ddk::thread::spawn("nvgsp", move || gsp::run(d, name, io, found)) {
         log!("nvgpu: no thread for GSP-RM");
     }
 }
@@ -212,22 +224,34 @@ fn look(d: &pci::Device, name: &str, io: Mmio) -> bool {
     true
 }
 
-fn memory(name: &str, io: Mmio, family: Family) {
-    let mb = if family == Family::Turing {
+fn has_display(io: Mmio, family: Family) -> bool {
+    let fuse = io.r(layout::FUSE_DISPLAY);
+    family == Family::Turing || is_error(fuse) || fuse & 1 == 0
+}
+
+fn megabytes(io: Mmio, family: Family) -> u32 {
+    if family == Family::Turing {
         let v = io.r(layout::LOCAL_MEMORY_RANGE);
         layout::local_memory_mb(v).unwrap_or(v)
     } else {
         io.r(layout::USABLE_FB_MB)
-    };
+    }
+}
+
+/// The end of video memory.
+fn regions(io: Mmio, family: Family) -> nvhw::Result<layout::Layout> {
+    layout::layout(megabytes(io, family), has_display(io, family).then(|| io.r(layout::VGA_WORKSPACE)))
+}
+
+fn memory(name: &str, io: Mmio, family: Family) {
+    let mb = megabytes(io, family);
     let (lo, hi) = (io.r(layout::WPR2_LO), io.r(layout::WPR2_HI));
     match layout::wpr2(lo, hi) {
         Some((a, b)) => log!("nvgpu {name}: WPR2 is already set, {a:#x} to {b:#x}: something started GSP-RM before"),
         None => log!("nvgpu {name}: WPR2 not set ({lo:08x} {hi:08x})"),
     }
-    let fuse = io.r(layout::FUSE_DISPLAY);
-    let display = family == Family::Turing || is_error(fuse) || fuse & 1 == 0;
-    let vga = io.r(layout::VGA_WORKSPACE);
-    match layout::layout(mb, display.then_some(vga)) {
+    let (display, vga) = (has_display(io, family), io.r(layout::VGA_WORKSPACE));
+    match regions(io, family) {
         Ok(l) => log!(
             "nvgpu {name}: {} MB of memory, VGA workspace {:#x} ({vga:08x}), FRTS {:#x}, display {}",
             l.fb >> 20,

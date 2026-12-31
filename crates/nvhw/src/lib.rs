@@ -16,10 +16,12 @@
 
 extern crate alloc;
 
+pub mod ada;
 pub mod boot;
 pub mod chip;
 pub mod disp;
 pub mod evo;
+pub mod falcon;
 pub mod fsp;
 pub mod fw;
 pub mod layout;

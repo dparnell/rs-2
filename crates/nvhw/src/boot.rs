@@ -1,9 +1,11 @@
-//! What GSP-RM 570.144 is given to start with on Blackwell. The offsets
-//! are those a C compiler gives NVIDIA's structures of that release.
+//! What GSP-RM 570.144 is given to start with. The offsets are those a C
+//! compiler gives NVIDIA's structures of that release.
 
 use alloc::vec::Vec;
 
+use crate::chip::BootPath;
 use crate::fw::PAGE;
+use crate::layout::Places;
 use crate::msgq::RING;
 
 /// GSP registers (`NV_PGSP`, `NV_PFALCON_FALCON_*`, `NV_PRISCV_RISCV_*`).
@@ -31,9 +33,10 @@ pub fn frts_offset() -> u64 {
 }
 
 /// GSP-RM's heap for a card with `fb_mb` megabytes.
-fn heap(fb_mb: u32) -> u64 {
+pub fn heap(fb_mb: u32, path: BootPath) -> u64 {
     let gb = u64::from(fb_mb).div_ceil(1024);
-    (22 + 14 + 96) * MB + (gb * (96 << 10)).next_multiple_of(MB)
+    let own = if path == BootPath::Fsp { 14 } else { 8 };
+    (22 + own + 96) * MB + (gb * (96 << 10)).next_multiple_of(MB)
 }
 
 struct Block(Vec<u8>);
@@ -70,6 +73,39 @@ pub struct Pieces {
 
 /// `GspFwWprMeta`. The places in video memory are filled in by the FMC.
 pub fn wpr_meta(p: &Pieces, fb_mb: u32) -> Vec<u8> {
+    let mut m = pieces(p);
+    m.q(104, 0x22_0000);
+    m.q(128, heap(fb_mb, BootPath::Fsp));
+    m.q(160, FRTS_SIZE.into());
+    m.q(192, 0x2_0000);
+    m.d(244, PMU);
+    m.0
+}
+
+/// The same for the Booter, which is told the places.
+pub fn wpr_meta_at(p: &Pieces, l: &Places) -> Vec<u8> {
+    let mut m = pieces(p);
+    let all = [
+        l.outside,
+        l.outside,
+        l.outside_size,
+        l.start,
+        l.heap,
+        l.heap_size,
+        l.gsp,
+        l.bootloader,
+        l.frts,
+        l.frts_size,
+        l.end,
+        l.fb,
+        l.vga,
+        l.fb - l.vga,
+    ];
+    all.into_iter().enumerate().for_each(|(i, v)| m.q(88 + i * 8, v));
+    m.0
+}
+
+fn pieces(p: &Pieces) -> Block {
     let mut m = Block::new(256);
     m.q(0, 0xdc3a_ae21_371a_60b3);
     m.q(8, 1);
@@ -82,12 +118,7 @@ pub fn wpr_meta(p: &Pieces, fb_mb: u32) -> Vec<u8> {
     m.q(64, p.manifest.into());
     m.q(72, p.signature);
     m.q(80, p.signature_size);
-    m.q(104, 0x22_0000);
-    m.q(128, heap(fb_mb));
-    m.q(160, FRTS_SIZE.into());
-    m.q(192, 0x2_0000);
-    m.d(244, PMU);
-    m.0
+    m
 }
 
 /// `GSP_FMC_BOOT_PARAMS`: where the FMC finds the above and GSP-RM's
@@ -161,14 +192,15 @@ pub struct Card {
 }
 
 /// `GspSystemInfo`. The ACPI part stays empty: no laptop power switching.
-pub fn system_info(c: &Card) -> Vec<u8> {
+pub fn system_info(c: &Card, path: BootPath) -> Vec<u8> {
     let mut m = Block::new(928);
     m.q(0, c.bar0);
     m.q(8, c.bar1);
     m.q(16, c.bar3);
     m.q(32, c.bdf.into());
     m.q(72, 0x7fff_ffff_f000);
-    m.d(80, 0x9_2000);
+    // Where the registers mirror the PCI configuration space.
+    m.d(80, if path == BootPath::Fsp { 0x9_2000 } else { 0x8_8000 });
     m.d(84, 0x1000);
     m.d(88, c.id);
     m.d(92, c.subsystem);
@@ -247,7 +279,8 @@ mod tests {
     #[test]
     fn blocks() {
         assert_eq!(frts_offset(), 0x1c0_0000);
-        assert_eq!((heap(8151), heap(32 << 10)), (133 * MB, 135 * MB));
+        assert_eq!((heap(8151, BootPath::Fsp), heap(32 << 10, BootPath::Fsp)), (133 * MB, 135 * MB));
+        assert_eq!((heap(12282, BootPath::Booter), heap(24564, BootPath::Booter)), (128 * MB, 129 * MB));
         let m = wpr_meta(&Pieces { gsp: 0x1000, signature: 0x2000, ..Pieces::default() }, 8151);
         assert_eq!((m.len(), rd32(&m, 0), rd32(&m, 16), rd32(&m, 72)), (256, Ok(0x371a_60b3), Ok(0x1000), Ok(0x2000)));
         let a = areas(&[0x10000, 0x20000, 0x30000, 0x40000, 0x50000], 0x60000);
@@ -256,7 +289,7 @@ mod tests {
         assert_eq!((rd32(&a, 160 + 8), a[160 + 24]), (Ok(0x60000), 1));
         let l = log_header(0x10000);
         assert_eq!((rd32(&l, 0), rd32(&l, 8), rd32(&l, 8 + 15 * 8)), (Ok(0), Ok(0x10000), Ok(0x1f000)));
-        assert_eq!((system_info(&Card::default()).len(), arguments(0).len(), fmc_params(0, 0).len()), (928, 72, 80));
+        assert_eq!((system_info(&Card::default(), BootPath::Fsp).len(), arguments(0).len(), fmc_params(0, 0).len()), (928, 72, 80));
     }
 
     #[test]

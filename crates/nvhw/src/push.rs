@@ -4,6 +4,7 @@
 
 use alloc::vec::Vec;
 
+use crate::rm::Generation;
 use crate::{Error, Result};
 
 /// The subchannels: each engine's is always the same one.
@@ -34,13 +35,13 @@ impl Push {
     }
 
     /// Once per channel, first: what is on the copy subchannel.
-    pub fn use_copy(&mut self) {
-        self.methods(COPY, SET_OBJECT, &[crate::rm::COPY]);
+    pub fn use_copy(&mut self, g: &Generation) {
+        self.methods(COPY, SET_OBJECT, &[g.copy]);
     }
 
     /// The same for a graphics channel's engines.
-    pub fn use_graphics(&mut self) {
-        for (subchannel, class) in [(THREE_D, crate::rm::THREE_D), (COMPUTE, crate::rm::COMPUTE), (INLINE, crate::rm::INLINE), (TWO_D, crate::rm::TWO_D)] {
+    pub fn use_graphics(&mut self, g: &Generation) {
+        for (subchannel, class) in [(THREE_D, g.three_d), (COMPUTE, g.compute), (INLINE, g.inline), (TWO_D, crate::rm::TWO_D)] {
             self.methods(subchannel, SET_OBJECT, &[class]);
         }
     }
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn copy() {
         let mut p = Push::default();
-        p.use_copy();
+        p.use_copy(crate::rm::generation(crate::chip::Family::Blackwell).unwrap());
         p.copy(0x1_0000_1000, 0x2_0000_2000, 0x40_0000, 0x1_0000_0010, 7);
         assert_eq!(p.0[..2], [0x2001_8000, 0xcab5]);
         assert_eq!(p.0[2..7], [0x2004_8100, 1, 0x1000, 2, 0x2000]);

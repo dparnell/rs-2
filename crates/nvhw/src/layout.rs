@@ -76,9 +76,65 @@ pub fn layout(fb_mb: u32, vga_workspace: Option<u32>) -> Result<Layout> {
     Ok(Layout { fb, vga, frts: (vga & !0x1_ffff) - MB, frts_size: MB })
 }
 
+/// All of the top of video memory with GSP-RM in it, from low to high: a
+/// heap outside WPR2, then in it the description of all this, GSP-RM's
+/// heap, its image, its boot loader and FRTS; the VGA workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Places {
+    pub outside: u64,
+    pub outside_size: u64,
+    pub start: u64,
+    pub heap: u64,
+    pub heap_size: u64,
+    pub gsp: u64,
+    pub bootloader: u64,
+    pub frts: u64,
+    pub frts_size: u64,
+    pub end: u64,
+    pub vga: u64,
+    pub fb: u64,
+}
+
+/// For images and a heap of these sizes.
+pub fn places(l: &Layout, gsp: u64, bootloader: u64, heap: u64) -> Result<Places> {
+    let below = |top: u64, size: u64, align: u64| top.checked_sub(size).map(|a| a & !(align - 1)).ok_or(Error::BadLayout);
+    let boot = below(l.frts, bootloader, 0x1000)?;
+    let image = below(boot, gsp, 0x1_0000)?;
+    let heap = below(image, heap, MB)?;
+    let start = below(heap, 256, MB)?;
+    Ok(Places {
+        outside: below(start, MB, MB)?,
+        outside_size: MB,
+        start,
+        heap,
+        heap_size: (image - heap) & !(MB - 1),
+        gsp: image,
+        bootloader: boot,
+        frts: l.frts,
+        frts_size: l.frts_size,
+        end: l.vga & !0x1_ffff,
+        vga: l.vga,
+        fb: l.fb,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_top() {
+        let l = layout(12282, None).unwrap();
+        let p = places(&l, 0x3c9_9000, 0x8000, 128 * MB).unwrap();
+        // In order, on their boundaries, nothing overlapping.
+        assert_eq!((p.end, p.frts + p.frts_size, p.fb - p.vga), (l.vga, p.end, MB));
+        assert!(p.bootloader + 0x8000 <= p.frts && p.gsp + 0x3c9_9000 <= p.bootloader);
+        assert!(p.heap_size >= 128 * MB && p.heap + p.heap_size <= p.gsp);
+        assert!(p.start + 256 <= p.heap && p.outside + p.outside_size == p.start);
+        assert_eq!((p.gsp % 0x1_0000, (p.start | p.heap | p.outside) % MB), (0, 0));
+        // Too little memory for all of it.
+        assert_eq!(places(&layout(256, None).unwrap(), 1 << 28, 0x8000, MB), Err(Error::BadLayout));
+    }
 
     #[test]
     fn regions() {

@@ -10,6 +10,9 @@ const PC: usize = 0x2000;
 const UEFI: usize = 0x1000;
 pub const IMEM: u32 = 0x600;
 pub const DMEM: u32 = 0x480;
+/// In the data: FWSEC's mapper and its command buffer.
+pub const MAPPER: u32 = 0x300;
+pub const BUFFER: u32 = 0x380;
 pub const SIGNATURES: u8 = 2;
 /// Signatures for fuse versions 1 and 3.
 pub const FUSE_VERSIONS: u16 = 0b1010;
@@ -78,6 +81,16 @@ pub fn prom(version: u8) -> Vec<u8> {
     put(rom, table + 18, &[0x85, 0]);
     put(rom, table + 20, &far(desc).to_le_bytes());
     put(rom, desc, &((desc_len as u32) << 16 | u32::from(version) << 8 | 1).to_le_bytes());
+    // The interface table in the data: something else, then the mapper,
+    // whose command buffer is after it.
+    let data = desc + desc_len + IMEM as usize;
+    put(rom, data + 0x40, &[1, 4, 8, 2, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0]);
+    put(rom, data + 0x50, &MAPPER.to_le_bytes());
+    put(rom, data + MAPPER as usize, b"DMAP");
+    put(rom, data + MAPPER as usize + 8, &BUFFER.to_le_bytes());
+    if version == 3 {
+        (0..SIGNATURES as usize).for_each(|i| rom[desc + 44 + i * 384..][..384].fill(0xa1 + i as u8));
+    }
     let mut d = |off: usize, v: u32| put(rom, desc + off, &v.to_le_bytes());
     if version == 3 {
         d(8, 0x80); // the signature's place in the data

@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use nvhw::disp;
-use nvhw::evo::{self, Commands, Head, Link};
+use nvhw::evo::{self, Commands, Context, Engine, Head, Link};
 use nvhw::fw::PAGE;
 use nvhw::mode::{self, Timing};
 use nvhw::push::Push;
@@ -30,7 +30,8 @@ use crate::disp::{aux, Port, COMMON};
 use crate::gsp::{Gsp, Result, LIMIT};
 use crate::Mmio;
 
-const ROOT: u32 = evo::ROOT << 16;
+/// The display engine's object, and what its channels' names begin with.
+const ROOT: u32 = 0xca70 << 16;
 /// The head used, and its window.
 const HEAD: u32 = 0;
 const WINDOW: u32 = 0;
@@ -47,6 +48,8 @@ const SHOWN: u64 = 0x1_8000_0000;
 /// Without HDMI's scrambling, and what DVI's one link carries.
 const MOST_HDMI: u32 = 340_000;
 const MOST_DVI: u32 = 165_000;
+
+const SUMS_SIZE: u64 = 64 << 10;
 
 /// Changes waiting for their copy; more become one.
 const MOST_CHANGES: usize = 32;
@@ -80,15 +83,15 @@ impl Line {
     /// False if there is no room before the engine has read more.
     fn send(&mut self, c: &Commands) -> bool {
         const WORDS: usize = evo::PUSH_SIZE / 4;
-        assert!(c.0.len() < WORDS / 2);
-        if self.put + c.0.len() + 1 > WORDS {
+        assert!(c.words.len() < WORDS / 2);
+        if self.put + c.words.len() + 1 > WORDS {
             if !self.idle() {
                 return false;
             }
             w32(&self.commands, self.put * 4, Commands::JUMP);
             self.put = 0;
         }
-        for &v in &c.0 {
+        for &v in &c.words {
             w32(&self.commands, self.put * 4, v);
             self.put += 1;
         }
@@ -161,6 +164,9 @@ pub struct Screen {
     on: AtomicBool,
     /// The firmware's, for the end.
     before: SpinLock<Option<Framebuffer>>,
+    engine: &'static Engine,
+    /// Where checksums go, if the engine cannot be told each time.
+    sums: Option<Video>,
 }
 
 /// `len` bytes of the copy channel's addresses at `va`, on `video` if not 0.
@@ -242,6 +248,8 @@ impl Screen {
     fn light(card: &Card, p: &Port, forced: Option<(u32, u32)>, s: &disp::Static) -> Result<Screen> {
         let e = |what: &'static str| move |e: i32| format!("{what}: error {e}");
         let own = (card.info.client, card.info.subdevice);
+        let engine = evo::engine(card.family()).ok_or("no picture on this family")?;
+        let sums = if engine.contexts { Some(card.piece(SUMS_SIZE, SUMS_SIZE).map_err(e("checksums"))?) } else { None };
         let mut g = card.gsp();
         let a = g.control(CLIENT, COMMON, disp::ASSIGN, &disp::about(p.display, disp::ASSIGN_SIZE))?;
         let sor = disp::assigned(&a, p.display).map_err(|_| "no output resource")?;
@@ -254,11 +262,11 @@ impl Screen {
                 g.control(CLIENT, COMMON, disp::HDMI, &disp::hdmi_params(p.display))?;
             }
         }
-        g.alloc(CLIENT, DEVICE, ROOT, evo::ROOT, &[]).map_err(|e| format!("display engine: {e}"))?;
-        let mut core = Line::new(&mut g, own, evo::CORE, 0)?;
-        let mut window = Line::new(&mut g, own, evo::WINDOW, WINDOW)?;
-        let mut position = Line::new(&mut g, own, evo::POSITION, WINDOW)?;
-        channel(&mut g, own, evo::CURSOR, HEAD, None)?;
+        g.alloc(CLIENT, DEVICE, ROOT, engine.root, &[]).map_err(|e| format!("display engine: {e}"))?;
+        let mut core = Line::new(&mut g, own, engine.core, 0)?;
+        let mut window = Line::new(&mut g, own, engine.window, WINDOW)?;
+        let mut position = Line::new(&mut g, own, engine.position, WINDOW)?;
+        channel(&mut g, own, engine.cursor, HEAD, None)?;
         if let Some(l) = link {
             let how = l.stream(&timing).ok_or("a link too slow")?;
             let second = output.protocol == disp::DISPLAYPORT_B;
@@ -276,6 +284,15 @@ impl Screen {
         let notes = Dma::below(PAGE, LIMIT).ok_or("no memory")?;
         let commands = Dma::below(PAGE, LIMIT).ok_or("no memory")?;
         let drawn = Dma::below(bytes as usize, LIMIT).ok_or("no memory for the framebuffer")?;
+        if let Some(sums) = &sums {
+            const BOTH: &[u32] = &[0, 1 + WINDOW];
+            let all = [
+                Context { name: evo::ALL_VIDEO, channels: BOTH, system: false, at: 0, len: card.info.memory },
+                Context { name: evo::NOTES, channels: BOTH, system: true, at: notes.addr(0), len: PAGE as u64 },
+                Context { name: evo::SUMS, channels: &[0], system: false, at: sums.at(), len: SUMS_SIZE },
+            ];
+            card.display_memory(&evo::contexts(CLIENT, &all)).ok_or("the display engine has no memory")?;
+        }
         let space = card.new_space().map_err(e("address space"))?;
         let pages = |d: &Dma| (0..d.len().div_ceil(PAGE)).map(|i| d.addr(i * PAGE)).collect::<Vec<u64>>();
         let bind = |va, len: u64, pages: &[u64], video| {
@@ -293,16 +310,16 @@ impl Screen {
             io.w(evo::PACKET, io.r(evo::PACKET) | 1);
         }
         let (w, h) = (timing.w, timing.h);
-        let mut c = Commands::default();
+        let mut c = Commands::new(engine);
         c.begin(s.windows, s.heads, 4);
         c.head(&Head { head: HEAD, output: p.display, sor, protocol: output.protocol, timing, table: tables.at() });
         c.view(HEAD, w, h, &timing);
         c.core_update(notes.addr(0), 1 << WINDOW);
-        let mut b = Commands::default();
+        let mut b = Commands::new(engine);
         b.window_begin(input);
         b.picture(w, h, stride(w));
         b.show(shown.at(), notes.addr(NOTE), true);
-        let mut o = Commands::default();
+        let mut o = Commands::new(engine);
         o.at_origin();
         let sent = window.send(&b) && core.send(&c) && position.send(&o);
         let first = until(2000, || evo::finished(r32(&notes, 0)));
@@ -341,6 +358,8 @@ impl Screen {
             flips: AtomicU64::new(0),
             on: AtomicBool::new(true),
             before: SpinLock::new(None),
+            engine,
+            sums,
         })
     }
 
@@ -358,7 +377,7 @@ impl Screen {
     fn core(&self, f: impl FnOnce(&mut Commands), windows: u32, with: impl FnOnce() -> bool) -> bool {
         let mut line = self.core.lock();
         w32(&self.notes, 0, 0);
-        let mut c = Commands::default();
+        let mut c = Commands::new(self.engine);
         f(&mut c);
         c.core_update(self.notes.addr(0), windows);
         with() && until(FRAME_MS, || line.send(&c)) && until(2 * FRAME_MS, || evo::finished(r32(&self.notes, 0)))
@@ -378,7 +397,7 @@ impl Screen {
     fn show(&self, w: &mut Window, at: u64, size: (u32, u32), stride: u32, core: bool) -> bool {
         let next = w.note % (NOTES - 1) + 1;
         w32(&self.notes, next * NOTE, 0);
-        let mut c = Commands::default();
+        let mut c = Commands::new(self.engine);
         c.picture(size.0, size.1, stride);
         c.show(at, self.notes.addr(next * NOTE), core);
         let ok = w.line.send(&c);
@@ -519,7 +538,7 @@ impl Screen {
         /// Beyond the right edge.
         const AWAY: u32 = 0x7f00;
         if self.is_on() {
-            let r = evo::registers(evo::CURSOR, HEAD);
+            let r = evo::registers(self.engine.cursor, HEAD);
             let (x, y) = if visible { (x.min(AWAY), y.min(AWAY)) } else { (AWAY, AWAY) };
             let at = y << 16 | x;
             if self.pointer_at.load(Ordering::Relaxed) != at && self.io.r(r + evo::CURSOR_FREE) & 0x3f >= 4 {
@@ -608,7 +627,7 @@ impl Screen {
         }
         let hide = || {
             until(FRAME_MS, || {
-                let mut c = Commands::default();
+                let mut c = Commands::new(self.engine);
                 c.hide(true);
                 self.window.lock().line.send(&c)
             })
@@ -628,7 +647,7 @@ impl Screen {
         drop(copying);
         let (core, window) = (self.core.lock(), self.window.lock().line.idle());
         let mut g = card.gsp();
-        for (class, instance) in [(evo::CURSOR, HEAD), (evo::POSITION, WINDOW), (evo::WINDOW, WINDOW), (evo::CORE, 0)] {
+        for (class, instance) in [(self.engine.cursor, HEAD), (self.engine.position, WINDOW), (self.engine.window, WINDOW), (self.engine.core, 0)] {
             if let Err(e) = g.free(CLIENT, ROOT, class << 16 | instance) {
                 log!("nvgpu {}: display channel {class:#x} (window idle: {window}): {e}", card.name);
             }
@@ -707,7 +726,7 @@ impl Screen {
         let mut seen = Vec::new();
         let say = |what: &str| {
             time::sleep_ms(60);
-            log!("nvgpu {}: pointer: {what}; free {:#x}", card.name, self.io.r(evo::registers(evo::CURSOR, HEAD) + evo::CURSOR_FREE));
+            log!("nvgpu {}: pointer: {what}; free {:#x}", card.name, self.io.r(evo::registers(self.engine.cursor, HEAD) + evo::CURSOR_FREE));
             let _ = card.gsp().listen();
         };
         say("defined");
@@ -756,18 +775,24 @@ impl Screen {
     fn checksum(&self, card: &Card) -> Result<u32> {
         let (start, each, output) = evo::CHECKSUMS;
         // Room for all the engine may write.
-        let v = card.piece(64 << 10, 64 << 10).map_err(|e| format!("checksums: error {e}"))?;
+        let new = match self.sums {
+            Some(_) => None,
+            None => Some(card.piece(SUMS_SIZE, SUMS_SIZE).map_err(|e| format!("checksums: error {e}"))?),
+        };
+        let at = new.as_ref().or(self.sums.as_ref()).ok_or("checksums: no memory")?.at();
+        // Nothing of the last time.
+        (0..start + 8 * each).step_by(4).for_each(|i| card.with_window(at + i as u64, |io, reg| io.w(reg, 0)));
         let frame = 1_000_000 / u64::from(self.timing.millihertz()) + 1;
         let from = (!self.displayport).then_some(self.sor);
-        let began = self.core(|c| c.checksums(HEAD, from, Some(v.at())), 0, || true);
+        let began = self.core(|c| c.checksums(HEAD, from, Some(at)), 0, || true);
         time::sleep_ms(6 * frame);
         let ended = self.core(|c| c.checksums(HEAD, from, None), 0, || true);
         time::sleep_ms(2 * frame);
-        let word = |at: usize| card.with_window(v.at() + at as u64, |io, reg| io.r(reg));
+        let word = |i: usize| card.with_window(at + i as u64, |io, reg| io.r(reg));
         let all: Vec<u32> = (0..8).map(|i| word(start + i * each + output)).collect();
         if !began || !ended || word(0) & 1 == 0 {
             let r = format!("checksums: {began} {ended}, status {:08x}, {all:08x?}", word(0));
-            core::mem::forget(v);
+            core::mem::forget(new);
             return Err(r);
         }
         // The first may be of a frame half changed.
