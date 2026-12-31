@@ -485,6 +485,13 @@ fn version_num(v: &str) -> u64 {
 }
 
 fn find_related(se: &mut Session, host: &mut dyn Host) -> u32 {
+    // Only at a first installation: one that changes, repairs or removes an
+    // installed product would find the product itself.
+    let pc = se.get("ProductCode");
+    if product_value(host, &pc, "VersionString").is_some() {
+        host.log("FindRelatedProducts: the product is installed, skipped");
+        return ERROR_SUCCESS;
+    }
     let rows: Vec<(String, String, String, i32, String)> = se
         .db
         .rows("Upgrade")

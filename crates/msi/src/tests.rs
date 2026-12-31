@@ -535,6 +535,7 @@ fn x64_package() {
         "'ProductLanguage', '1033'",
         "'ALLUSERS', '1'",
     ]);
+    table(&mut db, "Upgrade", "`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL", "`UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`", &["'{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F68}', '', '1.2.3', '', 513, '', 'OLDER'"]);
     table(&mut db, "Directory", "`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL", "`Directory`", &[
         "'TARGETDIR', '', 'SourceDir'",
         "'ProgramFiles64Folder', 'TARGETDIR', '.'",
@@ -569,6 +570,7 @@ fn x64_package() {
         &["'Menu', 'MenuDir', 'T64', 'Main64', '[#T64.EXE]', '', 'An x64 program', 0, '', 0, 1, 'INSTALLDIR'"],
     );
     let seq: Vec<String> = [
+        ("FindRelatedProducts", 25),
         ("CostInitialize", 800),
         ("FileCost", 900),
         ("CostFinalize", 1000),
@@ -654,6 +656,7 @@ fn x64_package() {
     assert_eq!(adv(&h, &format!("Products\\{product}"), "Assignment"), Some(host::RegVal::Dword(1)));
     assert_eq!(adv(&h, &format!("UpgradeCodes\\{upgrade}"), product), Some(host::RegVal::Sz(String::new())));
     assert_eq!(run(&mut h, &[("REMOVE".into(), "ALL".into())]), 0);
+    assert!(h.log.iter().any(|l| l.contains("installed, skipped")) && !h.log.iter().any(|l| l.contains("OLDER =")), "found itself: {:?}", h.log);
     assert!(!h.reg.keys().any(|k| k.1.contains("classes\\installer")), "{:?}", h.reg.keys().filter(|k| k.1.contains("installer")).collect::<Vec<_>>());
     assert!(!exe.exists() && !txt.exists() && !lnk.exists(), "log {:?}", h.log);
     assert_eq!((val(&h, r64, "view"), val(&h, r32, "view")), (None, None));
