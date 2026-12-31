@@ -1,0 +1,28 @@
+[package]
+name = "nvgpu"
+description = "NVIDIA GPUs with a GSP (RTX 40 and 50 first), as a loadable kernel module (NVGPU.KMD, docs/NVIDIA.md)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata.rs2]
+kmd = "NVGPU"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rs2-ddk = { path = "../../crates/rs2-ddk", features = ["module"] }
+nvhw = { path = "../../crates/nvhw", features = ["testrom"] }
+
+# A module is its own workspace: built for the kernel's target with
+# position-independent code, not with the kernel's flags.
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true

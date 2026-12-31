@@ -1085,7 +1085,8 @@ Linux's i915 alone is several hundred thousand lines. Two routes:
 First target: Intel Gen9 (Skylake HD 520), the Surface Pro 4's GPU
 ([SURFACE-PRO-4.md](SURFACE-PRO-4.md)). Gen9 submits work through
 execlists without GuC firmware, and Mesa's iris and anv support it.
-AMD (amdgpu) next; NVIDIA through nouveau/NVK only if wanted.
+NVIDIA (RTX 40 and 50, with Mesa's NVK) was begun in December 2026:
+[NVIDIA.md](NVIDIA.md). AMD (amdgpu) is not started.
 
 Modesetting comes with it: the native driver also replaces the firmware
 framebuffer (GOP) for the screens and PM, with mode switching and

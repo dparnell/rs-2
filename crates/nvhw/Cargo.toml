@@ -1,0 +1,10 @@
+[package]
+name = "nvhw"
+description = "no_std NVIDIA GPU knowledge without hardware access of its own: chips, the VBIOS, FWSEC, the memory layout GSP-RM boots with (docs/NVIDIA.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# A made-up VBIOS, for tests outside this crate.
+testrom = []

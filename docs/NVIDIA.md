@@ -1,0 +1,111 @@
+# NVIDIA GPUs (RTX 40 and 50)
+
+Status: stage 1 of 6, a probe that reads the card and logs what the next
+stages need. It has run on made-up cards only, not on a real one yet.
+Asked for on 2026-12-31; the cards to test on are RTX 40 (Ada) and
+RTX 50 (Blackwell).
+
+The aim is Vulkan through Mesa's NVK and OpenGL through Zink on it, in PM
+windows, the way Intel, VMware and virtio graphics work here
+([GPU.md](GPU.md)). The firmware's framebuffer stays the screen at first.
+
+## The approach
+
+Since Turing these GPUs are run by firmware on the card itself: GSP-RM, on
+the GPU's own processor (GSP). The driver starts it and then asks it for
+channels, memory and engines in messages through shared memory. So the
+driver is small beside one for older cards, which are left out (Volta,
+Pascal and before).
+
+[nvdriver](https://github.com/nvdriver/nvdriver) (MIT, Rust, Linux) was the
+starting point. What came of looking at it (commit 68f9bcdb):
+
+- It gives NVIDIA's own Linux libraries (CUDA, NVML, Vulkan) the kernel
+  interface they expect. rs2 has Mesa instead, which needs nouveau's much
+  smaller interface, so most of its 1.1 million lines have no use here.
+- Its core is `no_std` without `unsafe` and builds for rs2's modules as it
+  is, but its GSP file alone pulls in 221 files and 325,000 lines. It is
+  not vendored.
+- Much of it was worked out by disassembling NVIDIA's closed driver. Its
+  GSP start for Turing to Ada names MIT sources (nouveau, NVIDIA's
+  open-gpu-kernel-modules). rs2 keeps to that part and to those
+  published sources, and its code is written anew with them as reference.
+- It is the second opinion: `crates/nvhw` was compared with it on 30,000
+  images, sound and damaged. Both read the sound ones alike; 93 damaged
+  ones differ, mostly where one of the two is stricter.
+
+So the driver is rs2's own, as IGFX is:
+
+| Part | What |
+|---|---|
+| `crates/nvhw` | What needs no hardware: chips, VBIOS, FWSEC, memory layout. Tested on the host |
+| `modules/nvgpu` | `NVGPU.KMD`: registers, memory for the card, interrupts, the GPU3D class |
+| `kernel/src/api/gpu_nouveau.rs` (stage 5) | The part of nouveau's DRM interface NVK calls |
+
+## Firmware
+
+linux-firmware's `nvidia/*/gsp`, release **570.144**: redistributable
+(`LICENCE.nvidia`), the one release there for both Ada and Blackwell, and
+the one nouveau starts GSP-RM with. nvdriver uses 580, whose messages
+differ, so message layouts come from open-gpu-kernel-modules' tag 570.144,
+not from nvdriver.
+
+| Card | Files |
+|---|---|
+| Both | `ga102/gsp/gsp-570.144.bin` (the same GSP-RM for both) |
+| Ada | `ad102/gsp/`: `bootloader`, `booter_load`, `booter_unload`, `scrubber` |
+| Blackwell | `gb202/gsp/`: `bootloader`, `fmc` |
+
+They are not in the repository or on the ISO. Whether the ISO carries them
+or the user copies them is open.
+
+## How the two generations start
+
+- **Ada**: FWSEC, signed microcode from the card's own VBIOS, runs on the
+  GSP and sets up a write-protected region at the top of video memory
+  (WPR2). The Booter then runs on another processor (SEC2), checks GSP-RM,
+  copies it there and starts it.
+- **Blackwell**: the security processor (FSP) does all that itself, given
+  one message with the signed image (`fmc`) and its hash, key and
+  signature.
+
+After that both are the same: message queues, then GSP-RM's objects.
+
+## Stages
+
+1. **Probe** (built, not yet run on a card): chip, start-up state, memory
+   size and layout, WPR2, VBIOS, FWSEC and which of its signatures fits.
+2. **GSP-RM starts on Ada**: FWSEC, the Booter, message queues, up to
+   GSP-RM's "init done" and its description of the card. Also the way
+   back (unload), without which a warm restart finds WPR2 still set.
+3. **GSP-RM starts on Blackwell** through the FSP.
+4. **Channels**: GSP-RM's client, device and address space, page tables,
+   a channel; a copy engine moves memory and signals a fence.
+5. **Mesa**: nouveau's interface (GEM, VM_BIND, EXEC, sync objects) on RS2API
+   710-712, a fourth kind of GPU in the 3D class, NVK in VULKAN.DLL.
+   NVK's compiler is Rust and has to join Mesa's cross build.
+6. **OpenGL and the screen**: Zink for EGL.DLL, page flips and display
+   modes through GSP-RM.
+
+Two things not known yet: whether starting GSP-RM disturbs the firmware's
+framebuffer when the same card drives the screen (stage 2 needs a second
+way to see the log, the stick's `BOOT.LOG`), and how much of nouveau's
+interface NVK needs before it draws.
+
+## Testing
+
+No emulator has these GPUs and VMware Workstation does not pass one
+through, so a PC started from the stick is the only test.
+
+- On the host: `cargo test -p nvhw`.
+- In QEMU: `cargo xtask run --headless --cmdline nvgputest` runs the
+  module's code on a made-up AD104 and GB203.
+- On a card: `cargo xtask iso --dist --release -o work/rs2-nvidia.iso
+  --cmdline 'bootlog bootdiag'`, start the PC from the stick, then read
+  the `nvgpu` lines of `\RS2\BOOT.LOG` on it.
+
+Stage 1 writes nothing to the card's registers. It may switch on memory
+decoding for a card the firmware left off, and before Blackwell it clears
+the flash's shadow bit (configuration register 0x50) while it reads a
+hidden VBIOS, then puts it back. `nonvgpu` or `rs2nomod=NVGPU.KMD` leaves
+the card alone.

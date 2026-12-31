@@ -38,6 +38,7 @@ impl Fit {
 fn fit(file: &str, kernel_only: bool) -> (Fit, &'static str) {
     match file.to_ascii_uppercase().as_str() {
         "IGFX.KMD" => (Fit::Kernel, "This driver has to stay in the kernel: it works with other programs' memory and shares the screen with the kernel."),
+        "NVGPU.KMD" => (Fit::Kernel, "This driver has to stay in the kernel: it is for 3D graphics, which works with other programs' memory."),
         "E1000.KMD" | "VIONET.KMD" | "VMXNET3.KMD" | "PCNET.KMD" => (Fit::Slower, "This driver works in a process of its own, but the network is slower and takes more processor time."),
         "SVGA.KMD" | "VIOGPU.KMD" => (Fit::Slower, "This driver works in a process of its own, but without 3D acceleration."),
         "VIOCON.KMD" | "VMWARE.KMD" | "VIORNG.KMD" | "VIOINPUT.KMD" | "USBNET.KMD" | "PARPORT.KMD" | "BGA.KMD" | "HDA.KMD" | "AC97.KMD" | "ES137X.KMD" | "DDKTEST.KMD" => (Fit::Good, "This driver works in a process of its own."),
