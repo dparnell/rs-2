@@ -37,7 +37,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 
 use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
 use rs2_ddk::dma::Dma;
@@ -56,7 +56,30 @@ rs2_ddk::module! {
 /// Intel's controllers with an audio DSP.
 static DSP: AtomicBool = AtomicBool::new(false);
 
+/// `STEPS=n`: bring a controller up as far as step `n` of [`step`] and leave
+/// it, each step logged before it is taken: to find out which one a machine
+/// stops at (loaded as a process, `KMOD LOAD /P`, a loop ends only that).
+static STEPS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Whether to take step `n`, `what`.
+fn step(n: u32, what: &str) -> bool {
+    let last = STEPS.load(Ordering::Relaxed);
+    if last == u32::MAX {
+        return true;
+    }
+    if n > last {
+        log!("hda: stopped before step {n}: {what}");
+        return false;
+    }
+    log!("hda: step {n}: {what}");
+    // (For the line to get out.)
+    time::sleep_ms(300);
+    true
+}
+
 fn init(args: &str) -> bool {
+    let steps = args.split_whitespace().find_map(|a| a.to_ascii_uppercase().strip_prefix("STEPS=").and_then(|n| n.parse().ok()));
+    STEPS.store(steps.unwrap_or(u32::MAX), Ordering::Relaxed);
     DSP.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("dsp")), Ordering::Relaxed);
     true
 }
@@ -790,6 +813,9 @@ fn probe(dev: &pci::Device) -> bool {
             return false;
         }
         // Out of D3.
+        if !step(1, "power state") {
+            return false;
+        }
         if let Some(pm) = dev.find_cap(1) {
             let v = dev.read16(pm + 4);
             log!("hda {}: {:04x}:{:04x}, power state D{}", dev.bdf(), dev.vendor, dev.device, v & 3);
@@ -819,6 +845,9 @@ fn probe(dev: &pci::Device) -> bool {
 fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     // Registers only, no bus mastering yet: a controller whose driver ended
     // without stopping it would go on playing from that driver's memory.
+    if !step(2, "command register") {
+        return None;
+    }
     dev.write(0x04, dev.read(0x04) & 0xffff & !(1 << 2) | 2 | 1 << 10);
     let bar = dev.bar(0);
     if bar == 0 {
@@ -837,6 +866,9 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         return None;
     }
     log!("hda {}: registers at {bar:#x}", dev.bdf());
+    if !step(3, "read the first register") {
+        return None;
+    }
     let gcap = rd16(regs, GCAP);
     if gcap == 0xffff {
         log!("hda {}: its registers do not answer", dev.bdf());
@@ -851,12 +883,19 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     }
     // Controller reset: CRST low, then high; the codecs then announce
     // themselves in STATESTS.
+    log!("{name}: capabilities {gcap:#x}, control {:#x}", rd32(regs, GCTL));
+    if !step(4, "interrupts and rings off, into reset") {
+        return None;
+    }
     wr32(regs, INTCTL, 0);
     wr8(regs, CORBCTL, 0);
     wr8(regs, RIRBCTL, 0);
     wr32(regs, GCTL, rd32(regs, GCTL) & !1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 == 0) {
         log!("{name}: does not enter reset");
+        return None;
+    }
+    if !step(5, "bus mastering") {
         return None;
     }
     dev.enable();
@@ -867,6 +906,9 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         dev.write(0x48, v & !(1 << 6));
     }
     time::delay_ms(1);
+    if !step(6, "out of reset") {
+        return None;
+    }
     wr32(regs, GCTL, rd32(regs, GCTL) | 1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 != 0) {
         log!("{name}: does not leave reset");
@@ -897,6 +939,10 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     };
     let m = mem.base;
     let (corb, rirb, bdl, ring) = (m, m + 1024, m + PAGE as u64, m + 2 * PAGE as u64);
+    if !step(7, "command rings") {
+        quiet(regs);
+        return None;
+    }
     let rings = setup_rings(regs, mem.ptr(0) as *mut u32, mem.ptr(1024) as *mut u32, corb, rirb);
     let mut link = Link { regs, rings, rirb_rp: 0 };
     let mut out = None;
@@ -904,6 +950,9 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     for cad in 0..15u32 {
         if codecs & 1 << cad == 0 {
             continue;
+        }
+        if !step(8, "a codec's ID") {
+            break;
         }
         let Some(id) = link.cmd(cad, 0, GET_PARAM << 8 | P_VENDOR) else {
             log!("{name}: codec {cad} does not answer");
@@ -915,10 +964,16 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         if id >> 16 == 0x8086 || id == u32::MAX {
             continue;
         }
+        if !step(9, "its widgets") {
+            break;
+        }
         let Some(g) = read_group(&mut link, cad) else {
             log!("{name}: codec {cad} {:04x}:{:04x}: no audio function group", id >> 16, id & 0xffff);
             continue;
         };
+        if !step(10, "its output paths") {
+            break;
+        }
         let paths = route(&mut link, &g);
         let ins = if iss > 0 && input.is_none() { g.input_routes() } else { None };
         let in_text = match &ins {
@@ -954,6 +1009,10 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         }
     }
     if out.is_none() {
+        quiet(regs);
+        return None;
+    }
+    if !step(11, "the streams") {
         quiet(regs);
         return None;
     }
