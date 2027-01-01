@@ -1344,10 +1344,18 @@ touchpads, on the controllers Intel and AMD use (Synopsys DesignWare):
   and more fingers are not used. A very wide one is a laptop's second screen
   (the Zenbook's ScreenPad): its touches are for the part of the desktop that
   is there, and do nothing while there is none.
+- A pen (the digitizer's Pen collection of a touch screen, as both of the
+  Zenbook's have) moves the pointer before it touches. Its tip is button 1,
+  and so is its eraser; with the button on its barrel held it is button 2.
+  While the pen is near, touches are ignored: the hand rests on the screen.
+  Its pressure and tilt are read by nobody yet.
 - No interrupts: they arrive at a GPIO controller, for which there is no
-  driver. A thread asks each device every 8 ms, every 20 ms when still.
+  driver. A thread asks each device every 8 ms, every 20 ms when still, every
+  2 ms while a pen is near.
+- A device that stops answering is set up again every 2 s until it is back
+  (the Zenbook's lower touch screen was lost once, after 135 s).
 - `KMOD UNLOAD I2CHID.KMD` and `KMOD LOAD I2CHID.KMD log` write the report
-  descriptor and the first 200 reports to the log (`KMOD LOG`).
+  descriptor and the first 200 reports to the log (`KMOD LOG`), a pen's too.
 
 DDK 2.6 adds what that needs, for screens one above the other:
 

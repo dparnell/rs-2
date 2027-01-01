@@ -10,6 +10,11 @@
 //! for each device asks it every 8 ms, every 20 ms when it has been still for
 //! some seconds.
 //!
+//! A touch screen may have a pen, with reports of its own: it moves the
+//! pointer before it touches, the tip is button 1, and with the button on its
+//! barrel held it is button 2. While it is near, touches are not looked at
+//! (the hand rests on the screen). rs2 has no use for the pressure yet.
+//!
 //! Arguments: `log` writes the report descriptor and the first 200 reports to
 //! the kernel log.
 
@@ -141,15 +146,49 @@ fn device(d: &I2cHidInfo) {
             return;
         }
     };
-    let hid = match Hid::open(&bus, d.addr, d.desc_reg) {
+    let mut shown = false;
+    let mut lost = 0;
+    drop(guard);
+    while !thread::stopping() {
+        // One that stops answering (its screen was switched off) is set up
+        // again when it is back.
+        if shown && !wait(2000) {
+            break;
+        }
+        serve(d, name, &bus, &mut shown, &mut lost);
+        if !shown {
+            break;
+        }
+    }
+}
+
+/// Sleep `ms`, in parts; false when the thread is to end.
+fn wait(ms: u64) -> bool {
+    let t = time::uptime_ms();
+    while time::uptime_ms() - t < ms {
+        if thread::stopping() {
+            return false;
+        }
+        time::sleep_ms(50);
+    }
+    true
+}
+
+/// Set the device up and pass its reports on, until it stops answering.
+/// `shown`: it worked before. `lost`: how often it was lost.
+fn serve(d: &I2cHidInfo, name: &str, bus: &Controller<Regs>, shown: &mut bool, lost: &mut u32) {
+    let guard = BUSY.lock();
+    let hid = match Hid::open(bus, d.addr, d.desc_reg) {
         Ok(h) => h,
+        Err(_) if *shown => return,
         Err(e) => {
-            log!("i2chid: {name} at {:#x}: {e:?} (timing {t:?}, FIFOs {:?})", d.addr, bus.depths());
+            log!("i2chid: {name} at {:#x}: {e:?} (FIFOs {:?})", d.addr, bus.depths());
             return;
         }
     };
     let desc = match hid.start() {
         Ok(r) => r,
+        Err(_) if *shown => return,
         Err(e) => {
             log!("i2chid: {name} {:?}: {e:?}", hid.desc);
             return;
@@ -157,7 +196,7 @@ fn device(d: &I2cHidInfo) {
     };
     drop(guard);
     let logging = LOG.load(Ordering::Relaxed);
-    if logging {
+    if logging && !*shown {
         for (i, l) in desc.chunks(32).enumerate() {
             log!("i2chid: {name} {:03x}: {}", i * 32, hex(l));
         }
@@ -168,35 +207,55 @@ fn device(d: &I2cHidInfo) {
     let second = found.touch.is_some_and(|t| (t.x.max - t.x.min) > (t.y.max - t.y.min).saturating_mul(5) / 2);
     let touch = found.touch;
     let mouse = touch.or(found.mouse);
-    log!(
-        "i2chid: {name} {:04x}:{:04x} at {:#x}, reports of {} bytes: {}",
-        hid.desc.vendor,
-        hid.desc.product,
-        d.addr,
-        hid.desc.max_input,
-        match &mouse {
-            _ if second => "the touch screen of a second display",
-            Some(_) if touch.is_some() => "a touch screen",
-            Some(m) if m.wheel.is_some() => "a mouse with a wheel",
-            Some(_) => "a mouse without a wheel",
-            None => "no mouse",
-        }
-    );
-    let handle = match (&mouse, logging) {
-        (Some(_), _) => input::register(Pad, rs2_ddk::INPUT_POINTER),
-        (None, true) => None,
-        (None, false) => {
+    let pen = found.pen;
+    if *shown {
+        log!("i2chid: {name}: back");
+    } else {
+        log!(
+            "i2chid: {name} {:04x}:{:04x} at {:#x}, reports of {} bytes: {}{}",
+            hid.desc.vendor,
+            hid.desc.product,
+            d.addr,
+            hid.desc.max_input,
+            match &mouse {
+                _ if second => "the touch screen of a second display",
+                Some(_) if touch.is_some() => "a touch screen",
+                Some(m) if m.wheel.is_some() => "a mouse with a wheel",
+                Some(_) => "a mouse without a wheel",
+                None => "no mouse",
+            },
+            if pen.is_some() { ", with a pen" } else { "" }
+        );
+    }
+    let handle = match (mouse.is_some() || pen.is_some(), logging) {
+        (true, _) => input::register(Pad, rs2_ddk::INPUT_POINTER),
+        (false, true) => None,
+        (false, false) => {
             let _ = hid.power(false);
             return;
         }
     };
     let mut buf = Vec::new();
-    let mut left = if logging { 200 } else { 0 };
+    let mut left = if logging && !*shown { 200 } else { 0 };
+    // (A pen sends many reports: some of them, and each new state.)
+    let mut pens = if logging { 200 } else { 0 };
+    let mut pen_bits = 0;
+    *shown = true;
     let mut active = time::uptime_ms();
     let mut errors = 0;
+    // The pen is at the screen: when it last said so, and where it was.
+    let mut near: Option<(u64, (u32, u32), (u32, u32))> = None;
     while !thread::stopping() {
-        let still = time::uptime_ms() - active > 3000;
-        time::sleep_ms(if still { 20 } else { 8 });
+        let now = time::uptime_ms();
+        // A pen's line needs every report, at some 250 a second.
+        time::sleep_ms(if near.is_some() { 2 } else if now - active > 3000 { 20 } else { 8 });
+        // One that went without a word must not leave a button held.
+        if let (Some((t, x, y)), Some(h)) = (near, &handle) {
+            if now - t > 500 {
+                h.pointer_screen(second as u32, 0, x.0, y.0, x.1, y.1);
+                near = None;
+            }
+        }
         let r = {
             let _g = BUSY.lock();
             hid.input(&mut buf)
@@ -208,11 +267,15 @@ fn device(d: &I2cHidInfo) {
             }
             Err(e) => {
                 errors += 1;
-                if errors == 1 || errors == 100 {
-                    log!("i2chid: {name}: {e:?}{}", if errors == 100 { ", given up" } else { "" });
-                }
-                if errors == 100 {
-                    break;
+                if errors == 20 {
+                    *lost += 1;
+                    if *lost <= 10 {
+                        log!("i2chid: {name}: {e:?}, waiting for it to come back");
+                    }
+                    if let (Some((_, x, y)), Some(h)) = (near, &handle) {
+                        h.pointer_screen(second as u32, 0, x.0, y.0, x.1, y.1);
+                    }
+                    return;
                 }
                 continue;
             }
@@ -221,17 +284,44 @@ fn device(d: &I2cHidInfo) {
             continue;
         }
         active = time::uptime_ms();
+        let Some(h) = &handle else {
+            if left > 0 {
+                left -= 1;
+                log!("i2chid: {name}: {}", hex(r));
+            }
+            continue;
+        };
+        let at = |f: &hidreport::Field, v: i32| ((v - f.min).clamp(0, (f.max - f.min).max(1)) as u32, (f.max - f.min).max(1) as u32);
+        if let Some((l, v)) = pen.as_ref().and_then(|l| Some((l, l.read(r)?))) {
+            if pens > 0 && (pens % 4 == 0 || r.get(1) != Some(&pen_bits)) {
+                log!("i2chid: {name} pen: {} {v:?}", hex(&r[..r.len().min(20)]));
+            }
+            pens = if pens > 0 { pens - 1 } else { 0 };
+            pen_bits = r.get(1).copied().unwrap_or(0);
+            if v.in_range {
+                let (x, y) = (at(&l.x, v.x), at(&l.y, v.y));
+                h.pointer_screen(second as u32, v.buttons(), x.0, y.0, x.1, y.1);
+                near = Some((active, x, y));
+            } else if let Some((_, x, y)) = near.take() {
+                // It left: the pointer stays where it was.
+                h.pointer_screen(second as u32, 0, x.0, y.0, x.1, y.1);
+            }
+            continue;
+        }
         if left > 0 {
             left -= 1;
             log!("i2chid: {name}: {}", hex(r));
         }
-        let (Some(m), Some(h)) = (&mouse, &handle) else { continue };
+        // The hand that holds the pen rests on the screen.
+        if near.is_some() {
+            continue;
+        }
+        let Some(m) = &mouse else { continue };
         let Some(p) = m.payload(r) else { continue };
         let (Some(x), Some(y)) = (m.x.read(p), m.y.read(p)) else { continue };
         if m.x.relative {
             h.pointer(m.buttons(p), x, y);
         } else {
-            let at = |f: &hidreport::Field, v: i32| ((v - f.min).max(0) as u32, (f.max - f.min).max(1) as u32);
             let ((x, mx), (y, my)) = (at(&m.x, x), at(&m.y, y));
             if touch.is_some() {
                 h.pointer_screen(second as u32, m.buttons(p), x, y, mx, my);

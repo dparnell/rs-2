@@ -143,6 +143,72 @@ impl KbdLayout {
     }
 }
 
+/// Where a pen's state is in its reports (a digitizer's Pen collection).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PenLayout {
+    pub id: Option<u8>,
+    in_range: Option<u32>,
+    tip: Option<u32>,
+    barrel: Option<u32>,
+    barrel2: Option<u32>,
+    eraser: Option<u32>,
+    pub x: Field,
+    pub y: Field,
+    pub pressure: Option<Field>,
+}
+
+/// What a pen says in one report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pen {
+    /// Near enough for its place to be known; X and Y mean nothing otherwise.
+    pub in_range: bool,
+    /// The tip or the eraser touches.
+    pub down: bool,
+    pub barrel: bool,
+    pub barrel2: bool,
+    pub x: i32,
+    pub y: i32,
+    pub pressure: i32,
+}
+
+impl PenLayout {
+    fn empty(id: Option<u8>) -> PenLayout {
+        let none = MouseLayout::empty(id).x;
+        PenLayout { id, in_range: None, tip: None, barrel: None, barrel2: None, eraser: None, x: none, y: none, pressure: None }
+    }
+
+    /// The pen's state, if `report` is one of its.
+    pub fn read(&self, report: &[u8]) -> Option<Pen> {
+        let p = match self.id {
+            Some(id) => (report.first() == Some(&id)).then(|| &report[1..])?,
+            None => report,
+        };
+        let bit = |b: Option<u32>| b.is_some_and(|b| p.get((b / 8) as usize).is_some_and(|&v| v >> (b % 8) & 1 != 0));
+        let down = bit(self.tip) || bit(self.eraser);
+        Some(Pen {
+            in_range: self.in_range.is_none() || bit(self.in_range),
+            down,
+            barrel: bit(self.barrel),
+            barrel2: bit(self.barrel2),
+            x: self.x.read(p)?,
+            y: self.y.read(p)?,
+            pressure: self.pressure.and_then(|f| f.read(p)).unwrap_or(0),
+        })
+    }
+}
+
+impl Pen {
+    /// As a mouse's buttons: the tip is button 1; with the button on the
+    /// barrel held it is button 2, and so is that button on its own.
+    pub fn buttons(&self) -> u8 {
+        match (self.in_range, self.barrel, self.down) {
+            (false, ..) => 0,
+            (_, true, _) => 2,
+            (_, _, down) => down as u8,
+        }
+    }
+}
+
 /// What a report descriptor holds that we can use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Found {
@@ -151,6 +217,7 @@ pub struct Found {
     /// The first finger of a touch screen, as a mouse with absolute X and
     /// Y whose button 1 is "touching".
     pub touch: Option<MouseLayout>,
+    pub pen: Option<PenLayout>,
 }
 
 impl MouseLayout {
@@ -163,7 +230,13 @@ impl MouseLayout {
 
 const PAGE_DIGITIZER: u32 = 0x0d;
 const USAGE_TOUCH_SCREEN: u32 = 4;
+const USAGE_PEN: u32 = 2;
+const USAGE_PRESSURE: u32 = 0x30;
+const USAGE_IN_RANGE: u32 = 0x32;
 const USAGE_TIP: u32 = 0x42;
+const USAGE_BARREL: u32 = 0x44;
+const USAGE_ERASER: u32 = 0x45;
+const USAGE_BARREL2: u32 = 0x5a;
 
 const PAGE_KEYS: u32 = 7;
 const USAGE_KEYBOARD: u32 = 6;
@@ -202,7 +275,7 @@ pub fn parse(d: &[u8]) -> Found {
     let mut usages: Vec<u32> = Vec::new();
     let mut range: (Option<u32>, Option<u32>) = (None, None);
     // Collections open: 1 = a Mouse application, 2 = a Keyboard one, 3 = a
-    // Touch Screen.
+    // Touch Screen, 4 = a Pen.
     let mut depth: Vec<u8> = Vec::new();
     let mut kbd: Option<KbdLayout> = None;
     let mut kcur: Option<KbdLayout> = None;
@@ -212,6 +285,8 @@ pub fn parse(d: &[u8]) -> Found {
     let mut cur: Option<MouseLayout> = None;
     let mut touch: Option<MouseLayout> = None;
     let mut tcur: Option<MouseLayout> = None;
+    let mut pen: Option<PenLayout> = None;
+    let mut pcur: Option<PenLayout> = None;
     let mut off = 0;
     while off < d.len() {
         let b = d[off];
@@ -303,6 +378,28 @@ pub fn parse(d: &[u8]) -> Found {
                                 }
                             }
                         }
+                        if depth.contains(&4) && !constant && pen.is_none() {
+                            for (k, &usage) in usages.iter().enumerate().take(g.count as usize) {
+                                let bit = offsets[at].1 + k as u32 * g.size;
+                                let id = (id != 0).then_some(id);
+                                let t = pcur.get_or_insert(PenLayout::empty(id));
+                                if t.id != id {
+                                    continue;
+                                }
+                                let f = Field { bit, size: g.size, signed: g.min < 0, min: g.min, max: g.max, relative };
+                                match (usage >> 16, usage & 0xffff) {
+                                    (PAGE_DIGITIZER, USAGE_IN_RANGE) => t.in_range = Some(bit),
+                                    (PAGE_DIGITIZER, USAGE_TIP) => t.tip = Some(bit),
+                                    (PAGE_DIGITIZER, USAGE_BARREL) => t.barrel = Some(bit),
+                                    (PAGE_DIGITIZER, USAGE_BARREL2) => t.barrel2 = Some(bit),
+                                    (PAGE_DIGITIZER, USAGE_ERASER) => t.eraser = Some(bit),
+                                    (PAGE_DIGITIZER, USAGE_PRESSURE) => t.pressure = Some(f),
+                                    (PAGE_DESKTOP, USAGE_X) if !relative => t.x = f,
+                                    (PAGE_DESKTOP, USAGE_Y) if !relative => t.y = f,
+                                    _ => {}
+                                }
+                            }
+                        }
                         for k in 0..g.count {
                             let bit = offsets[at].1 + k * g.size;
                             if constant || !in_mouse || usages.is_empty() {
@@ -337,6 +434,8 @@ pub fn parse(d: &[u8]) -> Found {
                             2
                         } else if u == 1 && usage == Some(PAGE_DIGITIZER << 16 | USAGE_TOUCH_SCREEN) {
                             3
+                        } else if u == 1 && usage == Some(PAGE_DIGITIZER << 16 | USAGE_PEN) {
+                            4
                         } else {
                             0
                         });
@@ -359,6 +458,9 @@ pub fn parse(d: &[u8]) -> Found {
                         }
                         Some(3) => {
                             touch = touch.or(tcur.take().filter(|t| t.buttons[0].is_some() && t.x.size != 0 && t.y.size != 0));
+                        }
+                        Some(4) => {
+                            pen = pen.or(pcur.take().filter(|t| t.tip.is_some() && t.x.size != 0 && t.y.size != 0));
                         }
                         _ => {}
                     },
@@ -390,7 +492,7 @@ pub fn parse(d: &[u8]) -> Found {
             _ => {}
         }
     }
-    Found { mouse: found, keyboard: kbd, touch }
+    Found { mouse: found, keyboard: kbd, touch, pen }
 }
 
 #[cfg(test)]
@@ -398,7 +500,7 @@ mod touch {
     use super::*;
 
     /// The main touch screen of an ASUS Zenbook UX8402 (ELAN9008).
-    const SCREEN: &[u8] = &[
+    pub(super) const SCREEN: &[u8] = &[
         0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x22, 0xa1, 0x02, 0x09, 0x42, 0x15, 0x00,
         0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x75, 0x01, 0x81, 0x03, 0x75, 0x06, 0x09, 0x51,
         0x25, 0x3f, 0x81, 0x02, 0x26, 0xff, 0x00, 0x75, 0x08, 0x09, 0x48, 0x81, 0x02, 0x09, 0x49, 0x81,
@@ -475,5 +577,67 @@ mod touch {
             assert_eq!((t.buttons(p), t.x.read(p), t.y.read(p)), (down, Some(0x5db), Some(0x531)));
         }
         assert!(t.payload(&[7, 0, 0]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pen {
+    use super::*;
+
+    /// The pen of an ASUS Zenbook UX8402's main screen (ELAN9008).
+    const MAIN: &[u8] = &[
+        0x05, 0x0d, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x35, 0x00, 0x09, 0x20, 0xa1, 0x00, 0x09, 0x32,
+        0x09, 0x42, 0x09, 0x44, 0x09, 0x3c, 0x09, 0x45, 0x09, 0x5a, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+        0x95, 0x06, 0x81, 0x02, 0x95, 0x02, 0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x75, 0x10, 0x95, 0x01,
+        0xa4, 0x55, 0x0f, 0x65, 0x11, 0x46, 0x38, 0x01, 0x26, 0x00, 0x4b, 0x81, 0x42, 0x09, 0x31, 0x46,
+        0xc3, 0x00, 0x26, 0x00, 0x2f, 0x81, 0x42, 0xb4, 0x05, 0x0d, 0x09, 0x30, 0x26, 0x00, 0x10, 0x81,
+        0x02, 0x75, 0x08, 0x95, 0x01, 0x09, 0x3b, 0x25, 0x64, 0x81, 0x42, 0x75, 0x10, 0x95, 0x01, 0x09,
+        0x3d, 0xa4, 0x65, 0x14, 0x55, 0x0e, 0x36, 0xd8, 0xdc, 0x46, 0x28, 0x23, 0x16, 0xd8, 0xdc, 0x26,
+        0x28, 0x23, 0x81, 0x02, 0x09, 0x3e, 0x81, 0x02, 0x35, 0x00, 0x47, 0xa0, 0x8c, 0x00, 0x00, 0x15,
+        0x00, 0x27, 0xa0, 0x8c, 0x00, 0x00, 0x09, 0x3f, 0x81, 0x02, 0xb4, 0x09, 0x56, 0x55, 0x0c, 0x66,
+        0x01, 0x10, 0x27, 0xff, 0xff, 0x00, 0x00, 0x47, 0xff, 0xff, 0x00, 0x00, 0x96, 0x01, 0x00, 0x75,
+        0x10, 0x81, 0x02, 0x06, 0x00, 0xff, 0x75, 0x08, 0x95, 0x02, 0x09, 0x01, 0x81, 0x02, 0xc0, 0xc0,
+    ];
+
+    /// And of its lower one (ELAN9009).
+    const LOWER: &[u8] = &[
+        0x05, 0x0d, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x35, 0x00, 0x09, 0x20, 0xa1, 0x00, 0x09, 0x32,
+        0x09, 0x42, 0x09, 0x44, 0x09, 0x3c, 0x09, 0x45, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05,
+        0x81, 0x02, 0x95, 0x03, 0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x75, 0x10, 0x95, 0x01, 0xa4, 0x55,
+        0x0f, 0x65, 0x11, 0x46, 0x35, 0x01, 0x26, 0x00, 0x4d, 0x81, 0x42, 0x09, 0x31, 0x46, 0x5d, 0x00,
+        0x26, 0x00, 0x17, 0x81, 0x42, 0xb4, 0x05, 0x0d, 0x09, 0x30, 0x26, 0x00, 0x10, 0x81, 0x02, 0x75,
+        0x08, 0x95, 0x01, 0x09, 0x3b, 0x25, 0x64, 0x81, 0x42, 0x75, 0x10, 0x95, 0x01, 0x09, 0x3d, 0xa4,
+        0x65, 0x14, 0x55, 0x0e, 0x36, 0xd8, 0xdc, 0x46, 0x28, 0x23, 0x16, 0xd8, 0xdc, 0x26, 0x28, 0x23,
+        0x81, 0x02, 0x09, 0x3e, 0x81, 0x02, 0x35, 0x00, 0x47, 0xa0, 0x8c, 0x00, 0x00, 0x15, 0x00, 0x27,
+        0xa0, 0x8c, 0x00, 0x00, 0x09, 0x3f, 0x81, 0x02, 0xb4, 0x06, 0x00, 0xff, 0x75, 0x08, 0x95, 0x02,
+        0x09, 0x01, 0x81, 0x02, 0xc0, 0xc0,
+    ];
+
+    #[test]
+    fn both_pens() {
+        for (d, x, y) in [(MAIN, 0x4b00, 0x2f00), (LOWER, 0x4d00, 0x1700)] {
+            let f = parse(d);
+            assert!(f.touch.is_none() && f.mouse.is_none());
+            let p = f.pen.unwrap();
+            assert_eq!((p.id, p.x.max, p.y.max, p.pressure.unwrap().max), (Some(7), x, y, 4096));
+            assert_eq!(p.barrel2.is_some(), d == MAIN);
+            // Bits: in range, tip, barrel, inverted, eraser.
+            let at = |bits: u8| p.read(&[7, bits, 0x34, 0x12, 0x78, 0x06, 0x00, 0x08, 0, 0, 0]).unwrap();
+            let v = at(1);
+            assert_eq!((v.in_range, v.down, v.x, v.y, v.pressure), (true, false, 0x1234, 0x678, 0x800));
+            assert_eq!([0, 1, 3, 5, 7, 0x19, 2].map(|b| at(b).buttons()), [0, 0, 1, 2, 2, 1, 0]);
+            assert!(p.read(&[1, 0, 0, 0, 0, 0, 0, 0]).is_none());
+            assert!(p.read(&[7, 3, 0]).is_none());
+        }
+    }
+
+    #[test]
+    fn beside_the_touch_screen() {
+        // A touch screen's collection in front must not disturb it.
+        let mut d = touch::SCREEN.to_vec();
+        d.extend(MAIN);
+        let f = parse(&d);
+        assert_eq!((f.touch.unwrap().id, f.pen.unwrap().id), (Some(1), Some(7)));
+        assert_eq!(f.pen, parse(MAIN).pen);
     }
 }
