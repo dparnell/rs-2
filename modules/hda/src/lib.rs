@@ -26,7 +26,7 @@
 //! `drivers/hda.rs` and now reaches the kernel only through the DDK
 //! (`crates/rs2-ddk`). The kernel offers it every PCI function of class
 //! 04.03; the first sound device that comes up is the one used, so it
-//! declines when another is in use. Unloading it stops the streams and
+//! declines when another is in use, and a graphics card's sound for HDMI. Unloading it stops the streams and
 //! puts the controller in reset.
 
 #![no_std]
@@ -742,11 +742,25 @@ impl audio::Input for Input {
     }
 }
 
+/// Whether the function is the sound for a graphics card's HDMI and
+/// DisplayPort outputs: the card's display is function 0.
+fn of_graphics_card(dev: &pci::Device) -> bool {
+    let first = pci::Device(rs2_ddk::PciDevice { func: 0, ..dev.0 });
+    dev.func != 0 && first.read(0x08) >> 24 == 3
+}
+
 /// The first sound device that comes up is used: decline when there is
 /// one, else bring the controller up and hand it to the mixer.
 fn probe(dev: &pci::Device) -> bool {
     if audio::present() {
         log!("hda {}: another sound device is in use", dev.bdf());
+        return false;
+    }
+    // Such a one has only digital pins, which are not driven here. Its
+    // registers are not even read: with an RTX 4050 Laptop, started without
+    // another system before, the PC stopped right here (2027-01-01).
+    if of_graphics_card(dev) {
+        log!("hda {}: {:04x}:{:04x} is a graphics card's HDMI sound; left alone", dev.bdf(), dev.vendor, dev.device);
         return false;
     }
     match bring_up(dev) {
@@ -786,6 +800,10 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         return None;
     }
     let gcap = rd16(regs, GCAP);
+    if gcap == 0xffff {
+        log!("hda {}: its registers do not answer", dev.bdf());
+        return None;
+    }
     let (iss, oss) = ((gcap >> 8 & 0xf) as usize, (gcap >> 12 & 0xf) as usize);
     let ok64 = gcap & 1 != 0;
     let name = alloc::format!("hda {}: {:04x}:{:04x} HDA {}.{}", dev.bdf(), dev.0.vendor, dev.0.device, rd8(regs, VMAJ), rd8(regs, VMIN));

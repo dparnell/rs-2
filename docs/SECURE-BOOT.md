@@ -1,7 +1,8 @@
 # Starting rs2 with Secure Boot on
 
 Status: works in QEMU with Microsoft's keys (2027-01-01), for the live ISO on
-a USB stick. Not tried on a PC yet. An *installed* rs2 still needs Secure Boot
+a USB stick, and on an ASUS Zenbook UX8402VU, where the loader and the kernel
+start (what comes after: [NVIDIA.md](NVIDIA.md#directly-on-a-pc)). An *installed* rs2 still needs Secure Boot
 off: the installer and the updater do not know about any of this.
 
 Secure Boot lets a PC start only what was signed with a key it knows, and
