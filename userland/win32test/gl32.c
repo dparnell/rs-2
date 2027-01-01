@@ -1268,7 +1268,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             GetCharWidthFloatA(dc, 'H', 'H', &fw);
             GetCharWidth32A(dc, 'H', 'H', &iw);
             POLYTEXTA ptx = {0, 0, 2, "Hi", 0, {0, 0, 0, 0}, NULL};
-            checkv("GetCharWidthFloat, PolyTextOut", fw > iw - 1 && fw < iw + 1 && PolyTextOutA(dc, &ptx, 1), iw);
+            checkv("GetCharWidthFloat, PolyTextOut", fw * 16 > iw - 1 && fw * 16 < iw + 1 && PolyTextOutA(dc, &ptx, 1), iw);
         }
         {
             /* Undocumented: CHWIDTHINFO and FONT_REALIZATION_INFO. */

@@ -1332,6 +1332,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // SECUR32 and the half of it newer programs name (w32adv/src/sspi.rs).
     ("SECUR32", "W32ADV"),
     ("SSPICLI", "W32ADV"),
+    ("AUTHZ", "W32ADV"),
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),

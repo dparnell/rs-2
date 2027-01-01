@@ -2249,10 +2249,72 @@ fn build_win64() -> Option<image::FileList> {
     if !status.success() {
         return None;
     }
-    let dll = |n: &str| (dir.join("target").join(TARGET).join("release").join(format!("{n}.dll")), format!("RS2\\DLL64\\{}.DLL", n.to_uppercase()));
+    let out = dir.join("target/dll64");
+    std::fs::create_dir_all(&out).ok()?;
+    let dll = |n: &str| -> Option<(PathBuf, String)> {
+        let file = dir.join("target").join(TARGET).join("release").join(format!("{n}.dll"));
+        let mut image = std::fs::read(&file).ok()?;
+        if let Err(e) = low_stack_stubs(&mut image) {
+            eprintln!("{}: {e}", file.display());
+            return None;
+        }
+        let to = out.join(format!("{n}.dll"));
+        std::fs::write(&to, image).ok()?;
+        Some((to, format!("RS2\\DLL64\\{}.DLL", n.to_uppercase())))
+    };
     // The workspace's members but the build helper.
     let toml = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    Some(toml.split('"').filter(|n| n.starts_with("w32")).map(dll).collect())
+    toml.split('"').filter(|n| n.starts_with("w32")).map(dll).collect()
+}
+
+/// A 64-bit Win32 DLL that calls 32-bit ones (it has a section .hstk,
+/// w64build's `slots`): each exported function gets a stub there, `lea r10,
+/// function; jmp rs2_w64_low`, and the export table points to it. So such
+/// a function always runs on a stack below 4 GB. (Not rs2's own Rs2...
+/// exports: they are called from where that is so.)
+fn low_stack_stubs(b: &mut [u8]) -> Result<(), &'static str> {
+    let w = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let d = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let pe = d(b, 0x3c);
+    let (sections, opt) = (w(b, pe + 6), w(b, pe + 20));
+    // Name, address, size in memory, place in the file, flags.
+    let secs: Vec<([u8; 8], usize, usize, usize, usize)> = (0..sections)
+        .map(|i| pe + 24 + opt + 40 * i)
+        .map(|o| (b[o..o + 8].try_into().unwrap(), d(b, o + 12), d(b, o + 8), d(b, o + 20), d(b, o + 36)))
+        .collect();
+    let Some(slots) = secs.iter().find(|s| &s.0 == b".hstk\0\0\0").copied() else { return Ok(()) };
+    let at = |rva: usize| secs.iter().find(|s| rva >= s.1 && rva < s.1 + s.2).map(|s| rva - s.1 + s.3).ok_or("an address outside the sections");
+    let (dir, len) = (d(b, pe + 24 + 112), d(b, pe + 24 + 116));
+    let e = at(dir)?;
+    let (functions, names) = (d(b, e + 20), d(b, e + 24));
+    let (table, name_table, index_table) = (at(d(b, e + 28))?, at(d(b, e + 32))?, at(d(b, e + 36))?);
+    let low = slots.1 + d(b, slots.3);
+    let mut skip = vec![false; functions];
+    for i in 0..names {
+        let n = at(d(b, name_table + 4 * i))?;
+        if b[n..].starts_with(b"Rs2") || b[n..].starts_with(b"DllMain\0") {
+            skip[w(b, index_table + 2 * i)] = true;
+        }
+    }
+    let mut slot = 16;
+    for (i, skip) in skip.into_iter().enumerate() {
+        let f = d(b, table + 4 * i);
+        let code = secs.iter().any(|s| f >= s.1 && f < s.1 + s.2 && s.4 & 0x2000_0000 != 0);
+        if skip || !code || (f >= dir && f < dir + len) {
+            continue;
+        }
+        if slot + 16 > slots.2 {
+            return Err("more exports than .hstk has room for");
+        }
+        let (o, rva) = (slots.3 + slot, slots.1 + slot);
+        b[o..o + 3].copy_from_slice(&[0x4c, 0x8d, 0x15]);
+        b[o + 3..o + 7].copy_from_slice(&(f as u32).wrapping_sub(rva as u32 + 7).to_le_bytes());
+        b[o + 7] = 0xe9;
+        b[o + 8..o + 12].copy_from_slice(&(low as u32).wrapping_sub(rva as u32 + 12).to_le_bytes());
+        b[table + 4 * i..table + 4 * i + 4].copy_from_slice(&(rva as u32).to_le_bytes());
+        slot += 16;
+    }
+    Ok(())
 }
 
 /// 4OS2 (JP Software's command processor, open source since 2002) as

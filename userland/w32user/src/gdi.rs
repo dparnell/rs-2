@@ -190,6 +190,10 @@ pub const FACES: &[WFace] = &[
     // `symbol_glyph`).
     WFace { name: b"Wingdings", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
     WFace { name: b"Marlett", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
+    // The console faces of every later Windows (Git Bash's window asks for
+    // the first, and says so when there is none).
+    WFace { name: b"Lucida Console", pm: 4, family: 0x31, tt: true, charset: 0, sizes: &[] },
+    WFace { name: b"Consolas", pm: 4, family: 0x31, tt: true, charset: 0, sizes: &[] },
 ];
 
 /// A raster font's cell: height, ascent, internal leading, average and
@@ -1986,7 +1990,7 @@ pub fn ellipse(d: &Dc, l: i32, t: i32, r: i32, b: i32) {
 pub fn font_of(height: i32, width: i32, weight: u16, italic: bool, underline: bool, family: u8, face: &[u8]) -> Font {
     let f = face.to_ascii_lowercase();
     let has = |s: &[u8]| f.windows(s.len()).any(|w| w == s);
-    let pm = if has(b"courier") || has(b"fixed") || has(b"terminal") || (f.is_empty() && family & 3 == 1) {
+    let pm = if has(b"courier") || has(b"fixed") || has(b"terminal") || (family & 3 == 1 && (f.is_empty() || find_face(face).is_none())) {
         4
     } else if has(b"times") || has(b"tms") || has(b"roman") || has(b"serif") && !has(b"sans") || (f.is_empty() && family & 0xf0 == 0x10) {
         3

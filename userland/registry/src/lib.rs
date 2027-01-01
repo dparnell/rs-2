@@ -261,6 +261,12 @@ fn seed_windows_dirs() {
         c.extend_from_slice(b"\\Common Files");
         c
     });
+    // Windows always has the folders themselves too (Git's installer finds
+    // that it cannot write to a new one in a Program Files that is not
+    // there). On FAT the names are too long: then not.
+    for d in [&pf, &common] {
+        unsafe { os2::DosCreateDir(z(d).as_ptr(), core::ptr::null_mut()) };
+    }
     store::batch(|| {
         if create(Hive::System, b"HKLM", KEY) {
             store::set_value(&path, b"ProgramFilesDir", REG_SZ, &z(&pf));

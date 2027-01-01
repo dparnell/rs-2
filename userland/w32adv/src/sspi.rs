@@ -151,3 +151,74 @@ pub extern "stdcall" fn InitSecurityInterfaceA() -> *const Functions {
 pub extern "stdcall" fn InitSecurityInterfaceW() -> *const Functions {
     table()
 }
+
+// ---- AUTHZ (the kernel maps it here): what Cygwin and MSYS2 ask a file's
+// or a terminal's access by. rs2 has one user, who may do everything. ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AuthzInitializeResourceManager(_flags: u32, _check: usize, _groups: usize, _free: usize, _name: *const u16, out: *mut usize) -> i32 {
+    unsafe { context(out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AuthzInitializeContextFromSid(_flags: u32, _sid: *const u8, _manager: usize, _ends: *const u64, _id: u64, _args: usize, out: *mut usize) -> i32 {
+    unsafe { context(out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AuthzInitializeContextFromToken(_flags: u32, _token: u32, _manager: usize, _ends: *const u64, _id: u64, _args: usize, out: *mut usize) -> i32 {
+    unsafe { context(out) }
+}
+
+unsafe fn context(out: *mut usize) -> i32 {
+    if out.is_null() {
+        return fail(87, FALSE);
+    }
+    unsafe { *out = 1 };
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AuthzFreeContext(_cx: usize) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AuthzFreeResourceManager(_manager: usize) -> i32 {
+    TRUE
+}
+
+/// AUTHZ_ACCESS_REPLY: the results wanted, then arrays of the rights
+/// given, of audit results (may be none) and of errors.
+#[repr(C)]
+pub struct AccessReply {
+    n: u32,
+    granted: *mut u32,
+    audit: *mut u32,
+    error: *mut u32,
+}
+
+/// AuthzAccessCheck(flags, context, request (the rights wanted first), ...,
+/// reply, results to keep).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AuthzAccessCheck(_flags: u32, _cx: usize, request: *const u32, _audit: usize, _sd: *const u8, _more: usize, _count: u32, reply: *mut AccessReply, results: *mut usize) -> i32 {
+    if request.is_null() || reply.is_null() {
+        return fail(87, FALSE);
+    }
+    unsafe {
+        let want = *request;
+        // MAXIMUM_ALLOWED: all a file or directory has.
+        let give = if want & 0x0200_0000 != 0 { want & !0x0200_0000 | 0x001f_01ff } else { want };
+        for i in 0..(*reply).n as usize {
+            (*reply).granted.add(i).write(give);
+            (*reply).error.add(i).write(0);
+            if !(*reply).audit.is_null() {
+                (*reply).audit.add(i).write(0);
+            }
+        }
+        if !results.is_null() {
+            *results = 0;
+        }
+    }
+    TRUE
+}

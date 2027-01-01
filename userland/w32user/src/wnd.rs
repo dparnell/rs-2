@@ -3467,7 +3467,10 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, usize, usize)> {
         WM_PAINT => (W_PAINT, 0, 0),
         WM_TIMER => {
             let t = u().timers.iter().find(|t| t.pm_id == q.mp1 & 0xffff && t.hwnd == w_hwnd);
-            (W_TIMER, t.map_or((q.mp1 & 0xffff) as usize, |t| t.id), t.map_or(0, |t| t.proc_))
+            // (PM's own, the caret's above all, are PM's business: Git
+            // Bash's window calls the function a timer's ID points to.)
+            let t = t?;
+            (W_TIMER, t.id, t.proc_)
         }
         WM_MOUSEMOVE => (W_MOUSEMOVE, mouse_keys(q.msg) as usize, point(q.mp1) as usize),
         // The wheel: WM_MOUSEWHEEL with the amount and the keys in

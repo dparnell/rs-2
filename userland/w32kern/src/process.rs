@@ -1133,7 +1133,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     match &b[..] {
         b"KERNEL32" | b"KERNELBASE" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
         b"WINMM" | b"MMDEVAPI" => Some(b"W32MM"),
-        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" | b"SECUR32" | b"SSPICLI" => Some(b"W32ADV"),
+        b"ADVAPI32" | b"CRYPT32" | b"WINTRUST" | b"BCRYPT" | b"BCRYPTPRIMITIVES" | b"SECUR32" | b"SSPICLI" | b"AUTHZ" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own

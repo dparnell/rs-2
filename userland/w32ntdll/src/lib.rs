@@ -145,6 +145,8 @@ impl Drop for LockGuard<'_> {
 struct Mod {
     base: u32,
     hmte: u32,
+    /// Its DLL_PROCESS_ATTACH is some [`attach_new`]'s to do.
+    claimed: bool,
     /// DLL_PROCESS_ATTACH done (or the program itself).
     attached: bool,
     /// Its TLS index, if it has a TLS directory.
@@ -194,7 +196,7 @@ fn refresh() -> Vec<Mod> {
         if modules().iter().any(|m| m.base == base) {
             continue;
         }
-        let mut m = Mod { base, hmte, attached: base == exe, tls: None };
+        let mut m = Mod { base, hmte, claimed: base == exe, attached: base == exe, tls: None };
         if let Some(t) = unsafe { pe::tls(base) } {
             let index = tls_templates().len() as u32;
             unsafe { (t.index as *mut u32).write(index) };
@@ -298,7 +300,17 @@ fn attach_new(reserved: u32) -> bool {
     refresh();
     let new: Vec<Mod> = {
         let _g = MODS.lock();
-        modules().iter().filter(|m| !m.attached).copied().collect()
+        // A DllMain that loads a DLL starts that one only, and what came
+        // with it: those that wait for their turn may need the one that is
+        // starting now (MSYS2's DLLs msys-2.0.dll).
+        modules()
+            .iter_mut()
+            .filter(|m| !m.claimed)
+            .map(|m| {
+                m.claimed = true;
+                *m
+            })
+            .collect()
     };
     tls_alloc_threads();
     let mut ok = true;

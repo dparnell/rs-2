@@ -572,33 +572,144 @@ pub extern "stdcall" fn SHChangeNotify(_event: u32, _flags: u32, _a: usize, _b: 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SHAddToRecentDocs(_flags: u32, _p: usize) {}
 
-/// ExtractIcon: no icon (the count is 0).
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconA(_hinst: usize, _file: *const u8, _i: u32) -> usize {
-    0
+/// The names of the icon groups in a program, or how many there are.
+unsafe extern "stdcall" fn icon_names(_m: usize, _ty: usize, name: usize, list: *mut Vec<Result<u16, Vec<u16>>>) -> i32 {
+    let n = if name < 0x10000 { Ok(name as u16) } else { Err(wstr(name as *const u16).iter().copied().chain([0]).collect()) };
+    unsafe { (*list).push(n) };
+    1
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconW(_hinst: usize, _file: *const u16, _i: u32) -> usize {
-    0
-}
+const AS_DATAFILE: u32 = 2;
+const RT_ICON: usize = 3;
+const RT_GROUP_ICON: usize = 14;
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtractIconExA(_file: *const u8, _i: i32, large: *mut usize, small: *mut usize, _n: u32) -> u32 {
+/// A resource's bytes.
+unsafe fn resource(m: usize, name: usize, ty: usize) -> Option<(*const u8, u32)> {
     unsafe {
-        if !large.is_null() {
-            *large = 0;
+        let r = FindResourceW(m, name, ty);
+        let p = if r == 0 { 0 } else { LockResource(LoadResource(m, r)) };
+        (p != 0).then(|| (p as *const u8, SizeofResource(m, r)))
+    }
+}
+
+/// The icons of a program, DLL or .ico file from `index` on (negative: the
+/// one with that ID), `f` given each group's (image resource finder) at a
+/// size. None for `index` -1: only their number.
+fn file_icons(file: &[u8], index: i32, n: u32, sizes: &[i32], mut put: impl FnMut(usize, usize, usize)) -> u32 {
+    unsafe {
+        let wide: Vec<u16> = crate::to_wide(file).into_iter().chain([0]).collect();
+        // (An .ico file, or no such file.)
+        let m = LoadLibraryExW(wide.as_ptr(), 0, AS_DATAFILE);
+        if m == 0 {
+            if index == -1 {
+                return PrivateExtractIconsW(wide.as_ptr(), 0, 0, 0, core::ptr::null_mut(), 0, 0, 0);
+            }
+            let mut got = 0;
+            for (k, &cx) in sizes.iter().enumerate() {
+                let mut h = 0usize;
+                if PrivateExtractIconsW(wide.as_ptr(), index, cx, cx, &mut h, 0, 1, 0) == 1 {
+                    put(0, k, h);
+                    got = 1;
+                }
+            }
+            return got;
         }
-        if !small.is_null() {
-            *small = 0;
+        let mut names = Vec::new();
+        EnumResourceNamesW(m, RT_GROUP_ICON, icon_names as *const () as usize, &mut names);
+        let first = if index >= 0 { index as usize } else { names.iter().position(|x| *x == Ok(index.unsigned_abs() as u16)).unwrap_or(names.len()) };
+        let mut got = 0;
+        if index == -1 {
+            got = names.len() as u32;
+        } else {
+            for (i, name) in names.iter().enumerate().skip(first).take(n as usize) {
+                let name = match name {
+                    Ok(id) => *id as usize,
+                    Err(s) => s.as_ptr() as usize,
+                };
+                let Some((dir, _)) = resource(m, name, RT_GROUP_ICON) else { continue };
+                for (k, &cx) in sizes.iter().enumerate() {
+                    let id = LookupIconIdFromDirectoryEx(dir, 1, cx, cx, 0);
+                    if let Some((bits, len)) = resource(m, id as usize, RT_ICON) {
+                        put(i - first, k, CreateIconFromResourceEx(bits, len, 1, 0x30000, cx, cx, 0));
+                    }
+                }
+                got += 1;
+            }
+        }
+        FreeLibrary(m);
+        got
+    }
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.LoadLibraryExW"]
+    fn LoadLibraryExW(name: *const u16, file: u32, flags: u32) -> usize;
+    #[link_name = "W32KERN.FreeLibrary"]
+    fn FreeLibrary(m: usize) -> i32;
+    #[link_name = "W32KERN.EnumResourceNamesW"]
+    fn EnumResourceNamesW(m: usize, ty: usize, f: usize, p: *mut Vec<Result<u16, Vec<u16>>>) -> i32;
+    #[link_name = "W32KERN.FindResourceW"]
+    fn FindResourceW(m: usize, name: usize, ty: usize) -> usize;
+    #[link_name = "W32KERN.LoadResource"]
+    fn LoadResource(m: usize, r: usize) -> usize;
+    #[link_name = "W32KERN.LockResource"]
+    fn LockResource(h: usize) -> usize;
+    #[link_name = "W32KERN.SizeofResource"]
+    fn SizeofResource(m: usize, r: usize) -> u32;
+    #[link_name = "W32USER.LookupIconIdFromDirectoryEx"]
+    fn LookupIconIdFromDirectoryEx(dir: *const u8, icon: i32, cx: i32, cy: i32, fl: u32) -> i32;
+    #[link_name = "W32USER.CreateIconFromResourceEx"]
+    fn CreateIconFromResourceEx(bits: *const u8, n: u32, icon: i32, ver: u32, cx: i32, cy: i32, fl: u32) -> usize;
+    #[link_name = "W32USER.PrivateExtractIconsW"]
+    fn PrivateExtractIconsW(f: *const u16, i: i32, cx: i32, cy: i32, icons: *mut usize, ids: usize, n: u32, fl: u32) -> u32;
+}
+
+/// ExtractIcon(hinst, file, index): index -1 asks for their number.
+fn extract_icon(file: &[u8], i: i32) -> usize {
+    let mut h = 0;
+    let n = file_icons(file, i, 1, &[32], |_, _, icon| h = icon);
+    if i == -1 { n as usize } else { h }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconA(_hinst: usize, file: *const u8, i: i32) -> usize {
+    extract_icon(unsafe { cstr(file) }, i)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconW(_hinst: usize, file: *const u16, i: i32) -> usize {
+    extract_icon(&narrow(&wstr(file)), i)
+}
+
+/// ExtractIconEx(file, index, large icons, small icons, how many of each).
+fn extract_icon_ex(file: &[u8], i: i32, large: *mut usize, small: *mut usize, n: u32) -> u32 {
+    for p in [large, small].into_iter().filter(|p| !p.is_null()) {
+        for k in 0..n as usize {
+            unsafe { *p.add(k) = 0 };
         }
     }
-    0
+    if large.is_null() && small.is_null() || i == -1 {
+        return file_icons(file, -1, 0, &[], |_, _, _| {});
+    }
+    let to: Vec<(*mut usize, i32)> = [(large, 32), (small, 16)].into_iter().filter(|p| !p.0.is_null()).collect();
+    let sizes: Vec<i32> = to.iter().map(|t| t.1).collect();
+    file_icons(file, i, n, &sizes, |at, k, icon| unsafe { *to[k].0.add(at) = icon })
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconExA(file: *const u8, i: i32, large: *mut usize, small: *mut usize, n: u32) -> u32 {
+    extract_icon_ex(unsafe { cstr(file) }, i, large, small, n)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtractIconExW(file: *const u16, i: i32, large: *mut usize, small: *mut usize, n: u32) -> u32 {
-    ExtractIconExA(file as *const u8, i, large, small, n)
+    extract_icon_ex(&narrow(&wstr(file)), i, large, small, n)
+}
+
+/// The taskbar's groups: there is no taskbar.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetCurrentProcessExplicitAppUserModelID(_id: *const u16) -> u32 {
+    0
 }
 
 /// ShellAbout: a message box naming the program.
@@ -628,10 +739,14 @@ unsafe extern "stdcall" {
     fn LoadIconA(inst: usize, name: usize) -> u32;
 }
 
-/// ExtractAssociatedIcon: ExtractIcon finds no icon in a file here, so
-/// Windows' last resort, the standard application icon (index 0).
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: usize, _path: *mut u8, index: *mut u16) -> usize {
+/// ExtractAssociatedIcon: the file's first icon, else Windows' last resort,
+/// the standard application icon (index 0).
+fn associated_icon(file: &[u8], index: *mut u16) -> usize {
+    let i = if index.is_null() { 0 } else { unsafe { *index } };
+    let h = extract_icon(file, i as i32);
+    if h != 0 {
+        return h;
+    }
     if !index.is_null() {
         unsafe { *index = 0 };
     }
@@ -640,6 +755,11 @@ pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: usize, _path: *mut
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ExtractAssociatedIconW(hinst: usize, path: *mut u16, index: *mut u16) -> usize {
-    unsafe { ExtractAssociatedIconA(hinst, path as *mut u8, index) }
+pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: usize, path: *mut u8, index: *mut u16) -> usize {
+    associated_icon(unsafe { cstr(path) }, index)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ExtractAssociatedIconW(_hinst: usize, path: *mut u16, index: *mut u16) -> usize {
+    associated_icon(&narrow(&wstr(path)), index)
 }

@@ -2270,6 +2270,84 @@ static void dx_checks(void)
     ReleaseDC(0, sc);
 }
 
+/* What a program writes to a DIB section's bits stays, the alpha too. */
+/* A caret's blinking is no timer of the program's (Git Bash's window calls
+   the function a timer's ID points to); the icons of a program. */
+static int own_ticks, other_ticks;
+static LRESULT CALLBACK caret_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_TIMER) {
+        if (wp == 77) own_ticks++; else other_ticks++;
+        return 0;
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void caret_checks(void)
+{
+    WNDCLASSA wc;
+    HWND h;
+    MSG m;
+    DWORD end;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = caret_proc;
+    wc.lpszClassName = "CaretTest";
+    wc.hInstance = GetModuleHandleA(NULL);
+    RegisterClassA(&wc);
+    h = CreateWindowA("CaretTest", "Caret", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 200, 100, NULL, NULL, wc.hInstance, NULL);
+    SetForegroundWindow(h);
+    SetFocus(h);
+    CreateCaret(h, NULL, 2, 14);
+    ShowCaret(h);
+    SetTimer(h, 77, 100, NULL);
+    for (end = GetTickCount() + 2000; GetTickCount() < end; Sleep(10))
+        while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+    checkv("no WM_TIMER but the program's own with a caret", own_ticks > 3 && other_ticks == 0, other_ticks);
+    KillTimer(h, 77);
+    DestroyCaret();
+    DestroyWindow(h);
+}
+
+static void section_checks(void)
+{
+    BITMAPINFO bi;
+    DWORD *px = NULL, got[4] = { 0 };
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm;
+    HGDIOBJ old;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = 40;
+    bi.bmiHeader.biWidth = 2;
+    bi.bmiHeader.biHeight = -2;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    px[0] = 0xff102030; px[1] = 0x80405060; px[2] = 0x01ffffff; px[3] = 0;
+    old = SelectObject(dc, bm);
+    SelectObject(dc, old);
+    check("a DIB section selected and deselected keeps its bits", px[0] == 0xff102030 && px[1] == 0x80405060 && px[2] == 0x01ffffff);
+    check("GetDIBits has its alpha", GetDIBits(dc, bm, 0, 2, got, &bi, DIB_RGB_COLORS) == 2 && got[0] == 0xff102030 && got[1] == 0x80405060);
+    old = SelectObject(dc, bm);
+    PatBlt(dc, 0, 0, 1, 1, WHITENESS);
+    SelectObject(dc, old);
+    check("drawing keeps the alpha of the others", (px[0] & 0xffffff) == 0xffffff && px[1] == 0x80405060);
+    got[3] = 0x77010203;
+    check("SetDIBits takes the alpha", SetDIBits(dc, bm, 0, 2, got, &bi, DIB_RGB_COLORS) == 2 && px[3] == 0x77010203 && px[0] == 0xff102030);
+    DeleteObject(bm);
+    DeleteDC(dc);
+}
+
+static void richedit_load_checks(void)
+{
+    WNDCLASSW wc;
+    HWND h;
+    HMODULE m = LoadLibraryA("MSFTEDIT.DLL");
+    check("LoadLibrary of MSFTEDIT registers its class", m && GetClassInfoW(NULL, L"RICHEDIT50W", &wc));
+    h = CreateWindowExW(0, L"RICHEDIT50W", L"abc", WS_CHILD | ES_MULTILINE, 0, 0, 100, 50, main_wnd, NULL, inst, NULL);
+    check("and EM_GETTEXTLENGTHEX answers", h && SendMessageW(h, WM_USER + 95, (WPARAM)(DWORD[]){ 0, 1200 }, 0) == 3);
+    DestroyWindow(h);
+}
+
 static void propsheet_checks(void)
 {
     PROPSHEETPAGEA p[2];
@@ -2382,6 +2460,9 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     gdi_checks();
     dialog_checks();
     comdlg_checks();
+    section_checks();
+    caret_checks();
+    richedit_load_checks();
     propsheet_checks();
     dx_checks();
     mdi_checks();

@@ -145,6 +145,42 @@ int main(void)
         check(rq(17, 5, &e) == 2 && (e & 7) == 3, "remquo");
         check(rq(-18, 5, &e) == 2 && e < 0 && (-e & 7) == 4, "remquo of a negative number");
     }
+    /* What Cygwin and MSYS2 find each other by: a directory of objects with
+     * symbolic links in it. */
+    {
+        NT(LONG, NtCreateDirectoryObject, (HANDLE *, ULONG, OA *));
+        NT(LONG, NtQueryDirectoryObject, (HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *));
+        NT(LONG, NtCreateSymbolicLinkObject, (HANDLE *, ULONG, OA *, US *));
+        NT(LONG, NtOpenSymbolicLinkObject, (HANDLE *, ULONG, OA *));
+        NT(LONG, NtQuerySymbolicLinkObject, (HANDLE, US *, ULONG *));
+        NT(ULONG, RtlNtStatusToDosError, (LONG));
+        US dn = { 0 }, ln = { 0 }, to = { 0 };
+        OA doa = { sizeof doa, 0, &dn, 0x40, 0, 0 }, loa = { sizeof loa, 0, &ln, 0x40, 0, 0 };
+        HANDLE dir = NULL, link = NULL, again = NULL;
+        ULONG cx = 0, need = 0;
+        US *q = (US *)buf;
+        dn.s = L"\\BaseNamedObjects\\ntf32-test"; dn.len = wcslen(dn.s) * 2; dn.max = dn.len;
+        check(pNtCreateDirectoryObject(&dir, 0xf000f, &doa) == 0, "NtCreateDirectoryObject");
+        loa.root = dir;
+        ln.s = L"winpid.1234"; ln.len = 22; ln.max = 22;
+        to.s = L"567"; to.len = 6; to.max = 6;
+        check(pNtOpenSymbolicLinkObject(&again, 1, &loa) == (LONG)0xc0000034, "a symbolic link that is not there");
+        check(pNtCreateSymbolicLinkObject(&link, 0xf0001, &loa, &to) == 0, "NtCreateSymbolicLinkObject");
+        check(pNtOpenSymbolicLinkObject(&again, 1, &loa) == 0, "and opened");
+        memset(w, 0, sizeof w);
+        to.s = w; to.len = 0; to.max = sizeof w;
+        check(pNtQuerySymbolicLinkObject(again, &to, &need) == 0 && to.len == 6 && !wcsncmp(w, L"567", 3), "its target");
+        memset(buf, 0, sizeof buf);
+        r = pNtQueryDirectoryObject(dir, buf, sizeof buf, 1, 1, &cx, &need);
+        check((r == 0 || r == 0x105) && q[0].len == 22 && !_wcsnicmp(q[0].s, L"winpid.1234", 11) && q[1].len == 24 && !wcsncmp(q[1].s, L"SymbolicLink", 12), "NtQueryDirectoryObject: the link");
+        r = pNtQueryDirectoryObject(dir, buf, sizeof buf, 1, 0, &cx, &need);
+        check(r == (LONG)0x8000001a, "and nothing more");
+        CloseHandle(again);
+        CloseHandle(link);
+        check(pNtOpenSymbolicLinkObject(&again, 1, &loa) == (LONG)0xc0000034, "a closed link is gone");
+        CloseHandle(dir);
+        check(pRtlNtStatusToDosError((LONG)0x80000006) == ERROR_NO_MORE_FILES && pRtlNtStatusToDosError((LONG)0xc0000034) == ERROR_FILE_NOT_FOUND, "RtlNtStatusToDosError");
+    }
     printf("ntf32 done: %d failure(s) in %d checks\n", fails, checks);
     return fails != 0;
 }

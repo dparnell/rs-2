@@ -656,7 +656,9 @@ fn char_width_float(h: u32, first: u32, last: u32, p: *mut f32, wide: bool) -> i
             Some((a, b, cc)) => a + b + cc,
             None => gdi::char_width_of(hdc, c, wide) as f32,
         };
-        unsafe { p.add(i).write_unaligned(w) };
+        // (Windows gives sixteenths of what one expects: Git Bash's window
+        // multiplies by 16.)
+        unsafe { p.add(i).write_unaligned(w / 16.0) };
     }
     1
 }

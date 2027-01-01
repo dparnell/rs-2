@@ -992,6 +992,64 @@ static void late_tls(void)
     check(v && *v == 1234, "... each its own");
 }
 
+static LONG early;
+static VOID CALLBACK early_apc(ULONG_PTR p) { early = (LONG)p; }
+static DWORD WINAPI early_thread(void *p) { (void)p; return early; }
+
+/* What the MSYS2 runtime and Git for Windows need. */
+static void msys(void)
+{
+    HANDLE h, e, d;
+    DWORD n, fl = 0;
+    char path[MAX_PATH];
+    void *p, *q;
+    FILETIME ft;
+    HMODULE crt = LoadLibraryA("msvcrt.dll");
+    h = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_EXISTING, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE && h != GetStdHandle(STD_OUTPUT_HANDLE) && GetFileType(h) == FILE_TYPE_CHAR && WriteFile(h, "(CONOUT$)\n", 10, &n, NULL) && n == 10, "CONOUT$: a handle of its own");
+    CloseHandle(h);
+    h = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_EXISTING, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_CHAR, "CONIN$");
+    CloseHandle(h);
+    e = CreateEventA(NULL, TRUE, FALSE, "kern32-open");
+    h = OpenEventA(SYNCHRONIZE, TRUE, "kern32-open");
+    d = OpenEventA(SYNCHRONIZE, FALSE, "kern32-open");
+    check(GetHandleInformation(h, &fl) && fl == HANDLE_FLAG_INHERIT, "OpenEvent: a handle children get");
+    check(GetHandleInformation(d, &fl) && fl == 0, "and one they do not get");
+    CloseHandle(h); CloseHandle(d); CloseHandle(e);
+    h = CreateThread(NULL, 0, early_thread, NULL, CREATE_SUSPENDED, NULL);
+    QueueUserAPC(early_apc, h, 77);
+    ResumeThread(h);
+    WaitForSingleObject(h, 5000);
+    check(GetExitCodeThread(h, &n) && n == 77, "a call queued before a thread starts runs first");
+    CloseHandle(h);
+    GetTempPathA(sizeof path, path);
+    strcat(path, "kern32.tim");
+    h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(h, "x", 1, &n, NULL);
+    check(WaitForSingleObject(h, 1000) == WAIT_OBJECT_0, "a file can be waited for");
+    CloseHandle(h);
+    {
+        struct { __int64 a, m; } t = { 1000000000, 1000000000 };
+        int (__cdecl *ut)(const char *, void *) = (void *)GetProcAddress(crt, "_utime64");
+        check(ut && ut(path, &t) == 0, "_utime64");
+        h = CreateFileA(path, GENERIC_READ, 3, NULL, OPEN_EXISTING, 0, NULL);
+        GetFileTime(h, NULL, NULL, &ft);
+        CloseHandle(h);
+        check((((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000 - 11644473600ull) == 1000000000, "and the time it set");
+        DeleteFileA(path);
+    }
+    h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x10000, NULL);
+    p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    *(int *)p = 99;
+    UnmapViewOfFile(p);
+    q = MapViewOfFileEx(h, FILE_MAP_ALL_ACCESS, 0, 0, 0, p);
+    check(q == p && *(int *)q == 99, "MapViewOfFileEx at an address");
+    UnmapViewOfFile(q);
+    CloseHandle(h);
+    check(*(volatile DWORD *)0x7ffe026c == LOBYTE(GetVersion()) && *(volatile DWORD *)0x7ffe0270 == HIBYTE(LOWORD(GetVersion())), "Windows' version in KUSER_SHARED_DATA");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "child"))
@@ -1031,6 +1089,7 @@ int main(int argc, char **argv)
     high();
     comings();
     crowded();
+    msys();
     printf("kern32 done: %d failure(s) in %d checks\n", failures, checks);
     return failures != 0;
 }
