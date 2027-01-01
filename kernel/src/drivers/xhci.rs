@@ -1317,6 +1317,10 @@ impl Ctrl {
             let early = d.parent.is_none() && !matches!(d.step, Step::Running | Step::Unused | Step::Failed);
             (early && self.retries[p] < ENUM_RETRIES && !self.skip.contains(&d.root_port)).then_some((p, d.epoch))
         });
+        let dead_link = self.devs[i].as_ref().and_then(|d| {
+            let p = d.root_port as usize - 1;
+            (d.parent.is_none() && d.step == Step::Reset && self.portsc(p) >> 10 & 0xf >= 4).then_some(p)
+        });
         if let Some(d) = self.devs[i].as_mut() {
             let again = retry.map_or(String::new(), |(p, _)| alloc::format!("; trying again ({} of {ENUM_RETRIES})", self.retries[p] + 1));
             // The root port's state: speed, link state, enabled.
@@ -1332,6 +1336,11 @@ impl Ctrl {
         if let Some((p, epoch)) = retry {
             self.retries[p] += 1;
             self.retry.push((i, epoch));
+        } else if let Some(p) = dead_link {
+            // A hub that sees no USB 3 above it lets its devices connect by
+            // USB 2, which has a port of its own and may well work.
+            crate::println!("{name}: port {}: its USB 3 link is switched off; what is there may connect by USB 2", p + 1);
+            self.port_write(p, PORT_LWS | PLS_DISABLED << 5);
         }
     }
 
@@ -1360,14 +1369,23 @@ impl Ctrl {
                     let sc = self.portsc(p);
                     let pls = sc >> 5 & 0xf;
                     let warm = sc & PORT_PED == 0 && matches!(pls, PLS_INACTIVE | PLS_COMPLIANCE);
+                    // ... and one that an ordinary reset did not bring up.
+                    let warm = warm || (self.retries[p] > 0 && sc >> 10 & 0xf >= 4);
                     let d = self.dev(i);
                     d.step = Step::Reset;
                     d.deadline = now + 500;
-                    self.port_write(p, if warm { PORT_WPR } else { PORT_PR });
+                    if self.retries[p] > 0 {
+                        crate::println!("{}: port {}: {} reset, PORTSC {sc:#x}", self.name, p + 1, if warm { "warm" } else { "port" });
+                    }
+                    // (With the changes so far cleared: the end of an earlier
+                    // reset, the firmware's say, is not this one's.)
+                    self.port_write(p, PORT_CHANGES & !PORT_CSC | if warm { PORT_WPR } else { PORT_PR });
                 }
                 Step::Reset => {
                     let sc = self.portsc(p);
-                    if sc & PORT_PRC != 0 {
+                    // (A USB 3 link may take a while longer to come up.)
+                    let training = sc & PORT_PED == 0 && sc >> 10 & 0xf >= 4 && now < deadline;
+                    if sc & PORT_PRC != 0 && sc & PORT_PR == 0 && !training {
                         self.port_write(p, sc & PORT_CHANGES & !PORT_CSC);
                         if sc & PORT_PED != 0 {
                             self.dev(i).step = Step::Settle(now + 10);

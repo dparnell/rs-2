@@ -1291,6 +1291,10 @@ touchpads, on the controllers Intel and AMD use (Synopsys DesignWare):
   descriptor (`_DSM`), the bus's timing (`FMCN`, `SSCN`), and gives device and
   controller power (`_PR0`, `_PS0`). The log has one line for each
   (`acpi: ...: HID on ...`).
+- Intel laptops' firmware may leave these controllers without an address for
+  their registers (a Zenbook UX8402 does). The kernel then wakes the controller
+  and puts them at a free place of the PCI root's window above 4 GB
+  (`acpi: ...: registers ... put at ...`).
 - `crates/i2chid` is the protocol and the controller, tested on the host
   against a simulated controller with a device; `crates/hidreport`, which the
   xHCI driver uses too, reads the reports.

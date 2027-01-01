@@ -487,6 +487,81 @@ fn power_up(it: &mut Aml, dev: &str) {
     }
 }
 
+/// Give the PCI function `at` (`path` in ACPI) an address for its registers
+/// where the firmware left that to the operating system (Intel laptops' I2C
+/// controllers): a free place in the PCI root's memory above 4 GB.
+fn give_address(it: &mut Aml, path: &str, at: (u8, u8, u8)) {
+    use crate::drivers::pci;
+    let all = pci::enumerate();
+    let Some(d) = all.iter().find(|d| (d.bus, d.dev, d.func) == at) else {
+        crate::println!("acpi: {path}: no PCI function {:02x}:{:02x}.{}", at.0, at.1, at.2);
+        return;
+    };
+    // Awake first: waking up may clear the address.
+    if let Some(pm) = d.find_cap(1) {
+        let v = d.read16(pm + 4);
+        if v & 3 != 0 {
+            d.write16(pm + 4, v & !3);
+            crate::task::sched::sleep_ms(10);
+        }
+    }
+    let low = d.read(0x10);
+    // (Only a 64-bit memory address, and only on the root's own bus.)
+    if d.bar(0) != 0 || low & 7 != 4 {
+        return;
+    }
+    let mut root = path;
+    while let Some((up, _)) = root.rsplit_once('.') {
+        root = up;
+        if it.ids(root).iter().any(|i| i == "PNP0A03" || i == "PNP0A08") {
+            break;
+        }
+    }
+    let crs = it.eval(&format!("{root}._CRS"), vec![]).ok().and_then(|o| o.bytes()).unwrap_or_default();
+    let windows = i2chid::acpi::resources(&crs).windows;
+    let mut used = Vec::new();
+    for p in &all {
+        if p.class == 6 && p.subclass == 4 {
+            // A bridge: what it passes on above 4 GB.
+            let v = p.read(0x24);
+            let base = (p.read(0x28) as u64) << 32 | (v & 0xfff0) as u64 * 0x1_0000;
+            let last = (p.read(0x2c) as u64) << 32 | (v >> 16 & 0xfff0) as u64 * 0x1_0000 | 0xf_ffff;
+            if base != 0 && base <= last {
+                used.push((base, last - base + 1));
+            }
+            continue;
+        }
+        let mut n = 0;
+        while n < 6 {
+            let v = p.read(0x10 + n * 4);
+            if v & 7 == 4 {
+                // A range is aligned to its size, so that is an upper bound of
+                // it; 4 GB is more than anything beside the bridges has.
+                let b = p.bar(n);
+                if b != 0 {
+                    used.push((b, (1u64 << b.trailing_zeros()).min(1 << 32)));
+                }
+                n += 1;
+            }
+            n += 1;
+        }
+    }
+    // Its size, with its decoding off.
+    let cmd = d.read(4) & 0xffff;
+    d.write(4, cmd & !7);
+    d.write(0x10, !0);
+    let size = (!(d.read(0x10) & !0xf) as u64 + 1).max(0x1000);
+    let place = windows.iter().find_map(|&w| i2chid::acpi::free_range(w, &used, size)).filter(|_| size.is_power_of_two() && size <= 1 << 20);
+    let a = place.unwrap_or(0);
+    d.write(0x10, a as u32);
+    d.write(0x14, (a >> 32) as u32);
+    d.write(4, cmd);
+    match place {
+        Some(a) => crate::println!("acpi: {path}: registers ({size:#x} bytes) put at {a:#x}"),
+        None => crate::println!("acpi: {path}: no place for its registers ({size:#x} bytes; windows {windows:x?})"),
+    }
+}
+
 /// Find the touchpads and touch screens on I2C buses (`PNP0C50`), and switch
 /// them and their controllers on.
 fn find_i2c_hid(it: &mut Aml) -> Vec<rs2_ddk::I2cHidInfo> {
@@ -539,6 +614,9 @@ fn find_i2c_hid(it: &mut Aml) -> Vec<rs2_ddk::I2cHidInfo> {
         d.hid = text(it.ids(&dev).into_iter().next());
         d.controller = text(it.ids(&bus).into_iter().next());
         power_up(it, &bus);
+        if d.mmio == 0 {
+            give_address(it, &bus, (d.bus, d.dev, d.func));
+        }
         power_up(it, &dev);
         crate::println!(
             "acpi: {dev}: HID on {bus} (pci {:02x}:{:02x}.{}, registers {:#x}), address {:#x}, {} bit/s, descriptor {desc_reg:#x}, pin {:#x}, timing {}/{}/{}",
