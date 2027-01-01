@@ -369,7 +369,14 @@ to update one in place: the system files are replaced, while
 entries are merged into the existing `CONFIG.SYS`. On the command line,
 `INSTALL /LIST` shows the disks, and `INSTALL /DISK:1 /NEW:HPFS /YES` (or `/NEW:JFS`)
 or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
-install without asking. The web browser and the JavaScript engine
+install without asking.
+
+An installed rs2 also updates itself: `RS2UPD` at a command prompt downloads
+the latest release and applies it at the next start
+([docs/UPDATE.md](docs/UPDATE.md)). Versions without RS2UPD are updated from
+the ISO once more.
+
+The web browser and the JavaScript engine
 (`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
 docs/JAVASCRIPT.md) and the browser Ombrine
 (`userland64/ombrine/build.sh`, docs/GO.md) are copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra

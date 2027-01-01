@@ -310,6 +310,12 @@ pub mod boot {
             env.push("RS2RECOVERY=YES".to_string());
         }
         let shell_path = find_program(&shell.0);
+        // The drive with the loader and the kernel, for an update (APPLY.EXE).
+        let boot_drive = crate::drivers::BOOT_DRIVE.load(core::sync::atomic::Ordering::Relaxed);
+        if boot_drive != 0 {
+            env.retain(|e| !e.starts_with("RS2BOOT="));
+            env.push(alloc::format!("RS2BOOT={}:", (b'A' + boot_drive) as char));
+        }
         if !env.iter().any(|e| e.starts_with("COMSPEC=")) {
             env.push(alloc::format!("COMSPEC={shell_path}"));
         }
@@ -332,16 +338,28 @@ pub mod boot {
         // done. The drives the IFS lines do not list only get a warning.
         crate::bootdiag::stage("SYSDLLS, RUN=");
         let listed = crate::config::autocheck(&cfg);
+        // An update RS2UPD has prepared (docs/UPDATE.md): applied before
+        // anything else runs, by the new version's own program. It may have
+        // been cut short while it replaced CHKDSK, which has a copy there.
+        // "recovery" starts without it.
+        const UPDATE: &str = "C:\\RS2\\UPDATE";
+        let update = crate::fs::exists(&alloc::format!("{UPDATE}\\READY")) && !cmdline.split_whitespace().any(|w| w.eq_ignore_ascii_case("recovery"));
+        let spare = alloc::format!("{UPDATE}\\CHKDSK.EXE");
+        let chkdsk = if update && crate::fs::exists(&spare) { spare } else { find_program("CHKDSK.EXE") };
         let mut checks = Vec::new();
         // As found when mounted: the flag on the disk is up by now if
         // something (bootlog) has written to a clean volume.
         for d in (0..26).filter(|&d| crate::fs::unchecked(d) && crate::fs::drive(d).is_some()) {
             let letter = (b'A' + d) as char;
             if listed.contains(&d) {
-                checks.push((find_program("CHKDSK.EXE"), alloc::format!("{letter}: /F /AUTOCHECK")));
+                checks.push((chkdsk.clone(), alloc::format!("{letter}: /F /AUTOCHECK")));
             } else {
                 crate::println!("boot: drive {letter}: was not shut down cleanly; run CHKDSK {letter}: /F");
             }
+        }
+        if update {
+            crate::println!("boot: applying the update in {UPDATE}");
+            checks.push((alloc::format!("{UPDATE}\\APPLY.EXE"), "/BOOT".to_string()));
         }
         let mut queue: VecDeque<(String, String)> = checks.iter().cloned().collect();
         queue.extend(cfg.call.iter().map(|(p, a)| (find_program(p), a.clone())));

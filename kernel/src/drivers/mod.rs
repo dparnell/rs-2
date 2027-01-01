@@ -144,7 +144,7 @@ fn holds_kernel(p: &part::Partition) -> bool {
         return false;
     }
     let w = part::Partition { dev: p.dev.clone(), ..*p };
-    crate::fs::fatfs::FatFs::mount(Arc::new(w)).is_ok_and(|fs| fs.stat("RS2\\KERNEL").is_ok())
+    crate::fs::fatfs::FatFs::mount(Arc::new(w)).is_ok_and(|fs| bootinfo::KERNEL_NAMES.iter().any(|n| fs.stat(&n[1..]).is_ok()))
 }
 
 /// Find storage, scan partitions and assign drive letters: hard disk

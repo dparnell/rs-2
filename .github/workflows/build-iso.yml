@@ -328,6 +328,9 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Build the live ISO
+        env:
+          # A release's tag, for \RS2\VERSION (RS2UPD compares it).
+          RS2_RELEASE: ${{ startsWith(inputs.ref, 'refs/tags/') && inputs.ref || '' }}
         run: cargo xtask iso --dist --release --complete -o rs2-live.iso
 
       - name: Checksum

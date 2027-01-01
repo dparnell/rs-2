@@ -299,7 +299,7 @@ fn is_fat(t: u8) -> bool {
 fn start(e: &Entry) -> Option<(u8, Part)> {
     let disk = Disk { drive: e.drive, ss: 512 };
     let p = &e.part;
-    if is_fat(p.mbr_type) && crate::fat::Fat::open(&disk, p.start * 512).is_some_and(|f| f.find("RS2\\KERNEL").is_some()) {
+    if is_fat(p.mbr_type) && crate::fat::Fat::open(&disk, p.start * 512).is_some_and(|f| f.kernel().is_some()) {
         let mut sig = [0u8; 16];
         sig[..4].copy_from_slice(&e.sig.to_le_bytes());
         log!("  rs2 on disk {} sector {}", e.disk_no, p.start);

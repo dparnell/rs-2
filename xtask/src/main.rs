@@ -1132,6 +1132,10 @@ fn version_text() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
+    // A release's ISO says which it is, for RS2UPD to compare (the release
+    // workflow gives the tag, `refs/tags/v0.0.8`).
+    let release = std::env::var("RS2_RELEASE").ok().map(|t| t.trim().trim_start_matches("refs/tags/").to_string()).filter(|t| !t.is_empty());
+    let commit = release.map_or(commit.clone(), |t| format!("{t} {commit}"));
     format!("rs2 {commit}{} built {y:04}-{m:02}-{d:02}\r\n", if dirty { "+" } else { "" })
 }
 
@@ -1170,6 +1174,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("sysdlls", "OS2\\SYSDLLS.EXE"),
         ("install", "OS2\\INSTALL.EXE"),
         ("pminstal", "OS2\\PMINSTAL.EXE"),
+        ("apply", "RS2\\BOOT\\APPLY.EXE"),
         ("display", "OS2\\DISPLAY.EXE"),
         ("calibrat", "OS2\\CALIBRAT.EXE"),
         // Selective Install and Selective Uninstall: one program, two names.
@@ -1969,6 +1974,7 @@ fn elf32_alloc_range(elf: &[u8]) -> Option<(u32, u32)> {
 const STD_PROGRAMS: &[(&str, &str, bool)] = &[
     ("stdtest", "RS2\\STDTEST.EXE", false),
     ("webtext", "OS2\\APPS\\WEBTEXT.EXE", false),
+    ("rs2upd", "OS2\\RS2UPD.EXE", false),
     ("web", "OS2\\APPS\\WEB.EXE", true),
 ];
 

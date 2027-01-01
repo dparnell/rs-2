@@ -1,0 +1,14 @@
+[package]
+name = "updtool"
+description = "Host side of tests/update/run.py: ISOs, disk images and what an update made of them"
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+fat = { path = "../../crates/fat" }
+hpfs = { path = "../../crates/hpfs" }
+jfs = { path = "../../crates/jfs" }
+livedisc = { path = "../../crates/livedisc" }
+
+[workspace]

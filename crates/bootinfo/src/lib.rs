@@ -17,6 +17,11 @@ pub const MAGIC: u64 = u64::from_le_bytes(*b"RS2BOOT3");
 /// Room for the kernel command line, its NUL included (RS2BOOT1 had 256,
 /// which cut long `init=` argument lists short without a word).
 pub const CMDLINE_MAX: usize = 1024;
+/// The kernel's names in `\RS2` of the boot volume, in the order the loaders
+/// look for it: an update (APPLY.EXE, docs/UPDATE.md) replaces it by renaming,
+/// and may be cut short in between. Each is a whole kernel when none before
+/// it is there.
+pub const KERNEL_NAMES: [&str; 3] = ["\\RS2\\KERNEL", "\\RS2\\KERNEL.NEW", "\\RS2\\KERNEL.OLD"];
 
 pub const MAX_MEMORY_REGIONS: usize = 512;
 pub const MAX_MODULES: usize = 32;

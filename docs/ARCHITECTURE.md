@@ -566,8 +566,11 @@ from a mount's first change of the FAT on (so a stick pulled out has no wrong
 count, and the next system counts), and gets the count at DosShutdown if it is
 known by then. exFAT has VolumeDirty
 in its boot sector (outside the boot checksum), set at the first change and
-cleared at DosShutdown. JFS mounts such a volume
-read-only. A JFS log another system left in use is replayed at mount
+cleared at DosShutdown. JFS has its superblock's state, set and cleared the
+same way; rs2 writes JFS in order but without a log, so after a power failure
+blocks may be marked used that no file owns, and the volume counts as
+unchecked. One marked damaged is mounted read-only. A JFS log another system
+left in use is replayed at mount
 (docs/formats/jfs.md).
 
 **Names.** kLIBC checks every component of every path, so installing 3,800
@@ -946,8 +949,9 @@ which apply it on their next tick or before their next idle wait.
 ## Boot
 
 1. UEFI firmware loads `\EFI\BOOT\BOOTX64.EFI` (`boot/`, Rust, `x86_64-unknown-uefi`).
-2. The loader reads `\RS2\KERNEL` (ELF) and the boot volume image, records the
-   memory map, GOP framebuffer and ACPI RSDP, builds the kernel page tables,
+2. The loader reads `\RS2\KERNEL` (ELF; `KERNEL.NEW` or `KERNEL.OLD` if an
+   update was cut short, [UPDATE.md](UPDATE.md)) and the boot volume image,
+   records the memory map, GOP framebuffer and ACPI RSDP, builds the kernel page tables,
    exits boot services and jumps to the kernel. Before that it waits a
    moment (`bootwait=MS`, SETBOOT /T) for a key: T adds `textmode` to the
    kernel command line (the command prompt instead of PROTSHELL's
@@ -1021,6 +1025,7 @@ kind 2 for a CD, kind 1 with the GPT or MBR partition otherwise).
 | `crates/msgf`, `tools/mkmsgf` | OS/2 message files: MKMSGF's compiler, a reader and a decompiler ([PM.md](PM.md#rs2s-own-messages-and-help)) |
 | `userland/msg`, `userland/help` | rs2's own system message files (MKMSGF source) and help books (IPF source) |
 | `userland-std` | Programs using Rust's std: rs2libc (the C library std needs, over the OS/2 API), STDTEST, webcore and the web browsers WEBTEXT and WEB ([BROWSER.md](BROWSER.md)) |
+| `crates/livedisc`, `userland/apply`, `userland-std/rs2upd` | Updating an installation from within ([UPDATE.md](UPDATE.md)); what of the live ISO is installed, shared with the installer |
 | `tools/ghidra` | Headless Ghidra scripts for reverse engineering |
 | `tools/scripts` | One-off analysis scripts (Python) |
 | `docs` | Design notes and research |

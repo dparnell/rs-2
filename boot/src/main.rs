@@ -647,7 +647,7 @@ pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -
     let info = unsafe { &mut *(info_phys as *mut BootInfo) };
     info.magic = bootinfo::MAGIC;
 
-    let kf = root.open("\\RS2\\KERNEL").expect("\\RS2\\KERNEL not found");
+    let kf = bootinfo::KERNEL_NAMES.iter().find_map(|n| root.open(n)).expect("\\RS2\\KERNEL not found");
     let (kimg, klen) = read_file(kf);
     let kernel = load_elf(unsafe { core::slice::from_raw_parts(kimg as *const u8, klen as usize) });
     free_pages(kimg, (klen as usize).div_ceil(4096));

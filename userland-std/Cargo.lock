@@ -594,6 +594,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fat"
+version = "0.1.0"
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1027,6 +1031,13 @@ name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
+name = "livedisc"
+version = "0.1.0"
+dependencies = [
+ "fat",
+]
 
 [[package]]
 name = "lock_api"
@@ -1626,6 +1637,18 @@ dependencies = [
  "libm",
  "timezone",
  "unwinding",
+]
+
+[[package]]
+name = "rs2upd"
+version = "0.1.0"
+dependencies = [
+ "livedisc",
+ "ring",
+ "rs2libc",
+ "serde_json",
+ "url",
+ "webcore",
 ]
 
 [[package]]

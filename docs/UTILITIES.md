@@ -34,6 +34,7 @@ both ways.
 | RMVIEW | The hardware as the resource manager knows it: adapters, devices, drivers, logical devices, the hardware tree; the IRQs, I/O ports, DMA channels and memory in use with their owners | RESMGR$ (WPS.md, "The Hardware Manager"); /P /D /L /HW /IRQ /IO /IOA /DMA /MEM |
 | RC | The resource compiler: `.RC` scripts to `.RES` files, resources bound into LX and NE modules | `crates/os2-rc`, below. `rc file.rc [module]`, `rc -r file.rc [file.res]`, `rc file.res [module]` (no module: the `.RES` name with `.EXE`); -d, -i, -r, -p, -x[1\|2], -cp, -cc, -n, -w2, -h; INCLUDE. The return code is the number of errors. |
 | RECOVER | Saves the readable part of a damaged file | Whole-drive recovery is CHKDSK /F's |
+| RS2UPD | Updates this rs2 to the latest release (rs2's own) | Downloads the release's live ISO, or takes `RS2UPD file.iso`, and has it applied at the next start; /CHECK /CANCEL /YES /FORCE ([UPDATE.md](UPDATE.md)) |
 | REPLACE | Replaces or adds files | /A /P /R /S /U /W /F, DosCopy (EAs kept) |
 | SETBOOT | Start-up settings and restart | With Boot Manager (below): IBM's `/T:x`, `/T:NO`, `/M:N|A`, `/X:x`, `/n:name`, `/IBA:name`, `/IBD:d`, `/B` and `/Q` on its data sector. Without: rs2's UEFI loader, `/T:x` sets `bootwait` in `\RS2\CMDLINE`, `/Q` shows it, `/B` and `/IBD:d` restart |
 | SYSLEVEL | Lists SYSLEVEL.xxx files | Searches the hard disks (or a directory) |
