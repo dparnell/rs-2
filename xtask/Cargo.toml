@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 rs2-ddk = { path = "../crates/rs2-ddk" }
 rs2crypto = { path = "../crates/rs2crypto" }
+cryptoapi = { path = "../crates/cryptoapi" }
+authenticode = { path = "../crates/authenticode" }
 dos = { path = "../crates/dos" }
 fat = { path = "../crates/fat" }
 lvm = { path = "../crates/lvm" }

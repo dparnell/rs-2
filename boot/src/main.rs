@@ -10,6 +10,8 @@
 //! the disc outside it: `\RS2\MODULES.LOC` lists them, a line "NAME OFFSET
 //! LENGTH" each (bytes from the start of the disc, decimal), and the loader
 //! reads them through the whole disc's Block I/O ([`load_far_modules`]).
+//!
+//! With Secure Boot on every file is checked before it is used ([`secure`]).
 
 #![no_std]
 #![no_main]
@@ -74,9 +76,13 @@ impl Write for Console {
 
 macro_rules! println {
     ($($arg:tt)*) => {{
-        let _ = writeln!(Console, $($arg)*);
+        use core::fmt::Write;
+        let _ = writeln!($crate::Console, $($arg)*);
     }};
 }
+
+// (After the macro it uses.)
+mod secure;
 
 fn check(status: Status, what: &str) {
     if status != SUCCESS {
@@ -217,7 +223,7 @@ fn read_file(f: *mut File) -> (u64, u64) {
 }
 
 /// Iterate a directory, loading every regular file as a module.
-fn load_modules(root: &Dir, info: &mut BootInfo) {
+fn load_modules(root: &Dir, info: &mut BootInfo, checks: &mut secure::Checks) {
     let Some(dir) = root.open("\\RS2\\MODULES") else { return };
     let mut buf = [0u8; 1024];
     loop {
@@ -261,6 +267,7 @@ fn load_modules(root: &Dir, info: &mut BootInfo) {
         let idx = info.module_count as usize;
         if idx < info.modules.len() {
             info.modules[idx] = Module { name, base, len };
+            checks.check(info.modules[idx].name(), base, len);
             info.module_count += 1;
             println!("  module {} {:#x} bytes", info.modules[idx].name(), len);
         }
@@ -584,9 +591,10 @@ fn disc_block_io(device: Handle) -> Option<*mut BlockIo> {
 
 /// Load the modules `\RS2\MODULES.LOC` lists from the disc itself (see the
 /// module documentation).
-fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo) {
+fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mut secure::Checks) {
     let Some(f) = root.open("\\RS2\\MODULES.LOC") else { return };
     let (lbase, llen) = read_file(f);
+    checks.check("MODULES.LOC", lbase, llen);
     let list = unsafe { core::slice::from_raw_parts(lbase as *const u8, llen as usize) };
     let Some(bio) = disc_block_io(device) else {
         panic!("MODULES.LOC: no Block I/O for the whole disc");
@@ -619,6 +627,7 @@ fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo) {
         let idx = info.module_count as usize;
         if idx < info.modules.len() {
             info.modules[idx] = Module { name: mname, base, len };
+            checks.check(info.modules[idx].name(), base, len);
             info.module_count += 1;
             println!("  module {} {:#x} bytes (from the disc)", info.modules[idx].name(), len);
         }
@@ -648,7 +657,9 @@ pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -
     info.magic = bootinfo::MAGIC;
 
     let kf = bootinfo::KERNEL_NAMES.iter().find_map(|n| root.open(n)).expect("\\RS2\\KERNEL not found");
+    let mut checks = secure::Checks::start(&root);
     let (kimg, klen) = read_file(kf);
+    checks.check("KERNEL", kimg, klen);
     let kernel = load_elf(unsafe { core::slice::from_raw_parts(kimg as *const u8, klen as usize) });
     free_pages(kimg, (klen as usize).div_ceil(4096));
     info.kernel_phys = kernel.phys;
@@ -657,6 +668,7 @@ pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -
 
     if let Some(f) = root.open("\\RS2\\CMDLINE") {
         let (base, len) = read_file(f);
+        checks.check("CMDLINE", base, len);
         let n = (len as usize).min(bootinfo::CMDLINE_MAX - 1);
         let src = unsafe { core::slice::from_raw_parts(base as *const u8, n) };
         for (d, &s) in info.cmdline.iter_mut().zip(src) {
@@ -664,8 +676,9 @@ pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -
         }
     }
     boot_key(info);
-    load_modules(&root, info);
-    load_far_modules(&root, device, info);
+    load_modules(&root, info, &mut checks);
+    load_far_modules(&root, device, info, &mut checks);
+    checks.finish();
     info.rsdp = find_rsdp();
     info.boot_device = boot_dev;
     println!("  boot device kind {} partition {} start {}", boot_dev.kind, boot_dev.partition, boot_dev.start);

@@ -379,6 +379,9 @@ An installed rs2 also updates itself: **Update rs2** in System Setup, or
 the next start ([docs/UPDATE.md](docs/UPDATE.md)). Versions without it are
 updated from the ISO once more.
 
+A live ISO can also be made to start with Secure Boot on
+([docs/SECURE-BOOT.md](docs/SECURE-BOOT.md)).
+
 The web browser and the JavaScript engine
 (`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
 docs/JAVASCRIPT.md) and the browser Ombrine

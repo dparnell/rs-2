@@ -53,7 +53,7 @@ pub struct SystemTable {
     pub con_out: *mut TextOutput,
     pub stderr_handle: Handle,
     pub stderr: *mut TextOutput,
-    pub runtime_services: *mut c_void,
+    pub runtime_services: *mut RuntimeServices,
     pub boot_services: *mut BootServices,
     pub table_count: usize,
     pub config_table: *const ConfigTable,
@@ -129,6 +129,19 @@ pub struct BootServices {
     pub protocols_per_handle: Unused,
     pub locate_handle_buffer: Unused,
     pub locate_protocol: extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+/// `EFI_RUNTIME_SERVICES` up to what the loader uses.
+#[repr(C)]
+pub struct RuntimeServices {
+    pub hdr: TableHeader,
+    pub get_time: Unused,
+    pub set_time: Unused,
+    pub get_wakeup_time: Unused,
+    pub set_wakeup_time: Unused,
+    pub set_virtual_address_map: Unused,
+    pub convert_pointer: Unused,
+    pub get_variable: extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut u8) -> Status,
 }
 
 /// `EFI_MEMORY_DESCRIPTOR`. The firmware's descriptor size may be larger.

@@ -173,3 +173,35 @@ fn withdrawn() {
     let code = Signed::parse(include_bytes!("../tests-data/time/code.p7")).unwrap().certs[0].clone();
     assert_eq!(crl::check(&[code, chain[1].clone()], false, None, now, &mut Net(None, None, 0)), NoList);
 }
+
+/// A certificate and a program signed with it, as WINTRUST checks them.
+#[test]
+fn signs_a_program() {
+    let mut x = 0x1234_5678_9abc_def1u64;
+    let mut random = |b: &mut [u8]| {
+        for b in b {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+    };
+    let key = Key::generate(1024, &mut random);
+    let made = sign::certificate(&key, "rs2 test", &[0xff; 16], "270101000000Z", "470101000000Z").unwrap();
+    let cert = Cert::parse(&made).unwrap();
+    assert!(cert.self_signed() && cert.signed_by(&cert) && !cert.authority() && cert.allows(CODE_SIGNING) && !cert.allows(TIME_STAMPING));
+    // The least of a PE32+ file: headers, and something after them.
+    let mut pe = alloc::vec![0u8; 0x203];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[60] = 0x40;
+    pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+    pe[0x58..0x5a].copy_from_slice(&[0x0b, 2]);
+    pe[0x202] = 7;
+    let signed = sign::program(&pe, &key, &made).unwrap();
+    assert!(sign::program(&signed, &key, &made).is_err());
+    let check = |d: &[u8]| file::verify(&mut &d[..], &[cert.clone()], NOW).map(|_| ());
+    assert_eq!(check(&signed), Ok(()));
+    let mut bad = signed.clone();
+    bad[0x202] = 8;
+    assert_eq!(check(&bad), Err(Trust::BadDigest));
+}

@@ -91,6 +91,10 @@
 //! and console devices legacy-only (virtio 0.9.5). `--boot-virtio` boots
 //! from the first virtio disk (no ESP directory).
 //!
+//! `iso --secure-boot DIR` makes an ISO that starts with Secure Boot on, by
+//! Ubuntu's shim (bootx64.efi and mmx64.efi in DIR) and a key of one's own
+//! (docs/SECURE-BOOT.md).
+//!
 //! `iso --complete` fails when Mesa or the web browser, which scripts of
 //! their own build, are missing.
 //!
@@ -127,6 +131,7 @@ mod elf;
 mod hpfsimg;
 mod image;
 mod iso;
+mod secureboot;
 mod png;
 mod somir;
 mod zip;
@@ -182,6 +187,8 @@ struct Opts {
     dist: bool,
     /// `iso`: fail without the parts that are built on their own (`parts`).
     complete: bool,
+    /// `iso`: start through the shim in this directory (`secureboot`).
+    secure_boot: Option<PathBuf>,
     /// `disk`: an HPFS partition instead of FAT.
     hpfs: bool,
     /// The directory with what to use instead of building it:
@@ -281,6 +288,7 @@ fn parse(args: &[String]) -> Opts {
         boot_usb: false,
         dist: false,
         complete: false,
+        secure_boot: None,
         hpfs: false,
         prebuilt: None,
         built: false,
@@ -365,6 +373,10 @@ fn parse(args: &[String]) -> Opts {
             "--boot-usb" => o.boot_usb = true,
             "--dist" => o.dist = true,
             "--complete" => o.complete = true,
+            "--secure-boot" => {
+                i += 1;
+                o.secure_boot = Some(PathBuf::from(&args[i]));
+            }
             "--hpfs" => o.hpfs = true,
             "--built" => o.built = true,
             "--prebuilt" => {
@@ -681,8 +693,9 @@ fn cargo_build(package: &str, target: &str, release: bool) -> Option<PathBuf> {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     let profile = if release { "release" } else { "checked" };
     c.current_dir(root()).args(["build", "-p", package, "--target", target, "--profile", profile]);
-    if package == "rs2-kernel" {
-        // The key the kernel checks module signatures with.
+    if package == "rs2-kernel" || package == "rs2-boot" {
+        // The key the kernel checks module signatures with, and the loader
+        // under Secure Boot everything it loads.
         let (_, public) = signing_key()?;
         c.env("RS2_MODULE_KEY", hex(&public));
     }
@@ -3250,6 +3263,17 @@ fn iso(o: &Opts, esp: &Path) -> bool {
         d.trim_start_matches('/').starts_with("RS2/MODULES/") && std::fs::metadata(src).is_ok_and(|m| m.len() > FAR)
     };
     let (far, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(src, dest)| is_far(src, dest));
+    let secure = out.with_extension("secure.tmp");
+    let mut secure_boot = false;
+    if let Some(shim) = &o.secure_boot {
+        match secureboot::boot_files(&mut files, shim, &secure) {
+            Ok(()) => secure_boot = true,
+            Err(e) => {
+                eprintln!("--secure-boot: {e}");
+                return false;
+            }
+        }
+    }
     // The boot files first.
     files.sort_by_key(|(_, dest)| {
         let d = dest.replace('\\', "/").to_ascii_uppercase();
@@ -3295,7 +3319,20 @@ Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n
             std::fs::write(&loc_path, loc).expect("write MODULES.LOC");
             list.insert(0, (loc_path.clone(), "RS2/MODULES.LOC".to_string()));
         }
-        image::build(&list, "RS2BOOT", 1, None)
+        // (The same size whatever the offsets are.)
+        if secure_boot {
+            let (seed, _) = signing_key().expect("the module signing key");
+            let near = list.iter().filter_map(|(src, d)| Some((secureboot::listed(d)?, std::fs::read(src).expect("read a boot file").into())));
+            let beside = extra.iter().skip(1).take(modules).map(|(n, d)| (n.clone(), d.as_slice().into()));
+            let p = secure.join("SECURE.LST");
+            std::fs::write(&p, secureboot::list(near.chain(beside), &seed)).expect("write SECURE.LST");
+            list.insert(0, (p, "RS2/SECURE.LST".to_string()));
+        }
+        let mut img = image::build(&list, "RS2BOOT", 1, None);
+        if secure_boot {
+            secureboot::lowercase_certificate(&mut img);
+        }
+        img
     };
     let mut img = build(&loc_text(&vec![0; extra.len()]));
     if !far.is_empty() {
@@ -3313,6 +3350,9 @@ Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n
         let _ = std::fs::remove_file(&loc_path);
     }
     iso::write(&out, "RS2_LIVE", &img, &extra, bios.as_deref());
+    if secure_boot {
+        let _ = std::fs::remove_dir_all(&secure);
+    }
     println!(
         "wrote {} ({} MB; boot volume {} MB{})",
         out.display(),

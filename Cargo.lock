@@ -341,6 +341,7 @@ name = "rs2-boot"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
+ "rs2crypto",
 ]
 
 [[package]]
@@ -562,6 +563,8 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "authenticode",
+ "cryptoapi",
  "dos",
  "fat",
  "gpi",
