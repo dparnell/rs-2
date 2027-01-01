@@ -8,6 +8,7 @@
 //! turned off, a screen says it is safe to do so.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::pm::*;
 use crate::view;
@@ -56,8 +57,16 @@ fn desktop_client() -> (u32, u32) {
     view::wins().iter().find(|w| w.desktop).map_or((HWND_DESKTOP, 0), |w| (w.frame, w.client))
 }
 
-/// Ask, then shut down or restart.
+/// The question on the screen.
+static ASKING: AtomicU32 = AtomicU32::new(0);
+
+/// Ask, then shut down or restart (the power button asks too, maybe twice).
 pub fn ask() {
+    let open = ASKING.load(Ordering::Relaxed);
+    if open != 0 {
+        unsafe { WinSetActiveWindow(HWND_DESKTOP, open) };
+        return;
+    }
     if state().is_some() {
         return;
     }
@@ -75,7 +84,9 @@ pub fn ask() {
     if dlg == 0 {
         return;
     }
+    ASKING.store(dlg, Ordering::Relaxed);
     let r = unsafe { WinProcessDlg(dlg) };
+    ASKING.store(0, Ordering::Relaxed);
     unsafe { WinDestroyWindow(dlg) };
     if r == 1 || r == 2 {
         begin(r == 2);

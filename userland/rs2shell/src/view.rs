@@ -1886,6 +1886,10 @@ pub extern "C" fn client_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
             0
         }
         DM_DRAGOVERNOTIFY => 0,
+        WM_RS2_POWER => {
+            crate::shutdown::ask();
+            0
+        }
         WM_RS2_MINWINDOW => {
             minimized(a, b != 0);
             0

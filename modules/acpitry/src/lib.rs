@@ -5,11 +5,22 @@
 //! (hexadecimal), `MEM=address=value` writes one. `OFF=bus`
 //! and `ON=bus` cut the power of the card on a PCI bus and give it back:
 //!
+//! `IN1=port`, `IN2=`, `IN4=` read a port of that many bytes, and
+//! `OUT2=port=value` writes one. `TABLES` has the kernel log where the
+//! firmware's ACPI tables are; `DUMP=address+length` (of one of those, and
+//! of nothing else: a wrong address ends rs2) puts them, one behind the
+//! other, in `\DEV\ACPI$` to be copied to a file.
+//!
 //! ```text
 //! KMOD LOAD C:\ACPITRY.KMD _SB_.PC00.LPCB.EC0_.BAT0._STA PXP*
 //! ```
 #![no_std]
 #![no_main]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use rs2_ddk::sync::SpinLock;
 
 rs2_ddk::module! {
     name: "ACPI methods by hand",
@@ -18,6 +29,7 @@ rs2_ddk::module! {
 }
 
 fn init(args: &str) -> bool {
+    let mut all = Vec::new();
     for w in args.split_whitespace() {
         if let Some(bus) = w.strip_prefix("OFF=").and_then(|b| u8::from_str_radix(b, 16).ok()) {
             rs2_ddk::acpi::card_power(bus, false);
@@ -25,6 +37,17 @@ fn init(args: &str) -> bool {
         }
         if let Some(bus) = w.strip_prefix("ON=").and_then(|b| u8::from_str_radix(b, 16).ok()) {
             rs2_ddk::log!("acpitry: the card on bus {bus:x} is back: {}", rs2_ddk::acpi::card_power(bus, true));
+            continue;
+        }
+        if let Some((at, n)) = w.strip_prefix("DUMP=").and_then(|d| d.split_once('+')) {
+            let (Ok(at), Ok(n)) = (u64::from_str_radix(at, 16), usize::from_str_radix(n, 16)) else { continue };
+            // SAFETY: a table whose place and size the kernel gave.
+            let t = unsafe { core::slice::from_raw_parts(rs2_ddk::sys::ddk_phys_to_virt(at), n.min(8 << 20)) };
+            all.extend_from_slice(t);
+            continue;
+        }
+        if let Some(rest) = w.strip_prefix("IN").or_else(|| w.strip_prefix("OUT")) {
+            port(rest);
             continue;
         }
         let Some(at) = w.strip_prefix("MEM=") else {
@@ -46,7 +69,51 @@ fn init(args: &str) -> bool {
             rs2_ddk::log!("acpitry: {:#x}: {v:#010x}", (at & !3) + i * 4);
         }
     }
+    if !all.is_empty() {
+        rs2_ddk::log!("acpitry: {} bytes in \\DEV\\ACPI$", all.len());
+        rs2_ddk::chardev::register("ACPI$", Tables(SpinLock::new((all, 0))));
+    }
     true
 }
 
 fn exit() {}
+
+/// `SIZE=port[=value]`.
+fn port(w: &str) {
+    let mut parts = w.split('=');
+    let size = parts.next().unwrap_or("");
+    let Some(port) = parts.next().and_then(|p| u16::from_str_radix(p, 16).ok()) else { return };
+    let value = parts.next().and_then(|v| u32::from_str_radix(v, 16).ok());
+    let mut v = value.unwrap_or(0);
+    // SAFETY: as safe as whoever types it is careful.
+    unsafe {
+        use core::arch::asm;
+        match (size, value.is_some()) {
+            ("1", true) => asm!("out dx, al", in("dx") port, in("al") v as u8),
+            ("2", true) => asm!("out dx, ax", in("dx") port, in("ax") v as u16),
+            ("4", true) => asm!("out dx, eax", in("dx") port, in("eax") v),
+            ("1", false) => asm!("in al, dx", in("dx") port, inout("eax") v),
+            ("2", false) => asm!("in ax, dx", in("dx") port, inout("eax") v),
+            ("4", false) => asm!("in eax, dx", in("dx") port, inout("eax") v),
+            _ => return,
+        }
+    }
+    rs2_ddk::log!("acpitry: port {port:#x}{} {v:#x}", if value.is_some() { " set to" } else { ":" });
+}
+
+struct Tables(SpinLock<(Vec<u8>, usize)>);
+
+impl rs2_ddk::chardev::CharDevice for Tables {
+    const READ: bool = true;
+    fn ioctl(&self, _io: &mut rs2_ddk::chardev::Ioctl) -> Result<(), u32> {
+        Err(1)
+    }
+    fn read(&self, buf: &mut [u8]) -> Result<usize, u32> {
+        let mut g = self.0.lock();
+        let (all, at) = &mut *g;
+        let n = buf.len().min(all.len() - *at);
+        buf[..n].copy_from_slice(&all[*at..*at + n]);
+        *at += n;
+        Ok(n)
+    }
+}

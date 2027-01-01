@@ -898,6 +898,11 @@ impl Desktop {
         old
     }
 
+    /// The window kept below all others (0: none).
+    pub fn pinned(&self) -> Hwnd {
+        self.pinned
+    }
+
     /// The windows of a message queue.
     pub fn windows_of(&self, queue: u32) -> Vec<Hwnd> {
         self.windows.values().filter(|w| w.queue == queue).map(|w| w.hwnd).collect()

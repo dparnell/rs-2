@@ -929,7 +929,8 @@ which apply it on their next tick or before their next idle wait.
   batteries' `_STA`, `_BST` and (when a battery appears or after Notify
   0x81) `_BIX` or `_BIF`; every 500 ms it polls the EC's SCI_EVT and
   runs the `_Qxx` method of each event (GPEs and the SCI are not used
-  yet). `APM$` category 0xC function 0x60 answers from the last reading
+  yet; the machine is in ACPI mode, which `acpi::take_over` asks the
+  firmware for). `APM$` category 0xC function 0x60 answers from the last reading
   as IBM's APM.SYS does from the BIOS (studied with Ghidra: byte 11
   selects a battery, 0 all of them; byte 7 the time unit, 1 minutes;
   battery status and flags high/low/critical/charging; byte 12 the
@@ -937,13 +938,18 @@ which apply it on their next tick or before their next idle wait.
   system battery. POWERCFG, the Power object's status view and the
   WarpCenter's battery monitor (docs/WPS.md) read `APM$`
   (`os2::power::apm_status`). `noaml` on the kernel command line
-  leaves the thread out. QEMU has no battery: `cargo run -p aml
+  leaves the thread out. The thread also asks PM1 for the power button
+  (or hears it from a `PNP0C0C` device): PM gets `EV_POWER` and the
+  desktop opens its Shutdown window; with no PM the machine goes off,
+  disks written. Outside ACPI mode the firmware takes the button as an
+  order to go off at once (`noacpimode` leaves it so). Held for four
+  seconds the button ends any PC by itself. QEMU has no battery: `cargo run -p aml
   --example battery_ssdt -- work/battery.aml [--discharging]` writes a
   test SSDT for `cargo xtask run ... -- -acpitable file=work/battery.aml`.
   The PCI interrupt routing still uses the namespace walker in
   `kernel/src/aml.rs`.
 - Not done: ACPI `_CST`/`_PSS` and thermal zones (the interpreter could
-  run them now), lid and button events (GPEs and the SCI), AMD's
+  run them now), lid events, GPEs and the SCI, AMD's
   P-states (CPPC), suspend (S3).
 
 ## Boot

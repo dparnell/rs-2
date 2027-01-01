@@ -103,11 +103,14 @@ pub fn status() -> Option<Status> {
     STATUS.lock().clone()
 }
 
+/// `noacpimode`: the machine's events stay the firmware's.
+static KEEP_FIRMWARE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub fn start(cmdline: &str) {
     // (Nobody is to wait for what will not come.)
     let none = || *I2C_HID.lock() = Some(Vec::new());
     if cmdline.split_whitespace().any(|w| w == "noaml") {
-        crate::println!("acpi: AML interpreter off (noaml)");
+        crate::println!("acpi: AML interpreter off (noaml), the firmware keeps the power button");
         none();
         return;
     }
@@ -115,6 +118,7 @@ pub fn start(cmdline: &str) {
         none();
         return;
     }
+    KEEP_FIRMWARE.store(cmdline.split_whitespace().any(|w| w == "noacpimode"), core::sync::atomic::Ordering::Relaxed);
     crate::task::kthread::spawn("acpi", run);
 }
 
@@ -671,6 +675,13 @@ fn try_now(it: &mut Aml, line: &str) {
             out.push_str(&o.text().unwrap_or_else(|| String::from("something else")));
         }
     }
+    if path == "TABLES" {
+        for (s, t) in crate::acpi::info().into_iter().flat_map(|i| &i.tables) {
+            let n = unsafe { (crate::mm::phys::phys_to_virt(t + 4) as *const u32).read_unaligned() };
+            crate::println!("acpi: table {} at {t:#x}, {n:#x} bytes", s.escape_ascii());
+        }
+        return;
+    }
     if path.ends_with('*') {
         let all: Vec<String> = it.paths().map(|(p, _)| p.clone()).filter(|p| p.contains(path.trim_end_matches('*'))).take(200).collect();
         crate::println!("acpi: {line}: {}", all.join(" "));
@@ -900,6 +911,7 @@ fn run() {
         it.load(block);
     }
     let objects = it.paths().count();
+    let ours = !KEEP_FIRMWARE.load(core::sync::atomic::Ordering::Relaxed) && crate::acpi::take_over();
     if it.exists("_PIC") {
         let _ = it.eval("_PIC", vec![Obj::Int(1)]);
     }
@@ -927,7 +939,9 @@ fn run() {
     if let Some(a) = &asus {
         crate::println!("acpi: ASUS's interface: {}", a.0);
     }
-    if bats.is_empty() && adapters.is_empty() && ec.is_none() && asus.is_none() {
+    let fixed = ours && crate::acpi::has_power_button();
+    let buttons = it.find_devices("PNP0C0C");
+    if bats.is_empty() && adapters.is_empty() && ec.is_none() && asus.is_none() && !fixed {
         return;
     }
     let mut next_read = 0u64;
@@ -962,13 +976,18 @@ fn run() {
         for t in &tries {
             try_now(&mut it, t);
         }
+        let mut pressed = fixed && crate::acpi::power_button();
         for (path, v) in it.take_notifications() {
+            pressed |= v == 0x80 && buttons.contains(&path);
             if bats.iter().any(|b| b.path == path) || adapters.contains(&path) {
                 next_read = 0;
                 if v == 0x81 {
                     need_info = true;
                 }
             }
+        }
+        if pressed {
+            crate::power::button();
         }
         let now = crate::rtc::mono_ms();
         if now >= next_read {
@@ -1012,6 +1031,6 @@ fn run() {
             }
             *STATUS.lock() = Some(st);
         }
-        crate::task::sched::sleep_ms(if ec.is_some() { 500 } else { 1000 });
+        crate::task::sched::sleep_ms(if ec.is_some() || fixed { 500 } else { 1000 });
     }
 }

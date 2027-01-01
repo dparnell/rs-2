@@ -42,6 +42,11 @@ pub const EV_STARTED: u16 = 8;
 /// The mouse wheel turned: `a` notches up (negative down), `b` notches
 /// right, flags as EV_MOUSE's.
 pub const EV_WHEEL: u16 = 9;
+/// The power button was pressed.
+pub const EV_POWER: u16 = 10;
+/// (rs2-private) To the client of the desktop's window
+/// (Rs2SetDesktopWindow): the power button, ask about shutting down.
+pub const WM_RS2_POWER: u32 = 0x0ffb;
 
 fn pack(x: i32, y: i32) -> u32 {
     (x as u32 & 0xffff) | (y as u32) << 16
@@ -697,6 +702,11 @@ pub fn event(ev: &Input) {
         }
         EV_STARTED => lock_start(ev.a),
         EV_MODE => crate::display::mode_changed(),
+        EV_POWER => {
+            let frame = st().desk.pinned();
+            let client = WinWindowFromID(frame, 0x8008);
+            crate::msg::post(if client != 0 { client } else { frame }, WM_RS2_POWER, 0, 0);
+        }
         EV_HOSTSIZE => crate::display::host_size(),
         _ => {}
     }

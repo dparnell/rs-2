@@ -38,6 +38,20 @@ pub fn off_later(cmdline: &str) {
     });
 }
 
+/// The power button: the desktop comes to the front and asks. Without one
+/// the machine goes off, with its disks written.
+pub fn button() {
+    let pm = crate::session::pm_session();
+    crate::println!("acpi: the power button");
+    if pm != 0 && crate::display::power_button() {
+        crate::session::select(pm);
+        return;
+    }
+    crate::drivers::flush_disks();
+    crate::kmod::before_power_off();
+    try_power_off();
+}
+
 /// Power off (QEMU/Bochs ACPI ports; ACPI proper comes later).
 pub fn power_off() -> ! {
     try_power_off();

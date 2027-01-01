@@ -35,6 +35,19 @@ pub struct Info {
     /// Reset register (I/O port) and value, if supported.
     pub reset: Option<(u64, u8, u8)>,
     pub sci_irq: u16,
+    /// Where ACPI mode is asked for: the SMI command port and its value
+    /// (0: it is always on).
+    pub smi_cmd: u32,
+    pub acpi_enable: u8,
+    /// The fixed events' registers (status, then enable) and their length.
+    pub pm1_evt: [u32; 2],
+    pub pm1_evt_len: u8,
+    /// The general-purpose events' registers and their lengths.
+    pub gpe: [(u32, u8); 2],
+    /// The power button is not one of the fixed events.
+    pub no_fixed_button: bool,
+    /// Every table: signature, physical address.
+    pub tables: Vec<([u8; 4], u64)>,
     /// The power management timer's I/O port (0: none).
     pub pm_timer: u32,
     /// PCI Express configuration space (base, first bus, last bus).
@@ -210,6 +223,17 @@ fn parse_fadt(t: u64, info: &mut Info) {
     unsafe {
         let len = u32_at(t + 4);
         info.sci_irq = u16_at(t + 46);
+        info.smi_cmd = u32_at(t + 48);
+        info.acpi_enable = u8_at(t + 52);
+        info.pm1_evt = [u32_at(t + 56), u32_at(t + 60)];
+        info.pm1_evt_len = u8_at(t + 88);
+        info.gpe = [(u32_at(t + 80), u8_at(t + 92)), (u32_at(t + 84), u8_at(t + 93))];
+        // PWR_BUTTON; HW_REDUCED_ACPI has none of these registers.
+        let flags = u32_at(t + 112);
+        info.no_fixed_button = flags & 1 << 4 != 0;
+        if flags & 1 << 20 != 0 {
+            (info.smi_cmd, info.pm1_evt, info.gpe, info.no_fixed_button) = (0, [0; 2], [(0, 0); 2], true);
+        }
         info.pm1a_cnt = u32_at(t + 64);
         info.pm1b_cnt = u32_at(t + 68);
         info.pm_timer = u32_at(t + 76);
@@ -222,6 +246,7 @@ fn parse_fadt(t: u64, info: &mut Info) {
         }
         let dsdt = if len >= 148 && u64_at(t + 140) != 0 { u64_at(t + 140) } else { u32_at(t + 40) as u64 };
         if dsdt != 0 && &sig(dsdt) == b"DSDT" {
+            info.tables.push((*b"DSDT", dsdt));
             parse_s5(dsdt, info);
             info.dsdt_revision = u8_at(dsdt + 8);
             let n = u32_at(dsdt + 4) as usize;
@@ -239,6 +264,7 @@ pub fn init(rsdp: u64) {
     }
     let mut info = Info::default();
     for (s, t) in tables(rsdp) {
+        info.tables.push((s, t));
         match &s {
             b"APIC" => parse_madt(t, &mut info),
             b"FACP" => parse_fadt(t, &mut info),
@@ -279,6 +305,78 @@ pub fn init(rsdp: u64) {
         if info.slp_typa.is_some() { ", S5 available" } else { "" }
     );
     INFO.set(info);
+}
+
+/// SCI_EN in PM1_CNT: the events are the operating system's.
+const SCI_EN: u16 = 1;
+/// The power button in PM1's status and enable registers.
+const PWRBTN: u16 = 1 << 8;
+
+/// Take the machine's events over from the firmware (ACPI mode). Before
+/// that a PC takes the power button as an order to go off at once. True if
+/// it is in ACPI mode then. Nothing is delivered as an interrupt: the ACPI
+/// thread asks ([`power_button`]).
+pub fn take_over() -> bool {
+    use crate::arch::{inw, outb, outw};
+    let Some(i) = info() else { return false };
+    let cnt = i.pm1a_cnt as u16;
+    if cnt == 0 {
+        return false;
+    }
+    let on = || unsafe { inw(cnt) } & SCI_EN != 0;
+    let was = on();
+    if !was && i.smi_cmd != 0 && i.acpi_enable != 0 {
+        unsafe { outb(i.smi_cmd as u16, i.acpi_enable) };
+        for _ in 0..300 {
+            if on() {
+                break;
+            }
+            crate::task::sched::sleep_ms(10);
+        }
+    }
+    let half = i.pm1_evt_len as u16 / 2;
+    if on() {
+        unsafe {
+            // No general-purpose event is waited for; what came before is old.
+            for (at, len) in i.gpe {
+                for n in 0..len as u16 / 2 {
+                    outb(at as u16 + len as u16 / 2 + n, 0);
+                }
+            }
+            for at in i.pm1_evt.into_iter().filter(|&a| a != 0 && half >= 2) {
+                outw(at as u16, PWRBTN);
+                // (QEMU only notes a press that is enabled. Its interrupt
+                // is masked in the I/O APIC.)
+                outw(at as u16 + half, if i.no_fixed_button { 0 } else { PWRBTN });
+            }
+        }
+    }
+    crate::println!("acpi: {} (port {cnt:#x})", match (was, on()) {
+        (true, _) => "ACPI mode was on",
+        (_, true) => "ACPI mode on: the events are rs2's",
+        _ => "no ACPI mode: the firmware keeps the power button",
+    });
+    on()
+}
+
+/// Whether the machine tells of its power button in PM1's registers.
+pub fn has_power_button() -> bool {
+    info().is_some_and(|i| i.pm1_evt[0] != 0 && !i.no_fixed_button)
+}
+
+/// Whether the power button was pressed since the last call.
+pub fn power_button() -> bool {
+    let Some(i) = info() else { return false };
+    let mut pressed = false;
+    for at in i.pm1_evt.into_iter().filter(|&a| a != 0) {
+        unsafe {
+            if crate::arch::inw(at as u16) & PWRBTN != 0 {
+                crate::arch::outw(at as u16, PWRBTN);
+                pressed = true;
+            }
+        }
+    }
+    pressed
 }
 
 /// Enter S5 (soft off).

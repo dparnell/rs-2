@@ -418,6 +418,8 @@ pub const WM_CONTEXTMENU: u32 = 0x0424;
 pub const WM_USER: u32 = 0x1000;
 pub const WM_RS2_WINLIST: u32 = 0x0ff1;
 pub const WM_RS2_MINWINDOW: u32 = 0x0ff8;
+/// The power button.
+pub const WM_RS2_POWER: u32 = 0x0ffb;
 
 // Frame creation flags and styles.
 pub const FCF_TITLEBAR: u32 = 0x0001;

@@ -1363,7 +1363,8 @@ DDK 2.6 adds what that needs, for screens one above the other:
   them the panel is not on its port.
 - `ddk_acpi_try` (`rs2_ddk::acpi::try_method`): calls an ACPI method and logs
   what it returns, for writing drivers. `ACPITRY.KMD` (`modules/acpitry`, not
-  on the live image) does it from a command line, and reads device registers.
+  on the live image) does it from a command line, reads and writes device registers and ports,
+  and copies the firmware's tables (`TABLES`, then `DUMP=`).
 - `ddk_card_power` (`rs2_ddk::acpi::card_power`): the power of the card on a
   PCI bus off and on again, through the `_PR3` of its port (a laptop's second
   GPU). NVGPU has it cut when nothing uses the card.

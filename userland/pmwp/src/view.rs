@@ -2030,6 +2030,10 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             crate::find::done(h, a);
             0
         }
+        WM_RS2_POWER => {
+            crate::shutdown::ask();
+            0
+        }
         WM_RS2_MINWINDOW => {
             crate::minwin::changed(a, b != 0);
             0

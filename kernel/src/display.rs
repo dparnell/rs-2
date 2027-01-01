@@ -47,6 +47,8 @@ pub const EV_STARTED: u16 = 8;
 /// notches right (a tilt wheel), flags as a mouse event's. The pointer is
 /// where the last EV_MOUSE left it.
 pub const EV_WHEEL: u16 = 9;
+/// The power button was pressed: the shell asks about shutting down.
+pub const EV_POWER: u16 = 10;
 
 /// One raw input event (INPUTEVENT, 16 bytes).
 #[derive(Clone, Copy, Default)]
@@ -336,6 +338,16 @@ pub fn post_started(pid: u32) {
 
 pub fn post_background() {
     push(Input { kind: EV_BACKGROUND, time: crate::irq::uptime_ms() as u32, ..Default::default() });
+}
+
+/// The power button: PM's shell asks whether to shut down. False if no PM
+/// runs.
+pub fn power_button() -> bool {
+    if PM_PIDS.lock().is_empty() {
+        return false;
+    }
+    push(Input { kind: EV_POWER, time: crate::irq::uptime_ms() as u32, ..Default::default() });
+    true
 }
 
 pub fn post_repaint() {
