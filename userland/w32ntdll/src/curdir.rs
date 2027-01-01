@@ -20,18 +20,22 @@ static mut RS2_CURRENT_DIRECTORY: usize = 0;
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.InitializeCriticalSection"]
     fn InitializeCriticalSection(cs: usize);
+    #[link_name = "W32KERN.GetProcessHeap"]
+    fn GetProcessHeap() -> usize;
     #[link_name = "W32KERN.GetCurrentDirectoryW"]
     fn GetCurrentDirectoryW(n: u32, buf: *mut u16) -> u32;
     #[link_name = "W32KERN.SetCurrentDirectoryW"]
     fn SetCurrentDirectoryW(dir: *const u16) -> i32;
 }
 
-/// Put the lock in the PEB (at the start of a process).
+/// Put the lock in the PEB (at the start of a process), and the process
+/// heap, which a record of the current directory is allocated from.
 pub fn init(peb: usize) {
     unsafe {
         let cs = &raw mut RS2_FAST_PEB_LOCK as usize;
         InitializeCriticalSection(cs);
         ((peb + 7 * size_of::<usize>()) as *mut usize).write(cs);
+        ((peb + 6 * size_of::<usize>()) as *mut usize).write(GetProcessHeap());
     }
 }
 

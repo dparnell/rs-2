@@ -2292,7 +2292,9 @@ fn low_stack_stubs(b: &mut [u8]) -> Result<(), &'static str> {
     let mut skip = vec![false; functions];
     for i in 0..names {
         let n = at(d(b, name_table + 4 * i))?;
-        if b[n..].starts_with(b"Rs2") || b[n..].starts_with(b"DllMain\0") {
+        // (Cygwin and MSYS2 read the code of these: w32ntdll's curdir.rs.)
+        let read: [&[u8]; 2] = [b"RtlGetCurrentDirectory_U\0", b"RtlEnterCriticalSection\0"];
+        if b[n..].starts_with(b"Rs2") || b[n..].starts_with(b"DllMain\0") || read.iter().any(|r| b[n..].starts_with(r)) {
             skip[w(b, index_table + 2 * i)] = true;
         }
     }

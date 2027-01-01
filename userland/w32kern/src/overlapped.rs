@@ -291,11 +291,8 @@ fn end(rc: u32, f: impl Fn(&Request) -> bool) -> bool {
 extern "stdcall" fn retry(sem: usize) -> u32 {
     let sem = sem as u32;
     loop {
-        // An end that another process has too (Cygwin's fork) may post
-        // that one's semaphore instead: looked at now and then.
-        let nt = PENDING.with(|v| v.iter().any(|r| r.event.is_some()));
         unsafe {
-            os2::DosWaitEventSem(sem, if nt { 20 } else { 0xffff_ffff });
+            os2::DosWaitEventSem(sem, 0xffff_ffff);
             let mut n = 0;
             os2::DosResetEventSem(sem, &mut n);
         }

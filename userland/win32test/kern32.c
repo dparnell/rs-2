@@ -224,6 +224,27 @@ static void pipes(void)
     check((WriteFile(s, "answer", 6, 0, &o) || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(s, &o, &n, TRUE) && n == 6, "an overlapped write");
     check(ReadFile(c, buf, sizeof buf, &n, 0) && n == 6 && !memcmp(buf, "answer", 6), "... arrives");
 
+    {
+        /* A child that has the same end (Cygwin's fork) must not take the
+           news of what comes away from this process. */
+        STARTUPINFOA si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        char me[MAX_PATH], cmd[2 * MAX_PATH];
+        GetModuleFileNameA(0, me, sizeof me);
+        sprintf(cmd, "\"%s\" child hold", me);
+        SetHandleInformation(s, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        ResetEvent(r.hEvent);
+        ReadFile(s, buf, sizeof buf, 0, &r);
+        check(CreateProcessA(me, cmd, 0, 0, TRUE, 0, 0, 0, &si, &pi), "a child with the overlapped pipe");
+        Sleep(1000);
+        WriteFile(c, "both", 4, &n, 0);
+        check(WaitForSingleObject(r.hEvent, 1000) == WAIT_OBJECT_0 && GetOverlappedResult(s, &r, &n, FALSE) && n == 4, "... the read pending here ends");
+        SetHandleInformation(s, HANDLE_FLAG_INHERIT, 0);
+        WaitForSingleObject(pi.hProcess, 10000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
     ResetEvent(r.hEvent);
     check(!ReadFile(s, buf, sizeof buf, 0, &r) && GetLastError() == ERROR_IO_PENDING, "another read is pending");
     check(CancelIoEx(s, &r), "CancelIoEx");
@@ -1057,6 +1078,10 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[2], "class")) {
         WNDCLASSA wc;
         return GetClassInfoA(0, "BUTTON", &wc) ? 5 : 6;
+    }
+    if (argc == 3 && !strcmp(argv[2], "hold")) {
+        Sleep(3000);
+        return 0;
     }
     if (argc == 3 && !strcmp(argv[2], "atwork"))
         return ends_at_work();

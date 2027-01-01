@@ -189,7 +189,7 @@ pub fn dos_set_npipe_sem(c: &mut Ctx) -> u32 {
         if !ok {
             return Err(err::INVALID_HANDLE);
         }
-        e.set_sem(c.arg(1), c.arg(2) as u16);
+        e.set_sem(c.process.pid, c.arg(1), c.arg(2) as u16);
         Ok(0)
     })())
 }

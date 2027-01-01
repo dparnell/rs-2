@@ -179,6 +179,11 @@ int main(void)
         CloseHandle(link);
         check(pNtOpenSymbolicLinkObject(&again, 1, &loa) == (LONG)0xc0000034, "a closed link is gone");
         CloseHandle(dir);
+#ifdef _WIN64
+        check(((HANDLE *)__readgsqword(0x60))[6] == GetProcessHeap(), "the PEB has the process heap");
+#else
+        check(((HANDLE *)__readfsdword(0x30))[6] == GetProcessHeap(), "the PEB has the process heap");
+#endif
         check(pRtlNtStatusToDosError((LONG)0x80000006) == ERROR_NO_MORE_FILES && pRtlNtStatusToDosError((LONG)0xc0000034) == ERROR_FILE_NOT_FOUND, "RtlNtStatusToDosError");
     }
     printf("ntf32 done: %d failure(s) in %d checks\n", fails, checks);

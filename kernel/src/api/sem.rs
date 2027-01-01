@@ -1164,6 +1164,11 @@ pub fn post_event_handle(pid: u32, h: u32) {
     let _ = post(&s);
 }
 
+/// Is there (still) a shared or 16-bit system semaphore of this handle?
+pub fn exists(h: u32) -> bool {
+    is_sys16(h) || TABLE.lock().sems.contains_key(&key(0, h))
+}
+
 pub fn is_event_handle(c: &Ctx, h: u32) -> bool {
     get(c, h).is_some_and(|s| matches!(&*s.kind.lock(), Kind::Event { .. }))
 }

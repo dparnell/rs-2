@@ -80,9 +80,12 @@ struct Inner {
     client: u32,
     to_client: Chan,
     to_server: Chan,
-    /// Event semaphores attached with DosSetNPipeSem: (handle, key) for the
-    /// server and the client end.
-    sem: [Option<(u32, u16)>; 2],
+    /// Event semaphores attached with DosSetNPipeSem: (process, handle, key)
+    /// for the server and the client end. Each process that has the end (a
+    /// child that inherited it) has one of its own: a Win32 process waits
+    /// for its overlapped transfers with it, and Cygwin's fork gives both
+    /// processes the end.
+    sem: [Vec<(u32, u32, u16)>; 2],
     /// Client threads blocked in a read.
     client_readers: u32,
     /// What the server wrote for a client that was already waiting in a
@@ -186,7 +189,7 @@ pub fn create(name: String, open_mode: u32, pipe_mode: u32, out_size: u32, in_si
             client: 0,
             to_client: Chan::default(),
             to_server: Chan::default(),
-            sem: [None, None],
+            sem: [Vec::new(), Vec::new()],
             client_readers: 0,
             parting: None,
         }),
@@ -250,9 +253,9 @@ pub fn wait(name: &str, ms: u32) -> u32 {
 impl Instance {
     /// Wake waiters and post attached semaphores.
     fn notify(&self) {
-        let sems = self.inner.lock().sem;
+        let sems = self.inner.lock().sem.clone();
         self.cond.wake_all();
-        for (h, _) in sems.into_iter().flatten() {
+        for (_, h, _) in sems.into_iter().flatten() {
             // A 16-bit system semaphore (DosSetNmPipeSem) is cleared.
             if crate::api::sem::is_sys16(h) {
                 crate::api::sem::clear_sys16(h);
@@ -563,25 +566,28 @@ impl End {
         }
         g.to_client.clear();
         g.to_server.clear();
-        g.sem[1] = None;
+        g.sem[1].clear();
         drop(g);
         self.inst.notify();
         0
     }
 
-    /// DosSetNPipeSem.
-    pub fn set_sem(&self, h: u32, key: u16) {
-        self.inst.inner.lock().sem[!self.server as usize] = Some((h, key));
+    /// DosSetNPipeSem, by process `pid`.
+    pub fn set_sem(&self, pid: u32, h: u32, key: u16) {
+        {
+            let mut g = self.inst.inner.lock();
+            let v = &mut g.sem[!self.server as usize];
+            // (Also away: those of processes that ended.)
+            v.retain(|&(p, s, _)| p != pid && crate::api::sem::exists(s));
+            v.push((pid, h, key));
+        }
         self.inst.notify();
     }
 
     /// Records for DosQueryNPipeSemState: (status, wait flag, key, avail).
     pub fn sem_records(&self, h: u32) -> Vec<(u8, u8, u16, u16)> {
         let mut g = self.inst.inner.lock();
-        let Some((sh, key)) = g.sem[!self.server as usize] else { return Vec::new() };
-        if sh != h {
-            return Vec::new();
-        }
+        let Some(&(_, _, key)) = g.sem[!self.server as usize].iter().find(|s| s.1 == h) else { return Vec::new() };
         let mut v = Vec::new();
         let state = g.state;
         let rx_len = self.rx(&mut g).data.len();
@@ -605,7 +611,7 @@ impl Drop for End {
         if self.server {
             // The client, if any, sees the pipe closing.
             g.state = NP_STATE_CLOSING;
-            g.sem[0] = None;
+            g.sem[0].clear();
             drop(g);
             PIPES.lock().retain(|i| !Arc::ptr_eq(i, &self.inst));
         } else {
@@ -615,7 +621,7 @@ impl Drop for End {
             if g.state == NP_STATE_CONNECTED {
                 g.state = NP_STATE_CLOSING;
             }
-            g.sem[1] = None;
+            g.sem[1].clear();
             drop(g);
         }
         self.inst.notify();
