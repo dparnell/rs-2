@@ -272,6 +272,8 @@ pub mod boot {
         crate::config::apply_sched(&cfg);
         crate::config::apply_power(&cfg);
         crate::config::apply_cache(&cfg);
+        // (A display driver among them takes VIDEO=, and PM its memory.)
+        crate::drivers::registry::offer_later();
         crate::config::apply_video(&cfg);
         if let Some(lp) = &cfg.libpath {
             crate::fs::set_libpath(lp);

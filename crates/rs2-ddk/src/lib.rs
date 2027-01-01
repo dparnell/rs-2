@@ -1571,6 +1571,11 @@ api! {
     /// (calibration, thresholds, click locking; `\DEV\TOUCH$`) turns it
     /// into pointer motion and button 1. Also from interrupt context.
     fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32);
+    /// DDK 2.6. For a probe during boot, when no thread runs, nothing can
+    /// sleep and the clock stands still: true, and the probe returns false
+    /// and is called again when they do, before PM and the network start.
+    /// False: they run already, go ahead.
+    fn ddk_probe_later() -> bool;
     /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
     /// built-in screen on or off, where that is its business (ASUS); done
     /// within a second, by the ACPI thread. Does not wait.

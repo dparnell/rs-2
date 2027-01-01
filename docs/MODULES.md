@@ -1358,8 +1358,12 @@ DDK 2.6 adds what that needs, for screens one above the other:
   display the main screen, to try PM's side in an emulator.
 - `ddk_input_pointer_screen` (`Handle::pointer_screen`): an absolute position
   on screen 0 or 1.
-- `ddk_acpi_second_screen` (`rs2_ddk::acpi::second_screen`): the light of the
-  second screen, where the firmware has it (ASUS).
+- `ddk_acpi_second_screen` (`rs2_ddk::acpi::second_screen`): the light and the
+  power of the second screen, where the firmware has them (ASUS). Without
+  them the panel is not on its port.
+- `ddk_probe_later` (`rs2_ddk::kernel::probe_later`): a boot module's probe
+  runs with the clock standing still and nothing able to sleep. One that
+  needs them asks for a second call, before PM and the network start.
 - `GpuInfo::max_subslices` and `max_eus`, how its EU mask is laid out.
 
 QEMU has no such controller. There, only the ACPI part was run, with a table of

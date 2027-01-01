@@ -613,3 +613,26 @@ fn modes(t: &mut Tally, m: &Mmio) {
     kms::set_mode(w, h, true);
     t.check(back && part.is_some() && part == again && under == (0, 0), format_args!("both at half the size {part:x?}, at their own {again:x?}; underruns {under:x?}"));
 }
+
+/// `/SHOW`: colour bars on the lower screen, for a person to look at, until
+/// another resolution is set or the driver goes; the upper screen keeps its
+/// picture.
+pub fn show() {
+    let Some((_, w, h, _)) = kms::picture() else { return };
+    let Some(&(_, tall)) = kms::Display.modes().iter().find(|s| s.0 == w && s.1 > h) else {
+        println!("xegfx: no lower screen to show anything on");
+        return;
+    };
+    let Some(fb) = kms::set_mode(w, tall, false) else {
+        println!("xegfx: the lower screen does not start");
+        return;
+    };
+    const BARS: [u32; 8] = [0xff_ffff, 0xff_ff00, 0x00_ffff, 0x00_ff00, 0xff_00ff, 0xff_0000, 0x00_00ff, 0x40_4040];
+    let px = os::phys::phys_to_virt(fb.base) as *mut u32;
+    for y in h..tall {
+        for x in 0..w {
+            unsafe { px.add((y * fb.stride + x) as usize).write_volatile(BARS[(x * 8 / w) as usize]) };
+        }
+    }
+    println!("xegfx: colour bars on the lower screen");
+}

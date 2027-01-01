@@ -9,7 +9,8 @@
 //! It starts by itself on the GPU it was tried on (a Zenbook's `8086:a7a0`).
 //! On the others it knows it only looks, unless loaded with `/START`.
 //! `/LOOK`, or `noxegfx` on the kernel's command line, leaves any GPU as the
-//! firmware set it up; `/TEST` also runs the self-test, `/PANELS` logs the
+//! firmware set it up; `/TEST` also runs the self-test, `/SHOW` has
+//! colour bars on the lower screen, `/PANELS` logs the
 //! panels' EDID and DPCD and the firmware's table of them, `/PEEK=` logs
 //! registers. Unloading puts the firmware's display back, resets the render
 //! engine and restores the global GTT's entries.
@@ -69,6 +70,9 @@ rs2_ddk::module! {
 static START: AtomicBool = AtomicBool::new(false);
 static LOOK: AtomicBool = AtomicBool::new(false);
 static PANELS: AtomicBool = AtomicBool::new(false);
+/// An ASUS machine, whose firmware has the second screen's power.
+pub static ASUS: AtomicBool = AtomicBool::new(false);
+static SHOW: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
 static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
@@ -122,7 +126,8 @@ fn init(args: &str) -> bool {
     }
     PANELS.store(has("/PANELS"), Ordering::Relaxed);
     let off = has("/LOOK") || has("/PANELS") || !PEEK.lock().is_empty() || rs2_ddk::kernel::cmdline_has("noxegfx");
-    START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
+    SHOW.store(has("/SHOW"), Ordering::Relaxed);
+    START.store(has("/START") || has("/TEST") || has("/SHOW"), Ordering::Relaxed);
     LOOK.store(off, Ordering::Relaxed);
     true
 }
@@ -506,9 +511,10 @@ fn probe(d: &pci::Device) -> bool {
         println!("xegfx: {:04x} at {} is not a Gen12 GPU this driver knows", d.device, d.bdf());
         return false;
     }
-    if GPU.lock().is_some() {
+    if GPU.lock().is_some() || rs2_ddk::kernel::probe_later() {
         return false;
     }
+    ASUS.store(d.read(0x2c) & 0xffff == 0x1043, Ordering::Relaxed);
     let gmch = d.read16(GMCH_CTRL);
     let ggms = gmch >> 6 & 3;
     let gsm_size: u64 = if ggms == 0 { 0 } else { (1u64 << ggms) << 20 };
@@ -706,6 +712,9 @@ fn probe(d: &pci::Device) -> bool {
                 os::sleep_ms(5);
             }
         }
+    }
+    if SHOW.load(Ordering::Relaxed) {
+        selftest::show();
     }
     if kms::present() && !rs2_ddk::display::register(kms::Display) {
         println!("xegfx: another display driver runs; the cursor is not this one's");

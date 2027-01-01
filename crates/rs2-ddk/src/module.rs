@@ -1509,6 +1509,13 @@ pub mod kernel {
         cs & 3 != 0
     }
 
+    /// DDK 2.6. For a probe during boot, when no thread runs yet, nothing
+    /// can sleep and the clock stands still: if true, return false, and the
+    /// probe is called again before PM and the network start.
+    pub fn probe_later() -> bool {
+        unsafe { sys::ddk_probe_later() }
+    }
+
     /// Whether the command line has `word` (any case).
     pub fn cmdline_has(word: &str) -> bool {
         cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case(word))

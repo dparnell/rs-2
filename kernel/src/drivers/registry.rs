@@ -192,6 +192,18 @@ pub fn held(d: &pci::Device) -> Option<String> {
     crate::drvproc::held(&ddk_device(d))
 }
 
+/// Modules whose probe asked to be called again once threads run
+/// (`ddk_probe_later`).
+static LATER: SpinLock<Vec<String>> = SpinLock::new(Vec::new());
+
+/// Threads run: those modules' turn.
+pub fn offer_later() {
+    let files = core::mem::take(&mut *LATER.lock());
+    if !files.is_empty() {
+        super::offer_to_modules(&files);
+    }
+}
+
 /// The second pass: offer every PCI function still without a driver to
 /// the modules (after CONFIG.SYS loaded more). The built-in drivers had
 /// their turn.
@@ -224,6 +236,11 @@ fn offer_modules(d: &pci::Device, mods: &[crate::kmod::PciModule]) -> Option<Str
         if owner != 0 {
             let me = |c: &Claim| (c.bus, c.dev, c.func, c.owner) == (d.bus, d.dev, d.func, owner);
             CLAIMS.lock().retain(|c| !me(c));
+        }
+        if crate::ddk::PROBE_LATER.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            crate::println!("kmod: {} starts {} later", m.file, d.bdf());
+            LATER.lock().push(m.file.clone());
+            continue;
         }
         crate::println!("kmod: {} declined {}", m.file, d.bdf());
     }

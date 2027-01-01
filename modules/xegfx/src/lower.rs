@@ -8,7 +8,7 @@
 //! Linux's i915 (`tgl_ddi_pre_enable_dp`, `hsw_crtc_enable`).
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use rs2_ddk::sync::SpinLock;
 
@@ -173,7 +173,12 @@ fn train(m: &Mmio, lanes: u32, rate: u8, pattern3: bool) -> Result<(), u32> {
 
 /// Look for a dark panel on port B: its size. Nothing is lit yet.
 pub fn find(m: Mmio) -> Option<(u32, u32)> {
-    if m.r(DDI_BUF) & ON != 0 || m.r(TRANSCONF) & ON != 0 || m.r(HOTPLUG) & 1 << 17 == 0 {
+    if m.r(DDI_BUF) & ON != 0 || m.r(TRANSCONF) & ON != 0 {
+        return None;
+    }
+    // (Somebody may have turned it off: then only ASUS's firmware brings
+    // it back.)
+    if !plugged(&m) && !(crate::ASUS.load(Ordering::Relaxed) && powered(&m)) {
         return None;
     }
     let aux_was_off = dp::aux_power(&m, PORT, true);
@@ -191,9 +196,39 @@ pub fn find(m: Mmio) -> Option<(u32, u32)> {
     Some(size)
 }
 
+/// When the panel's power was last turned off.
+static OFF_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a panel holds the hot plug line.
+fn plugged(m: &Mmio) -> bool {
+    m.r(HOTPLUG) & 1 << 17 != 0
+}
+
+/// Have the firmware turn the panel's power and light on, and wait for it.
+/// What ASUS calls the second screen's power is the panel's own: without
+/// it the port looks empty.
+fn powered(m: &Mmio) -> bool {
+    rs2_ddk::acpi::second_screen(true);
+    // (Turned off just now, it may still look plugged in.)
+    while os::uptime_ms() < OFF_AT.load(Ordering::Relaxed) + 1500 {
+        os::sleep_ms(10);
+    }
+    for _ in 0..300 {
+        if plugged(m) {
+            return true;
+        }
+        os::sleep_ms(10);
+    }
+    false
+}
+
 /// Light it; its plane shows nothing yet.
 pub fn on() -> bool {
     let Some((m, t, caps)) = LOWER.lock().as_ref().map(|l| (l.m, l.t, l.caps.clone())) else { return false };
+    if !powered(&m) {
+        crate::println!("xegfx: lower screen: no power");
+        return false;
+    }
     if let Err(e) = bring_up(m, t, &caps) {
         crate::println!("xegfx: lower screen: {e}");
         dark(&m);
@@ -203,7 +238,6 @@ pub fn on() -> bool {
         l.on = true;
     }
     PIPES.store(2, Ordering::Relaxed);
-    rs2_ddk::acpi::second_screen(true);
     true
 }
 
@@ -212,6 +246,7 @@ pub fn off() {
     let Some(m) = LOWER.lock().as_mut().filter(|l| l.on).map(|l| { l.on = false; l.m }) else { return };
     dark(&m);
     rs2_ddk::acpi::second_screen(false);
+    OFF_AT.store(os::uptime_ms(), Ordering::Relaxed);
 }
 
 fn bring_up(m: Mmio, t: Timing, caps: &[u8]) -> Result<(), &'static str> {
@@ -318,6 +353,10 @@ fn dark(m: &Mmio) {
 /// The driver goes.
 pub fn exit() {
     off();
+    // (With its power, as it was found: the next driver looks for it.)
+    if LOWER.lock().is_some() {
+        rs2_ddk::acpi::second_screen(true);
+    }
     if let Some(l) = LOWER.lock().take().filter(|l| l.aux_was_off) {
         dp::aux_power(&l.m, PORT, false);
     }

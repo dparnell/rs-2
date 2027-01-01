@@ -127,6 +127,7 @@ exports! {
     ddk_input_touch,
     ddk_input_pointer_screen,
     ddk_acpi_second_screen,
+    ddk_probe_later,
     ddk_acpi_i2c_hid,
 }
 
@@ -1351,7 +1352,12 @@ unsafe extern "C" fn ddk_framebuffer(out: *mut rs2_ddk::Framebuffer) -> bool {
 }
 
 extern "C" fn ddk_tsc_per_ms() -> u64 {
-    crate::rtc::tsc_per_ms()
+    match crate::rtc::tsc_per_ms() {
+        // (Boot modules start before it is measured: what the processor
+        // says, or rather too long than too short.)
+        0 => crate::apic::cpuid_tsc_per_ms().unwrap_or(5_000_000),
+        n => n,
+    }
 }
 
 extern "C" fn ddk_free_pages() -> u64 {
@@ -1669,6 +1675,17 @@ unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out
         unsafe { *out = d };
     }
     true
+}
+
+/// A probe asked to be called again once threads run.
+pub static PROBE_LATER: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn ddk_probe_later() -> bool {
+    let early = !threads_run();
+    if early {
+        PROBE_LATER.store(true, Ordering::Release);
+    }
+    early
 }
 
 extern "C" fn ddk_acpi_second_screen(on: bool) {
