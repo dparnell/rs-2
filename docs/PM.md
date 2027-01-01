@@ -2878,6 +2878,28 @@ testing of lines and bars, a counter block per processor
 (QSV_NUMPROCESSORS) and that the busy time and load rise while the test
 thread works.
 
+### Containers (PMCONT.EXE)
+
+`userland/pmcont`, `\OS2\PMCONT.EXE`: a window for the Linux containers of
+LINUX.md. The object is "Containers" (`<RS2_CONTAINERS>`) in the Utilities
+folder (desktop version 26). Three pages:
+
+- Containers: name, image, state, ports, volumes, when it was made. New,
+  Start, Stop, Stop and start, End at once, Terminal (a shell in it, in a
+  window), Output (follows it), Details (settings and processes), Start again
+  by itself (the restart policy), Remove.
+- Images: size and which containers use them. Get an image, New container,
+  Remove (not while a container uses it).
+- Volumes: size and which containers use them. Remove (not while in use).
+
+The status line shows the totals, or how far a command is: each is a run of
+`CONTAINE.EXE` with its output in a pipe (`job.rs`), one at a time. When it
+fails, its last line is the message, and the New Container form comes back as
+it was filled in. A second start brings the first window to the front. The
+list with sortable, sizable columns is `pmkit::list`, shared with the Task
+Manager. Help: `PMCONT.HLP`. `PMCONT /SELFTEST` checks the reading of
+command lines, forms and lists and the kernel's answers.
+
 ### Task Manager (TASKMGR.EXE)
 
 `userland/taskmgr`, `\OS2\TASKMGR.EXE`: rs2's own, OS/2 has no such

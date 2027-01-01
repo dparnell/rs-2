@@ -178,6 +178,20 @@ program this session as its terminal, with TELNET's emulation; Ctrl+P Ctrl+Q
 leaves it running. `container trace 2` writes system calls rs2 does not have to
 the log, `container trace 1` every call.
 
+### The Containers window
+
+`PMCONT.EXE` (`userland/pmcont`) is the same in a window: "Containers" in the
+Utilities folder (PM.md). It asks the kernel for the containers every second
+or so (`Rs2Linux` 9; 25 gives a container's restart policy and volumes) and
+runs `CONTAINE.EXE` for everything it changes, so both always agree. Two
+things in the command are for it:
+
+- `container list` writes the images and volumes for programs, a line each
+  with tabs: `image`, name, ID, bytes, ports, directories it keeps data in;
+  `volume`, name, bytes; `end`.
+- `container --window ...` keeps the session's window open at the end of
+  `run` and after an error, until Enter.
+
 ## What works
 
 Tested in QEMU (`tests/container`, 2026-12-30). Apart from `hello-world` the
@@ -205,6 +219,11 @@ images were Docker Hub's, from a registry on the host:
 - 800 MB on a volume and as much in a container's own files, on a machine
   with 512 MB; a disk that gets full (`big.sh`). PostgreSQL 17 runs with
   512 MB too. The drive was HPFS, for `big.sh` also FAT32; JFS is untested.
+
+- The Containers window (2027-01-01): `PMCONT /SELFTEST`, and by mouse and
+  keyboard with `alpine` and `postgres:18-alpine`: fetching, breaking it off,
+  making (also with wrong values), terminal, output, details, start, stop,
+  restart policy, removing.
 
 ## What is not there
 

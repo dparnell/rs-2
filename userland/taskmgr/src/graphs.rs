@@ -7,7 +7,7 @@ use pmkit::gpi;
 use pmkit::*;
 
 use crate::data::{self, History, Sample, HISTORY};
-use crate::list::Colors;
+use pmkit::list::Colors;
 
 const BACK: i32 = 0x001800;
 const GRID: i32 = 0x006020;

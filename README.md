@@ -200,7 +200,8 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 
 The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel
 answers Linux's system calls itself, without a virtual machine
-([docs/LINUX.md](docs/LINUX.md)).
+([docs/LINUX.md](docs/LINUX.md)). The Containers window in Programs > Utilities
+manages containers, images and volumes with the mouse.
 
 | Image | State | What was tested |
 |-------|-------|-----------------|

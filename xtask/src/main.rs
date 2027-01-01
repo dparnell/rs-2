@@ -1383,6 +1383,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("clipos2", "OS2\\CLIPOS2.EXE"),
         ("mpcpumon", "OS2\\MPCPUMON.EXE"),
         ("taskmgr", "OS2\\TASKMGR.EXE"),
+        // CONTAINE.EXE's window (docs/LINUX.md).
+        ("pmcont", "OS2\\PMCONT.EXE"),
         // The guest agent (docs/AGENT.md): the clipboard shared with the
         // host of a virtual machine; the shell starts it.
         ("vmagent", "OS2\\VMAGENT.EXE"),
@@ -1427,6 +1429,7 @@ const HELP_FILES: &[(&str, &str)] = &[
     ("clipos2/CLIPOS2.IPF", "OS2\\HELP\\CLIPOS2.HLP"),
     ("mpcpumon/MPCPUMON.IPF", "OS2\\HELP\\MPCPUMON.HLP"),
     ("taskmgr/TASKMGR.IPF", "OS2\\HELP\\TASKMGR.HLP"),
+    ("pmcont/PMCONT.IPF", "OS2\\HELP\\PMCONT.HLP"),
     ("pmchkdsk/PMCHKDSK.IPF", "OS2\\HELP\\PMCHKDSK.HLP"),
     ("pmformat/PMFORMAT.IPF", "OS2\\HELP\\PMFORMAT.HLP"),
     ("iconedit/ICONEDIT.IPF", "OS2\\HELP\\ICONEDIT.HLP"),
@@ -1477,7 +1480,7 @@ const APP_DATA: &[(&str, &str)] = &[
 ];
 
 /// Programs marked as PM applications (WINDOWAPI).
-const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup"];
+const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "pmcont", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup"];
 
 /// Build the userland workspace and convert each program to LX.
 fn build_userland() -> Option<image::FileList> {

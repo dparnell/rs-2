@@ -599,6 +599,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmcont"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "pmkit",
+]
+
+[[package]]
 name = "pmctls-dll"
 version = "0.1.0"
 dependencies = [

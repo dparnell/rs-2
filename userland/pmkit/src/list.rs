@@ -1,11 +1,12 @@
 //! A list with columns: a header (a click sorts, dragging an edge sizes),
 //! rows with one selected, scrolled by the window's scroll bars. The rows'
-//! text is made anew at each sample; the selection keeps to its key.
+//! text is made anew at each refresh; the selection keeps to its key.
+//! (The Task Manager's and the Containers window's.)
 
 use alloc::vec::Vec;
 
-use pmkit::gpi;
-use pmkit::*;
+use crate::gpi;
+use crate::*;
 
 pub struct Column {
     pub title: &'static [u8],
@@ -233,6 +234,90 @@ impl List {
             let (t, w) = fit(hps, t, room);
             let at = if c.right { right - PAD - w } else { l + PAD };
             gpi::text_at(hps, at, y, &t, ink);
+        }
+    }
+}
+
+/// A list's two scroll bars, children of the window it is drawn in.
+#[derive(Clone, Copy)]
+pub struct Bars(pub [u32; 2]);
+
+impl Bars {
+    pub const fn none() -> Bars {
+        Bars([0; 2])
+    }
+
+    pub fn create(client: u32, vertical: u32, horizontal: u32) -> Bars {
+        Bars([(vertical, SBS_VERT), (horizontal, SBS_HORZ)].map(|(id, style)| unsafe {
+            WinCreateWindow(client, 0xffff_0000 | WC_SCROLLBAR as u32, b"\0".as_ptr(), style, 0, 0, 10, 10, client, HWND_TOP, id, core::ptr::null(), core::ptr::null())
+        }))
+    }
+
+    pub fn hide(&self) {
+        for b in self.0 {
+            unsafe { WinShowWindow(b, 0) };
+        }
+    }
+
+    /// The list's area within `full`, without the scroll bars it needs.
+    pub fn rect(l: &List, full: &RectL, line: i32) -> RectL {
+        let (cx, cy) = unsafe { (WinQuerySysValue(HWND_DESKTOP, SV_CXVSCROLL), WinQuerySysValue(HWND_DESKTOP, SV_CYHSCROLL)) };
+        let mut r = *full;
+        let fits = |r: &RectL| l.rows.len() <= List::page(r, line);
+        let mut v = !fits(&r);
+        let h = l.width() > r.width() - if v { cx } else { 0 };
+        if h {
+            r.b += cy;
+            v = v || !fits(&r);
+        }
+        if v {
+            r.r -= cx;
+        }
+        r
+    }
+
+    /// Put the scroll bars where they belong and set them.
+    pub fn arrange(&self, l: &mut List, full: &RectL, line: i32) {
+        let r = Self::rect(l, full, line);
+        l.clamp(&r, line);
+        let page = List::page(&r, line) as i32;
+        let place = |b: u32, on: bool, r: RectL, pos: i32, seen: i32, all: i32| unsafe {
+            if on {
+                let s = window_pos(b);
+                if (s.x, s.y, s.cx, s.cy) != (r.l, r.b, r.width(), r.height()) {
+                    WinSetWindowPos(b, 0, r.l, r.b, r.width(), r.height(), SWP_SIZE | SWP_MOVE);
+                }
+                send(b, SBM_SETSCROLLBAR, pos as u32, mp(0, (all - seen).max(0) as u32));
+                send(b, SBM_SETTHUMBSIZE, mp(seen as u32, all as u32), 0);
+            }
+            if (WinIsWindowVisible(b) != 0) != on {
+                WinShowWindow(b, on as u32);
+            }
+        };
+        place(self.0[0], r.r < full.r, RectL::new(r.r, r.b, full.r, r.t), l.top as i32, page, l.rows.len() as i32);
+        place(self.0[1], r.b > full.b, RectL::new(r.l, full.b, r.r, r.b), l.left, r.width(), l.width());
+    }
+
+    /// A scroll bar's message (`cmd` and `pos` of its mp2); arrange after it.
+    pub fn scroll(l: &mut List, full: &RectL, line: i32, vertical: bool, cmd: u32, pos: i32) {
+        let r = Self::rect(l, full, line);
+        let page = if vertical { List::page(&r, line) as i32 } else { r.width() };
+        let step = if vertical { 1 } else { 24 };
+        let at = if vertical { l.top as i32 } else { l.left };
+        let to = match cmd {
+            SB_LINEUP => at - step,
+            SB_LINEDOWN => at + step,
+            3 => at - page,
+            4 => at + page,
+            // SB_SLIDERTRACK, SB_SLIDERPOSITION.
+            5 | 6 => pos,
+            _ => return,
+        }
+        .max(0);
+        if vertical {
+            l.top = to as usize;
+        } else {
+            l.left = to;
         }
     }
 }

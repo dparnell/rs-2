@@ -21,7 +21,6 @@ extern crate alloc;
 mod data;
 mod details;
 mod graphs;
-mod list;
 mod selftest;
 
 use alloc::vec::Vec;
@@ -31,7 +30,7 @@ use pmkit::help::{Help, HelpWindow};
 use pmkit::*;
 
 use data::{Process, Sample};
-use list::{col, Cell, Colors, Hit, List, Row};
+use pmkit::list::{col, Bars, Cell, Colors, Hit, List, Row};
 
 os2::entry!(main);
 
@@ -130,7 +129,7 @@ pub struct App {
     /// The font's height and descender.
     fh: i32,
     desc: i32,
-    bars: [u32; 2],
+    bars: Bars,
     /// The column being sized: its number, where it started and its width
     /// then.
     sizing: Option<(usize, i32, i32)>,
@@ -151,7 +150,7 @@ static mut APP: App = App {
     back: None,
     fh: 16,
     desc: 3,
-    bars: [0; 2],
+    bars: Bars::none(),
     sizing: None,
 };
 
@@ -222,9 +221,7 @@ fn main(s: &os2::Startup) -> u32 {
     a.frame = frame;
     a.client = client;
     a.menu = set_menu(frame, &menu_bar());
-    a.bars = [(ID_VSCROLL, SBS_VERT), (ID_HSCROLL, SBS_HORZ)].map(|(id, style)| unsafe {
-        WinCreateWindow(client, 0xffff_0000 | WC_SCROLLBAR as u32, b"\0".as_ptr(), style, 0, 0, 10, 10, client, HWND_TOP, id, core::ptr::null(), core::ptr::null())
-    });
+    a.bars = Bars::create(client, ID_VSCROLL, ID_HSCROLL);
     let hps = unsafe { WinGetPS(client) };
     (a.fh, a.desc) = gpi::font_height(hps);
     a.fh = a.fh.max(8);
@@ -537,62 +534,18 @@ fn body() -> RectL {
     RectL::new(4, status_height(), (r.r - 4).max(8), (r.t - tab_height()).max(status_height() + 8))
 }
 
-fn needs_bars(l: &List, r: &RectL) -> (bool, bool) {
-    let (cx, cy) = unsafe { (WinQuerySysValue(HWND_DESKTOP, SV_CXVSCROLL), WinQuerySysValue(HWND_DESKTOP, SV_CYHSCROLL)) };
-    let fits = |r: &RectL| l.rows.len() <= List::page(r, line_height());
-    let mut v = !fits(r);
-    let h = l.width() > r.width() - if v { cx } else { 0 };
-    if h && !v {
-        v = !fits(&RectL::new(r.l, r.b + cy, r.r, r.t));
-    }
-    (v, h)
-}
-
 /// The list's area, without the scroll bars it needs.
 fn list_rect() -> RectL {
     let a = app();
-    let mut r = body();
-    let (v, h) = needs_bars(&a.lists[a.page.min(PROCS)], &r);
-    unsafe {
-        if v {
-            r.r -= WinQuerySysValue(HWND_DESKTOP, SV_CXVSCROLL);
-        }
-        if h {
-            r.b += WinQuerySysValue(HWND_DESKTOP, SV_CYHSCROLL);
-        }
-    }
-    r
+    Bars::rect(&a.lists[a.page.min(PROCS)], &body(), line_height())
 }
 
-/// Put the scroll bars where they belong and set them.
 fn arrange() {
     let a = app();
-    if a.page == PERF {
-        for b in a.bars {
-            unsafe { WinShowWindow(b, 0) };
-        }
-        return;
+    match a.page {
+        PERF => a.bars.hide(),
+        p => a.bars.arrange(&mut a.lists[p], &body(), line_height()),
     }
-    let (full, r) = (body(), list_rect());
-    let line = line_height();
-    let l = &mut a.lists[a.page];
-    l.clamp(&r, line);
-    let page = List::page(&r, line) as i32;
-    let place = |b: u32, on: bool, r: RectL, pos: i32, seen: i32, all: i32| unsafe {
-        if on {
-            let s = window_pos(b);
-            if (s.x, s.y, s.cx, s.cy) != (r.l, r.b, r.width(), r.height()) {
-                WinSetWindowPos(b, 0, r.l, r.b, r.width(), r.height(), SWP_SIZE | SWP_MOVE);
-            }
-            send(b, SBM_SETSCROLLBAR, pos as u32, mp(0, (all - seen).max(0) as u32));
-            send(b, SBM_SETTHUMBSIZE, mp(seen as u32, all as u32), 0);
-        }
-        if (WinIsWindowVisible(b) != 0) != on {
-            WinShowWindow(b, on as u32);
-        }
-    };
-    place(a.bars[0], r.r < full.r, RectL::new(r.r, r.b, full.r, r.t), l.top as i32, page, l.rows.len() as i32);
-    place(a.bars[1], r.b > full.b, RectL::new(r.l, full.b, r.r, r.b), l.left, r.width(), l.width());
 }
 
 fn set_page(p: usize) {
@@ -870,26 +823,7 @@ fn scroll(vertical: bool, cmd: u32, pos: i32) {
     if a.page == PERF {
         return;
     }
-    let (r, line) = (list_rect(), line_height());
-    let l = &mut a.lists[a.page];
-    let page = if vertical { List::page(&r, line) as i32 } else { r.width() };
-    let step = if vertical { 1 } else { 24 };
-    let at = if vertical { l.top as i32 } else { l.left };
-    let to = match cmd {
-        SB_LINEUP => at - step,
-        SB_LINEDOWN => at + step,
-        3 => at - page,
-        4 => at + page,
-        // SB_SLIDERTRACK, SB_SLIDERPOSITION.
-        5 | 6 => pos,
-        _ => return,
-    }
-    .max(0);
-    if vertical {
-        l.top = to as usize;
-    } else {
-        l.left = to;
-    }
+    Bars::scroll(&mut a.lists[a.page], &body(), line_height(), vertical, cmd, pos);
     arrange();
     invalidate(a.client);
 }

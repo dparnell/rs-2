@@ -90,6 +90,17 @@ fn draw(name: &str, size: i32) -> Option<Image> {
                 p.rect(5.0, y, 5.0 + w, y + 3.0, rgb(c));
             }
         }
+        // Containers: three freight containers, one on two.
+        "PMCONT" => {
+            for (x, y, c) in [(2.0, 4.0, 0x2070b0), (16.5, 4.0, 0x30a040), (9.0, 15.5, 0xd06020)] {
+                p.rect(x, y, x + 13.5, y + 10.5, rgb(c));
+                for i in 1..4 {
+                    let at = x + 3.4 * i as f64;
+                    p.line((at, y + 2.0), (at, y + 8.5), 0.9, rgb((c >> 1) & 0x7f7f7f));
+                }
+                p.frame(x, y, x + 13.5, y + 10.5, DARK);
+            }
+        }
         // Check Disk: a drive and a check mark.
         "PMCHKDSK" => {
             disk(&mut p);
@@ -353,7 +364,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
-    "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
+    "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCONT", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
     "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "DRVSETUP", "HOOPFLY",
     "INSTALL", "UNINSTAL", "CALIBRAT",
 ];

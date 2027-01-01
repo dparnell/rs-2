@@ -8,7 +8,7 @@ use pmkit::RectL;
 
 use crate::data::{self, Process, Sample, System};
 use crate::details;
-use crate::list::{col, Cell, Hit, List, Row};
+use pmkit::list::{col, Cell, Hit, List, Row};
 use crate::trace;
 
 struct T {

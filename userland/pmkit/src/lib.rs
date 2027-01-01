@@ -3,7 +3,8 @@
 //! the games) share: the PM entry points and constants they use
 //! (`sys`), menus, accelerator tables and dialog templates built in
 //! memory (`tpl`), help instances made from a table of panel numbers
-//! (`help`), OS2.INI settings (`ini`) and small helpers.
+//! (`help`), OS2.INI settings (`ini`), a list with columns (`list`) and
+//! small helpers.
 //!
 //! The applets carry no resources: OS/2's equivalents load theirs from
 //! their EXE or a resource DLL, rs2's make them in memory as E.EXE does.
@@ -18,6 +19,7 @@ pub mod consts;
 pub mod gpi;
 pub mod help;
 pub mod ini;
+pub mod list;
 pub mod progress;
 pub mod sys;
 pub mod tpl;

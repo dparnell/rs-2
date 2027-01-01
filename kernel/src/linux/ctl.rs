@@ -488,6 +488,7 @@ fn furnished(id: u32, k: Config, root: Arc<FileSys>, volumes: Vec<(Vec<u8>, Arc<
             spec: k.spec,
             stop_signal: k.stop_signal,
             ports: k.ports,
+            volumes: k.volumes.into_iter().map(|(n, p, ro, _)| (n, p, ro)).collect(),
             ended: SpinLock::new(None),
             note: Notify::new(),
             started: created,
@@ -854,6 +855,31 @@ fn list() -> Vec<u8> {
     all.into_values().collect::<String>().into_bytes()
 }
 
+/// For each container: its number, restart policy (kind, times) and volumes
+/// (`name:path` or `name:path:ro`; no name: its own).
+fn settings() -> Vec<u8> {
+    let (l, old) = {
+        let (a, b) = (CONTAINERS.lock(), SAVED.lock());
+        (a.values().cloned().collect::<Vec<_>>(), b.iter().map(|(&n, s)| (n, s.clone())).collect::<Vec<_>>())
+    };
+    let mut all = BTreeMap::new();
+    let mut line = |id: u32, p: Policy, v: &[(String, Vec<u8>, bool)]| {
+        let (kind, most) = p.numbers();
+        let v: String = v.iter().map(|(n, p, ro)| format!("\t{n}:{}{}", text(p), if *ro { ":ro" } else { "" })).collect();
+        all.insert(id, format!("{id}\t{kind}\t{most}{v}\n"));
+    };
+    for c in l {
+        line(c.id, *c.policy.lock(), &c.volumes);
+    }
+    for (id, s) in old {
+        if let Ok(k) = Config::parse(&s.config) {
+            let v: Vec<_> = k.volumes.into_iter().map(|(n, p, ro, _)| (n, p, ro)).collect();
+            line(id, s.policy, &v);
+        }
+    }
+    all.into_values().collect::<String>().into_bytes()
+}
+
 /// Read or write a file of a container (container cp).
 fn file(c: u32, path: &[u8]) -> Res<(Arc<Container>, View, Vec<u8>)> {
     let c = container(c)?;
@@ -1151,6 +1177,7 @@ fn control(op: u32, b: &[u8], room: usize) -> Res<Vec<u8>> {
             Ok(Vec::new())
         }
         22 => Ok(VOLUMES.lock().keys().map(|n| format!("{n}\n")).collect::<String>().into_bytes()),
+        25 => Ok(settings()),
         _ => Err(ENOSYS),
     }
 }
