@@ -77,7 +77,53 @@ fn step(n: u32, what: &str) -> bool {
     true
 }
 
+/// `COEF=index:clear:set` (hexadecimal, several): change a Realtek codec's
+/// coefficients after its own setup, to try what a machine's speakers need.
+static TRY_COEFS: SpinLock<Vec<(u32, u16, u16)>> = SpinLock::new(Vec::new());
+
+/// Clear and set bits of coefficient `index`; what it was.
+fn coef(l: &mut Link, cad: u32, index: u32, clear: u16, set: u16) -> Option<u16> {
+    l.cmd(cad, COEFS, SET_COEF_INDEX << 16 | index)?;
+    let was = l.cmd(cad, COEFS, GET_COEF << 16)? as u16;
+    let new = was & !clear | set;
+    if new != was {
+        l.cmd(cad, COEFS, SET_COEF_INDEX << 16 | index)?;
+        l.cmd(cad, COEFS, SET_COEF << 16 | new as u32)?;
+    }
+    log!("hda: codec {cad}: coefficient {index:#x} {was:#06x} -> {new:#06x}");
+    Some(was)
+}
+
+/// What a codec needs that its widgets do not tell. `id` its vendor and
+/// device, `machine` its subsystem ID.
+fn quirks(l: &mut Link, cad: u32, id: u32, machine: u32) {
+    if id >> 16 != 0x10ec {
+        return;
+    }
+    if id == 0x10ec_0294 {
+        // The external amplifier's line follows the EAPD verbs.
+        coef(l, cad, 0x10, 1 << 15, 0);
+        if machine >> 16 == 0x1043 {
+            // ASUS: Windows leaves these so that, after a warm restart, the
+            // speakers are mute (66h) or distorted (1Bh).
+            coef(l, cad, 0x66, 1 << 4, 0);
+            coef(l, cad, 0x1b, 0, 1 << 10);
+        }
+    }
+    let tries = TRY_COEFS.lock().clone();
+    for (index, clear, set) in tries {
+        coef(l, cad, index, clear, set);
+    }
+}
+
 fn init(args: &str) -> bool {
+    let hex = |v: &str| u16::from_str_radix(v, 16).ok();
+    for a in args.split_whitespace() {
+        let mut v = a.to_ascii_uppercase().strip_prefix("COEF=").map(|v| v.split(':').map(hex).collect::<Vec<_>>()).unwrap_or_default().into_iter().flatten();
+        if let (Some(index), Some(clear), Some(set)) = (v.next(), v.next(), v.next()) {
+            TRY_COEFS.lock().push((index as u32, clear, set));
+        }
+    }
     let steps = args.split_whitespace().find_map(|a| a.to_ascii_uppercase().strip_prefix("STEPS=").and_then(|n| n.parse().ok()));
     STEPS.store(steps.unwrap_or(u32::MAX), Ordering::Relaxed);
     DSP.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("dsp")), Ordering::Relaxed);
@@ -177,6 +223,11 @@ const GET_CONFIG_DEFAULT: u32 = 0xf1c;
 const GET_SUBSYSTEM: u32 = 0xf20;
 // Verbs with a 16-bit payload (4-bit verb).
 const SET_FORMAT: u32 = 0x2;
+/// Realtek's processing coefficients: index, then value, at node 20h.
+const SET_COEF_INDEX: u32 = 0x5;
+const SET_COEF: u32 = 0x4;
+const GET_COEF: u32 = 0xc;
+const COEFS: u32 = 0x20;
 const SET_AMP: u32 = 0x3;
 
 // Parameters.
@@ -789,6 +840,10 @@ fn of_graphics_card(dev: &pci::Device) -> bool {
 /// The first sound device that comes up is used: decline when there is
 /// one, else bring the controller up and hand it to the mixer.
 fn probe(dev: &pci::Device) -> bool {
+    // Gone since the bus was scanned: a graphics card whose power was cut.
+    if dev.read(0) as u16 == 0xffff {
+        return false;
+    }
     if audio::present() {
         log!("hda {}: another sound device is in use", dev.bdf());
         return false;
@@ -806,10 +861,14 @@ fn probe(dev: &pci::Device) -> bool {
         if dev.vendor != 0x8086 || dev.read(0x10) & 1 != 0 {
             return false;
         }
-        // (A Zenbook UX8402 stopped right here when it started, 2027-01-02,
-        // before the first line in the log; not yet known at which step.)
+        // (A Zenbook UX8402 stopped right here when it started, 2027-01-02.
+        // The same steps do no harm once the system runs, in a process, so
+        // during boot they wait.)
         if !DSP.load(Ordering::Relaxed) && !rs2_ddk::kernel::cmdline_has("hdadsp") {
             log!("hda {}: {:04x}:{:04x} has an audio DSP; left alone without DSP or hdadsp", dev.bdf(), dev.vendor, dev.device);
+            return false;
+        }
+        if rs2_ddk::kernel::probe_later() {
             return false;
         }
         // Out of D3.
@@ -974,6 +1033,8 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         if !step(10, "its output paths") {
             break;
         }
+        let sub = link.cmd(cad, g.afg, GET_SUBSYSTEM << 8).unwrap_or(0);
+        quirks(&mut link, cad, id, sub);
         let paths = route(&mut link, &g);
         let ins = if iss > 0 && input.is_none() { g.input_routes() } else { None };
         let in_text = match &ins {
@@ -998,7 +1059,6 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         );
         // What a codec that stays silent needs depends on the machine: its
         // ID, and what each pin is wired to.
-        let sub = link.cmd(cad, g.afg, GET_SUBSYSTEM << 8).unwrap_or(0);
         let pins: Vec<String> = g.widgets.iter().filter(|w| w.kind() == W_PIN && w.config >> 30 != 1).map(|w| alloc::format!("{:#x}={:08x}", w.nid, w.config)).collect();
         log!("{name}: codec {cad}: machine {sub:08x}, pins {}", pins.join(" "));
         if !paths.is_empty() && out.is_none() {

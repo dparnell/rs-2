@@ -27,9 +27,9 @@
 //!   tick (the clock, sleepers and the drivers polled every tick), but
 //!   can nap (`nap` on the command line): with all others asleep, nothing due and no picture, sound or
 //!   pointer movement for 250 ms, its timer is set for up to 8 ticks, which
-//!   are made up for when it wakes (`irq::catch_up`). With a tick every
-//!   millisecond it never slept deeply, and with it the whole package
-//!   stayed awake: 5 W on a laptop that did nothing.
+//!   are made up for when it wakes (`irq::catch_up`).
+//! - **No demotion.** Intel CPUs are kept from choosing C1 themselves
+//!   where a deeper state was asked for ([`DEMOTION`]).
 //! - **Speed.** With Intel's hardware P-states (HWP) the plan sets the
 //!   request: Performance from the guaranteed to the highest level,
 //!   energy/performance preference 0; Balanced lowest to highest, 0x80;
@@ -92,9 +92,16 @@ pub fn busy() {
     BUSY_AT.store(crate::irq::ticks(), Relaxed);
 }
 
-/// Intel: whether the CPUs may choose C1 themselves where they were asked
-/// for a deeper state (bits 26 and 28 of MSR E2h); 0 as they are, 1 not.
-static NO_DEMOTION: AtomicBool = AtomicBool::new(false);
+/// Intel: the CPUs may choose C1 themselves where they were asked for a
+/// deeper state (MSR E2h bit 26, and bit 28 to take that back). With its
+/// tick every millisecond the boot CPU did so always: on a Zenbook UX8402
+/// (Raptor Lake) it was in C6 0% of the time, and 86% with this off; the
+/// package went from 0% in C2 to 71%. So off, but for Performance.
+static DEMOTION: AtomicBool = AtomicBool::new(false);
+const E2_DEMOTION: u64 = 1 << 26 | 1 << 28;
+
+/// Each CPU's MSR E2h as the firmware left it.
+static E2_AT_START: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
 
 /// Each CPU's time-stamp counter and time in C6 and C7, from the last time
 /// it woke (once a second at most).
@@ -379,9 +386,17 @@ fn apply_here() {
     let i = smp::this().index();
     let g = GEN.load(Relaxed);
     let p = plan();
-    if NO_DEMOTION.load(Relaxed) && c.intel && !c.hypervisor {
+    // (On processors whose idle states below C1 are used at all.)
+    if c.intel && !c.hypervisor && c.mwait && c.arat && c.invariant_tsc {
         if let Some(v) = rdmsr_safe(MSR_PKG_CST_CONFIG) {
-            wrmsr_safe(MSR_PKG_CST_CONFIG, v & !(1 << 26 | 1 << 28));
+            let was = E2_AT_START[i].load(Relaxed);
+            let first = if was == u64::MAX { v } else { was };
+            E2_AT_START[i].store(first, Relaxed);
+            let keep = DEMOTION.load(Relaxed) || p == PERFORMANCE;
+            let new = v & !E2_DEMOTION | if keep { first & E2_DEMOTION } else { 0 };
+            if new != v {
+                wrmsr_safe(MSR_PKG_CST_CONFIG, new);
+            }
         }
     }
     if c.hwp {
@@ -515,8 +530,8 @@ pub fn idle_report(nap: Option<u64>, demotion: Option<u64>) {
     if let Some(n) = nap {
         NAP.store(n.min(NAP_MAX), Relaxed);
     }
-    if demotion == Some(0) {
-        NO_DEMOTION.store(true, Relaxed);
+    if let Some(d) = demotion {
+        DEMOTION.store(d != 0, Relaxed);
         set_plan(plan());
     }
     let Some(c) = caps() else { return };

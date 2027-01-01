@@ -906,10 +906,23 @@ which apply it on their next tick or before their next idle wait.
   work for 250 ms (`cpupower::busy`), its timer is set for up to 8 ticks.
   They are made up for, one by one, when it wakes (`irq::catch_up`);
   another CPU that wakes ends the nap, and reads the time from the
-  time-stamp counter until then (`irq::ticks`). On a Zenbook
-  UX8402 with the 1 kHz tick the package was in C2 1.7% of the time and
-  never deeper, at 5 W with the cores using 0.1 W. The word `IDLE` of
-  ACPITRY.KMD logs the times in each state.
+  time-stamp counter until then (`irq::ticks`). The word
+  `IDLE` of ACPITRY.KMD logs the times in each state, for Intel.
+- **No demotion to C1.** An Intel CPU asked for a deep state may choose C1
+  (MSR E2h, bits 26 and 28), and the boot CPU with its tick always did. Off
+  since 2027-01-02, but for the Performance plan. Measured on a Zenbook
+  UX8402 (i9 Raptor Lake, 20 CPUs idle):
+
+  | | CPU 0 in C6 | Package in C2 | Deeper | Power |
+  |---|---|---|---|---|
+  | As the firmware leaves it | 0% | 0% | 0% | 4.7 W |
+  | Naps | 2% | 2% | 0% | 4.7 W |
+  | No demotion | 86% | 71% | 0% | 4.7 W |
+  | Both | 90% | 78% | 0% | 4.7 W |
+
+  So the package still gets no deeper than C2, and uses as much: something
+  outside the cores keeps it there (not looked into yet: the display engine
+  without its DC states, PCIe links without ASPM are usual).
 - **Readings.** RAPL energy counters (Intel package, cores, DRAM; AMD
   17h+ package) and CPU 0's APERF/MPERF are sampled once a second by
   CPU 0's tick; RS2POWERINFO reports watts, CPU 0's average clock while
