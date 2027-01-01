@@ -29,6 +29,7 @@ macro_rules! println {
 }
 pub(crate) use println;
 
+mod class;
 mod gen12;
 #[allow(dead_code)]
 #[path = "../../igfx/src/mem.rs"]
@@ -60,6 +61,7 @@ rs2_ddk::module! {
 }
 
 static START: AtomicBool = AtomicBool::new(false);
+static TEST: AtomicBool = AtomicBool::new(false);
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
 
 // Shared with the interrupt handler, which does not take GPU's lock.
@@ -89,11 +91,16 @@ pub static IDLE_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Status entries taken from the registers.
 pub static FROM_REGISTERS: AtomicU64 = AtomicU64::new(0);
 
+/// When the last request was submitted (ms of uptime).
+static SUBMITTED_AT: AtomicU64 = AtomicU64::new(0);
+
 /// A request in the way of another for this long is a hang.
 const HANG_MS: u64 = 2000;
 
 fn init(args: &str) -> bool {
-    START.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("/START")), Ordering::Relaxed);
+    let has = |w: &str| args.split_whitespace().any(|a| a.eq_ignore_ascii_case(w));
+    TEST.store(has("/TEST"), Ordering::Relaxed);
+    START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
     true
 }
 
@@ -101,6 +108,8 @@ const PAGE: usize = 4096;
 const RING_PAGES: usize = 4;
 const RING_SIZE: u32 = (RING_PAGES * PAGE) as u32;
 const SEQNO_DW: usize = 0x80;
+/// A context's register state: 13 pages.
+const STATE_DWORDS: usize = (gen12::CTX_PAGES - 2) * 1024;
 /// The part of the global GTT the driver uses: 16 MB at 3 GB.
 const WINDOW: usize = (3 << 30) / PAGE;
 const WINDOW_PAGES: usize = (16 << 20) / PAGE;
@@ -282,12 +291,13 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// A fresh register state (i915's __lrc_init_regs, restore inhibited),
-    /// the ring empty at `at`.
-    fn init_image(&mut self, at: u32) {
+    /// A fresh register state (i915's __lrc_init_regs): `default`, or,
+    /// while there is none, nothing and not restored. The ring is empty at
+    /// `at`.
+    fn init_image(&mut self, default: &[u32], at: u32) {
         let set = |i: usize, v: u32| self.image.set(1024 + i, v);
-        for i in 0..1024 {
-            set(i, 0);
+        for i in 0..STATE_DWORDS {
+            set(i, default.get(i).copied().unwrap_or(0));
         }
         let mut i = 0;
         for g in &gen12::LAYOUT {
@@ -304,7 +314,9 @@ impl Ctx {
             }
         }
         set(i, MI_BATCH_BUFFER_END | 1);
-        set(CTX_CONTEXT_CONTROL, masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH | CTX_CTRL_RESTORE_INHIBIT));
+        let inhibit = if default.is_empty() { CTX_CTRL_RESTORE_INHIBIT } else { 0 };
+        set(CTX_CONTEXT_CONTROL, masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH) | CTX_CTRL_RESTORE_INHIBIT << 16 | inhibit);
+        set(gen12::CTX_TIMESTAMP, 0);
         let pml4 = self.vm.pml4();
         set(CTX_PDP0_UDW, (pml4 >> 32) as u32);
         set(CTX_PDP0_LDW, pml4 as u32);
@@ -317,9 +329,10 @@ impl Ctx {
         set(CTX_RING_HEAD, at);
         set(CTX_RING_TAIL, at);
         set(CTX_RING_CTL, (RING_SIZE - PAGE as u32) | 1);
-        clflush(&self.image.mem, 0, 2 * PAGE);
+        clflush(&self.image.mem, 0, PAGE + STATE_DWORDS * 4);
         self.tail = at;
-        self.needs_wa = true;
+        // (The default state has them.)
+        self.needs_wa = default.is_empty();
     }
 
     fn write(&mut self, dws: &[u32]) {
@@ -355,12 +368,18 @@ pub struct Gpu {
     hws: Buffer,
     pub scratch: Buffer,
     ctxs: BTreeMap<u32, Ctx>,
+    /// The register state a new context starts with: the kernel context's
+    /// after its first request (i915's default state). Without it a context
+    /// would start with what the one before it left in the registers.
+    default: Vec<u32>,
     next_ctx: u32,
     seqno: u32,
     /// The context last submitted.
     active: u32,
     /// A dual subslice that is there, for the registers each has.
     subslice: u32,
+    /// What the GPU is, for programs.
+    info: rs2_ddk::GpuInfo,
     pub resets: u32,
     /// Workarounds that did not hold at the last start of the engine.
     pub not_holding: u32,
@@ -489,10 +508,25 @@ fn probe(d: &pci::Device) -> bool {
         hws,
         scratch,
         ctxs: BTreeMap::new(),
+        default: Vec::new(),
         next_ctx: KERNEL_CTX,
         seqno: 0,
         active: 0,
         subslice,
+        // (Four subslices of eight EUs are all GpuInfo has room for.)
+        info: rs2_ddk::GpuInfo {
+            device: d.device,
+            rev: (d.read(8) & 0xff) as u8,
+            slice_mask: 1,
+            subslice_mask: (dss & 0xf) as u8,
+            _reserved: [0; 3],
+            eu_mask: [[0xff; 4], [0; 4], [0; 4]],
+            subslices: (dss & 0xf).count_ones(),
+            eus: (dss & 0xf).count_ones() * 8,
+            flags: 0,
+            ggtt_size: pages as u64 * PAGE as u64,
+            timestamp_hz: gen12::timestamp_hz(&m),
+        },
         resets: 0,
         not_holding: 0,
     };
@@ -505,16 +539,31 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     setup_irq(d, &m);
-    // In a thread: KMOD LOAD is a system call, which runs with interrupts
-    // off until it sleeps.
-    static TESTED: AtomicBool = AtomicBool::new(false);
-    if rs2_ddk::thread::spawn("xegfx-test", || {
-        selftest::run_all();
-        TESTED.store(true, Ordering::Release);
-    }) {
-        while !TESTED.load(Ordering::Acquire) {
-            os::sleep_ms(5);
+    // (By its end the context's state has been saved.)
+    let r = run(KERNEL_CTX, &[], 500);
+    if r.is_err() || !wait_engine(100, || !BUSY.load(Ordering::Acquire)) {
+        println!("xegfx: the first request: {r:?}");
+        dump(&m, "after it");
+        exit();
+        return false;
+    }
+    with(|g| g.default = (0..STATE_DWORDS).map(|i| g.ctxs[&KERNEL_CTX].image.dw(1024 + i)).collect());
+    if TEST.load(Ordering::Relaxed) {
+        // In a thread: KMOD LOAD is a system call, which runs with
+        // interrupts off until it sleeps.
+        static TESTED: AtomicBool = AtomicBool::new(false);
+        if rs2_ddk::thread::spawn("xegfx-test", || {
+            selftest::run_all();
+            TESTED.store(true, Ordering::Release);
+        }) {
+            while !TESTED.load(Ordering::Acquire) {
+                os::sleep_ms(5);
+            }
         }
+    }
+    set_clock(&m, true);
+    if !rs2_ddk::gpu::register(class::Xe) {
+        println!("xegfx: programs use another GPU");
     }
     true
 }
@@ -958,7 +1007,7 @@ impl Gpu {
             return None;
         };
         let mut c = Ctx { image, ring, vm, tail: 0, needs_wa: true, banned: false, last: self.seqno };
-        c.init_image(0);
+        c.init_image(&self.default, 0);
         let id = self.next_ctx;
         self.ctxs.insert(id, c);
         // The next one gets another number, so that a stale one shows.
@@ -1043,6 +1092,7 @@ impl Gpu {
         c.last = seqno;
         self.seqno = seqno;
         self.active = id;
+        SUBMITTED_AT.store(os::uptime_ms(), Ordering::Relaxed);
         LAST_SUBMITTED.store(seqno, Ordering::Release);
         BUSY.store(true, Ordering::Release);
         // Port 1 is empty; the context's ID in the descriptor's bits 47:37.
@@ -1082,7 +1132,7 @@ impl Gpu {
         let (active, seqno) = (self.active, self.seqno);
         if let Some(c) = self.ctxs.get_mut(&active) {
             let at = c.tail;
-            c.init_image(at);
+            c.init_image(&self.default, at);
             if active != KERNEL_CTX && !passed(seqno) {
                 c.banned = true;
                 println!("xegfx: context {active} hung the GPU; banned");

@@ -1,4 +1,4 @@
-//! `/START`: exercise the render engine, each check logged as PASS or
+//! `/TEST`: exercise the render engine, each check logged as PASS or
 //! FAIL.
 //!
 //! 1. workarounds: the GT's and the engine's read back by the CPU, the
