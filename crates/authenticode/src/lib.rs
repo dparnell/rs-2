@@ -13,6 +13,7 @@ pub mod file;
 #[cfg(test)]
 mod tests;
 pub mod crl;
+pub mod ocsp;
 pub mod web;
 
 use alloc::vec::Vec;
