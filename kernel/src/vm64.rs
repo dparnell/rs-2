@@ -668,7 +668,19 @@ impl AddressSpace {
         let Some(r) = self.region64_mut(below) else { return };
         let i = ((below - r.base) / PAGE64) as usize;
         if r.pages[i].state() == PageState::Reserved {
+            // (With the access of the page before it: a stack may have been
+            // reserved with none, as Cygwin's are.)
+            let prot = r.pages.get(i + 1).map_or(0, |p| p.prot());
             r.pages[i].set_state(PageState::Guard);
+            if prot != 0 {
+                r.pages[i].set_prot(prot);
+            }
+        }
+        let (base, end) = (r.base, r.end());
+        // (Only for the running process's memory.)
+        let Some(t) = crate::task::sched::current_opt() else { return };
+        if let Some(p) = t.process().filter(|p| p.cr3 == self.root) {
+            crate::api::win64::stack_grew64(self, &p, &t, page, base..end);
         }
     }
 

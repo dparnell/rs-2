@@ -426,6 +426,24 @@ pub fn unhandled(c: &mut Ctx) -> u32 {
     0
 }
 
+/// As `stack_grew`, for a stack above 4 GB, which the thread gave itself
+/// (Cygwin's first thread; fork copies it from the StackLimit up): `page` of
+/// the memory `range` is in use now.
+pub fn stack_grew64(s: &mut vm::AddressSpace, p: &Process, t: &Thread, page: u64, range: core::ops::Range<u64>) {
+    let w64 = p.w64.load(Ordering::Relaxed);
+    if w64 == 0 {
+        return;
+    }
+    let teb = crate::task::process::teb64(w64, t.tid);
+    let (mut top, mut low) = ([0u8; 8], [0u8; 8]);
+    if s.read_bytes(teb + teb64::STACK_BASE, &mut top) && s.read_bytes(teb + teb64::STACK_LIMIT, &mut low) {
+        let (top, low) = (u64::from_le_bytes(top), u64::from_le_bytes(low));
+        if range.start <= page && page < low && low <= top && top <= range.end {
+            s.poke_bytes(teb + teb64::STACK_LIMIT, &page.to_le_bytes());
+        }
+    }
+}
+
 /// The stack of a Win64 thread grew down to the page at `addr`: its TEB's
 /// StackLimit follows, which stack probes compare with.
 pub fn stack_grew(p: &Process, t: &Thread, addr: u32) {

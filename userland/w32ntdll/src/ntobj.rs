@@ -60,6 +60,8 @@ unsafe extern "stdcall" {
     fn VirtualQuery(addr: usize, info: *mut u8, len: usize) -> usize;
     #[link_name = "W32KERN.WaitForSingleObjectEx"]
     fn WaitForSingleObjectEx(h: u32, ms: u32, alertable: i32) -> u32;
+    #[link_name = "W32KERN.SleepEx"]
+    fn SleepEx(ms: u32, alertable: i32) -> u32;
     #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
     fn GetSystemTimeAsFileTime(t: *mut i64);
     #[link_name = "W32KERN.GetLastError"]
@@ -217,9 +219,23 @@ pub unsafe extern "stdcall" fn NtCreateSymbolicLinkObject(h: *mut usize, _access
     unsafe { directory(h, attrs) }
 }
 
+/// NtOpenSymbolicLinkObject: there are none, but programs (Cygwin) ask with
+/// it whether a device is there: its answer is that it is no link.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NtOpenSymbolicLinkObject(_h: usize, _access: u32, _attrs: usize) -> u32 {
-    STATUS_OBJECT_NAME_NOT_FOUND
+pub unsafe extern "stdcall" fn NtOpenSymbolicLinkObject(_h: usize, _access: u32, attrs: *const usize) -> u32 {
+    let name = unsafe { attrs.add(2).read() as *const crate::rtl::Counted };
+    if name.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let n = alloc::string::String::from_utf16_lossy(&unsafe { (*name).wide() });
+    if n.trim_end_matches('\0').eq_ignore_ascii_case("\\Device\\Null") { 0xc000_0024 } else { STATUS_OBJECT_NAME_NOT_FOUND }
+}
+
+/// NtTestAlert: run the calling thread's queued calls.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn NtTestAlert() -> u32 {
+    unsafe { SleepEx(0, 1) };
+    0
 }
 
 #[unsafe(no_mangle)]

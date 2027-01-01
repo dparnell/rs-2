@@ -600,7 +600,11 @@ pub extern "stdcall" fn CreateEventW(sa: usize, manual: i32, initial: i32, name:
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenEventA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+pub extern "stdcall" fn OpenEventA(_access: u32, inherit: i32, name: *const u8) -> usize {
+    handles::inheritable(open_event(name), inherit)
+}
+
+fn open_event(name: *const u8) -> usize {
     crate::handle(open_named(name, crate::shared::EVENT))
 }
 
@@ -680,7 +684,11 @@ pub extern "stdcall" fn CreateMutexW(sa: usize, owned: i32, name: *const u16) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenMutexA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+pub extern "stdcall" fn OpenMutexA(_access: u32, inherit: i32, name: *const u8) -> usize {
+    handles::inheritable(open_mutex(name), inherit)
+}
+
+fn open_mutex(name: *const u8) -> usize {
     crate::handle(open_named(name, crate::shared::MUTEX))
 }
 
@@ -750,7 +758,11 @@ pub extern "stdcall" fn CreateSemaphoreW(sa: usize, initial: i32, max: i32, name
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenSemaphoreA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+pub extern "stdcall" fn OpenSemaphoreA(_access: u32, inherit: i32, name: *const u8) -> usize {
+    handles::inheritable(open_semaphore(name), inherit)
+}
+
+fn open_semaphore(name: *const u8) -> usize {
     crate::handle(open_named(name, crate::shared::SEMAPHORE))
 }
 
@@ -1101,6 +1113,9 @@ unsafe extern "C" {
 extern "C" fn rs2_w32_thread_main(param: usize) -> ! {
     let s = unsafe { Box::from_raw(param as *mut Start) };
     unsafe { crate::Rs2W32ThreadAttach() };
+    // Calls queued before it ran (QueueUserAPC on a suspended thread) come
+    // before its function.
+    run_apcs();
     let code = crate::call(s.func, s.param, 0, 0, 0);
     drop(s);
     ExitThread(code);

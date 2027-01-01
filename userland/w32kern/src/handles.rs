@@ -69,6 +69,14 @@ pub fn with_sa(h: usize, sa: usize) -> usize {
     h
 }
 
+/// A handle just opened, with its function's bInheritHandle.
+pub fn inheritable(h: usize, on: i32) -> usize {
+    if h != 0 && on != 0 {
+        set_inherit(h as u32, true);
+    }
+    h
+}
+
 /// The variable that tells a child process which handles it inherits (it
 /// does not see it): "value kind argument" each, separated by commas.
 /// Chromium's crash reporter gives its handles to its server so.

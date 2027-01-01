@@ -238,7 +238,9 @@ unsafe fn create(h: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8)
                     existed = true;
                     return Some(p);
                 }
-                (unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags) } == 0).then_some(p)
+                // (gettable: a child that inherits the handle gets it
+                // by its address, as a nameless one)
+                (unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags | OBJ_GETTABLE | OBJ_GIVEABLE) } == 0).then_some(p)
             }),
         });
         let Some(m) = m else { return fail(err::NOT_ENOUGH_MEMORY, 0) };
@@ -275,7 +277,11 @@ pub unsafe extern "stdcall" fn CreateFileMappingW(h: u32, sa: usize, prot: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, inherit: i32, name: *const u8) -> usize {
+    handles::inheritable(unsafe { open_file_mapping(name) }, inherit)
+}
+
+unsafe fn open_file_mapping(name: *const u8) -> usize {
     if name.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }

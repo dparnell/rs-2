@@ -379,7 +379,11 @@ pub unsafe extern "stdcall" fn CreateWaitableTimerW(sa: usize, manual: i32, name
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OpenWaitableTimerA(_access: u32, _inherit: i32, name: *const u8) -> usize {
+pub unsafe extern "stdcall" fn OpenWaitableTimerA(_access: u32, inherit: i32, name: *const u8) -> usize {
+    handles::inheritable(unsafe { open_waitable_timer(name) }, inherit)
+}
+
+unsafe fn open_waitable_timer(name: *const u8) -> usize {
     if name.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }

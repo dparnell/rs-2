@@ -472,6 +472,9 @@ fn start(entry: usize, base: u32) -> ! {
     if let Some(m) = exe {
         tls_callbacks(&m, DLL_PROCESS_ATTACH);
     }
+    // Calls queued by the DLLs' entry points (QueueUserAPC; Cygwin's starts
+    // its signal thread so).
+    ntobj::NtTestAlert();
     let peb = unsafe { teb_ptr(teb::PEB) };
     let code = call(entry, peb, 0, 0, 0);
     Rs2W32ProcessDetach();
