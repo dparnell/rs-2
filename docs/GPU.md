@@ -1488,7 +1488,8 @@ Stages:
    by how busy the engine is. The GPU sleeps (RC6) two ticks after the
    last work, 480 of 500 idle ms. Of 131 registers checked only 0xe18c
    (SAMPLER_MODE) does not survive that; it is written again at each wake.
-5. **Display** (done, 2027-01-01; not yet seen by a person). `kms.rs` and
+5. **Display** (written, 2027-01-01; the driver's part checked on the
+   Zenbook, not yet seen by a person). `kms.rs` and
    `lower.rs`, for the DDK's display class:
    - Page flips for full-screen programs, at the next vertical blank.
    - A hardware cursor, which takes 32 blocks of plane 1's share of the
@@ -1510,7 +1511,12 @@ Stages:
    kernel's ACPI thread asks the firmware for the light, by ASUS's WMI
    method (devices 0x50031 and 0x50032, as Linux's asus-wmi does).
 
-   All of it is checked without eyes. The pipe has a checksum of what it
+   Not yet run on the laptop: the driver starting at boot, the 96-EU
+   topology, windows and touch per screen, and the light. They need DDK
+   2.6's kernel, which has only run in QEMU (`mainrows=N` on its command
+   line splits any screen, to try PM's side).
+
+   The driver's part is checked without eyes. The pipe has a checksum of what it
    sends (`PIPE_CRC_CTL`): a flip to a copy of the picture gives the same
    one, a changed pixel another, and the cursor the same as its pixels
    drawn in the picture. The lower panel also counts checksums of what it
