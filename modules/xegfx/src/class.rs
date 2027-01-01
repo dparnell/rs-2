@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use rs2_ddk::GpuInfo;
 
 use crate::regs::*;
-use crate::{mem, os, passed, process_csb, regs, reset, with, Error};
+use crate::{mem, os, power, passed, process_csb, regs, reset, with, Error};
 use crate::{FAILED, HANG_MS, KERNEL_CTX, LAST_SUBMITTED, RESETTING, SUBMITTED_AT};
 
 pub struct Xe;
@@ -66,10 +66,16 @@ impl rs2_ddk::gpu::Gpu for Xe {
     }
 
     fn stats(&self) -> String {
-        String::new()
+        power::stats()
     }
 
-    fn rps_pin(&self, _on: bool) {}
+    fn tick(&self) {
+        power::tick();
+    }
+
+    fn rps_pin(&self, on: bool) {
+        power::pin(on);
+    }
 
     fn done(&self, seqno: u32) -> bool {
         process_csb(8);
@@ -90,6 +96,7 @@ impl rs2_ddk::gpu::Gpu for Xe {
 
     fn timestamp(&self) -> Option<u64> {
         let m = regs()?;
+        let _awake = power::Awake::new(&m);
         let r = RCS + RING_TIMESTAMP;
         loop {
             let hi = m.r(r + 4);

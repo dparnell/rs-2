@@ -40,6 +40,7 @@ mod os;
 #[allow(dead_code)]
 #[path = "../../igfx/src/regs.rs"]
 mod regs;
+mod power;
 mod selftest;
 
 use alloc::collections::BTreeMap;
@@ -481,20 +482,23 @@ fn probe(d: &pci::Device) -> bool {
         println!("xegfx: only looked (/START runs the engine)");
         return true;
     }
+    // (Counted from here on.)
+    forcewake(&m, false);
+    let awake = power::Awake::new(&m);
     if clash || dss == 0 || gtt.entry(WINDOW) & GTT_ADDR == bar2 {
         println!("xegfx: the firmware uses the driver's part of the GTT; left alone");
-        forcewake(&m, false);
+        power::sleep_now(&m);
         return false;
     }
     if !mem::init_scratch() {
-        forcewake(&m, false);
+        power::sleep_now(&m);
         return false;
     }
     d.enable();
     gtt.take(&m);
     let (Some(hws), Some(scratch)) = (gtt.alloc(&m, 1), gtt.alloc(&m, 1)) else {
         gtt.give_back(&m);
-        forcewake(&m, false);
+        power::sleep_now(&m);
         return false;
     };
     gen12::program_pat(&m);
@@ -543,6 +547,8 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     setup_irq(d, &m);
+    power::start_clock(&m);
+    power::start_rc6(&m);
     // (By its end the context's state has been saved.)
     let r = run(KERNEL_CTX, &[], 500);
     if r.is_err() || !wait_engine(100, || !BUSY.load(Ordering::Acquire)) {
@@ -552,6 +558,7 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     with(|g| g.default = (0..STATE_DWORDS).map(|i| g.ctxs[&KERNEL_CTX].image.dw(1024 + i)).collect());
+    drop(awake);
     if TEST.load(Ordering::Relaxed) {
         // In a thread: KMOD LOAD is a system call, which runs with
         // interrupts off until it sleeps.
@@ -565,7 +572,6 @@ fn probe(d: &pci::Device) -> bool {
             }
         }
     }
-    set_clock(&m, true);
     if !rs2_ddk::gpu::register(class::Xe) {
         println!("xegfx: programs use another GPU");
     }
@@ -581,6 +587,9 @@ fn exit() {
         let _ = m.r(gen12::MASTER);
     }
     let Some(mut g) = GPU.lock().take() else { return };
+    let m = g.m;
+    power::stop(&m);
+    let awake = power::Awake::new(&m);
     g.reset_engine();
     REGS.store(core::ptr::null_mut(), Ordering::Release);
     HWS.store(core::ptr::null_mut(), Ordering::Release);
@@ -590,13 +599,13 @@ fn exit() {
         core::hint::spin_loop();
     }
     EVENT.close();
-    let m = g.m;
     set_clock(&m, false);
     // (Before its memory goes.)
     m.w(RCS + RING_HWS_PGA, 0);
     let _ = m.r(RCS + RING_HWS_PGA);
     g.gtt.give_back(&m);
-    forcewake(&m, false);
+    drop(awake);
+    power::sleep_now(&m);
     let d = g.dev;
     drop(g);
     println!("xegfx: {} stopped after {} interrupts", d.bdf(), IRQS.load(Ordering::Relaxed));
@@ -745,6 +754,8 @@ fn process_csb(passes: u32) {
             line();
             if gen12::csb_idle(to) {
                 IDLE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                // (In this order: the next submission takes its own.)
+                power::engine_idle();
                 BUSY.store(false, Ordering::Release);
             }
         }
@@ -775,6 +786,9 @@ fn pace() {
 /// was seen to hold (it may not any more: other threads submit, too).
 fn wait_engine(ms: u64, cond: impl Fn() -> bool) -> bool {
     let mut seen = false;
+    if BUSY.load(Ordering::Acquire) {
+        power::boost();
+    }
     EVENT.wait(ms, pace, || {
         process_csb(8);
         seen = cond();
@@ -912,6 +926,7 @@ pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
 
 /// The render engine's timestamp, the lower half.
 pub fn timestamp(m: &Mmio) -> u32 {
+    let _awake = power::Awake::new(m);
     m.r(RCS + RING_TIMESTAMP)
 }
 
@@ -1098,6 +1113,7 @@ impl Gpu {
         self.active = id;
         SUBMITTED_AT.store(os::uptime_ms(), Ordering::Relaxed);
         LAST_SUBMITTED.store(seqno, Ordering::Release);
+        power::engine_busy(&self.m);
         BUSY.store(true, Ordering::Release);
         // Port 1 is empty; the context's ID in the descriptor's bits 47:37.
         let m = &self.m;
@@ -1113,6 +1129,8 @@ impl Gpu {
     /// submitted.
     fn reset_engine(&mut self) -> bool {
         let m = self.m;
+        let _awake = power::Awake::new(&m);
+        power::engine_idle();
         let ctl = m.r(RCS + RING_RESET_CTL);
         if ctl & RESET_CTL_CAT_ERROR != 0 {
             m.w(RCS + RING_RESET_CTL, masked_on(RESET_CTL_CAT_ERROR));

@@ -228,13 +228,16 @@ pub fn gt(subslice: u32) -> Vec<Wa> {
     ]
 }
 
+/// Border colours relative to the dynamic state; Wa_1406941453. RC6 loses
+/// it, alone of all the driver sets.
+pub const SAMPLER_MODE: Wa = on(0xe18c, 1 << 0 | 1 << 15);
+
 /// Lost when the render engine is reset.
 pub fn engine() -> Vec<Wa> {
     alloc::vec![
         // Commands without a cache setting of their own: uncached (MOCS 3)
         Wa { reg: RCS + 0xc4, clear: 0x3fff, set: (3 << 1) << 7 | 3 << 1, masked: true },
-        // Border colours relative to the dynamic state; Wa_1406941453
-        on(0xe18c, 1 << 0 | 1 << 15),
+        SAMPLER_MODE,
         // Wa_22010271021
         on(0x20ec, 1 << 1),
         // Wa_1606931601, Wa_1409804808

@@ -11,7 +11,9 @@
 //!    their own, stray writes, page table boundaries, unbinding, a
 //!    context that hangs banned;
 //! 7. four threads at once, while a fifth hangs the GPU;
-//! 8. everything given back.
+//! 8. everything given back;
+//! 9. sleep: the GT in RC6 when idle, and the workarounds and the work
+//!    right after it.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -19,7 +21,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::mem::{self, Bo, Cache, Vm};
 use crate::regs::*;
-use crate::{context_banned, context_create, context_destroy, dump, exec, gen12, os, run, set_clock, submit, timestamp, wait_seqno, with};
+use crate::{context_banned, context_create, context_destroy, dump, exec, gen12, os, power, run, submit, timestamp, wait_seqno, with};
 use crate::{Error, Mmio, KERNEL_CTX};
 
 const VA_X: u64 = 0x7f12_3400_0000;
@@ -68,12 +70,16 @@ fn resets() -> u32 {
 pub fn run_all() {
     let mut t = Tally { pass: 0, fail: 0 };
     let Some(m) = with(|g| g.mmio()) else { return };
-    set_clock(&m, true);
+    let awake = power::Awake::new(&m);
+    power::pin(true);
     if engine(&mut t, &m).is_none() || memory(&mut t, &m).is_none() || threads(&mut t).is_none() {
         crate::println!("xegfx: self-test stopped early");
         dump(&m, "then");
     }
     leaks(&mut t);
+    drop(awake);
+    power::pin(false);
+    sleep(&mut t, &m);
     let c = counts();
     crate::println!(
         "xegfx: self-test done: {} passed, {} failed; {} interrupts ({} user, {} context switch, {} error, {} other, {} unidentified), {} status entries from the registers",
@@ -396,4 +402,40 @@ fn leaks(t: &mut Tally) {
         ran == ROUNDS && pages() == gtt && left == 1 && lost < ROUNDS * 4,
         format_args!("{ran} contexts made, used and destroyed: {lost} pages fewer, {} GTT pages lost, {left} context left", gtt as i64 - pages() as i64),
     );
+}
+
+/// 9. (The driver's tick only comes once it is registered: called here.)
+fn sleep(t: &mut Tally, m: &Mmio) {
+    let Some(at) = with(|g| g.scratch.addr(0x50)) else { return };
+    let (parks, t0, rc6) = (power::parks(), os::uptime_ms(), power::rc6_ms(m));
+    let (mut wrong, mut lost) = (0, 0);
+    // What the driver programs, and what the engine was set up with.
+    let kept: Vec<(u32, u32)> = {
+        let _awake = power::Awake::new(m);
+        let wa = gen12::gt(with(|g| g.subslice).unwrap_or(0)).into_iter().chain(gen12::engine()).map(|w| w.reg);
+        let run = |from: u32, n: u32| (0..n).map(move |i| from + i * 4);
+        let engine = [RING_MODE, RING_HWS_PGA, RING_IMR, gen12::RING_EMR].map(|r| RCS + r);
+        wa.chain(run(0x4800, 8)).chain(run(0x4000, 64)).chain(run(LNCFCMOCS, 32)).chain(run(RCS + gen12::NONPRIV, 12)).chain(engine).map(|r| (r, m.r(r))).collect()
+    };
+    for i in 0..10u32 {
+        let t1 = os::uptime_ms();
+        while os::uptime_ms() - t1 < 50 {
+            os::sleep_ms(2);
+            power::tick();
+        }
+        let r = run(KERNEL_CTX, &[MI_STORE_DWORD_IMM | MI_USE_GGTT, at, 0, 0x51ee_0000 | i], 500);
+        wrong += (r.is_err() || with(|g| g.scratch.dw(0x50)) != Some(0x51ee_0000 | i)) as u32;
+        let _awake = power::Awake::new(m);
+        for &(reg, was) in &kept {
+            let v = m.r(reg);
+            if v != was {
+                if i == 0 {
+                    crate::println!("xegfx: register {reg:#x} is {v:#x} after the sleep, {was:#x} before");
+                }
+                lost += 1;
+            }
+        }
+    }
+    let (ms, rc6, parks) = (os::uptime_ms() - t0, power::rc6_ms(m).saturating_sub(rc6), power::parks() - parks);
+    t.check(wrong == 0 && lost == 0 && parks >= 10 && rc6 > ms / 2, format_args!("sleep: {rc6} of {ms} ms in RC6, {parks} parks; 10 requests after it, {wrong} wrong, {lost} of {} registers lost", kept.len()));
 }
