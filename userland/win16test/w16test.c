@@ -37,7 +37,7 @@ BYTE FAR * WINAPI DdeAccessData(HDDEDATA, DWORD FAR *);
 #pragma library("stress")
 
 static int failures;
-static char line[160];
+static char line[320];
 
 static void out(const char *s)
 {

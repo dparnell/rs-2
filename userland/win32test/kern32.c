@@ -1068,7 +1068,8 @@ static void msys(void)
     check(q == p && *(int *)q == 99, "MapViewOfFileEx at an address");
     UnmapViewOfFile(q);
     CloseHandle(h);
-    check(*(volatile DWORD *)0x7ffe026c == LOBYTE(GetVersion()) && *(volatile DWORD *)0x7ffe0270 == HIBYTE(LOWORD(GetVersion())), "Windows' version in KUSER_SHARED_DATA");
+    /* Windows 10's, whatever GetVersion tells a program for compatibility. */
+    check(*(volatile DWORD *)0x7ffe026c == 10 && *(volatile DWORD *)0x7ffe0270 == 0, "Windows' version in KUSER_SHARED_DATA");
 }
 
 int main(int argc, char **argv)
