@@ -56,6 +56,9 @@ pub struct Gate {
     open: AtomicBool,
     /// Calls of its interrupt handlers (closed after `exit`).
     irq_open: AtomicBool,
+    /// Its `init` runs, or an unload: only one of them at a time, or its
+    /// code would go while it runs.
+    changing: AtomicBool,
     inflight: AtomicUsize,
     /// Its kernel threads still running, and their handles.
     threads: AtomicUsize,
@@ -66,6 +69,15 @@ pub struct Gate {
     pub vectors: SpinLock<Vec<(u8, usize)>>,
     /// Its disks (the kernel's handles on them).
     pub disks: SpinLock<Vec<Arc<dyn crate::fs::block::BlockDev>>>,
+}
+
+/// A module's `init` or an unload under way (see [`Gate::change`]).
+struct Change<'a>(&'a Gate);
+
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        self.0.changing.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A call into a module under way (see [`Gate::enter`]).
@@ -85,6 +97,7 @@ impl Gate {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             open: AtomicBool::new(true),
             irq_open: AtomicBool::new(true),
+            changing: AtomicBool::new(false),
             inflight: AtomicUsize::new(0),
             threads: AtomicUsize::new(0),
             thread_handles: SpinLock::new(Vec::new()),
@@ -92,6 +105,12 @@ impl Gate {
             vectors: SpinLock::new(Vec::new()),
             disks: SpinLock::new(Vec::new()),
         })
+    }
+
+    /// Be the only one to start or unload the module; None while another is.
+    fn change(&self) -> Option<Change<'_>> {
+        // (`then`, not `then_some`: one made in vain would end the other's.)
+        (!self.changing.swap(true, Ordering::SeqCst)).then(|| Change(self))
     }
 
     fn pass(&self, open: &AtomicBool) -> Option<Pass<'_>> {
@@ -139,7 +158,7 @@ impl Gate {
     }
 
     /// Wait (up to `ms`) until `done`.
-    fn wait(ms: u64, done: impl Fn() -> bool) -> bool {
+    fn wait(ms: u64, mut done: impl FnMut() -> bool) -> bool {
         let end = crate::irq::uptime_ms() + ms;
         while !done() {
             if crate::irq::uptime_ms() >= end {
@@ -670,6 +689,8 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
 
     // Listed before init runs, so a backtrace through init names it.
     let gate = Gate::new();
+    let starter = gate.clone();
+    let _starting = starter.change();
     let frames = core::mem::take(&mut img.frames);
     LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, kernel_only: kernel_only.get(), gate, signed, frames, exit, cleanup });
     if let Some(init) = info.init {
@@ -1000,6 +1021,17 @@ pub fn unload(file: &str) -> Result<(), String> {
         };
         (m.gate.clone(), exit, cleanup)
     };
+    let mut alone = None;
+    Gate::wait(UNLOAD_WAIT_MS, || {
+        alone = gate.change();
+        alone.is_some()
+    });
+    if alone.is_none() {
+        return fail("it is still starting, or being unloaded");
+    }
+    if !LOADED.lock().iter().any(|m| m.gate.id == gate.id) {
+        return fail("not loaded");
+    }
 
     // Its disks: not while a volume on one is mounted.
     let disks: Vec<_> = gate.disks.lock().clone();
