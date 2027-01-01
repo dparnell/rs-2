@@ -152,8 +152,28 @@ fn request(m: &[u8], open: &mut HashMap<u32, Open>, next: &mut u32) -> Option<Wr
             },
             _ => status(id, FAILED, "no such handle"),
         },
-        // setstat, fsetstat: owners and modes mean nothing here.
-        9 | 10 => status(id, OK, "done"),
+        // setstat, fsetstat: the length (scp writes over a file and then
+        // cuts it to size this way); owners, modes and times mean nothing
+        // here.
+        9 => {
+            let (p, flags) = (local(&r.text()?), r.u32()?);
+            if flags & 1 == 0 {
+                return Some(status(id, OK, "done"));
+            }
+            let n = r.u64()?;
+            result(id, OpenOptions::new().write(true).open(p).and_then(|f| f.set_len(n)))
+        }
+        10 => {
+            let (h, flags) = (handle(&mut r)?, r.u32()?);
+            if flags & 1 == 0 {
+                return Some(status(id, OK, "done"));
+            }
+            let n = r.u64()?;
+            match open.get(&h) {
+                Some(Open::File(f)) => result(id, f.set_len(n)),
+                _ => status(id, FAILED, "no such handle"),
+            }
+        }
         // opendir
         11 => match fs::read_dir(local(&r.text()?)) {
             Ok(d) => keep(Open::Dir(d.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().ok())).collect())),
