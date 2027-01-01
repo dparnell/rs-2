@@ -1598,6 +1598,20 @@ mod tests {
     use core::mem::{align_of, size_of};
 
     #[test]
+    fn eu_layouts() {
+        // A driver from before DDK 2.6 leaves the sizes 0: Gen9's 3 x 4 x 8.
+        assert_eq!(GpuInfo::default().layout(), (3, 4, 8));
+        // An Iris Xe: one slice, six dual subslices of 16 EUs, 96 in all.
+        let xe = GpuInfo { max_subslices: 6, max_eus: 16, eu_mask: [[0xff; 4]; 3], ..Default::default() };
+        let (slices, subslices, eus) = xe.layout();
+        assert_eq!((slices, subslices, eus), (1, 6, 16));
+        assert_eq!(xe.eu_bytes().iter().map(|b| b.count_ones()).sum::<u32>(), 96);
+        assert!((slices * subslices * eus.div_ceil(8)) as usize <= xe.eu_bytes().len());
+        // More than the mask has room for: no slices, not too many bytes.
+        assert_eq!(GpuInfo { max_subslices: 16, max_eus: 16, ..Default::default() }.layout().0, 0);
+    }
+
+    #[test]
     fn layouts() {
         assert_eq!(size_of::<PciDevice>(), 12);
         assert_eq!(size_of::<PciMatch>(), 8);
