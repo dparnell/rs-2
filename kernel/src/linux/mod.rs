@@ -180,6 +180,8 @@ pub struct Container {
     pub spec: Spec,
     pub stop_signal: i32,
     pub ports: Vec<Port>,
+    /// Its volumes as it was made: name (empty: its own), path, read-only.
+    pub volumes: Vec<(String, Vec<u8>, bool)>,
     pub io: ctl::Stdio,
     /// Its files, if it is to be there after a restart.
     pub keep: Option<saved::Keep>,

@@ -1132,6 +1132,10 @@ fn version_text() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
+    // A release's ISO says which it is, for RS2UPD to compare (the release
+    // workflow gives the tag, `refs/tags/v0.0.8`).
+    let release = std::env::var("RS2_RELEASE").ok().map(|t| t.trim().trim_start_matches("refs/tags/").to_string()).filter(|t| !t.is_empty());
+    let commit = release.map_or(commit.clone(), |t| format!("{t} {commit}"));
     format!("rs2 {commit}{} built {y:04}-{m:02}-{d:02}\r\n", if dirty { "+" } else { "" })
 }
 
@@ -1170,6 +1174,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("sysdlls", "OS2\\SYSDLLS.EXE"),
         ("install", "OS2\\INSTALL.EXE"),
         ("pminstal", "OS2\\PMINSTAL.EXE"),
+        ("apply", "RS2\\BOOT\\APPLY.EXE"),
         ("display", "OS2\\DISPLAY.EXE"),
         ("calibrat", "OS2\\CALIBRAT.EXE"),
         // Selective Install and Selective Uninstall: one program, two names.
@@ -1274,6 +1279,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("wifipm", "OS2\\WIFIPM.EXE"),
         // System Setup's Device Drivers (docs/DRIVER-PROCESSES.md).
         ("drvsetup", "OS2\\DRVSETUP.EXE"),
+        // System Setup's Update rs2, RS2UPD's window (docs/UPDATE.md).
+        ("pmupd", "OS2\\PMUPD.EXE"),
         ("keychain", "OS2\\KEYCHAIN.EXE"),
         ("net", "OS2\\NET.EXE"),
         ("smbsrv", "OS2\\SMBSRV.EXE"),
@@ -1378,6 +1385,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("clipos2", "OS2\\CLIPOS2.EXE"),
         ("mpcpumon", "OS2\\MPCPUMON.EXE"),
         ("taskmgr", "OS2\\TASKMGR.EXE"),
+        // CONTAINE.EXE's window (docs/LINUX.md).
+        ("pmcont", "OS2\\PMCONT.EXE"),
         // The guest agent (docs/AGENT.md): the clipboard shared with the
         // host of a virtual machine; the shell starts it.
         ("vmagent", "OS2\\VMAGENT.EXE"),
@@ -1422,6 +1431,7 @@ const HELP_FILES: &[(&str, &str)] = &[
     ("clipos2/CLIPOS2.IPF", "OS2\\HELP\\CLIPOS2.HLP"),
     ("mpcpumon/MPCPUMON.IPF", "OS2\\HELP\\MPCPUMON.HLP"),
     ("taskmgr/TASKMGR.IPF", "OS2\\HELP\\TASKMGR.HLP"),
+    ("pmcont/PMCONT.IPF", "OS2\\HELP\\PMCONT.HLP"),
     ("pmchkdsk/PMCHKDSK.IPF", "OS2\\HELP\\PMCHKDSK.HLP"),
     ("pmformat/PMFORMAT.IPF", "OS2\\HELP\\PMFORMAT.HLP"),
     ("iconedit/ICONEDIT.IPF", "OS2\\HELP\\ICONEDIT.HLP"),
@@ -1472,7 +1482,7 @@ const APP_DATA: &[(&str, &str)] = &[
 ];
 
 /// Programs marked as PM applications (WINDOWAPI).
-const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup"];
+const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "pmcont", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup", "pmupd"];
 
 /// Build the userland workspace and convert each program to LX.
 fn build_userland() -> Option<image::FileList> {
@@ -1969,6 +1979,7 @@ fn elf32_alloc_range(elf: &[u8]) -> Option<(u32, u32)> {
 const STD_PROGRAMS: &[(&str, &str, bool)] = &[
     ("stdtest", "RS2\\STDTEST.EXE", false),
     ("webtext", "OS2\\APPS\\WEBTEXT.EXE", false),
+    ("rs2upd", "OS2\\RS2UPD.EXE", false),
     ("web", "OS2\\APPS\\WEB.EXE", true),
 ];
 

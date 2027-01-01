@@ -202,7 +202,8 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 
 The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel
 answers Linux's system calls itself, without a virtual machine
-([docs/LINUX.md](docs/LINUX.md)).
+([docs/LINUX.md](docs/LINUX.md)). The Containers window in Programs > Utilities
+manages containers, images and volumes with the mouse.
 
 | Image | State | What was tested |
 |-------|-------|-----------------|
@@ -371,7 +372,14 @@ to update one in place: the system files are replaced, while
 entries are merged into the existing `CONFIG.SYS`. On the command line,
 `INSTALL /LIST` shows the disks, and `INSTALL /DISK:1 /NEW:HPFS /YES` (or `/NEW:JFS`)
 or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
-install without asking. The web browser and the JavaScript engine
+install without asking.
+
+An installed rs2 also updates itself: **Update rs2** in System Setup, or
+`RS2UPD` at a command prompt, downloads the latest release and applies it at
+the next start ([docs/UPDATE.md](docs/UPDATE.md)). Versions without it are
+updated from the ISO once more.
+
+The web browser and the JavaScript engine
 (`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
 docs/JAVASCRIPT.md) and the browser Ombrine
 (`userland64/ombrine/build.sh`, docs/GO.md) are copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra

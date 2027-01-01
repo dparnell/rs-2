@@ -252,9 +252,11 @@ impl FileSystem for JfsFs {
         self.inner.vol().set_label(label).map_err(map)
     }
 
-    /// A volume that was not unmounted is mounted read-only.
+    /// Not shut down cleanly (rs2 writes without a log, so CHKDSK has to
+    /// find what was half done), or marked dirty, which is read-only.
     fn needs_check(&self) -> bool {
-        self.inner.vol().is_readonly()
+        let v = self.inner.vol();
+        v.was_unclean() || v.is_readonly()
     }
 
     fn shutdown(&self) {

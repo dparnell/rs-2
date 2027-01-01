@@ -977,6 +977,9 @@ file (docs/WIN32.md).
   the disk (memory is a cache), all there after a restart or power failure,
   `--restart`;
   PostgreSQL 17 and 18
+- done (2027-01-01): updating to the latest release from within (UPDATE.md):
+  Update rs2 in System Setup, or RS2UPD, downloads the live ISO; the next start
+  applies it, and goes on with it after a power failure
 
 ## LAN requester
 

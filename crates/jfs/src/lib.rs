@@ -209,6 +209,8 @@ pub struct Volume<D: BlockDevice> {
     pub(crate) raw: bool,
     /// Superblock marked mounted by us (cleared by mark_clean).
     pub(crate) marked: bool,
+    /// As found: marked mounted, so not shut down by whoever wrote to it.
+    unclean: bool,
     /// What replaying the log did at mount.
     replayed: Option<Replay>,
 }
@@ -274,6 +276,7 @@ impl<D: BlockDevice> Volume<D> {
             readonly: false,
             raw: false,
             marked: false,
+            unclean: false,
             replayed: None,
         };
         // A log left in use is replayed first (it may hold the map files'
@@ -289,6 +292,8 @@ impl<D: BlockDevice> Volume<D> {
             v.writes += 1;
         }
         v.readonly = !v.can_write()?;
+        // (After a replay, which checks the maps too, it is clean.)
+        v.unclean = rd32(&v.sb, sb::STATE) != state::CLEAN;
         v.read_label()?;
         let root = v.read_inode(ROOT_I)?;
         if !root.is_dir() {
@@ -339,6 +344,14 @@ impl<D: BlockDevice> Volume<D> {
 
     pub fn set_readonly(&mut self, ro: bool) {
         self.readonly = ro;
+    }
+
+    /// The volume was not shut down cleanly before this mount. rs2's own
+    /// writes go to the disk in order and without a log: what one of them
+    /// left half done is at worst space no file owns, or a count that is
+    /// wrong, which [`Volume::repair`] sets right.
+    pub fn was_unclean(&self) -> bool {
+        self.unclean
     }
 
     pub fn is_readonly(&self) -> bool {

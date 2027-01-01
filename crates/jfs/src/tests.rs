@@ -463,7 +463,13 @@ fn dirty_volume_is_read_only() {
     // Crash: mounted, never marked clean. rs2's own state: still writable.
     let dev = v.dev;
     let mut v = Volume::mount(dev).unwrap();
-    assert!(!v.is_readonly());
+    assert!(!v.is_readonly() && v.was_unclean());
+    v = Volume::mount(v.unmount().unwrap()).unwrap();
+    // (It changed nothing, so it is as it was; a repair sets it right.)
+    assert!(v.was_unclean());
+    v.repair(NOW).unwrap();
+    v = Volume::mount(v.unmount().unwrap()).unwrap();
+    assert!(!v.was_unclean());
     v.create_file("Y", 0, NOW).unwrap();
     let dev = v.dev;
     // Another system's log left in use: replayed (nothing after its

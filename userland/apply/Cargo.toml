@@ -1,0 +1,15 @@
+[package]
+name = "apply"
+description = "APPLY.EXE: updates an installed rs2 from the live ISO at boot (docs/UPDATE.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+os2 = { path = "../os2" }
+utils = { path = "../utils" }
+os2-backup = { path = "../../crates/os2-backup" }
+fat = { path = "../../crates/fat" }
+hpfs = { path = "../../crates/hpfs" }
+jfs = { path = "../../crates/jfs" }
+livedisc = { path = "../../crates/livedisc" }

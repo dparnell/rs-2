@@ -1,0 +1,12 @@
+[package]
+name = "livedisc"
+description = "no_std: the live ISO read as a file (its root, the system in C.IMG), and what an update of an installation keeps"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fat = { path = "../fat" }
+
+[dev-dependencies]
+serde_json = "1"

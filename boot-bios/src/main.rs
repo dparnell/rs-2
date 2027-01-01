@@ -820,7 +820,7 @@ pub extern "C" fn rust_main(drive: u32, sector_size: u32, from_cd: u32, from_bm:
     };
     let Some((part, fs)) = parts[..n].iter().find_map(|p| {
         let fs = fat::Fat::open(&disk, p.start * 512)?;
-        fs.find("RS2\\KERNEL").map(|_| (*p, fs))
+        fs.kernel().map(|_| (*p, fs))
     }) else {
         panic!("no partition with \\RS2\\KERNEL on drive {drive:#x}");
     };
@@ -836,7 +836,7 @@ pub extern "C" fn rust_main(drive: u32, sector_size: u32, from_cd: u32, from_bm:
     let info = unsafe { &mut *(info_phys as *mut BootInfo) };
     info.magic = bootinfo::MAGIC;
 
-    let ke = fs.find("RS2\\KERNEL").unwrap();
+    let ke = fs.kernel().unwrap();
     let (kimg, klen) = read_file(&fs, &ke);
     let kernel = load_elf(unsafe { core::slice::from_raw_parts(kimg as *const u8, klen as usize) });
     free_pages(kimg, (klen as usize).div_ceil(4096));

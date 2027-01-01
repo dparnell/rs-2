@@ -43,16 +43,45 @@ CONTAINER runs Linux programs from container images.
 ";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // (PMCONT.EXE: this window is only for this command.)
+    let window = args.first().is_some_and(|a| a == "--window");
+    if window {
+        args.remove(0);
+    }
     let r = command(&args);
     let _ = std::io::stdout().flush();
-    match r {
-        Ok(code) => std::process::exit(code),
-        Err(e) => {
-            eprintln!("container: {e}");
-            std::process::exit(125);
-        }
+    let code = r.unwrap_or_else(|e| {
+        eprintln!("container: {e}");
+        125
+    });
+    // A shell's end needs no reading; what a container said does.
+    if window && (code >= 125 || args.first().is_some_and(|a| a == "run")) {
+        println!("\nEnded with code {code}. Press Enter to close this window.");
+        let _ = std::io::stdin().read(&mut [0u8; 256]);
     }
+    std::process::exit(code)
+}
+
+/// Images and volumes for programs (PMCONT.EXE): a line each, with tabs.
+fn list() -> Res<i32> {
+    let join = |v: &Value| v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    for i in store::images() {
+        let doc = store::config(&i).unwrap_or_default();
+        let conf = &doc["config"];
+        println!("image\t{}\t{}\t{}\t{}\t{}", i.name, i.config.get(7..19).unwrap_or(""), image_size(&i), join(&conf["ExposedPorts"]), join(&conf["Volumes"]));
+    }
+    for (n, size) in store::volumes() {
+        println!("volume\t{n}\t{size}");
+    }
+    println!("end");
+    Ok(0)
+}
+
+/// What it takes on the disk: as it came, and unpacked.
+fn image_size(i: &Image) -> u64 {
+    let n: u64 = i.layers.iter().filter_map(|l| store::blob(l).ok()?.metadata().ok()).map(|m| m.len()).sum();
+    n + store::unpacked(&i.config).map_or(0, |p| store::size(&p))
 }
 
 fn command(args: &[String]) -> Res<i32> {
@@ -77,13 +106,11 @@ fn command(args: &[String]) -> Res<i32> {
         "images" => {
             println!("{:<40} {:<14} {:>9}", "IMAGE", "ID", "SIZE");
             for i in store::images() {
-                // What it takes on the disk: as it came, and unpacked.
-                let n: u64 = i.layers.iter().filter_map(|l| store::blob(l).ok()?.metadata().ok()).map(|m| m.len()).sum();
-                let n = n + store::unpacked(&i.config).map_or(0, |p| store::size(&p));
-                println!("{:<40} {:<14} {:>6} MB", i.name, i.config.get(7..19).unwrap_or(""), n.div_ceil(1 << 20));
+                println!("{:<40} {:<14} {:>6} MB", i.name, i.config.get(7..19).unwrap_or(""), image_size(&i).div_ceil(1 << 20));
             }
             Ok(0)
         }
+        "list" => list(),
         "rmi" => {
             for n in rest {
                 let n = Name::parse(n)?.full;

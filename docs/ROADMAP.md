@@ -159,6 +159,7 @@ tried; debugging a program of the other width.
 - installing beside other partitions (the installer erases the whole
   disk; FAT32, HPFS or JFS is chosen), with the installer setting up
   Boot Manager (done in Milestone 3) for the other systems
+- trying updates from within on real hardware ([UPDATE.md](UPDATE.md))
 - BIOS boot on real hardware and VMware (only QEMU's SeaBIOS so far)
 
 ## Later

@@ -310,6 +310,13 @@ pub extern "C" fn WinDismissDlg(h: u32, result: u32) -> u32 {
     let Some(d) = data(h) else { return 0 };
     d.result = result & 0xffff;
     d.dismissed = true;
+    // The owner can be active again before the dialog goes: with all windows
+    // of the program disabled (a message box over a dialog), another
+    // program's came to the top.
+    let owner = d.disabled_owner;
+    if owner != 0 && st().desk.exists(owner) {
+        win::WinEnableWindow(owner, 1);
+    }
     win::show(h, false);
     restore_owner(h);
     1

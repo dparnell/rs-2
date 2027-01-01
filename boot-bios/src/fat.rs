@@ -241,6 +241,11 @@ impl<'a> Fat<'a> {
         Some(cur)
     }
 
+    /// The kernel, under any of its names.
+    pub fn kernel(&self) -> Option<Entry> {
+        bootinfo::KERNEL_NAMES.iter().find_map(|n| self.find(n))
+    }
+
     /// Read the whole file into `dst` (room for `e.size` bytes).
     pub fn read(&self, e: &Entry, dst: *mut u8) {
         let mut left = e.size as u64;
