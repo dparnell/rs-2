@@ -616,6 +616,53 @@ Open:
 - UXTHEME's themes, the locale functions by name (GetLocaleInfoEx...) and
   WININET are missing or stubs; Sublime does without them.
 
+## Git
+
+Git for Windows 2.56.1.2, by its installer (`Git-2.56.1.2-64-bit.exe`) and
+as MinGit. Checked in QEMU on 2027-01-01: the installer from its licence
+page to the end, `git` from rs2's CMD (init, add, commit, log, a local
+bare repository pushed to and cloned from), Git's own shell with its tools
+and hooks, HTTPS from a server on the host, and Git Bash's window (colours,
+the branch in the prompt, a commit).
+
+**HTTPS: choose OpenSSL.** On the installer's page "Choosing HTTPS
+transport backend" take "Use the OpenSSL library". The other, Windows'
+Secure Channel, is not there in rs2, and it is the default: MinGit and a
+Git installed with it say so at the first `https:` address. To change it
+later:
+
+    git config --system http.sslBackend openssl
+
+Git's shell, `bash`, and its tools are MSYS2's, that is Cygwin's runtime,
+which talks to NTDLL more than to KERNEL32. What it needed, for any
+program built with it:
+
+- NTDLL's objects with names (directories, symbolic links), files by the
+  Nt functions, tokens and security descriptors.
+- **The current directory**: the runtime puts its own record of it in
+  NTDLL, behind KERNEL32's back, and finds the place by reading the code
+  of RtlGetCurrentDirectory_U (`userland/w32ntdll/src/curdir.rs`).
+- **The stack.** The runtime moves a program's first thread to a stack at
+  0x7_0000_0000. rs2's 64-bit Win32 DLLs call 32-bit OS/2 DLLs on the
+  stack of their caller, which then has to be below 4 GB. So each function
+  they export has a stub that looks at the stack pointer and, if that is
+  higher, runs the function on a low stack of the thread's own
+  (`userland-win64/w64build/src/compat.rs`, `rs2_w64_low`; the stubs are
+  written by `cargo xtask build`). The StackBase of the TEB stays: the
+  runtime finds its thread's data by it.
+- **Named pipes that two processes have an end of** (fork): each has an
+  event semaphore of its own for its overlapped transfers
+  (`kernel/src/npipe.rs`, `set_sem`).
+- AUTHZ.DLL: everything is allowed to the one user there is.
+
+Known gaps:
+
+- In an emulated processor the first prompt of Git Bash's window has an
+  `R` in front of what one types. It is the end of the window's answer to
+  a question of the runtime, which waits for it for 0.1 seconds only. It
+  has not been tried on a real processor.
+- Git Credential Manager (.NET) was not tried.
+
 ## IntelliJ IDEA
 
 IntelliJ IDEA 2026.3.2 (`idea-2026.3.2.win.zip`, unpacked, no installer)
@@ -629,6 +676,21 @@ prompt, `dir` with a long listing, a Java program, Ctrl+C, another window
 size, `exit`), leaving the IDE with Alt+F4, and the built-in browser: the
 preview beside a Markdown file with its links, and an HTML page with a
 script and SVG (View, Open in Browser, IDE Browser).
+
+Git, Maven and Gradle, on 2027-01-01, with Git for Windows (the section
+above) on the PATH and no network:
+
+- **Git**: the IDE finds it, marks changed lines and files, commits,
+  pushes to a repository on the same disk, shows the log and makes a
+  branch.
+- **Maven**: the one in the IDE; a `pom.xml` is imported with its
+  dependencies, and `test` from the Maven window compiles and runs JUnit.
+  On the command line `mvn.cmd` needs JAVA_HOME and nothing else.
+- **Gradle** 9.9.4: a project with a wrapper is synchronised through
+  Gradle's daemon, and `build` from the Gradle window compiles, tests and
+  packs. On the command line `gradle.bat` does the same.
+A project needs a JDK (File, Project Structure), as on Windows; the Java 25
+that comes with the IDE, its folder `jbr`, will do.
 
 **The terminal** needs one setting: Settings, Tools, Terminal, Shell path:
 `cmd.exe`. IntelliJ's own choice on Windows is always `powershell.exe`,
@@ -694,8 +756,10 @@ Known gaps:
 - The background program for JetBrains accounts (jetbrainsd) runs and
   answers its launcher. The IDE's first question to it failed with a socket
   error; no later one is in the log, so whether the two talk is not known.
-- Nothing that needs a JetBrains account or a subscription was tried, and
-  no Git, Maven or Gradle.
+- The IDE's list of running processes (Run, Attach to Process) is empty:
+  `WinProcessListHelper.exe` wants WMI, and the IDE's other ways are
+  `wmic` and `tasklist`, which rs2 does not have.
+- Nothing that needs a JetBrains account or a subscription was tried.
 
 ## ArtCraft
 

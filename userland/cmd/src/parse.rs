@@ -95,7 +95,9 @@ pub fn parse(line: &str) -> Vec<(Pipeline, Sep)> {
             return;
         }
         let (name, args) = split_command(t);
-        p.stages.push(Simple { name, args, redirs: core::mem::take(redirs), glued: false });
+        // ECHO.TEXT, not ECHO .TEXT.
+        let glued = name.eq_ignore_ascii_case("ECHO") && t.as_bytes().get(4) == Some(&b'.');
+        p.stages.push(Simple { name, args, redirs: core::mem::take(redirs), glued });
         text.clear();
     };
 

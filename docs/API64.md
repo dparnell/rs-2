@@ -261,6 +261,7 @@ private arena, those of 1 MB and more between VIRTUALADDRESSLIMIT and 4 GB) and,
   | 733, 734 | a connection accepted into an existing socket, a connect that never waits, for Winsock (`kernel/src/api/sockets.rs`) |
   | 736 | an empty pseudo terminal session, for Windows' pseudo consoles ([NETWORK.md](NETWORK.md), "Pseudo terminals") |
   | 737-739 | file handles and views of shared memory for Windows programs, the start of a memory object ([WIN64.md](WIN64.md#mapped-files)) |
+  | 741-743 | room in a pipe, how many handles a file or pipe has, the names of shared memory, for Windows programs (`kernel/src/api/npipe.rs`, `shmem.rs`) |
 
   User pages can always be executed (PAG_EXECUTE is kept but not
   enforced).

@@ -198,10 +198,9 @@ fn echo(sh: &mut Shell, s: &Simple) -> u32 {
     }
     let t = a.trim();
     match t.to_ascii_uppercase().as_str() {
-        "" if !a.starts_with('.') => outln(if sh.echo { "ECHO is on." } else { "ECHO is off." }),
+        "" => outln(if sh.echo { "ECHO is on." } else { "ECHO is off." }),
         "ON" => sh.echo = true,
         "OFF" => sh.echo = false,
-        _ if sh.win => outln(a.strip_prefix('.').unwrap_or(a)),
         _ => outln(a),
     }
     0

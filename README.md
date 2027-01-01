@@ -45,7 +45,7 @@ programs unmodified, natively, on 64-bit PCs.
   32-bit and 64-bit Windows programs (PE, PE32+) run natively as OS/2
   processes on rs2's own Windows DLLs, written in Rust: Delphi 1.0 and 7,
   Office 2000 and Visual Studio 2010 among them, and in 64 bits so far
-  7-Zip, PuTTY, Sublime Text 4, IntelliJ IDEA and ArtCraft's apps ([docs/WIN64.md](docs/WIN64.md)). See
+  7-Zip, PuTTY, Sublime Text 4, Git, IntelliJ IDEA and ArtCraft's apps ([docs/WIN64.md](docs/WIN64.md)). See
   [Tested programs](#tested-programs) and
   [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
@@ -184,7 +184,9 @@ Which Windows functions are there: [Windows programs](#windows-programs).
 | 7-Zip 25.01 (x64) | works | `7z.exe`: packing, testing and extracting .7z, .zip, .tar, .gz, .bz2 and .xz, volumes, encryption, the benchmark; the file manager. Its editor and viewer want Notepad, which rs2 does not have |
 | PuTTY 0.85 (x64) | works | An SSH session with a key, its settings. Serial lines and password logins were not tried |
 | Sublime Text 4 (build 4215, x64, the portable zip) | works | Editing and saving with syntax colours, find, the command palette, a folder in the side bar, the menus, the Open and Save As dialogs, the question before closing a changed file, the Python console with its plug-ins (Python 3.8 and 3.14). A file another program changes is loaded again and the side bar follows. Not tried: installing packages, build systems, printing. Python's `asyncio` does not load |
-| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping), the terminal (with `cmd.exe` set as its shell), the built-in browser (Markdown preview, HTML pages); needs 6 GB of memory. Not tried: Git, Gradle, Maven, anything that needs an account |
+| IntelliJ IDEA 2026.3.2 (x64, the portable zip) | partly | Opening a project, editing, code analysis, building and running a Java program and debugging it (breakpoint, stack, variables, stepping), the terminal (with `cmd.exe` set as its shell), the built-in browser (Markdown preview, HTML pages), Git (commit, push, log, branches), building and testing with Maven and Gradle; needs 6 GB of memory. Not tried: anything that needs an account |
+| Git for Windows 2.56.1 (x64, the installer and MinGit) | works | The installer, `git` from rs2's CMD and in Git Bash: commits, local repositories, hooks, HTTPS with OpenSSL (choose it in the installer; the default, Windows' own TLS, is not there). Not tried: SSH, Git Credential Manager, `git gui` |
+| Maven 3 and Gradle 9.9.4 (with Java 25) | work | On the command line and in IntelliJ IDEA: compiling, JUnit tests and packing a small Java project |
 | ArtCraft GridCraft 0.20.0 (x64, the portable zip) | works | Typing, formulas, the clipboard, undo, the Open and Save As dialogs, saving and opening .xlsx. Slow: software OpenGL. Not tried: charts, printing, import and export of other formats |
 | ArtCraft Launcher 0.21.3 (x64, the portable zip) | works | The lists of apps and fonts, the search, the settings; installs, opens, updates and uninstalls apps, on a JFS drive. Not tried: installing a font, the community's apps |
 | ArtCraft's other 17 apps (x64: AniCraft, CADCraft, DeckCraft, FilmCraft, PhotoCraft, VectorCraft, WordCraft, ...) | start | Install, open their first window and uninstall. Little tried beyond that. Slow: software OpenGL |
@@ -193,7 +195,7 @@ These, and SBCL ([docs/LISP.md](docs/LISP.md)), are the only 64-bit Windows
 programs of others tried so far; the rest is checked with rs2's own test
 programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 [Sublime Text](docs/WIN64.md#sublime-text-4),
-[IntelliJ IDEA](docs/WIN64.md#intellij-idea) and
+[Git](docs/WIN64.md#git), [IntelliJ IDEA](docs/WIN64.md#intellij-idea) and
 [ArtCraft](docs/WIN64.md#artcraft).
 
 ### Linux containers
