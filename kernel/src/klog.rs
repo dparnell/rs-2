@@ -28,6 +28,39 @@ pub fn write(s: &[u8]) {
     }
 }
 
+/// With `bootdiag`, a line in the log (not on the screen or the serial
+/// port) starts with the seconds since the processor started, firmware and
+/// loader included: where a slow boot spends its time.
+pub fn stamp() {
+    use core::fmt::Write as _;
+    use core::sync::atomic::AtomicU64;
+    static RATE: AtomicU64 = AtomicU64::new(0);
+    if !crate::bootdiag::on() {
+        return;
+    }
+    let mut rate = match crate::rtc::tsc_per_ms() {
+        0 => RATE.load(Ordering::Relaxed),
+        r => r,
+    };
+    if rate == 0 {
+        rate = crate::apic::cpuid_tsc_per_ms().unwrap_or(2_000_000);
+        RATE.store(rate, Ordering::Relaxed);
+    }
+    struct Line([u8; 24], usize);
+    impl core::fmt::Write for Line {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let n = s.len().min(self.0.len() - self.1);
+            self.0[self.1..self.1 + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.1 += n;
+            Ok(())
+        }
+    }
+    let ms = crate::arch::rdtsc() / rate;
+    let mut l = Line([0; 24], 0);
+    let _ = write!(l, "[{:4}.{:03}] ", ms / 1000, ms % 1000);
+    write(&l.0[..l.1]);
+}
+
 /// Bytes written since boot (a position for [`since`]).
 pub fn position() -> usize {
     HEAD.load(Ordering::Relaxed)
@@ -161,13 +194,23 @@ pub fn start_boot_watch() {
         return;
     }
     crate::task::kthread::spawn("bootwatch", || {
-        crate::task::sched::sleep_ms(60_000);
-        if crate::display::pm_started() {
-            return;
-        }
-        crate::println!("bootdiag: no desktop 60 s after boot; every thread:");
-        for l in crate::debug::thread_report().lines() {
-            crate::println!("{l}");
+        // A sign of life every ten seconds, later every minute, with what
+        // arrived from the keyboard and the mouse and what PM drew: a
+        // machine that looks stuck may only lack a driver for its touchpad.
+        for n in 1u64.. {
+            crate::task::sched::sleep_ms(if n <= 30 { 10_000 } else { 60_000 });
+            crate::println!(
+                "bootdiag: alive; {} key events, {} mouse events, {} screen updates",
+                crate::kbd::EVENTS.load(Ordering::Relaxed),
+                crate::mouse::EVENTS.load(Ordering::Relaxed),
+                crate::display::UPDATES.load(Ordering::Relaxed)
+            );
+            if n == 6 && !crate::display::pm_started() {
+                crate::println!("bootdiag: no desktop 60 s after boot; every thread:");
+                for l in crate::debug::thread_report().lines() {
+                    crate::println!("{l}");
+                }
+            }
         }
     });
 }

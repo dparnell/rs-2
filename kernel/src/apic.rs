@@ -358,7 +358,7 @@ fn by_pm_timer() -> Option<(u32, u64)> {
 
 /// The time-stamp counter's rate as the processor states it: the crystal's
 /// times their ratio (leaf 15h), or its base frequency (16h).
-fn cpuid_tsc_per_ms() -> Option<u64> {
+pub fn cpuid_tsc_per_ms() -> Option<u64> {
     let max = crate::arch::cpuid(0, 0).0;
     if max >= 0x15 {
         let (den, num, hz, _) = crate::arch::cpuid(0x15, 0);

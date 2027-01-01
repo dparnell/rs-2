@@ -82,6 +82,9 @@ pub fn init() {
     crate::irq::register(1, irq);
 }
 
+/// Keys pressed and released since boot (`bootdiag`: their number only).
+pub static EVENTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// The PS/2 keyboard's E0 prefix: only its interrupt handler uses it
 /// (USB and virtio keyboards pass whole keys to [`key`]), so a prefix
 /// from one keyboard never extends a key from another.
@@ -107,6 +110,7 @@ fn irq(_f: &mut TrapFrame) {
 /// to call from interrupt context (the PS/2 IRQ, the USB poll in the
 /// timer tick, a module input device such as VIOINPUT.KMD).
 pub fn key(sc: u8, ext: bool) {
+    EVENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let (ev, extra, before, after) = {
         let mut s = STATE.lock();
         let before = s.shift;

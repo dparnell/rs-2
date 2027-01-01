@@ -147,6 +147,8 @@ static STAT_LAST: AtomicU64 = AtomicU64::new(0);
 static STAT_TSC: AtomicU64 = AtomicU64::new(0);
 static STAT_COPY_CYC: AtomicU64 = AtomicU64::new(0);
 static STAT_COPY_PX: AtomicU64 = AtomicU64::new(0);
+/// PM's updates of the screen since boot (`bootdiag`).
+pub static UPDATES: AtomicU64 = AtomicU64::new(0);
 
 /// Damaged rectangles kept at most (more are merged).
 pub const DAMAGE_MAX: usize = 16;
@@ -633,6 +635,7 @@ pub fn pm_shown() -> bool {
 /// top): with a back buffer, copy them to the framebuffer while PM is
 /// shown; the display driver sends them to the display.
 pub fn present(rects: &[R]) {
+    UPDATES.fetch_add(1, Ordering::Relaxed);
     let Some(fb) = crate::screen::framebuffer() else { return };
     // A full-screen 3D program's frames were on the display: PM drew over
     // them (a menu, a window), so the framebuffer comes back, repainted.

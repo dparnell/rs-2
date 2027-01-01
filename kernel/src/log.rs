@@ -30,6 +30,7 @@ impl Write for Out {
 
 pub fn print(args: fmt::Arguments) {
     let _g = LOCK.lock();
+    crate::klog::stamp();
     let _ = Out.write_fmt(args);
 }
 

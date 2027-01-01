@@ -185,9 +185,13 @@ pub fn drop_session(sid: u32) {
     STATE.lock().sessions.remove(&sid);
 }
 
+/// Movements and clicks since boot (`bootdiag`).
+pub static EVENTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// Motion from a device: button bits (0 left, 1 right, 2 middle) and
 /// movement with y growing downwards.
 pub fn motion(buttons: u8, dx: i32, dy: i32) {
+    EVENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let fg = crate::session::foreground();
     if !crate::session::popup_active() && crate::vdm::mouse(fg, buttons, dx, dy) {
         return;
@@ -237,6 +241,7 @@ pub fn wheel(v: i32, h: i32) {
 /// 0..=max_x across and `y` in 0..=max_y down the screen. In text mode
 /// the pointer goes to the cell under that point of the framebuffer.
 pub fn motion_abs(buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+    EVENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let sid = crate::session::foreground();
     if !crate::session::popup_active() && crate::vdm::is_dos(sid) {
         let fx = (x as u64 * 65535 / max_x.max(1) as u64) as u32;

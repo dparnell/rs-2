@@ -396,8 +396,17 @@ Boot stick ([SECURE-BOOT.md](SECURE-BOOT.md)), 2027-01-01:
   APIC's timer with the PIT, which recent Intel laptops may have switched off.
   It now notices a PIT that stands still and uses the ACPI timer, or the rate
   CPUID gives (`kernel/src/apic.rs`). Checked in QEMU with `-machine pit=off`.
-- Third start, with that: the desktop comes up. 3D on the card has not been
-  tried there yet.
+- Third start, with that (the PIT did stand still): the desktop comes up, and
+  GSP-RM runs on the PC itself: up after 1386 ms, the HDMI monitor found, the
+  built-in panel not connected to the card (the Intel graphics drives it),
+  `READY for programs`. 3D has not been tried there yet. The boot text stayed
+  for a long time and the desktop then seemed stuck; the log ends without an
+  error. It names no mouse: the touchpad is an I2C device, for which there is
+  no driver, so a USB mouse is needed.
+- For the next start: the boot screen's memory is write-combining (`nowc`
+  turns that off), and with `bootdiag` BOOT.LOG's lines start with the
+  seconds since the processor started, and a line every ten seconds counts
+  the key and mouse events and the screen updates.
 
 ## Testing
 

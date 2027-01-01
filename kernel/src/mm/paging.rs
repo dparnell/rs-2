@@ -235,3 +235,70 @@ pub fn free_user_tables(root: u64) {
         }
     }
 }
+
+const MSR_PAT: u32 = 0x277;
+
+/// What a page with [`WRITE_THROUGH`] alone is, once [`write_combine`] has
+/// set it up: write-combining (the PAT's second entry; the others stay as
+/// the processor starts with them).
+const PAT: u64 = 0x0007_0406_0007_0106;
+
+/// Make the physical map of `phys..phys + size` (the boot screen, a device's
+/// memory) write-combining: many pixels per bus write, where firmware leaves
+/// such memory uncached and each pixel is a write of its own. Boot processor,
+/// before the others start: they take its PAT over (smp.rs).
+pub fn write_combine(phys: u64, size: u64) {
+    if arch::cpuid(1, 0).3 & 1 << 16 == 0 || size == 0 {
+        return;
+    }
+    let (start, end) = (phys & !0xfff, (phys + size).next_multiple_of(4096));
+    let root = kernel_root();
+    let mut pa = start;
+    while pa < end {
+        let va = bootinfo::PHYS_MAP_BASE + pa;
+        let mut t = root;
+        let mut level = 3u32;
+        loop {
+            let e = &mut table(t)[idx(va, level)];
+            if *e & PRESENT == 0 {
+                return;
+            }
+            let span = 1u64 << (12 + 9 * level);
+            let whole = pa & (span - 1) == 0 && pa + span <= end;
+            if level == 0 || (level == 1 && *e & HUGE != 0 && whole) {
+                *e = *e & !NO_CACHE | WRITE_THROUGH;
+                pa += span;
+                break;
+            }
+            if *e & HUGE != 0 {
+                // In 512 parts.
+                let Some(p) = phys::alloc() else { return };
+                let (base, mut flags) = (*e & ADDR_MASK & !(span - 1), *e & !ADDR_MASK);
+                if level == 1 {
+                    flags &= !HUGE;
+                }
+                for (i, n) in table(p).iter_mut().enumerate() {
+                    *n = (base + i as u64 * (span >> 9)) | flags;
+                }
+                *e = p | PRESENT | WRITABLE;
+            }
+            t = *e & ADDR_MASK;
+            level -= 1;
+        }
+    }
+    unsafe {
+        core::arch::asm!("wbinvd");
+        arch::wrmsr(MSR_PAT, PAT);
+        flush_all();
+        core::arch::asm!("wbinvd");
+    }
+}
+
+/// Every translation this processor remembers, the global ones too.
+unsafe fn flush_all() {
+    let cr4: u64;
+    core::arch::asm!("mov {}, cr4", out(reg) cr4);
+    core::arch::asm!("mov cr4, {}", in(reg) cr4 & !(1 << 7));
+    arch::write_cr3(arch::read_cr3());
+    core::arch::asm!("mov cr4, {}", in(reg) cr4);
+}
