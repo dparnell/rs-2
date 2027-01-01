@@ -1521,9 +1521,9 @@ Stages:
    the cursor that killed the panel in 0.2 s now does nothing to it in 15.
 
    Run on the laptop: the start at boot, the 96 EUs, the light, the
-   desktop on both screens with the pointer on either. Not yet: maximizing and touch on the lower
-   one (`mainrows=N` on the kernel's command line splits any screen, to
-   try PM's side in an emulator).
+   desktop on both screens with the pointer on either, touch and
+   maximizing on the lower one. (`mainrows=N` on the kernel's command line
+   splits any screen, to try PM's side in an emulator.)
 
    The driver's part is checked without eyes. The pipe has a checksum of what it
    sends (`PIPE_CRC_CTL`): a flip to a copy of the picture gives the same
