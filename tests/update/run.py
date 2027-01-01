@@ -29,7 +29,7 @@ def there(img, path):
 class Vm:
     """One start of the machine; -no-reboot: it ends when rs2 restarts."""
 
-    def __init__(self, d, name, disk=None, cd=None, bios=False):
+    def __init__(self, d, name, disk=None, cd=None, bios=False, more=()):
         self.log = f'{d}/{name}.log'
         if os.path.exists(self.log):
             os.remove(self.log)
@@ -44,7 +44,7 @@ class Vm:
             c += ['-drive', f'format=raw,file={disk}']
         if cd:
             c += ['-cdrom', cd, '-boot', 'd']
-        self.p = subprocess.Popen(c)
+        self.p = subprocess.Popen(c + list(more))
         self.start = time.time()
 
     def text(self):
@@ -95,8 +95,9 @@ def install(iso, layout, d):
     print(f'{layout}: installed in {time.time() - vm.start:.0f} s:', tool('get', img, 'RS2\\VERSION').strip())
 
 
-def serve(iso):
-    """GitHub's list of releases with this ISO, which breaks off once."""
+def serve(iso, rate=None):
+    """GitHub's list of releases with this ISO, which breaks off once (`rate`: at most so
+    many bytes a second)."""
     size = os.path.getsize(iso)
     digest = hashlib.sha256(open(iso, 'rb').read()).hexdigest()
     asked = []
@@ -134,11 +135,27 @@ def serve(iso):
                         b = f.read(min(1 << 20, left))
                         self.wfile.write(b)
                         left -= len(b)
+                        if rate:
+                            time.sleep(len(b) / rate)
 
-    s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, *a):
+            pass  # (The other side went away.)
+
+    s = Server(('127.0.0.1', 0), H)
     port = s.server_address[1]
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return port, asked
+
+
+def disc(iso, d):
+    """A disc with the ISO on it, as a file: too big to be handed over otherwise."""
+    dir_, cd = f'{d}/disc', f'{d}/disc.iso'
+    shutil.rmtree(dir_, ignore_errors=True)
+    os.makedirs(dir_)
+    os.link(iso, f'{dir_}/B.ISO')
+    subprocess.run(['hdiutil', 'makehybrid', '-quiet', '-ov', '-iso', '-joliet', '-o', cd, dir_], check=True)
+    return cd
 
 
 def update(a, d):
@@ -148,13 +165,7 @@ def update(a, d):
         port, asked = serve(a.iso)
         what, cd = f'/FROM:http://10.0.2.2:{port}/releases', None
     else:
-        # The ISO is a file on a disc: too big to be handed over otherwise.
-        disc = f'{d}/disc'
-        shutil.rmtree(disc, ignore_errors=True)
-        os.makedirs(disc)
-        os.link(a.iso, f'{disc}/B.ISO')
-        cd = f'{d}/disc.iso'
-        subprocess.run(['hdiutil', 'makehybrid', '-quiet', '-ov', '-iso', '-joliet', '-o', cd, disc], check=True)
+        cd = disc(a.iso, d)
         what = ('D' if a.layout == 'FAT32' else 'E') + ':\\B.ISO'
     tool('cmdline', img, f'init=OS2\\RS2UPD.EXE -- {what} /YES')
     vm = Vm(d, 'prepare', img, cd, a.bios)
@@ -236,23 +247,24 @@ def update(a, d):
     sys.exit(0 if ok else 1)
 
 
-p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-p.add_argument('what', choices=['install', 'update'])
-p.add_argument('iso')
-p.add_argument('layout', choices=['FAT32', 'HPFS', 'JFS'])
-p.add_argument('--http', action='store_true')
-p.add_argument('--bios', action='store_true')
-p.add_argument('--cuts', type=int, default=0)
-p.add_argument('--span', type=float, default=30, help='cut within this many seconds of the start of the update')
-p.add_argument('--late', action='store_true', help='count --span from 99 percent: the kernel is being replaced')
-p.add_argument('--halfway', metavar='NAME', help='start applying with the kernel under this name only (KERNEL.NEW, KERNEL.OLD)')
-p.add_argument('--seed', type=int, default=1)
-p.add_argument('--size', type=int, default=3072, help='of the disk to install on, in MB')
-p.add_argument('--dir', help='work/update/LAYOUT')
-a = p.parse_args()
-base = os.path.join(ROOT, 'work/update', a.layout)
-d = a.dir or base
-os.makedirs(d, exist_ok=True)
-if d != base and not os.path.exists(f'{d}/base.img'):
-    subprocess.run(['cp', '-c', f'{base}/base.img', f'{d}/base.img'], check=True)
-install(a.iso, a.layout, d) if a.what == 'install' else update(a, d)
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('what', choices=['install', 'update'])
+    p.add_argument('iso')
+    p.add_argument('layout', choices=['FAT32', 'HPFS', 'JFS'])
+    p.add_argument('--http', action='store_true')
+    p.add_argument('--bios', action='store_true')
+    p.add_argument('--cuts', type=int, default=0)
+    p.add_argument('--span', type=float, default=30, help='cut within this many seconds of the start of the update')
+    p.add_argument('--late', action='store_true', help='count --span from 99 percent: the kernel is being replaced')
+    p.add_argument('--halfway', metavar='NAME', help='start applying with the kernel under this name only (KERNEL.NEW, KERNEL.OLD)')
+    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--size', type=int, default=3072, help='of the disk to install on, in MB')
+    p.add_argument('--dir', help='work/update/LAYOUT')
+    a = p.parse_args()
+    base = os.path.join(ROOT, 'work/update', a.layout)
+    d = a.dir or base
+    os.makedirs(d, exist_ok=True)
+    if d != base and not os.path.exists(f'{d}/base.img'):
+        subprocess.run(['cp', '-c', f'{base}/base.img', f'{d}/base.img'], check=True)
+    install(a.iso, a.layout, d) if a.what == 'install' else update(a, d)

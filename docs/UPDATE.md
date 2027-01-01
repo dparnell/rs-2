@@ -1,8 +1,17 @@
 # Updating an installed rs2 from within
 
-`RS2UPD` updates a running installation to the latest release: it downloads
-the release's live ISO, checks it, and has it applied at the next start.
-Starting from the ISO is not needed.
+**Update rs2** in System Setup, or `RS2UPD` at a command prompt, updates a
+running installation to the latest release: it downloads the release's live ISO,
+checks it, and has it applied at the next start. Starting from the ISO is not
+needed.
+
+![The Update rs2 window during a download](images/rs2-update.png)
+
+The window looks for a newer release when it is opened. *Download and prepare*
+can be stopped, by closing the window too, and goes on from there the next time.
+Once the update is prepared, *Restart now* closes all programs (they may ask
+about unsaved work) and restarts; *Cancel the update* deletes it again. *Use an
+ISO file* takes a live ISO that is already there. The command does the same:
 
     RS2UPD              look for a newer release, download and prepare it
     RS2UPD file.iso     prepare the update from a live ISO that is there
@@ -40,6 +49,14 @@ The files of a running system cannot be replaced, so the work is split.
    installed. `APPLY /CHECK` makes sure the ISO is whole and there is room.
 4. `\RS2\UPDATE\READY` is written last: the path of the ISO, and a line
    `DELETE` if the ISO is RS2UPD's own copy. Before that nothing has changed.
+
+**The window** (`OS2\PMUPD.EXE`, `userland/pmupd`) does none of this itself. Each
+step is a run of RS2UPD on a pipe with `/WINDOW`, which adds lines for it:
+`@HERE version`, `@LATEST newer|same|older tag date MB`, `@ISO version`,
+`@STEP text`, `@GET MB of-MB`, `@READY version` and `@ERROR text`. What PMUPD is
+started with is passed on (`PMUPD /FROM:address`). Its object is made once, at
+the first start of an installed system that has the program; the live system
+has Install rs2 instead.
 
 **The kernel**, at the next start, checks the volumes as always, then runs
 `APPLY /BOOT` before any other program if READY is there. `recovery` on the
@@ -92,6 +109,13 @@ updates it, and compares every file with the ISO:
 `--cuts` stops the machine at random moments of the update, `--late` while the
 kernel is being replaced; `--halfway KERNEL.NEW` starts with the kernel under
 that name only; `--bios` starts without UEFI.
+
+`window.py` does the same with the window, by the keyboard, and takes pictures:
+
+    python3 tests/update/window.py work/upd-b.iso JFS release
+
+(`release`, `iso`, `cancel` or `error`; all four passed on 2027-01-01, `release`
+and `error` on JFS, the others on FAT32.)
 
 Passed on 2027-01-01, on FAT32, HPFS and JFS: updates from a file and over
 HTTP, 4 cuts in a row early on, and cuts while the kernel was replaced. On one

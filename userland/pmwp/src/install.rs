@@ -378,6 +378,12 @@ pub fn run() {
         pending.push((b"LaunchPad;WPLaunchPad;<WP_DESKTOP>;UPDATEONLY".to_vec(), b"LPFLOAT=NO;OBJECTID=<WP_LAUNCHPAD>".to_vec()));
         prf_write(HINI_USER, b"PM_Workplace", b"Rs2LaunchPadNoFloat", Some(b"1\0"));
     }
+    // Once: Update rs2 (PMUPD.EXE), on an installed system: the live one
+    // has the installer instead, and its OS2.INI goes onto the disk.
+    if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Update").is_none() && file_exists(&boot(b"?:\\OS2\\PMUPD.EXE")) && !file_exists(&boot(b"?:\\OS2\\PMINSTAL.EXE")) {
+        pending.push((b"Update rs2;WPProgram;<WP_CONFIG>;PRESERVEOLD".to_vec(), b"EXENAME=?:\\OS2\\PMUPD.EXE;PROGTYPE=PM;OBJECTID=<RS2_UPDATE>".to_vec()));
+        prf_write(HINI_USER, b"PM_Workplace", b"Rs2Update", Some(b"1\0"));
+    }
     for k in prf_keys(HINI_USER, APP_OBJECTS) {
         let v = prf_read(HINI_USER, APP_OBJECTS, &k).unwrap_or_default();
         pending.push((k.clone(), v.strip_suffix(&[0]).unwrap_or(&v).to_vec()));

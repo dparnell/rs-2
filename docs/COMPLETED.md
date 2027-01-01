@@ -978,8 +978,8 @@ file (docs/WIN32.md).
   `--restart`;
   PostgreSQL 17 and 18
 - done (2027-01-01): updating to the latest release from within (UPDATE.md):
-  RS2UPD downloads the live ISO, the next start applies it, and goes on with it
-  after a power failure
+  Update rs2 in System Setup, or RS2UPD, downloads the live ISO; the next start
+  applies it, and goes on with it after a power failure
 
 ## LAN requester
 

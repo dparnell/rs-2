@@ -4,3 +4,4 @@ target/
 /iso
 tests/dos/bin/
 tests/bootmgr/bin/
+__pycache__/

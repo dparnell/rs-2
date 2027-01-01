@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use livedisc::{Disc, Source};
@@ -47,12 +48,25 @@ RS2UPD /CANCEL      give up an update that is prepared, or its download
 
 type Res<T> = Result<T, String>;
 
+/// /WINDOW: PMUPD.EXE started it and reads what `tell` writes.
+static WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// A line for PMUPD: `@` and a word, then what goes with it. (A line of its
+/// own: the one before may be unfinished.)
+fn tell(what: &str) {
+    if WINDOW.load(Relaxed) {
+        println!("\n@{what}");
+        let _ = io::stdout().flush();
+    }
+}
+
 fn main() {
     let r = run();
     let _ = io::stdout().flush();
     match r {
         Ok(code) => std::process::exit(code),
         Err(e) => {
+            tell(&format!("ERROR {e}"));
             eprintln!("RS2UPD: {e}");
             std::process::exit(1);
         }
@@ -78,6 +92,7 @@ fn run() -> Res<i32> {
             Some("CANCEL") => o.cancel = true,
             Some("YES" | "Y") => o.yes = true,
             Some("FORCE") => o.force = true,
+            Some("WINDOW") => WINDOW.store(true, Relaxed),
             Some(x) if x.starts_with("FROM:") => o.from = Some(a[6..].to_string()),
             Some("?" | "HELP") => {
                 print!("{HELP}");
@@ -92,6 +107,13 @@ fn run() -> Res<i32> {
         return cancel();
     }
     let here = version();
+    tell(&format!("HERE {here}"));
+    if WINDOW.load(Relaxed) && o.check && o.iso.is_none() && Path::new(READY).exists() {
+        let iso = fs::read_to_string(READY).unwrap_or_default();
+        let v = with_disc(iso.lines().next().unwrap_or("").trim(), |d| Ok(d.version()));
+        tell(&format!("READY {}", v.unwrap_or_default()));
+        return Ok(0);
+    }
     if !o.check {
         // The live system has the installer, which an installed one lacks.
         if Path::new("C:\\OS2\\INSTALL.EXE").exists() {
@@ -105,7 +127,7 @@ fn run() -> Res<i32> {
     println!("This system: {here}");
     let (iso, ours) = match &o.iso {
         Some(p) => {
-            let p = given(p)?;
+            let p = if o.check { (p.clone(), false) } else { given(p)? };
             if !o.check {
                 fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
             }
@@ -114,7 +136,14 @@ fn run() -> Res<i32> {
         None => {
             let r = latest(o.from.as_deref().unwrap_or(RELEASES))?;
             println!("Latest release: {} of {} ({} MB)", r.tag, r.date, r.size >> 20);
-            match release::compare(&here, &r) {
+            let verdict = release::compare(&here, &r);
+            let word = match verdict {
+                Verdict::Newer => "newer",
+                Verdict::Same => "same",
+                Verdict::Older => "older",
+            };
+            tell(&format!("LATEST {word} {} {} {}", r.tag, r.date, r.size >> 20));
+            match verdict {
                 Verdict::Newer => {}
                 Verdict::Same if !o.force => {
                     println!("This system is up to date.");
@@ -139,6 +168,7 @@ fn run() -> Res<i32> {
         }
     };
     let new = with_disc(&iso, |d| Ok(d.version()))?;
+    tell(&format!("ISO {new}"));
     if o.check || o.iso.is_some() {
         println!("The ISO:     {new}");
     }
@@ -148,7 +178,9 @@ fn run() -> Res<i32> {
     if o.iso.is_some() && !ask(&o, "Update to it?") {
         return Ok(0);
     }
+    tell("STEP Preparing the update...");
     prepare(&iso, ours)?;
+    tell(&format!("READY {new}"));
     println!();
     println!("The update is prepared. Shut down and restart the computer to finish it;");
     println!("that takes a few minutes. Until then everything works as before.");
@@ -200,6 +232,7 @@ fn given(path: &str) -> Res<(String, bool)> {
     fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
     room(size)?;
     println!("Copying {p} to drive C:...");
+    tell("STEP Copying the ISO to drive C:...");
     let _ = fs::remove_file(ISO);
     // (Not fs::copy: a file on a CD is read-only, and so would its copy be.)
     let copied = File::open(&p).and_then(|mut from| {
@@ -269,9 +302,10 @@ fn prepare(iso: &str, ours: bool) -> Res<()> {
         // the update, which may just have been replacing the program.
         write(CHKDSK, &d.get("OS2\\CHKDSK.EXE").ok_or("the ISO lacks CHKDSK.EXE")?)
     })?;
-    let ok = Command::new(APPLY).arg("/CHECK").arg(iso).status().map_err(|e| format!("{APPLY}: {e}"))?;
-    if !ok.success() {
-        return Err("the update cannot be done; nothing was changed".into());
+    let r = Command::new(APPLY).arg("/CHECK").arg(iso).output().map_err(|e| format!("{APPLY}: {e}"))?;
+    if !r.status.success() {
+        let why = String::from_utf8_lossy(&r.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(format!("the update cannot be done; nothing was changed. {why}"));
     }
     sync(iso)?;
     // Whole or not there: written under another name.
@@ -337,14 +371,16 @@ fn download(r: &Release) -> Res<()> {
             failures = if have(PART) > before { 1 } else { failures + 1 };
             println!();
             if failures == 5 || e.fatal {
-                return Err(format!("the download stopped: {} (RS2UPD again goes on with it)", e.text));
+                return Err(format!("the download stopped: {} (the next try goes on from there)", e.text));
             }
             println!("{}; trying again...", e.text);
+            tell(&format!("STEP Trying again ({})...", e.text));
             std::thread::sleep(Duration::from_secs(3 * failures));
         }
     }
     println!();
     println!("Checking it...");
+    tell("STEP Checking the download...");
     if checksum(PART)? != r.sha256 {
         let _ = fs::remove_file(PART);
         return Err("the download is damaged: its checksum is not the release's. It is deleted; nothing was changed".into());
@@ -427,6 +463,7 @@ fn fetch(r: &Release, from: u64) -> Result<(), Failure> {
                 shown = at >> 20;
                 print!("\rDownloading: {shown} of {} MB ({}%) ", r.size >> 20, at * 100 / r.size);
                 let _ = io::stdout().flush();
+                tell(&format!("GET {shown} {}", r.size >> 20));
             }
         }
         return f.sync_all().map_err(e);
