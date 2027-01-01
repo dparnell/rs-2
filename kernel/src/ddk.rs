@@ -129,6 +129,7 @@ exports! {
     ddk_acpi_second_screen,
     ddk_probe_later,
     ddk_acpi_try,
+    ddk_card_power,
     ddk_acpi_i2c_hid,
 }
 
@@ -1706,6 +1707,10 @@ extern "C" fn ddk_probe_later() -> bool {
 
 unsafe extern "C" fn ddk_acpi_try(line: *const u8, len: usize) {
     crate::acpipm::try_later(unsafe { text(line, len) });
+}
+
+extern "C" fn ddk_card_power(bus: u8, on: bool) -> bool {
+    crate::acpipm::card_power(bus, on)
 }
 
 extern "C" fn ddk_acpi_second_screen(on: bool) {

@@ -279,6 +279,26 @@ on directly. Not built: HDMI above 340 MHz (4K at 60 Hz without 4:2:0),
 compression, DisplayPort hubs, sound over HDMI, several screens, and
 noticing a monitor attached later: it must be there when rs2 starts.
 
+## When nothing uses it
+
+A card that is on and idle without its driver's power management warms the
+machine. On the ASUS Zenbook UX8402VU (RTX 4050, the screens on the Iris Xe)
+that kept both fans going; measured on 2027-01-02, with rs2 idle:
+
+| | Card on | Card off |
+|---|---|---|
+| Processor's fan | 3800 to 3900 rpm | 2900 rpm after 90 s |
+| Card's fan | 3100 rpm | stopped |
+| Processor package | 7.2 W | 5.1 W |
+| Processor | 51 to 53 degrees | 46 degrees after 90 s |
+
+D3hot alone changed nothing. So without `nvgsp` on the command line, and with
+the screen elsewhere, NVGPU has the card's power cut: `ddk_card_power` turns
+off the power resources of its port's `_PR3`. They come on again, and the
+card's configuration is put back, when NVGPU is unloaded, as it is before a
+restart. `nvpower` on the command line leaves the card on. The fans' speeds
+are ASUS's (`0x00110013`, `0x00110014` through its WMI method, in 100 rpm).
+
 ## Ending it
 
 GSP-RM is firmware that runs on when rs2 is gone. `kmod::before_power_off`

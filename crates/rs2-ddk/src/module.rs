@@ -459,6 +459,12 @@ pub mod acpi {
         unsafe { sys::ddk_acpi_try(line.as_ptr(), line.len()) }
     }
 
+    /// DDK 2.6. Have the power of the card on PCI bus `bus` cut (soon), or
+    /// given back (waits; see `ddk_card_power`).
+    pub fn card_power(bus: u8, on: bool) -> bool {
+        unsafe { sys::ddk_card_power(bus, on) }
+    }
+
     /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
     /// built-in screen on or off. Does not wait.
     pub fn second_screen(on: bool) {

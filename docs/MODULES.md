@@ -1364,6 +1364,9 @@ DDK 2.6 adds what that needs, for screens one above the other:
 - `ddk_acpi_try` (`rs2_ddk::acpi::try_method`): calls an ACPI method and logs
   what it returns, for writing drivers. `ACPITRY.KMD` (`modules/acpitry`, not
   on the live image) does it from a command line, and reads device registers.
+- `ddk_card_power` (`rs2_ddk::acpi::card_power`): the power of the card on a
+  PCI bus off and on again, through the `_PR3` of its port (a laptop's second
+  GPU). NVGPU has it cut when nothing uses the card.
 - `ddk_probe_later` (`rs2_ddk::kernel::probe_later`): a boot module's probe
   runs with the clock standing still and nothing able to sleep. One that
   needs them asks for a second call, before PM and the network start.

@@ -1488,8 +1488,8 @@ Stages:
    by how busy the engine is. The GPU sleeps (RC6) two ticks after the
    last work, 480 of 500 idle ms. Of 131 registers checked only 0xe18c
    (SAMPLER_MODE) does not survive that; it is written again at each wake.
-5. **Display** (written, 2027-01-01; the driver's part checked on the
-   Zenbook, not yet seen by a person). `kms.rs` and
+5. **Display** (done, 2027-01-02; the user has seen the desktop go on
+   on the Zenbook's lower screen). `kms.rs` and
    `lower.rs`, for the DDK's display class:
    - Page flips for full-screen programs, at the next vertical blank.
    - A hardware cursor, which takes 32 blocks of plane 1's share of the
@@ -1511,10 +1511,19 @@ Stages:
    kernel's ACPI thread asks the firmware for the light, by ASUS's WMI
    method (devices 0x50031 and 0x50032, as Linux's asus-wmi does).
 
-   Not yet run on the laptop: the driver starting at boot, the 96-EU
-   topology, windows and touch per screen, and the light. They need DDK
-   2.6's kernel, which has only run in QEMU (`mainrows=N` on its command
-   line splits any screen, to try PM's side).
+   A cursor must not be enabled on a pipe it does not touch. One that
+   was, above or below the lower panel, made that pipe run out of data
+   (`PIPE_STATUS` bit 31) within moments; the panel showed lines, then
+   dropped its hot plug line and stayed dark. The firmware still says it is
+   on, so the driver turns its power off and on when it finds one like
+   that. `KMOD LOAD C:\XEGFX.KMD /STRESS` moves cursors on, over and
+   between the screens for 45 seconds and logs the first lack of data;
+   the cursor that killed the panel in 0.2 s now does nothing to it in 15.
+
+   Run on the laptop: the start at boot, the 96 EUs, the light, the
+   desktop on both screens. Not yet: maximizing and touch on the lower
+   one (`mainrows=N` on the kernel's command line splits any screen, to
+   try PM's side in an emulator).
 
    The driver's part is checked without eyes. The pipe has a checksum of what it
    sends (`PIPE_CRC_CTL`): a flip to a copy of the picture gives the same

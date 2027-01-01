@@ -473,8 +473,8 @@ fn power_up(it: &mut Aml, dev: &str) {
     if it.exists(&needs) {
         for r in it.eval(&needs, vec![]).ok().and_then(|o| o.elements()).unwrap_or_default() {
             if let Obj::NameRef(p) = r {
-                if let Err(e) = it.eval(&format!("{p}._ON"), vec![]) {
-                    crate::println!("acpi: {p}._ON: {e:?}");
+                if let Err(e) = it.eval(&format!("{p}._ON_"), vec![]) {
+                    crate::println!("acpi: {p}._ON_: {e:?}");
                 }
             }
         }
@@ -745,6 +745,152 @@ impl Asus {
     }
 }
 
+/// A card in a slot whose power the firmware can cut (`_PR3` of its port).
+#[derive(Default)]
+struct Card {
+    /// What was asked for, and how it is.
+    want_off: bool,
+    off: bool,
+    /// The ACPI thread is at it.
+    busy: bool,
+    /// Each function's configuration space, from before.
+    saved: Vec<(u8, [u32; 64])>,
+}
+
+/// By bus number.
+static CARDS: SpinLock<BTreeMap<u8, Card>> = SpinLock::new(BTreeMap::new());
+
+/// Have the power of the card on `bus` cut (the ACPI thread does, within a
+/// second), or given back: that is waited for, and false if it fails.
+pub fn card_power(bus: u8, on: bool) -> bool {
+    {
+        let mut all = CARDS.lock();
+        if !on {
+            all.entry(bus).or_default().want_off = true;
+            return true;
+        }
+        match all.get_mut(&bus) {
+            Some(c) => c.want_off = false,
+            None => return true,
+        }
+    }
+    for _ in 0..100 {
+        if CARDS.lock().get(&bus).is_none_or(|c| !c.off && !c.busy) {
+            return true;
+        }
+        crate::task::sched::sleep_ms(50);
+    }
+    false
+}
+
+/// What was asked of the cards' power.
+fn cards(it: &mut Aml) {
+    loop {
+        let (bus, off, saved) = {
+            let mut all = CARDS.lock();
+            let Some((&bus, c)) = all.iter_mut().find(|(_, c)| c.want_off != c.off) else { return };
+            c.busy = true;
+            (bus, c.want_off, core::mem::take(&mut c.saved))
+        };
+        let done = if off { card_off(it, bus) } else { card_on(it, bus, &saved).map(|_| Vec::new()) };
+        let mut all = CARDS.lock();
+        let Some(c) = all.get_mut(&bus) else { return };
+        c.busy = false;
+        match done {
+            Ok(v) => (c.off, c.saved) = (off, v),
+            Err(e) => {
+                // Not tried again until somebody asks.
+                (c.want_off, c.saved) = (c.off, saved);
+                crate::println!("acpi: the card on bus {bus}: its power stays {}: {e}", if off { "on" } else { "off" });
+            }
+        }
+    }
+}
+
+/// The power resources of the slot with `bus` behind it: the `_PR3` of a
+/// port on the root's own bus.
+fn slot_power(it: &mut Aml, bus: u8) -> Result<Vec<String>, &'static str> {
+    use crate::drivers::pci;
+    let port = (0..32u8).flat_map(|d| (0..8u8).map(move |f| (d, f))).find(|&(d, f)| {
+        let class = pci::read32(0, d, f, 8);
+        class >> 16 == 0x0604 && pci::read32(0, d, f, 0x18) >> 8 & 0xff == bus as u32
+    });
+    let (d, f) = port.ok_or("no port on bus 0 leads to it")?;
+    let ports: Vec<String> = it.paths().filter_map(|(p, _)| p.strip_suffix("._PR3").map(String::from)).collect();
+    let path = ports.into_iter().find(|p| {
+        let root = p.rsplit_once('.').is_some_and(|(up, _)| it.ids(up).iter().any(|i| i == "PNP0A03" || i == "PNP0A08"));
+        root && it.eval_int(&format!("{p}._ADR"), vec![]).ok() == Some((d as u64) << 16 | f as u64)
+    });
+    let path = path.ok_or("the firmware cannot cut its port's power")?;
+    let list = it.eval(&format!("{path}._PR3"), vec![]).ok().and_then(|o| o.elements()).unwrap_or_default();
+    let list: Vec<String> = list.into_iter().filter_map(|o| if let Obj::NameRef(p) = o { Some(p) } else { None }).collect();
+    if list.is_empty() { Err("the firmware names no power for its port") } else { Ok(list) }
+}
+
+fn card_off(it: &mut Aml, bus: u8) -> Result<Vec<(u8, [u32; 64])>, &'static str> {
+    use crate::drivers::pci;
+    let power = slot_power(it, bus)?;
+    let all: Vec<pci::Device> = pci::enumerate().into_iter().filter(|d| d.bus == bus).collect();
+    if all.is_empty() {
+        return Err("it is not there");
+    }
+    // A function that reads or writes memory has a driver.
+    if all.iter().any(|d| d.dev != 0 || d.read(4) & 4 != 0) {
+        return Err("it is in use");
+    }
+    let saved = all.iter().map(|d| (d.func, core::array::from_fn(|i| d.read(i as u8 * 4)))).collect();
+    for d in &all {
+        if let Some(pm) = d.find_cap(1) {
+            d.write16(pm + 4, d.read16(pm + 4) | 3);
+        }
+    }
+    crate::task::sched::sleep_ms(10);
+    for p in &power {
+        it.eval(&format!("{p}._OFF"), vec![]).map_err(|_| "its power resource's _OFF failed")?;
+    }
+    crate::println!("acpi: the card on bus {bus} ({:04x}:{:04x}) is not used: its power is off ({})", all[0].vendor, all[0].device, power.join(" "));
+    Ok(saved)
+}
+
+fn card_on(it: &mut Aml, bus: u8, saved: &[(u8, [u32; 64])]) -> Result<(), &'static str> {
+    use crate::drivers::pci;
+    for p in &slot_power(it, bus)? {
+        it.eval(&format!("{p}._ON_"), vec![]).map_err(|_| "its power resource's _ON failed")?;
+    }
+    crate::task::sched::sleep_ms(100);
+    for (func, was) in saved {
+        let read = |r: u8| pci::read32(bus, 0, *func, r);
+        let mut left = 100;
+        while read(0) != was[0] {
+            left -= 1;
+            if left == 0 {
+                return Err("it does not come back");
+            }
+            crate::task::sched::sleep_ms(10);
+        }
+        // Its addresses, the PCI Express controls, and the decoding last.
+        for r in (0x0c..0x40u8).step_by(4) {
+            pci::write32(bus, 0, *func, r, was[r as usize / 4]);
+        }
+        let mut cap = was[0x34 / 4] as u8 & 0xfc;
+        for _ in 0..48 {
+            if cap < 0x40 {
+                break;
+            }
+            let v = was[cap as usize / 4];
+            if v & 0xff == 0x10 && cap <= 0xd0 {
+                for r in [8, 0x10, 0x28] {
+                    pci::write32(bus, 0, *func, cap + r, was[(cap + r) as usize / 4] & 0xffff);
+                }
+            }
+            cap = (v >> 8) as u8 & 0xfc;
+        }
+        pci::write32(bus, 0, *func, 4, was[1] & 0xffff);
+    }
+    crate::println!("acpi: the card on bus {bus} has its power back");
+    Ok(())
+}
+
 fn run() {
     let Some(info) = crate::acpi::info() else { return };
     let t0 = crate::rtc::mono_ms();
@@ -811,6 +957,7 @@ fn run() {
             (0, _) | (_, None) => {}
             (v, Some(a)) => a.light(&mut it, v == 2),
         }
+        cards(&mut it);
         let tries = core::mem::take(&mut *TRIES.lock());
         for t in &tries {
             try_now(&mut it, t);

@@ -13,6 +13,9 @@
 //! screen is this card's, or with `nvdisplay`; `nvdisplay=1920x1080` sends
 //! that to the HDMI output with no monitor there, for tests.
 //!
+//! Without `nvgsp` nothing uses the card, and where the firmware can cut
+//! its power it does ([`rest`]), unless `nvpower` is on the command line.
+//!
 //! `nvgputest` runs the same code on two made-up cards in memory when the
 //! module loads (no emulator has one of these GPUs); with `nvgsp` the first
 //! is started too, which must fail in good order. `nonvgpu` on the kernel
@@ -30,6 +33,7 @@ mod trial;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use nvhw::chip::{self, BootPath, Family};
 use nvhw::vbios::{self, Vbios};
@@ -147,12 +151,49 @@ fn probe(d: &pci::Device) -> bool {
     }
     if known && rs2_ddk::kernel::cmdline_has("nvgsp") {
         start(d, name, io);
+    } else if known && !rs2_ddk::kernel::cmdline_has("nvpower") {
+        rest(d, &name);
     }
     known
 }
 
-/// GSP-RM's thread ends it when it is told to end itself.
-fn exit() {}
+/// The bus of a card whose power was asked to be cut, plus one.
+static RESTING: AtomicU32 = AtomicU32::new(0);
+
+/// Nothing uses the card: its power off where the firmware can do that (a
+/// laptop), or it warms the machine and keeps the fans going. Not if the
+/// screen is on it.
+fn rest(d: &pci::Device, name: &str) {
+    let Some(fb) = rs2_ddk::kernel::framebuffer() else { return };
+    // BAR 1 is at most its video memory rounded up; BAR 3 comes behind it.
+    let (from, to) = (d.bar(1), d.bar(1) + (64 << 30));
+    let to = if d.bar(3) > from { d.bar(3) } else { to };
+    if (from..to).contains(&fb.base) || (d.bar(3)..d.bar(3) + (64 << 20)).contains(&fb.base) {
+        return log!("nvgpu {name}: the screen is on this card, which stays on");
+    }
+    // Its picture and its sound (which HDA leaves alone) do nothing; the
+    // kernel refuses if anything else on the card still does, such as USB.
+    for func in 0..8 {
+        let f = pci::Device(rs2_ddk::PciDevice { func, ..d.0 });
+        let class = f.read(8) >> 24;
+        if f.read16(0) == 0x10de && (class == 3 || class == 4) {
+            f.write16(4, f.read16(4) & !4);
+        }
+    }
+    RESTING.store(d.bus as u32 + 1, Ordering::Release);
+    rs2_ddk::acpi::card_power(d.bus, false);
+}
+
+/// GSP-RM's thread ends it when it is told to end itself. A card without
+/// power gets it back: the next driver, or the firmware at a restart, looks
+/// for it.
+fn exit() {
+    if let Some(bus) = RESTING.swap(0, Ordering::AcqRel).checked_sub(1) {
+        if !rs2_ddk::acpi::card_power(bus as u8, true) {
+            log!("nvgpu: the card on bus {bus} did not come back");
+        }
+    }
+}
 
 /// GSP-RM, on its own thread: the firmware files come later than this.
 fn start(d: &pci::Device, name: String, io: Mmio) {

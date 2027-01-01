@@ -1581,6 +1581,13 @@ api! {
     /// `[1;2;3]`; `NAME*` lists the objects with NAME in their path), and
     /// log what it returns. Does not wait.
     fn ddk_acpi_try(line: *const u8, len: usize);
+    /// DDK 2.6. Have the power of the card on PCI bus `bus` cut, where the
+    /// firmware can (a laptop's second GPU), or given back. Off: done within
+    /// a second, by the ACPI thread, unless one of the card's functions is a
+    /// bus master; the card is then gone from the bus. Does not wait, always
+    /// true. On: with its configuration space as it was; waits, threads
+    /// only; false if it does not come back.
+    fn ddk_card_power(bus: u8, on: bool) -> bool;
     /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
     /// built-in screen on or off, where that is its business (ASUS); done
     /// within a second, by the ACPI thread. Does not wait.
