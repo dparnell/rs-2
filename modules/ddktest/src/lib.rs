@@ -629,8 +629,16 @@ const HOST_IP: [u8; 4] = [10, 77, 0, 1];
 const PASSPHRASE: &[u8] = b"rs2 test key";
 const RSN_IE: [u8; 22] = [48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
 
-/// BSSID, SSID, channel, signal, WPA2.
-const SIM_NETS: [([u8; 6], &[u8], u8, i8, bool); 3] = [
+const SILENT: [u8; 6] = [0x02, 0, 0, 0, 1, 1];
+
+/// BSSID, SSID, channel, signal, WPA2. RS2-STEER's access point at 2.4 GHz
+/// never answers (the kernel is to try the other one at once); RS2-BOTH is
+/// to be joined at 5 GHz although that signal is weaker.
+const SIM_NETS: [([u8; 6], &[u8], u8, i8, bool); 7] = [
+    (SILENT, b"RS2-STEER", 1, -30, false),
+    ([0x02, 0, 0, 0, 1, 44], b"RS2-STEER", 44, -60, false),
+    ([0x02, 0, 0, 0, 2, 1], b"RS2-BOTH", 1, -45, false),
+    ([0x02, 0, 0, 0, 2, 40], b"RS2-BOTH", 40, -60, false),
     ([0x02, 0, 0, 0, 0, 6], b"RS2-OPEN", 6, -48, false),
     ([0x02, 0, 0, 0, 0, 36], b"RS2-WPA2", 36, -61, true),
     ([0x02, 0, 0, 0, 0, 11], b"RS2-REFUSE", 11, -70, true),
@@ -762,6 +770,10 @@ impl rs2_ddk::wlan::Wlan for SimWifi {
         let Some(&(bssid, ssid, _, _, wpa2)) = net.filter(|n| bss.capability == 1 | (n.4 as u16) << 4 && bss.beacon_interval == 100) else {
             return Err(rs2_ddk::wlan::Error::Failed("the network came back changed".into()));
         };
+        if bssid == SILENT {
+            time::sleep_ms(300);
+            return Err(rs2_ddk::wlan::Error::Timeout("authentication".into()));
+        }
         if ssid == b"RS2-REFUSE" {
             return Err(rs2_ddk::wlan::Error::Refused("ASSOCIATE".into(), 0x11));
         }

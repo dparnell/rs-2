@@ -237,7 +237,7 @@ fn connect(ssid: &str, pass: Option<&str>) -> u32 {
             let f = |k: &str| field(&t, k).unwrap_or("?").to_string();
             outln(&alloc::format!("Frames: {} received, {} sent, {} sent back by the chip, {} dropped", f("rx_frames"), f("tx_frames"), f("tx_done"), f("tx_dropped")));
             outln("What happened (seconds since boot):");
-            for l in t.lines().filter_map(|l| l.strip_prefix("log=")).filter(|l| l.contains("wlan") || l.contains("88W8897")).collect::<Vec<_>>().iter().rev().take(14).rev() {
+            for l in t.lines().filter_map(|l| l.strip_prefix("log=")).filter(|l| l.contains("wlan") || l.contains("88W8897") || l.contains("AX211")).collect::<Vec<_>>().iter().rev().take(14).rev() {
                 outln(&alloc::format!("  {l}"));
             }
             outln("(rs2 keeps trying; WIFI STATUS shows how it goes, WIFI DISCONNECT stops it)");

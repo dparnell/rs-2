@@ -221,6 +221,9 @@ struct Conn {
     target: Option<Profile>,
     /// Do not join anything (WIFI DISCONNECT) until asked.
     off: bool,
+    /// Counts WIFI CONNECT and DISCONNECT: a join that was under way when
+    /// one came does not count any more.
+    asked: u32,
     bss: Option<Bss>,
     supp: Option<Supplicant>,
     gtk_set: bool,
@@ -282,6 +285,7 @@ pub fn register(drv: Arc<dyn WlanDriver>) {
             link: Link::Idle,
             target: None,
             off: false,
+            asked: 0,
             bss: None,
             supp: None,
             gtk_set: false,
@@ -602,7 +606,7 @@ fn wanted(c: &Conn, results: &[Bss]) -> Option<Profile> {
 
 fn step(i: usize, a: &Arc<Adapter>) {
     let now = crate::irq::uptime_ms();
-    let profile = {
+    let (profile, asked) = {
         let mut c = a.conn.lock();
         if let Link::Handshake(since) = c.link {
             if now - since > 10_000 {
@@ -620,7 +624,7 @@ fn step(i: usize, a: &Arc<Adapter>) {
         match wanted(&c, &results) {
             Some(p) => {
                 c.link = Link::Associating;
-                p
+                (p, c.asked)
             }
             None => {
                 c.next_try = now + 10_000;
@@ -628,13 +632,20 @@ fn step(i: usize, a: &Arc<Adapter>) {
             }
         }
     };
-    let r = join(i, a, &profile);
+    let r = join(i, a, &profile, asked);
     let mut c = a.conn.lock();
     match r {
         Ok(()) => {}
+        Err((e, _)) if c.asked != asked => crate::wlog!("wlan{i}: {} given up for a newer request ({e})", wlan::ie::ssid_text(&profile.ssid)),
         Err((e, others)) => {
             crate::wlog!("wlan{i}: cannot join {}: {e}{}", wlan::ie::ssid_text(&profile.ssid), if others { "; trying another access point" } else { "" });
-            lost(a, &mut c, e, if others { 100 } else { 5000 });
+            if others {
+                // Not an error to report yet.
+                c.link = Link::Idle;
+                c.next_try = crate::irq::uptime_ms() + 100;
+            } else {
+                lost(a, &mut c, e, 5000);
+            }
         }
     }
 }
@@ -708,12 +719,12 @@ fn preference(b: &Bss) -> i32 {
 /// Scan, pick the best access point of `p`'s network, associate, and set
 /// up the handshake. Errors are described for WIFI STATUS; with whether
 /// another access point of the network is to be tried at once.
-fn join(i: usize, a: &Arc<Adapter>, p: &Profile) -> Result<(), (String, bool)> {
+fn join(i: usize, a: &Arc<Adapter>, p: &Profile, asked: u32) -> Result<(), (String, bool)> {
     let mut others = false;
-    join_best(i, a, p, &mut others).map_err(|e| (e, others))
+    join_best(i, a, p, asked, &mut others).map_err(|e| (e, others))
 }
 
-fn join_best(i: usize, a: &Arc<Adapter>, p: &Profile, others: &mut bool) -> Result<(), String> {
+fn join_best(i: usize, a: &Arc<Adapter>, p: &Profile, asked: u32, others: &mut bool) -> Result<(), String> {
     let name = wlan::ie::ssid_text(&p.ssid);
     let found = scan(i, &ScanRequest { ssid: p.ssid.clone() }).map_err(|e| alloc::format!("scan: {e}"))?;
     let bss = found
@@ -765,6 +776,11 @@ fn join_best(i: usize, a: &Arc<Adapter>, p: &Profile, others: &mut bool) -> Resu
         })?
     };
     let mut c = a.conn.lock();
+    if c.asked != asked {
+        drop(c);
+        a.drv.disconnect();
+        return Err("joined too late".into());
+    }
     c.bss = Some(bss.clone());
     c.gtk_set = false;
     match (rsn, pmk) {
@@ -886,6 +902,7 @@ pub fn connect(i: usize, ssid: &[u8], passphrase: Option<&str>) -> Result<(), Wl
     }
     let was = {
         let mut c = a.conn.lock();
+        c.asked = c.asked.wrapping_add(1);
         c.target = Some(p);
         c.off = false;
         c.failures = 0;
@@ -911,6 +928,7 @@ pub fn disconnect(i: usize) -> Result<(), WlanError> {
     let a = adapter(i).ok_or(WlanError::NotReady)?;
     {
         let mut c = a.conn.lock();
+        c.asked = c.asked.wrapping_add(1);
         c.off = true;
         c.target = None;
         c.link = Link::Idle;

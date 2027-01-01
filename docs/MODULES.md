@@ -820,7 +820,9 @@ interrupts and turns bus mastering off.
 DDKTEST's `/WLAN` argument (or `ddktest=wlan` on the kernel command
 line, for the boot module) registers a simulated chip: its `start` reads
 `C:\CONFIG.SYS` as firmware, its scan finds RS2-OPEN (open, channel 6),
-RS2-WPA2 (passphrase `rs2 test key`) and RS2-REFUSE, which refuses it. It
+RS2-WPA2 (passphrase `rs2 test key`), RS2-REFUSE, which refuses it, and two
+networks with an access point on each band: RS2-STEER, whose one at 2.4 GHz
+never answers, and RS2-BOTH. It
 checks that the network came back as it was found. The WPA2 one has an
 access point (`wlan::ap`) that does the 4-way handshake and compares the
 keys the chip is given. Behind both is a host 10.77.0.1 that answers ARP

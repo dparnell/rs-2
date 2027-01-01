@@ -481,7 +481,7 @@ fn refresh() {
         }
     }
     if !st.present {
-        say("This computer has no WiFi adapter that rs2 can drive (rs2 drives the Marvell 88W8897 of the Surface Pro 4).");
+        say("This computer has no WiFi adapter that rs2 can drive (rs2 drives the Marvell 88W8897 of the Surface Pro 4 and the Intel AX211).");
     }
     let note = a.note.clone();
     set_item_text(dlg, ID_NOTE, &bytes(&note));
