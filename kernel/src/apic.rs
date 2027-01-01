@@ -256,8 +256,122 @@ pub fn route_gsi(gsi: u32, vector: u8, level: bool, active_low: bool, masked: bo
     true
 }
 
+/// How long the timer is measured.
+const MS: u32 = 50;
+
+/// The LAPIC timer's and the time-stamp counter's counts in [`MS`]
+/// milliseconds, and the clock they were timed by: the PIT or, on PCs where
+/// it stands still (recent Intel laptops switch its clock off), the ACPI
+/// power management timer or the rate CPUID gives. `nopit` on the kernel
+/// command line leaves the PIT out.
+fn calibrate() -> (u32, u64, &'static str) {
+    if !crate::boot_info().cmdline().split_whitespace().any(|w| w == "nopit") {
+        if let Some((l, t)) = by_pit() {
+            return (l, t, "the PIT");
+        }
+        crate::println!("apic: the PIT does not count");
+    }
+    if let Some((l, t)) = by_pm_timer() {
+        return (l, t, "the ACPI timer");
+    }
+    crate::println!("apic: no ACPI timer that counts");
+    let (rate, name) = match cpuid_tsc_per_ms() {
+        Some(r) => (r, "CPUID's rate"),
+        // Wrong, but the machine runs.
+        None => (2_000_000, "a guess: 2 GHz"),
+    };
+    let t0 = start_count();
+    while crate::arch::rdtsc().wrapping_sub(t0) < rate * MS as u64 {
+        core::hint::spin_loop();
+    }
+    let (l, t) = counted(t0);
+    (l, t, name)
+}
+
+fn start_count() -> u64 {
+    lapic_write(0x380, 0xffff_ffff);
+    crate::arch::rdtsc()
+}
+
+fn counted(tsc0: u64) -> (u32, u64) {
+    (0xffff_ffff - lapic_read(0x390), crate::arch::rdtsc().wrapping_sub(tsc0))
+}
+
+/// By the PIT's channel 2, polled (counting PIT interrupts is not reliable:
+/// under emulation they can arrive late, and the timer then ran 1.5 times
+/// slow under QEMU). `None` if it does not count.
+fn by_pit() -> Option<(u32, u64)> {
+    unsafe fn counter() -> u16 {
+        outb(0x43, 0x80); // latch channel 2
+        let lo = inb(0x42) as u16;
+        (inb(0x42) as u16) << 8 | lo
+    }
+    unsafe {
+        // Gate low (speaker off), channel 2 mode 0, the count for 50 ms.
+        let p61 = inb(0x61) & !0x03;
+        outb(0x61, p61);
+        outb(0x43, 0xb0);
+        let count = (1_193_182 * MS / 1000) as u16;
+        outb(0x42, count as u8);
+        outb(0x42, (count >> 8) as u8);
+        // Gate high starts the count; OUT (bit 5) rises at zero.
+        outb(0x61, p61 | 0x01);
+        let t0 = start_count();
+        let first = counter();
+        // (Each look takes microseconds.)
+        let mut ok = (0..1000).any(|_| counter() != first);
+        let mut spins = 0u32;
+        while ok && inb(0x61) & 0x20 == 0 {
+            spins += 1;
+            ok = spins < 20_000_000;
+            core::hint::spin_loop();
+        }
+        let r = counted(t0);
+        outb(0x61, p61);
+        ok.then_some(r)
+    }
+}
+
+/// By the ACPI power management timer: 3.579545 MHz, 24 bits at least.
+fn by_pm_timer() -> Option<(u32, u64)> {
+    let port = crate::acpi::info()?.pm_timer as u16;
+    if port == 0 {
+        return None;
+    }
+    let read = || unsafe { crate::arch::inl(port) } & 0xff_ffff;
+    let first = read();
+    if !(0..1000).any(|_| read() != first) {
+        return None;
+    }
+    let p0 = read();
+    let t0 = start_count();
+    let mut spins = 0u32;
+    while read().wrapping_sub(p0) & 0xff_ffff < 3_579_545 / 1000 * MS + 545 * MS / 1000 {
+        spins += 1;
+        if spins == 20_000_000 {
+            return None;
+        }
+        core::hint::spin_loop();
+    }
+    Some(counted(t0))
+}
+
+/// The time-stamp counter's rate as the processor states it: the crystal's
+/// times their ratio (leaf 15h), or its base frequency (16h).
+fn cpuid_tsc_per_ms() -> Option<u64> {
+    let max = crate::arch::cpuid(0, 0).0;
+    if max >= 0x15 {
+        let (den, num, hz, _) = crate::arch::cpuid(0x15, 0);
+        if den != 0 && num != 0 && hz != 0 {
+            return Some(hz as u64 * num as u64 / den as u64 / 1000);
+        }
+    }
+    let mhz = if max >= 0x16 { crate::arch::cpuid(0x16, 0).0 & 0xffff } else { 0 };
+    (mhz != 0).then_some(mhz as u64 * 1000)
+}
+
 /// Switch from the PICs to the APICs. The PIT keeps ticking through the
-/// PIC until the LAPIC timer is calibrated against it.
+/// PIC (where it runs at all) until the LAPIC timer has been measured.
 pub fn init() -> bool {
     let Some(info) = crate::acpi::info() else { return false };
     if info.lapic == 0 || info.ioapics.is_empty() {
@@ -275,36 +389,12 @@ pub fn init() -> bool {
     // Enable the LAPIC.
     lapic_write(0x80, 0);
     lapic_write(0xf0, 0x100 | SPURIOUS as u32);
-    // Calibrate the timer: count down during 50 ms timed by the PIT's
-    // channel 2, polled (counting PIT interrupts is not reliable: under
-    // emulation they can arrive late, and the timer then ran 1.5 times
-    // slow under QEMU).
+    crate::bootdiag::note(format_args!("apic: on, measuring its timer"));
     lapic_write(0x3e0, 0x3); // divide by 16
     lapic_write(0x320, 1 << 16); // masked, one shot
-    const MS: u32 = 50;
-    let elapsed = unsafe {
-        // Gate low (speaker off), channel 2 mode 0, the count for 50 ms.
-        let p61 = inb(0x61) & !0x03;
-        outb(0x61, p61);
-        outb(0x43, 0xb0);
-        let count = (1_193_182 * MS / 1000) as u16;
-        outb(0x42, count as u8);
-        outb(0x42, (count >> 8) as u8);
-        // Gate high starts the count; OUT (bit 5) rises at zero.
-        outb(0x61, p61 | 0x01);
-        lapic_write(0x380, 0xffff_ffff);
-        let tsc0 = crate::arch::rdtsc();
-        let mut spins = 0u64;
-        while inb(0x61) & 0x20 == 0 && spins < 200_000_000 {
-            spins += 1;
-            core::hint::spin_loop();
-        }
-        let e = 0xffff_ffff - lapic_read(0x390);
-        // The time-stamp counter's rate too: the system clock counts with it.
-        crate::rtc::set_tsc_rate(crate::arch::rdtsc().wrapping_sub(tsc0) / MS as u64);
-        outb(0x61, p61);
-        e
-    };
+    let (elapsed, tsc, clock) = calibrate();
+    // The time-stamp counter's rate too: the system clock counts with it.
+    crate::rtc::set_tsc_rate(tsc / MS as u64);
     let per_tick = elapsed / MS;
     // Retire the PICs.
     crate::arch::disable_interrupts();
@@ -322,7 +412,7 @@ pub fn init() -> bool {
     }
     crate::arch::enable_interrupts();
     crate::println!(
-        "apic: {} mode, lapic timer {} counts/tick, ioapic {} inputs",
+        "apic: {} mode, lapic timer {} counts/tick (measured with {clock}), ioapic {} inputs",
         if x2apic() { "x2APIC" } else { "xAPIC" },
         per_tick,
         max + 1

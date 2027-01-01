@@ -35,6 +35,8 @@ pub struct Info {
     /// Reset register (I/O port) and value, if supported.
     pub reset: Option<(u64, u8, u8)>,
     pub sci_irq: u16,
+    /// The power management timer's I/O port (0: none).
+    pub pm_timer: u32,
     /// PCI Express configuration space (base, first bus, last bus).
     pub ecam: Option<(u64, u8, u8)>,
     /// AML definition blocks (DSDT first, then SSDTs): physical address
@@ -210,6 +212,7 @@ fn parse_fadt(t: u64, info: &mut Info) {
         info.sci_irq = u16_at(t + 46);
         info.pm1a_cnt = u32_at(t + 64);
         info.pm1b_cnt = u32_at(t + 68);
+        info.pm_timer = u32_at(t + 76);
         if len >= 129 && u32_at(t + 112) & (1 << 10) != 0 {
             // RESET_REG: Generic Address Structure (space, width, offset,
             // access size, address).

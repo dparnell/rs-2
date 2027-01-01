@@ -389,8 +389,14 @@ Boot stick ([SECURE-BOOT.md](SECURE-BOOT.md)), 2027-01-01:
   PC stopped at the card's HDMI sound, 01:00.1: the last line was `bootdiag:
   pci 01:00.1 class 040300`. HDA.KMD now leaves the sound function of a
   graphics card alone; it has no use for it anyway. In the virtual machines
-  the same function had been started by Linux before. Whether the PC gets
-  further with this is not known yet.
+  the same function had been started by Linux before. With this the
+  PC gets past it.
+- Second start: all drivers ran and the stick's drives were mounted; the last
+  line was `bootdiag: 20 interrupts on`. Next the kernel measured the local
+  APIC's timer with the PIT, which recent Intel laptops may have switched off.
+  It now notices a PIT that stands still and uses the ACPI timer, or the rate
+  CPUID gives (`kernel/src/apic.rs`). Checked in QEMU with `-machine pit=off`;
+  not yet on this PC.
 
 ## Testing
 
