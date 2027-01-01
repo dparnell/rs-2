@@ -98,6 +98,16 @@ impl Event {
         }
     }
 
+    /// Give the DDK events back before the module goes; no one waits.
+    #[allow(dead_code)]
+    pub fn close(&self) {
+        self.armed.store(false, Ordering::Release);
+        let pool = core::mem::take(&mut *self.pool.lock());
+        for e in pool {
+            drop(unsafe { Box::from_raw(e as *mut rs2_ddk::Event) });
+        }
+    }
+
     fn take(&self) -> Option<usize> {
         if let Some(e) = self.pool.lock().pop() {
             return Some(e);

@@ -1420,7 +1420,7 @@ Stages:
    looks at the chip and changes nothing lasting. With `/START` it takes
    forcewake (render, GT), programs PAT, MOCS and the workarounds of
    Alder Lake-P, starts the render engine with execlists and runs a
-   self-test. It polls; there are no interrupts yet. `KMOD UNLOAD` resets
+   self-test. `KMOD UNLOAD` resets
    the engine and puts the global GTT's entries back.
    On the Zenbook all of it passes: an empty request, a store through the
    global GTT, a batch in an address space of its own, 1000 requests in
@@ -1429,7 +1429,7 @@ Stages:
 
    What the chip showed:
    - The firmware's framebuffer is GTT pages 0-0x4000 (64 MB of stolen
-     memory at 0x64800000), one run. Half of the GTT's other entries have
+     memory at 0x64800000), one run. Half of all the GTT's entries have
      the present bit set, left over. The driver uses 16 MB at 3 GB.
    - The first entry of the context status buffer does not always reach
      the status page (i915: HSDES 22011327657). The driver then reads the
@@ -1440,9 +1440,36 @@ Stages:
      (1150 MHz was the most seen).
    - MISCCPCTL (0x9424) reads 0xfffffffe and does not take
      Wa_14015795083. i915 expects that where the firmware locked it.
-2. **Interrupts and requests**: Gen11's interrupt banks (by MSI), waiting
-   without polling, the workarounds read back after each reset, and the
-   Gen9 driver's self-tests for memory.
+2. **Interrupts and requests** (done, 2027-01-01). Gen11's interrupt
+   banks (master register, bank, selector, identity) by MSI, for the
+   render engine only: user interrupt, context switch, and the engine's
+   report of an invalid instruction. Everyone else's interrupts, the
+   display's included, are off. A thread that waits sleeps until the
+   interrupt. Requests go to the engine one at a time, from any number of
+   threads. A request that does not end in time, or has a command the
+   engine refuses, ends in a reset; its context is banned unless it is the
+   kernel's. Contexts can be made and destroyed, and their part of the
+   global GTT is used again.
+   The self-test has 16 checks: workarounds read back (also after each
+   reset), requests against the GPU's own clock, sleeping waits, hangs, a
+   refused command, Gen9's list for memory (PAT and MOCS, address spaces
+   apart, stray writes in the scratch page, the 1 GB boundary,
+   unbinding), four threads at once while a fifth context hangs the GPU,
+   and 50 contexts that leave nothing behind. On the Zenbook all pass, 21
+   loads in a row. 1000 requests take about 80 ms; a sleeping thread runs
+   again about 30 us after the GPU is done; a refused command is caught
+   within a millisecond.
+
+   What went wrong on the way, for whoever writes the next driver:
+   - An interrupt handler must not read status entries "until there are no
+     more": with others submitting there are always more.
+   - A thread that waits for the engine to be free must not look twice.
+     Another thread's request had started by the second look, and was
+     reset as if it hung (seen once in eight loads).
+   - `KMOD LOAD` is a system call, and those run with interrupts off until
+     they sleep. Reading the whole GTT there (half a second) put the clock
+     behind, and it caught up at five times its speed. The driver now
+     reads only the firmware's range, and tests in a thread.
 3. **3D for programs**: register with the DDK's Intel 3D class; the i915
    interface (`api/gpu_i915.rs`) answers for Gen12 (topology, MOCS, the
    engines); Mesa's iris and anv for it. Gears and vkcube in windows.

@@ -1,100 +1,384 @@
-//! `/START`: requests on the render engine, each step only if the one
-//! before worked.
+//! `/START`: exercise the render engine, each check logged as PASS or
+//! FAIL.
+//!
+//! 1. workarounds: the GT's and the engine's read back by the CPU, the
+//!    context's by the context itself;
+//! 2. 1000 requests, each storing a value;
+//! 3. a batch of 64 stores through the global GTT;
+//! 4. waiting: how long after the GPU is done a sleeping thread runs on;
+//! 5. a hang and a command the engine refuses: reset, and work after it;
+//! 6. memory for programs: PAT and MOCS, batches in address spaces of
+//!    their own, stray writes, page table boundaries, unbinding, a
+//!    context that hangs banned;
+//! 7. four threads at once, while a fifth hangs the GPU;
+//! 8. everything given back.
 
-use crate::mem::{Bo, Cache};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use crate::mem::{self, Bo, Cache, Vm};
 use crate::regs::*;
-use crate::{clock, dump, os, set_clock, Error, Gpu};
+use crate::{context_banned, context_create, context_destroy, dump, exec, gen12, os, run, set_clock, submit, timestamp, wait_seqno, with};
+use crate::{Error, Mmio, KERNEL_CTX};
 
-const VA: u64 = 0x7f12_3400_0000;
+const VA_X: u64 = 0x7f12_3400_0000;
+const VA_BB: u64 = 0x1_0000_0000;
+const VA_NONE: u64 = 0x5555_0000_0000;
+const VA_Z: u64 = (1 << 30) - 16 * 4096;
+const Z_PAGES: usize = 32;
 
-fn result(name: &str, ok: bool, what: core::fmt::Arguments) -> bool {
-    println!("xegfx: {}: {name}: {what}", if ok { "PASS" } else { "FAIL" });
-    ok
+struct Tally {
+    pass: u32,
+    fail: u32,
 }
 
-/// A batch in the context's address space, run without privileges.
-fn batch(va: u64) -> [u32; 4] {
-    [MI_BATCH_BUFFER_START | MI_BB_PPGTT, va as u32, (va >> 32) as u32, MI_NOOP]
-}
-
-pub fn run(g: &mut Gpu) {
-    if steps(g).is_none() {
-        println!("xegfx: self-test stopped");
+impl Tally {
+    fn check(&mut self, ok: bool, what: core::fmt::Arguments) -> bool {
+        *(if ok { &mut self.pass } else { &mut self.fail }) += 1;
+        crate::println!("xegfx: {}: {what}", if ok { "PASS" } else { "FAIL" });
+        ok
     }
 }
 
-fn steps(g: &mut Gpu) -> Option<()> {
-    let Some(kernel) = g.new_ctx() else {
-        println!("xegfx: no memory for a context");
-        return None;
-    };
-    // 1. Nothing but the sequence number.
-    let r = g.run(kernel, &[], 500);
-    println!("xegfx: {}", g.describe(kernel));
-    if !result("an empty request", r.is_ok(), format_args!("{r:?}")) {
-        dump(&g.m, "after it");
+fn count(c: &AtomicU64) -> u64 {
+    c.load(Ordering::Relaxed)
+}
+
+/// User, context switch and error interrupts, and switches to idle.
+fn counts() -> [u64; 4] {
+    [count(&crate::USER_IRQS), count(&crate::SWITCH_IRQS), count(&crate::ERROR_IRQS), count(&crate::IDLE_EVENTS)]
+}
+
+/// A store in the context's address space.
+fn store(va: u64, v: u32) -> [u32; 4] {
+    [MI_STORE_DWORD_IMM, va as u32, (va >> 32) as u32, v]
+}
+
+fn batch(b: &Bo, parts: &[&[u32]]) {
+    let mut v: Vec<u32> = parts.concat();
+    v.extend_from_slice(&[MI_BATCH_BUFFER_END, MI_NOOP]);
+    b.write_all(0, &v);
+}
+
+fn resets() -> u32 {
+    with(|g| g.resets).unwrap_or(0)
+}
+
+pub fn run_all() {
+    let mut t = Tally { pass: 0, fail: 0 };
+    let Some(m) = with(|g| g.mmio()) else { return };
+    set_clock(&m, true);
+    if engine(&mut t, &m).is_none() || memory(&mut t, &m).is_none() || threads(&mut t).is_none() {
+        crate::println!("xegfx: self-test stopped early");
+        dump(&m, "then");
+    }
+    leaks(&mut t);
+    let c = counts();
+    crate::println!(
+        "xegfx: self-test done: {} passed, {} failed; {} interrupts ({} user, {} context switch, {} error, {} other, {} unidentified), {} status entries from the registers",
+        t.pass,
+        t.fail,
+        count(&crate::IRQS),
+        c[0],
+        c[1],
+        c[2],
+        count(&crate::OTHER_IRQS),
+        count(&crate::BAD_IDENTITIES),
+        count(&crate::FROM_REGISTERS)
+    );
+}
+
+fn engine(t: &mut Tally, m: &Mmio) -> Option<()> {
+    let at = with(|g| g.scratch.addr(0))?;
+    let scratch = |i: usize| with(|g| g.scratch.dw(i)).unwrap_or(0);
+    let addr = |i: usize| at + i as u32 * 4;
+
+    // 1. Workarounds.
+    let bad = with(|g| g.not_holding)?;
+    t.check(bad == 0, format_args!("GT and engine workarounds read back, {bad} not holding"));
+    let list = gen12::context();
+    let body: Vec<u32> = list.iter().enumerate().flat_map(|(i, w)| [MI_STORE_REGISTER_MEM, w.reg, addr(i), 0]).collect();
+    let r = run(KERNEL_CTX, &body, 500);
+    let bad: Vec<(u32, u32)> =
+        list.iter().enumerate().filter(|(i, w)| w.reg != gen12::FF_MODE2 && !w.is(scratch(*i))).map(|(i, w)| (w.reg, scratch(i))).collect();
+    if !t.check(r.is_ok() && bad.is_empty(), format_args!("context workarounds read back from the context: {r:?}, not holding {bad:x?}")) && r.is_err() {
         return None;
     }
-    // 2. A value through the global GTT.
-    g.scratch.set(0, 0);
-    let at = g.scratch.addr(0);
-    let r = g.run(kernel, &[MI_STORE_DWORD_IMM | MI_USE_GGTT, at, 0, 0x1234_5678], 500);
-    let got = g.scratch.dw(0);
-    if !result("store through the global GTT", r.is_ok() && got == 0x1234_5678, format_args!("{r:?}, {got:#x}")) {
-        dump(&g.m, "after it");
+
+    // 2. Requests one after another.
+    const N: u32 = 1000;
+    let before = counts();
+    let (t0, gpu0) = (os::uptime_ms(), timestamp(m));
+    let (mut failed, mut wrong) = (None, 0);
+    for i in 0..N {
+        let r = run(KERNEL_CTX, &[MI_STORE_DWORD_IMM | MI_USE_GGTT, addr(0x20), 0, 0xa500_0000 | i], 500);
+        if r.is_err() {
+            failed = Some((i, r));
+            break;
+        }
+        wrong += (scratch(0x20) != 0xa500_0000 | i) as u32;
+    }
+    let ms = os::uptime_ms() - t0;
+    // By a second clock: an interrupt handler that holds the processor of
+    // the timer tick shows as a difference.
+    let gpu_ms = timestamp(m).wrapping_sub(gpu0) as u64 * 1000 / gen12::timestamp_hz(m).max(1);
+    let c = counts();
+    let d: [u64; 4] = core::array::from_fn(|i| c[i] - before[i]);
+    // (Two may come as one.)
+    let heard = d[0] > N as u64 / 2 && d[1] > N as u64 / 2 && d[2] == 0 && ms.abs_diff(gpu_ms) < 10 + gpu_ms / 10;
+    if !t.check(
+        failed.is_none() && wrong == 0 && heard,
+        format_args!("{N} requests in {ms} ms ({gpu_ms} by the GPU's clock), failed {failed:?}, {wrong} wrong; interrupts: {} user, {} context switch; {} times idle", d[0], d[1], d[3]),
+    ) && failed.is_some()
+    {
         return None;
     }
-    // 3. A batch in an address space of its own.
-    let own = g.new_ctx()?;
-    let (code, data) = (Bo::new(4096)?, Bo::new(4096)?);
-    let vm = g.ctxs[own].vm.clone();
-    vm.bind(VA, code.page_list(), Cache::Cached).ok()?;
-    vm.bind(VA + 0x10_0000, data.page_list(), Cache::Cached).ok()?;
-    let to = VA + 0x10_0000;
-    code.write_all(0, &[MI_STORE_DWORD_IMM, to as u32, (to >> 32) as u32, 0xcafe_f00d, MI_BATCH_BUFFER_END, 0]);
-    let r = g.run(own, &batch(VA), 500);
-    let got = data.read(0);
-    if !result("batch in its own address space", r.is_ok() && got == 0xcafe_f00d, format_args!("{r:?}, {got:#x}")) {
-        dump(&g.m, "after it");
+
+    // 3. A batch through the global GTT, privileged.
+    let b = with(|g| g.alloc(1))??;
+    let stamp = |i: usize| [MI_STORE_REGISTER_MEM, RCS + RING_TIMESTAMP, addr(i), 0];
+    let mut v = stamp(0x30).to_vec();
+    for i in 0..64 {
+        v.extend_from_slice(&[MI_STORE_DWORD_IMM | MI_USE_GGTT, addr(0x100 + i), 0, 0x5b00_0000 | i as u32]);
+    }
+    v.extend_from_slice(&stamp(0x31));
+    v.extend_from_slice(&[MI_BATCH_BUFFER_END, MI_NOOP]);
+    b.fill(0, &v);
+    let start = |a: u32| [MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_BATCH_BUFFER_START, a, 0, MI_ARB_ON_OFF, MI_NOOP];
+    let r = run(KERNEL_CTX, &start(b.gtt), 500);
+    let wrong = (0..64).filter(|&i| scratch(0x100 + i) != 0x5b00_0000 | i as u32).count();
+    let hz = gen12::timestamp_hz(m);
+    let ticks = scratch(0x31).wrapping_sub(scratch(0x30)) as u64;
+    t.check(
+        r.is_ok() && wrong == 0 && hz != 0 && ticks != 0,
+        format_args!("a batch of 64 stores: {r:?}, {wrong} wrong, {} ns by the GPU's {hz} Hz timestamp", ticks * 1_000_000_000 / hz.max(1)),
+    );
+
+    // 5a. A hang in the kernel's context.
+    b.fill(0, &[MI_ARB_CHECK, MI_BATCH_BUFFER_START, b.gtt, 0]);
+    let n = resets();
+    let t0 = os::uptime_ms();
+    let r = run(KERNEL_CTX, &start(b.gtt), 200);
+    let ms = os::uptime_ms() - t0;
+    let after = run(KERNEL_CTX, &[MI_STORE_DWORD_IMM | MI_USE_GGTT, addr(0x21), 0, 0x600d_0001], 500);
+    let bad = with(|g| g.not_holding)?;
+    let ok = r == Err(Error::Hang) && resets() == n + 1 && after.is_ok() && scratch(0x21) == 0x600d_0001 && bad == 0;
+    let ok = t.check(ok, format_args!("a batch that never ends: {r:?} in {ms} ms, then {after:?} {:#x}, {bad} workarounds lost", scratch(0x21)));
+    with(|g| g.release(b));
+    ok.then_some(())
+}
+
+/// An address space and context with a batch buffer at VA_BB and a page at
+/// VA_X.
+struct Space {
+    vm: Arc<Vm>,
+    bb: Arc<Bo>,
+    x: Arc<Bo>,
+    ctx: u32,
+}
+
+impl Space {
+    fn new() -> Option<Space> {
+        let (vm, bb, x) = (Vm::new()?, Bo::new(4096)?, Bo::new(4096)?);
+        vm.bind(VA_BB, bb.page_list(), Cache::Cached).ok()?;
+        vm.bind(VA_X, x.page_list(), Cache::Cached).ok()?;
+        let ctx = context_create(vm.clone()).ok()?;
+        Some(Space { vm, bb, x, ctx })
+    }
+    fn exec(&self, parts: &[&[u32]], ms: u64) -> Result<(), Error> {
+        batch(&self.bb, parts);
+        exec(self.ctx, VA_BB, ms)
+    }
+    fn hang(&self, ms: u64) -> Result<(), Error> {
+        self.exec(&[&[MI_ARB_CHECK, MI_BATCH_BUFFER_START | MI_BB_PPGTT, VA_BB as u32, (VA_BB >> 32) as u32]], ms)
+    }
+}
+
+impl Drop for Space {
+    fn drop(&mut self) {
+        if let Err(e) = context_destroy(self.ctx) {
+            crate::println!("xegfx: FAIL: destroying context {}: {e:?}", self.ctx);
+        }
+    }
+}
+
+fn memory(t: &mut Tally, m: &Mmio) -> Option<()> {
+    // 6a. PAT and MOCS.
+    let pat: [u32; 8] = core::array::from_fn(|i| m.r(0x4800 + i as u32 * 4) & 3);
+    let bad = (0..64)
+        .filter(|&i| {
+            let (le, l3) = gen12::mocs(i);
+            m.r(0x4000 + i * 4) != le || m.r(LNCFCMOCS + i / 2 * 4) >> (16 * (i % 2)) & 0xffff != l3
+        })
+        .count();
+    t.check(pat == [3, 1, 2, 0, 3, 3, 3, 3] && bad == 0, format_args!("PAT {pat:?}, {bad} of 64 MOCS entries wrong"));
+
+    let (a, b) = (Space::new()?, Space::new()?);
+    let z = Bo::new(Z_PAGES * 4096)?;
+    let bound = a.vm.bind(VA_Z, z.page_list(), Cache::Cached);
+    let over = a.vm.bind(VA_X, b.x.page_list(), Cache::Cached);
+    t.check(
+        bound.is_ok() && over == Err(mem::VmError::Busy) && a.vm.translate(VA_X) == Some(a.x.phys(0)),
+        format_args!("binding: {bound:?}, over something bound: {over:?}, {} page tables", a.vm.table_count()),
+    );
+
+    // 6b. A batch in a program's address space, and a stray write.
+    let sp = mem::scratch_page();
+    let stray = || unsafe { (os::phys::phys_to_virt(sp) as *const u32).read_volatile() };
+    a.x.write(0x10, 0);
+    let r = a.exec(&[&store(VA_X + 0x10, 0x3a3a_0001), &store(VA_NONE, 0x5c5c_0001)], 500);
+    if !t.check(
+        r.is_ok() && a.x.read(0x10) == 0x3a3a_0001 && stray() == 0x5c5c_0001,
+        format_args!("an unprivileged batch in context {}: {r:?}, {:#x}; its stray write in the scratch page {:#x}", a.ctx, a.x.read(0x10), stray()),
+    ) && r.is_err()
+    {
         return None;
     }
-    // 4. Many, switching between the two contexts, at both clocks.
-    for high in [false, true] {
-        set_clock(&g.m, high);
-        os::sleep_ms(20);
-        let t0 = os::rdtsc();
-        let mut bad = None;
-        let mut fastest = 0;
-        for i in 0..1000u32 {
-            let r = if i % 2 == 0 { g.run(own, &batch(VA), 500) } else { g.run(kernel, &[], 500) };
-            if let Err(e) = r {
-                bad = Some((i, e));
+
+    // 6c. The same address in another address space.
+    let r = b.exec(&[&store(VA_X + 0x10, 0x3b3b_0001)], 500);
+    t.check(
+        r.is_ok() && b.x.read(0x10) == 0x3b3b_0001 && a.x.read(0x10) == 0x3a3a_0001,
+        format_args!("the same address in context {}: {r:?}, {:#x} there, {:#x} in the first", b.ctx, b.x.read(0x10), a.x.read(0x10)),
+    );
+
+    // 6d. Across page table, directory and 1 GB boundaries.
+    let stores: Vec<u32> = (0..Z_PAGES).flat_map(|i| store(VA_Z + i as u64 * 4096 + 8, 0x2d00_0000 | i as u32)).collect();
+    let r = a.exec(&[&stores], 500);
+    let wrong = (0..Z_PAGES).filter(|&i| z.read(i as u64 * 4096 + 8) != 0x2d00_0000 | i as u32).count();
+    t.check(r.is_ok() && wrong == 0, format_args!("{Z_PAGES} pages across the 1 GB boundary: {r:?}, {wrong} wrong"));
+
+    // 6e. Unbinding: the next request no longer reaches the page.
+    let gone = a.vm.unbind(VA_X).is_some();
+    a.x.write(0x10, 0x1111_1111);
+    let r = a.exec(&[&store(VA_X + 0x10, 0x3a3a_0002)], 500);
+    t.check(
+        gone && r.is_ok() && a.x.read(0x10) == 0x1111_1111 && a.vm.translate(VA_X).is_none(),
+        format_args!("after unbinding: {r:?}, the page has {:#x} (0x11111111 is untouched)", a.x.read(0x10)),
+    );
+
+    // 4. The GPU waits for a value that another thread writes; this thread
+    // sleeps until the interrupt. Timed by the GPU's clock.
+    const ROUNDS: u32 = 20;
+    let hz = gen12::timestamp_hz(m).max(1);
+    let (mut sum, mut most, mut failed) = (0u64, 0u64, None);
+    for i in 1..=ROUNDS {
+        let stamp_reg = RCS + RING_TIMESTAMP;
+        b.x.write(0x20, 0);
+        batch(&b.bb, &[&gen12::semaphore(VA_X + 0x20, i), &[MI_NOOP]]);
+        let s = match submit(b.ctx, &crate::bb_start(VA_BB)) {
+            Ok(s) => s,
+            Err(e) => {
+                failed = Some(e);
                 break;
             }
-            fastest = fastest.max(clock(&g.m).0);
+        };
+        let (x, m) = (b.x.clone(), *m);
+        let wrote = Arc::new(AtomicU32::new(0));
+        let w = wrote.clone();
+        let started = rs2_ddk::thread::spawn("xegfx-release", move || {
+            os::sleep_ms(15 + i as u64 % 7);
+            w.store(m.r(stamp_reg), Ordering::Release);
+            x.write(0x20, i);
+        });
+        if !started {
+            b.x.write(0x20, i);
         }
-        let us = os::rdtsc().wrapping_sub(t0) * 1000 / os::tsc_per_ms().max(1);
-        let asked = clock(&g.m).1;
-        let n = g.from_registers;
-        let what = format_args!("{bad:?}, {us} us, at up to {fastest} MHz ({asked} asked); {n} status entries from the registers so far");
-        if !result("1000 requests, two contexts in turn", bad.is_none(), what) {
-            dump(&g.m, "after it");
-            return None;
+        if let Err(e) = wait_seqno(b.ctx, s, 500) {
+            failed = Some(e);
+            break;
         }
+        let us = timestamp(&m).wrapping_sub(wrote.load(Ordering::Acquire)) as u64 * 1_000_000 / hz;
+        sum += us;
+        most = most.max(us);
     }
-    // 5. A batch that never ends, a reset, and work after it.
-    code.write_all(0x100, &[MI_ARB_CHECK, MI_BATCH_BUFFER_START | MI_BB_PPGTT, (VA + 0x100) as u32, (VA >> 32) as u32]);
-    let r = g.run(own, &batch(VA + 0x100), 100);
-    let hung = r == Err(Error::Timeout);
-    let reset = g.reset_engine();
-    data.write(0, 0);
-    let (a, b) = (g.run(kernel, &[], 500), g.run(own, &batch(VA), 500));
-    let got = data.read(0);
-    let ok = hung && reset && a.is_ok() && b.is_ok() && got == 0xcafe_f00d;
-    if !result("a hang, a reset and work after it", ok, format_args!("hung {hung}, reset {reset}, then {a:?} {b:?} {got:#x}")) {
-        dump(&g.m, "after it");
+    let mean = sum / ROUNDS as u64;
+    // Without the interrupt a waiter looks every 10 ms: 5 ms on average.
+    t.check(failed.is_none() && mean < 1500, format_args!("{ROUNDS} sleeping waits: {failed:?}, awake {mean} us after the GPU was let go on average, {most} at most"));
+    if failed.is_some() {
         return None;
     }
-    println!("xegfx: self-test done; {} reset(s)", g.resets);
+
+    // 5b. A command the engine refuses.
+    let c = Space::new()?;
+    let n = resets();
+    let errors = count(&crate::ERROR_IRQS);
+    let t0 = os::uptime_ms();
+    let r = c.exec(&[&[0xdead_beef, 0xdead_beef]], 500);
+    let ms = os::uptime_ms() - t0;
+    t.check(
+        r == Err(Error::BadCommand) && resets() == n + 1 && context_banned(c.ctx) == Some(true),
+        format_args!("an invalid command: {r:?} in {ms} ms, {} error interrupts, banned {:?}", count(&crate::ERROR_IRQS) - errors, context_banned(c.ctx)),
+    );
+
+    // 6f. A program's batch that hangs: banned, the others go on.
+    let n = resets();
+    let r = b.hang(200);
+    let again = b.hang(200);
+    let other = a.exec(&[&store(VA_Z + 8, 0x2d00_00ff)], 500);
+    let kernel = run(KERNEL_CTX, &[], 500);
+    t.check(
+        r == Err(Error::Hang) && again == Err(Error::Banned) && resets() == n + 1 && other.is_ok() && z.read(8) == 0x2d00_00ff && kernel.is_ok(),
+        format_args!("a program's hang: {r:?}, again {again:?}; another context {other:?} {:#x}, the kernel's {kernel:?}", z.read(8)),
+    );
     Some(())
+}
+
+/// 7. Four contexts, each with a thread; a fifth hangs the GPU meanwhile.
+fn threads(t: &mut Tally) -> Option<()> {
+    const THREADS: u32 = 4;
+    const EACH: u32 = 250;
+    let (right, wrong, ended) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let n = resets();
+    let t0 = os::uptime_ms();
+    let mut started = 0;
+    for k in 0..THREADS {
+        let (right, wrong, ended) = (right.clone(), wrong.clone(), ended.clone());
+        started += rs2_ddk::thread::spawn("xegfx-test", move || {
+            if let Some(s) = Space::new() {
+                for i in 0..EACH {
+                    let v = k << 16 | i | 0x7000_0000;
+                    let r = s.exec(&[&store(VA_X + 0x40, v)], 3000);
+                    (if r.is_ok() && s.x.read(0x40) == v { &right } else { &wrong }).fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            ended.fetch_add(1, Ordering::Release);
+        }) as u32;
+    }
+    let bad = Space::new()?;
+    let hung = bad.hang(100);
+    while ended.load(Ordering::Acquire) < started && os::uptime_ms() - t0 < 20_000 {
+        os::sleep_ms(1);
+    }
+    let ms = os::uptime_ms() - t0;
+    let (right, wrong) = (right.load(Ordering::Relaxed), wrong.load(Ordering::Relaxed));
+    t.check(
+        started == THREADS && right == THREADS * EACH && wrong == 0 && hung == Err(Error::Hang) && resets() == n + 1,
+        format_args!(
+            "{started} threads at once: {right} requests right, {wrong} wrong in {ms} ms, with a hang of another context ({hung:?}) among them, {} reset(s)",
+            resets() - n
+        ),
+    );
+    Some(())
+}
+
+/// 8. Contexts made and destroyed leave nothing behind.
+fn leaks(t: &mut Tally) {
+    const ROUNDS: i64 = 50;
+    let pages = || with(|g| g.gtt_free_pages()).unwrap_or(0);
+    let (frames, gtt) = (os::phys::free_count() as i64, pages());
+    let mut ran = 0;
+    for _ in 0..ROUNDS {
+        if let Some(s) = Space::new() {
+            ran += s.exec(&[&store(VA_X, 1)], 500).is_ok() as i64;
+        }
+    }
+    let lost = frames - os::phys::free_count() as i64;
+    let left = with(|g| g.contexts()).unwrap_or(0);
+    // (The rest of the system uses memory, too; a round takes about 30.)
+    t.check(
+        ran == ROUNDS && pages() == gtt && left == 1 && lost < ROUNDS * 4,
+        format_args!("{ran} contexts made, used and destroyed: {lost} pages fewer, {} GTT pages lost, {left} context left", gtt as i64 - pages() as i64),
+    );
 }

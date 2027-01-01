@@ -1,8 +1,10 @@
 //! Intel Gen12 integrated graphics (Xe-LP: the Iris Xe of Alder Lake and
 //! Raptor Lake laptops). In the making (docs/GPU.md, "Intel Gen12"): it
-//! wakes the GPU, sets up execlists and runs requests on the render
-//! engine from the kernel's context and from a context with an address
-//! space of its own. The display stays as the firmware left it, and no
+//! wakes the GPU, sets up execlists and interrupts, and runs requests on
+//! the render engine from the kernel's context and from contexts with
+//! address spaces of their own. Requests go to the engine one at a time;
+//! one that hangs or that the engine refuses ends in a reset, and the
+//! context it came from takes no more. The display stays as the firmware left it, and no
 //! program can use the GPU through it yet.
 //!
 //! `KMOD LOAD XEGFX.KMD` looks at the chip and changes nothing that
@@ -39,14 +41,14 @@ mod os;
 mod regs;
 mod selftest;
 
-use alloc::string::String;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use regs::*;
 use rs2_ddk::dma::Dma;
-use rs2_ddk::sync::Mutex;
+use rs2_ddk::sync::SpinLock;
 use rs2_ddk::{pci, PciMatch};
 
 rs2_ddk::module! {
@@ -58,7 +60,37 @@ rs2_ddk::module! {
 }
 
 static START: AtomicBool = AtomicBool::new(false);
-static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
+
+// Shared with the interrupt handler, which does not take GPU's lock.
+static REGS: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static HWS: AtomicPtr<u32> = AtomicPtr::new(core::ptr::null_mut());
+static EVENT: os::Event = os::Event::new();
+/// The banks' selectors serve one reader at a time.
+static IRQ_LOCK: SpinLock<()> = SpinLock::new(());
+/// The engine has a context submitted that has not gone idle.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// The engine reported an invalid instruction; it does not go on.
+static FAILED: AtomicBool = AtomicBool::new(false);
+/// The context status entry last read, and a flag for whoever reads them.
+static CSB_READ: AtomicU32 = AtomicU32::new(0);
+static CSB_LOCK: AtomicBool = AtomicBool::new(false);
+static RESETTING: AtomicBool = AtomicBool::new(false);
+static LAST_SUBMITTED: AtomicU32 = AtomicU32::new(0);
+
+// Counted for the self-test.
+pub static IRQS: AtomicU64 = AtomicU64::new(0);
+pub static USER_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static SWITCH_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static ERROR_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static OTHER_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static BAD_IDENTITIES: AtomicU64 = AtomicU64::new(0);
+pub static IDLE_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Status entries taken from the registers.
+pub static FROM_REGISTERS: AtomicU64 = AtomicU64::new(0);
+
+/// A request in the way of another for this long is a hang.
+const HANG_MS: u64 = 2000;
 
 fn init(args: &str) -> bool {
     START.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("/START")), Ordering::Relaxed);
@@ -136,6 +168,7 @@ fn clflush(mem: &Dma, off: usize, len: usize) {
 pub struct Buffer {
     mem: Dma,
     pub gtt: u32,
+    pages: usize,
 }
 
 impl Buffer {
@@ -145,7 +178,7 @@ impl Buffer {
     pub fn set(&self, i: usize, v: u32) {
         unsafe { (self.mem.ptr(i * 4) as *mut u32).write_volatile(v) }
     }
-    fn fill(&self, at: usize, v: &[u32]) {
+    pub fn fill(&self, at: usize, v: &[u32]) {
         for (k, x) in v.iter().enumerate() {
             self.set(at + k, *x);
         }
@@ -156,11 +189,13 @@ impl Buffer {
     }
 }
 
-/// The driver's window of the global GTT, handed out from the start; what
-/// was there goes back when the driver does.
+/// The driver's window of the global GTT: page ranges handed out first
+/// fit and given back; free entries point at the scratch page. What the
+/// window held before goes back when the driver does.
 struct Gtt {
     gsm: *mut u64,
-    used: usize,
+    /// Free ranges (first page, pages), in order.
+    free: Vec<(usize, usize)>,
     before: Vec<u64>,
 }
 
@@ -183,18 +218,42 @@ impl Gtt {
         self.before = (WINDOW..WINDOW + WINDOW_PAGES).map(|i| self.entry(i)).collect();
         let sp = mem::scratch_page() | 1;
         self.write(m, (WINDOW..WINDOW + WINDOW_PAGES).map(|i| (i, sp)));
+        self.free = alloc::vec![(WINDOW, WINDOW_PAGES)];
     }
 
     fn alloc(&mut self, m: &Mmio, pages: usize) -> Option<Buffer> {
-        if self.used + pages > WINDOW_PAGES {
+        let Some(i) = self.free.iter().position(|&(_, n)| n >= pages) else {
             println!("xegfx: GTT window full");
             return None;
-        }
+        };
         let mem = Dma::new(pages * PAGE)?;
-        let first = WINDOW + self.used;
-        self.used += pages;
+        let first = self.free[i].0;
+        self.free[i] = (first + pages, self.free[i].1 - pages);
+        if self.free[i].1 == 0 {
+            self.free.remove(i);
+        }
         self.write(m, (0..pages).map(|i| (first + i, mem.addr(i * PAGE) | 1)));
-        Some(Buffer { mem, gtt: (first * PAGE) as u32 })
+        Some(Buffer { mem, gtt: (first * PAGE) as u32, pages })
+    }
+
+    /// The GPU must be done with `b`.
+    fn release(&mut self, m: &Mmio, b: Buffer) {
+        let (first, n) = (b.gtt as usize / PAGE, b.pages);
+        let sp = mem::scratch_page() | 1;
+        self.write(m, (first..first + n).map(|i| (i, sp)));
+        drop(b);
+        let at = self.free.partition_point(|&(s, _)| s < first);
+        self.free.insert(at, (first, n));
+        if at + 1 < self.free.len() && first + n == self.free[at + 1].0 {
+            self.free[at].1 += self.free.remove(at + 1).1;
+        }
+        if at > 0 && self.free[at - 1].0 + self.free[at - 1].1 == first {
+            self.free[at - 1].1 += self.free.remove(at).1;
+        }
+    }
+
+    fn free_pages(&self) -> usize {
+        self.free.iter().map(|&(_, n)| n).sum()
     }
 
     fn give_back(&mut self, m: &Mmio) {
@@ -202,14 +261,24 @@ impl Gtt {
     }
 }
 
-pub struct Ctx {
+/// The kernel's context: privileged batches through the global GTT.
+pub const KERNEL_CTX: u32 = 1;
+/// The descriptor has 11 bits for the ID; 0x7ff says "idle".
+const MAX_CTX_ID: u32 = 0x7fe;
+
+struct Ctx {
     image: Buffer,
     ring: Buffer,
+    /// Kept until the context is gone.
     vm: Arc<mem::Vm>,
     /// Ring tail (bytes).
     tail: u32,
     /// The context workarounds go in front of the next request.
     needs_wa: bool,
+    /// It hung the GPU and takes no more.
+    banned: bool,
+    /// Its last request.
+    last: u32,
 }
 
 impl Ctx {
@@ -264,10 +333,18 @@ impl Ctx {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
-    /// The engine still runs the last request.
-    Busy,
-    /// No end within the time given.
-    Timeout,
+    NoGpu,
+    /// The engine did not go idle to take the request.
+    Stuck,
+    /// The request did not finish in time; the engine was reset.
+    Hang,
+    /// The engine refused an instruction of the request and was reset.
+    BadCommand,
+    /// The context hung the GPU before and takes no more requests.
+    Banned,
+    NoContext,
+    NoMemory,
+    /// More commands than the ring takes in one request.
     TooBig,
 }
 
@@ -276,39 +353,30 @@ pub struct Gpu {
     dev: pci::Device,
     gtt: Gtt,
     hws: Buffer,
-    scratch: Buffer,
-    pub ctxs: Vec<Ctx>,
+    pub scratch: Buffer,
+    ctxs: BTreeMap<u32, Ctx>,
+    next_ctx: u32,
     seqno: u32,
-    /// The context last submitted, and where to read the next status.
-    active: usize,
-    csb: u32,
-    idle: bool,
-    /// Status entries read, and how many of them from the registers.
-    events: u32,
-    pub from_registers: u32,
-    resets: u32,
+    /// The context last submitted.
+    active: u32,
+    /// A dual subslice that is there, for the registers each has.
+    subslice: u32,
+    pub resets: u32,
+    /// Workarounds that did not hold at the last start of the engine.
+    pub not_holding: u32,
 }
 
-/// The global GTT's runs of entries into stolen memory: (first page,
-/// pages), and how many entries are present at all.
-fn survey(gtt: &Gtt, pages: usize, stolen: u64, size: u64) -> (Vec<(usize, usize)>, usize) {
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut present = 0;
-    for i in 0..pages {
-        let e = gtt.entry(i);
-        if e & 1 == 0 {
-            continue;
-        }
-        present += 1;
-        if !(stolen..stolen + size).contains(&(e & GTT_ADDR)) {
-            continue;
-        }
-        match runs.last_mut() {
-            Some(r) if r.0 + r.1 == i => r.1 += 1,
-            _ => runs.push((i, 1)),
-        }
-    }
-    (runs, present)
+/// How many pages from `first` on the global GTT maps to stolen memory: the
+/// firmware's framebuffer. (Only these are read. All million entries take
+/// half a second, and KMOD LOAD comes here with interrupts off. Past the
+/// framebuffer there is only what was left over.)
+fn firmware_run(gtt: &Gtt, first: usize, pages: usize, stolen: u64, size: u64) -> usize {
+    (first..pages)
+        .take_while(|&i| {
+            let e = gtt.entry(i);
+            e & 1 != 0 && (stolen..stolen + size).contains(&(e & GTT_ADDR))
+        })
+        .count()
 }
 
 fn probe(d: &pci::Device) -> bool {
@@ -344,7 +412,7 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     let m = Mmio(rs2_ddk::mmio_map(bar0, 2 << 20));
-    let mut gtt = Gtt { gsm: rs2_ddk::mmio_map(bar0 + (8 << 20), gsm_size) as *mut u64, used: 0, before: Vec::new() };
+    let mut gtt = Gtt { gsm: rs2_ddk::mmio_map(bar0 + (8 << 20), gsm_size) as *mut u64, free: Vec::new(), before: Vec::new() };
     for p in 0..4u32 {
         let o = p * 0x1000;
         println!(
@@ -358,12 +426,16 @@ fn probe(d: &pci::Device) -> bool {
             m.r(PLANE_SURF_1_A + o)
         );
     }
-    let (runs, present) = survey(&gtt, pages, stolen, stolen_size);
-    println!("xegfx: GTT: {present} of {pages} entries present, {} runs into stolen memory", runs.len());
-    for (first, n) in runs.iter().take(8) {
-        println!("xegfx:   pages {first:#x}-{:#x}: {:#x}", first + n, gtt.entry(*first) & GTT_ADDR);
+    let mut clash = false;
+    for p in 0..4u32 {
+        if m.r(PLANE_CTL_1_A + p * 0x1000) & 1 << 31 == 0 {
+            continue;
+        }
+        let first = m.r(PLANE_SURF_1_A + p * 0x1000) as usize / PAGE;
+        let n = firmware_run(&gtt, first, pages, stolen, stolen_size);
+        println!("xegfx: the firmware's picture: GTT pages {first:#x}-{:#x}, memory {:#x}", first + n, gtt.entry(first) & GTT_ADDR);
+        clash |= first < WINDOW + WINDOW_PAGES && first + n.max(1) > WINDOW;
     }
-    let clash = runs.iter().any(|&(first, n)| first < WINDOW + WINDOW_PAGES && first + n > WINDOW);
     if !forcewake(&m, true) {
         forcewake(&m, false);
         return false;
@@ -402,34 +474,392 @@ fn probe(d: &pci::Device) -> bool {
         forcewake(&m, false);
         return false;
     };
-    // No interrupts from it: requests are polled for now.
-    m.w(gen12::RENDER_COPY_ENABLE, 0);
     gen12::program_pat(&m);
     gen12::program_mocs(&m);
-    for w in gen12::gt(dss.trailing_zeros()) {
+    let subslice = dss.trailing_zeros();
+    for w in gen12::gt(subslice) {
         w.apply(&m);
-        if !w.holds(&m) {
-            println!("xegfx: register {:#x} did not take its workaround ({:#x})", w.reg, m.r(w.reg));
+    }
+    REGS.store(m.0, Ordering::Release);
+    HWS.store(hws.mem.ptr(0) as *mut u32, Ordering::Release);
+    let mut g = Gpu {
+        m,
+        dev: *d,
+        gtt,
+        hws,
+        scratch,
+        ctxs: BTreeMap::new(),
+        next_ctx: KERNEL_CTX,
+        seqno: 0,
+        active: 0,
+        subslice,
+        resets: 0,
+        not_holding: 0,
+    };
+    g.start_engine();
+    let kernel = mem::Vm::new().and_then(|vm| g.new_ctx(vm));
+    *GPU.lock() = Some(g);
+    if kernel != Some(KERNEL_CTX) {
+        println!("xegfx: no memory for the kernel's context");
+        exit();
+        return false;
+    }
+    setup_irq(d, &m);
+    // In a thread: KMOD LOAD is a system call, which runs with interrupts
+    // off until it sleeps.
+    static TESTED: AtomicBool = AtomicBool::new(false);
+    if rs2_ddk::thread::spawn("xegfx-test", || {
+        selftest::run_all();
+        TESTED.store(true, Ordering::Release);
+    }) {
+        while !TESTED.load(Ordering::Acquire) {
+            os::sleep_ms(5);
         }
     }
-    let mut g = Gpu { m, dev: *d, gtt, hws, scratch, ctxs: Vec::new(), seqno: 0, active: 0, csb: 0, idle: true, events: 0, from_registers: 0, resets: 0 };
-    g.start_engine();
-    selftest::run(&mut g);
-    *GPU.lock() = Some(g);
     true
 }
 
 fn exit() {
+    if let Some(m) = regs() {
+        // The kernel takes the handler away after this.
+        m.w(gen12::MASTER, 0);
+        m.w(gen12::RENDER_COPY_ENABLE, 0);
+        m.w(gen12::RENDER_MASK, !0);
+        let _ = m.r(gen12::MASTER);
+    }
     let Some(mut g) = GPU.lock().take() else { return };
     g.reset_engine();
+    REGS.store(core::ptr::null_mut(), Ordering::Release);
+    HWS.store(core::ptr::null_mut(), Ordering::Release);
+    // (A handler that is under way still has both.)
+    drop(IRQ_LOCK.lock());
+    while CSB_LOCK.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    EVENT.close();
     let m = g.m;
     set_clock(&m, false);
     // (Before its memory goes.)
     m.w(RCS + RING_HWS_PGA, 0);
+    let _ = m.r(RCS + RING_HWS_PGA);
     g.gtt.give_back(&m);
     forcewake(&m, false);
-    let _ = g.dev;
-    println!("xegfx: stopped");
+    let d = g.dev;
+    drop(g);
+    println!("xegfx: {} stopped after {} interrupts", d.bdf(), IRQS.load(Ordering::Relaxed));
+}
+
+fn regs() -> Option<Mmio> {
+    let p = REGS.load(Ordering::Acquire);
+    (!p.is_null()).then_some(Mmio(p))
+}
+
+/// Only the render engine's interrupts, by MSI (gen11_irq_reset,
+/// gen11_gt_irq_postinstall).
+fn setup_irq(d: &pci::Device, m: &Mmio) {
+    m.w(gen12::MASTER, 0);
+    m.w(gen12::DISPLAY_INT, 0);
+    for r in gen12::MISC_IMR {
+        m.w(r, !0);
+        m.w(r + 8, 0);
+        m.w(r + 4, !0);
+        m.w(r + 4, !0);
+    }
+    for r in gen12::OTHER_ENABLES {
+        m.w(r, 0);
+    }
+    for r in gen12::OTHER_MASKS {
+        m.w(r, !0);
+    }
+    match rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_MSI, irq_handler, 0) {
+        Some(i) => {
+            EVENT.arm();
+            println!("xegfx: interrupts by MSI, number {:#x}", i.number);
+        }
+        None => println!("xegfx: no MSI; requests are polled"),
+    }
+    m.w(gen12::RENDER_COPY_ENABLE, ENGINE_IRQS << 16);
+    m.w(gen12::RENDER_MASK, !(ENGINE_IRQS << 16));
+    m.w(gen12::MASTER, gen12::MASTER_ENABLE);
+    let _ = m.r(gen12::MASTER);
+}
+
+unsafe extern "C" fn irq_handler(_ctx: usize) {
+    let Some(m) = regs() else { return };
+    IRQS.fetch_add(1, Ordering::Relaxed);
+    let mut switched = false;
+    {
+        let _one = IRQ_LOCK.lock();
+        m.w(gen12::MASTER, 0);
+        let master = m.r(gen12::MASTER);
+        for n in 0..2 {
+            if master & 1 << n == 0 {
+                continue;
+            }
+            let bank = m.r(gen12::bank(n));
+            for bit in (0..32).filter(|b| bank & 1 << b != 0) {
+                m.w(gen12::selector(n), 1 << bit);
+                let mut id = 0;
+                // i915 waits 100 us at most.
+                let t0 = os::rdtsc();
+                while os::rdtsc().wrapping_sub(t0) < os::tsc_per_ms() / 10 {
+                    id = m.r(gen12::identity(n));
+                    if id & gen12::IDENTITY_VALID != 0 {
+                        break;
+                    }
+                }
+                if id & gen12::IDENTITY_VALID == 0 {
+                    BAD_IDENTITIES.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                m.w(gen12::identity(n), gen12::IDENTITY_VALID);
+                if !gen12::is_render(id) {
+                    OTHER_IRQS.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                if id & USER_INTERRUPT != 0 {
+                    USER_IRQS.fetch_add(1, Ordering::Relaxed);
+                }
+                if id & CONTEXT_SWITCH_INTERRUPT != 0 {
+                    SWITCH_IRQS.fetch_add(1, Ordering::Relaxed);
+                    switched = true;
+                }
+                if id & CS_MASTER_ERROR_INTERRUPT != 0 {
+                    ERROR_IRQS.fetch_add(1, Ordering::Relaxed);
+                    let e = m.r(RCS + RING_EIR);
+                    if e & gen12::ERROR_INSTRUCTION != 0 {
+                        // Hidden until the reset: it stays set.
+                        m.w(RCS + gen12::RING_EMR, !0);
+                        m.w(RCS + RING_EIR, e);
+                        FAILED.store(true, Ordering::Release);
+                    }
+                }
+            }
+            // After the identities have been served.
+            m.w(gen12::bank(n), bank);
+        }
+        m.w(gen12::MASTER, gen12::MASTER_ENABLE);
+    }
+    if switched {
+        process_csb(1);
+    }
+    EVENT.signal();
+}
+
+/// Read new context status entries; a switch to "idle" means the engine
+/// finished what was submitted. At most `passes` times over: an interrupt
+/// handler that went on while entries came would hold its processor as long
+/// as others keep the engine busy (and the clock tick with it).
+fn process_csb(passes: u32) {
+    for _ in 0..passes {
+        let (Some(m), hws) = (regs(), HWS.load(Ordering::Acquire)) else { return };
+        if hws.is_null() {
+            return;
+        }
+        let dw = |i: usize| unsafe { hws.add(i) };
+        let written = || unsafe { dw(gen12::CSB_WRITE_DW).read_volatile() } & 0xf;
+        let mut rd = CSB_READ.load(Ordering::Acquire);
+        if rd == written() || CSB_LOCK.swap(true, Ordering::Acquire) {
+            return;
+        }
+        rd = CSB_READ.load(Ordering::Relaxed);
+        let write = written();
+        while rd != write && write < gen12::CSB_SIZE {
+            rd = (rd + 1) % gen12::CSB_SIZE;
+            let at = dw(gen12::CSB_DW + rd as usize * 2);
+            let line = || unsafe {
+                core::arch::x86_64::_mm_clflush(at as *const u8);
+                core::arch::x86_64::_mm_mfence();
+            };
+            // The index can be seen before the entry is; i915's
+            // wa_csb_read waits 10 us, then takes the registers' copy.
+            let t0 = os::rdtsc();
+            let to = loop {
+                let (to, away) = unsafe { (at.read_volatile(), at.add(1).read_volatile()) };
+                if to & away != !0 {
+                    break to;
+                }
+                if os::rdtsc().wrapping_sub(t0) > os::tsc_per_ms() / 100 {
+                    FROM_REGISTERS.fetch_add(1, Ordering::Relaxed);
+                    break m.r(RCS + if rd < 6 { RING_CSB + rd * 8 } else { 0x3c0 + (rd - 6) * 8 });
+                }
+                line();
+            };
+            unsafe {
+                at.write_volatile(!0);
+                at.add(1).write_volatile(!0);
+            }
+            line();
+            if gen12::csb_idle(to) {
+                IDLE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+        CSB_READ.store(rd, Ordering::Release);
+        CSB_LOCK.store(false, Ordering::Release);
+        // Once more, in a thread: a handler that came meanwhile left its
+        // entry to this call. A handler gets another interrupt for one that
+        // came during its pass.
+    }
+}
+
+fn last_done() -> u32 {
+    let p = HWS.load(Ordering::Acquire);
+    if p.is_null() { 0 } else { unsafe { p.add(SEQNO_DW).read_volatile() } }
+}
+
+fn passed(seqno: u32) -> bool {
+    last_done().wrapping_sub(seqno) as i32 >= 0
+}
+
+fn pace() {
+    if let Some(m) = regs() {
+        let _ = m.r(RCS + RING_TAIL);
+    }
+}
+
+/// Wait up to `ms` for `cond`, or for the engine to fail; whether `cond`
+/// was seen to hold (it may not any more: other threads submit, too).
+fn wait_engine(ms: u64, cond: impl Fn() -> bool) -> bool {
+    let mut seen = false;
+    EVENT.wait(ms, pace, || {
+        process_csb(8);
+        seen = cond();
+        seen || FAILED.load(Ordering::Acquire)
+    });
+    seen
+}
+
+/// Queue `body` in context `ctx`, once the engine is idle; its sequence
+/// number.
+pub fn submit(ctx: u32, body: &[u32]) -> Result<u32, Error> {
+    let mut reset_once = false;
+    loop {
+        let in_the_way = LAST_SUBMITTED.load(Ordering::Acquire);
+        if !wait_engine(HANG_MS, || !BUSY.load(Ordering::Acquire)) {
+            // The request in the way hung (or its waiter resets already).
+            if RESETTING.load(Ordering::Acquire) {
+                os::sleep_ms(1);
+                continue;
+            }
+            if regs().is_none() {
+                return Err(Error::NoGpu);
+            }
+            // Others got their turns: nothing hangs.
+            if LAST_SUBMITTED.load(Ordering::Acquire) != in_the_way {
+                continue;
+            }
+            if reset_once {
+                return Err(Error::Stuck);
+            }
+            reset_once = true;
+            println!("xegfx: request {in_the_way} is in the way");
+            let _ = reset(in_the_way);
+            continue;
+        }
+        let mut g = GPU.lock();
+        let g = g.as_mut().ok_or(Error::NoGpu)?;
+        if BUSY.load(Ordering::Acquire) {
+            continue;
+        }
+        return g.submit_locked(ctx, body);
+    }
+}
+
+/// Wait for request `seqno` of context `ctx`; after `ms` without it, or
+/// when the engine refuses it, the engine is reset.
+pub fn wait_seqno(ctx: u32, seqno: u32, ms: u64) -> Result<(), Error> {
+    if wait_engine(ms, || passed(seqno)) {
+        // (A reset by someone else counts it as done, too.)
+        return if ctx != KERNEL_CTX && context_banned(ctx) == Some(true) { Err(Error::Hang) } else { Ok(()) };
+    }
+    let bad = FAILED.load(Ordering::Acquire);
+    println!("xegfx: request {seqno} of context {ctx} {}", if bad { "has a bad command" } else { "did not finish in time" });
+    reset(seqno)?;
+    Err(if bad { Error::BadCommand } else { Error::Hang })
+}
+
+/// Run `body` in context `ctx` and wait for it.
+pub fn run(ctx: u32, body: &[u32], ms: u64) -> Result<(), Error> {
+    wait_seqno(ctx, submit(ctx, body)?, ms)
+}
+
+/// The commands that run the batch at `va` of the context's address space,
+/// unprivileged.
+pub fn bb_start(va: u64) -> [u32; 6] {
+    [MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_BATCH_BUFFER_START | MI_BB_PPGTT, va as u32, (va >> 32) as u32, MI_ARB_ON_OFF, MI_NOOP]
+}
+
+pub fn exec(ctx: u32, va: u64, ms: u64) -> Result<(), Error> {
+    run(ctx, &bb_start(va), ms)
+}
+
+/// Reset the render engine for the sake of request `seqno`, unless that is
+/// done by now and the engine free or busy with another.
+fn reset(seqno: u32) -> Result<(), Error> {
+    if RESETTING.swap(true, Ordering::AcqRel) {
+        // Someone else's reset is this one.
+        while RESETTING.load(Ordering::Acquire) {
+            os::sleep_ms(1);
+        }
+        return Ok(());
+    }
+    let r = match GPU.lock().as_mut() {
+        None => Err(Error::NoGpu),
+        Some(g) if passed(seqno) && !(BUSY.load(Ordering::Acquire) && g.seqno == seqno) => Ok(()),
+        Some(g) => if g.reset_engine() { Ok(()) } else { Err(Error::Stuck) },
+    };
+    RESETTING.store(false, Ordering::Release);
+    EVENT.signal();
+    r
+}
+
+/// A context whose batches run in address space `vm`.
+pub fn context_create(vm: Arc<mem::Vm>) -> Result<u32, Error> {
+    GPU.lock().as_mut().ok_or(Error::NoGpu)?.new_ctx(vm).ok_or(Error::NoMemory)
+}
+
+/// Destroy context `ctx` once its last request is done and the engine has
+/// switched away from it.
+pub fn context_destroy(ctx: u32) -> Result<(), Error> {
+    if ctx == KERNEL_CTX {
+        return Err(Error::NoContext);
+    }
+    loop {
+        let last = with(|g| g.ctxs.get(&ctx).map(|c| c.last)).ok_or(Error::NoGpu)?.ok_or(Error::NoContext)?;
+        if !passed(last) {
+            let _ = wait_seqno(ctx, last, 1000);
+        }
+        let away = || !BUSY.load(Ordering::Acquire) || with(|g| g.active != ctx).unwrap_or(true);
+        if !wait_engine(1000, away) {
+            return Err(Error::Stuck);
+        }
+        let mut g = GPU.lock();
+        let g = g.as_mut().ok_or(Error::NoGpu)?;
+        if g.active == ctx && BUSY.load(Ordering::Acquire) {
+            continue;
+        }
+        let m = g.m;
+        let c = g.ctxs.remove(&ctx).ok_or(Error::NoContext)?;
+        g.gtt.release(&m, c.image);
+        g.gtt.release(&m, c.ring);
+        return Ok(());
+    }
+}
+
+/// Whether context `ctx` was banned for hanging the GPU.
+pub fn context_banned(ctx: u32) -> Option<bool> {
+    with(|g| g.ctxs.get(&ctx).map(|c| c.banned)).flatten()
+}
+
+/// Run `f` with the driver state.
+pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
+    GPU.lock().as_mut().map(f)
+}
+
+/// The render engine's timestamp, the lower half.
+pub fn timestamp(m: &Mmio) -> u32 {
+    m.r(RCS + RING_TIMESTAMP)
 }
 
 pub fn dump(m: &Mmio, what: &str) {
@@ -473,20 +903,31 @@ impl Gpu {
         let m = self.m;
         for w in gen12::engine() {
             w.apply(&m);
-            if !w.holds(&m) {
-                println!("xegfx: register {:#x} did not take its workaround ({:#x})", w.reg, m.r(w.reg));
-            }
+        }
+        let list = gen12::gt(self.subslice).into_iter().chain(gen12::engine());
+        self.not_holding = 0;
+        for w in list.filter(|w| w.reg != gen12::MISCCPCTL && !w.holds(&m)) {
+            println!("xegfx: register {:#x} did not take its workaround ({:#x})", w.reg, m.r(w.reg));
+            self.not_holding += 1;
         }
         for (i, r) in gen12::open_registers().into_iter().enumerate() {
             m.w(RCS + gen12::NONPRIV + i as u32 * 4, r);
         }
         gen12::program_l3_mocs(&m);
-        m.w(RCS + RING_IMR, !0);
+        m.w(RCS + RING_IMR, !ENGINE_IRQS);
         m.w(RCS + RING_HWSTAM, !0);
         m.w(RCS + RING_MODE, masked_on(gen12::MODE_NO_LEGACY));
         m.w(RCS + RING_MI_MODE, masked_off(STOP_RING));
         m.w(RCS + RING_HWS_PGA, self.hws.gtt);
         let _ = m.r(RCS + RING_HWS_PGA);
+        // Invalid instructions are reported; nothing else is (i915's
+        // enable_error_interrupt).
+        m.w(RCS + gen12::RING_EMR, !0);
+        m.w(RCS + RING_EIR, !0);
+        m.w(RCS + gen12::RING_EMR, !gen12::ERROR_INSTRUCTION);
+        while CSB_LOCK.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
         let last = gen12::CSB_SIZE - 1;
         m.w(RCS + RING_CSB_PTR, 0xffff << 16 | last << 8 | last);
         let _ = m.r(RCS + RING_CSB_PTR);
@@ -497,72 +938,66 @@ impl Gpu {
         clflush(&self.hws.mem, 0, PAGE);
         m.w(RCS + RING_CSB_PTR, 0xffff << 16 | last << 8 | last);
         let _ = m.r(RCS + RING_CSB_PTR);
-        self.csb = last;
-        self.idle = true;
+        CSB_READ.store(last, Ordering::Release);
+        FAILED.store(false, Ordering::Release);
+        BUSY.store(false, Ordering::Release);
+        CSB_LOCK.store(false, Ordering::Release);
     }
 
-    pub fn new_ctx(&mut self) -> Option<usize> {
+    fn new_ctx(&mut self, vm: Arc<mem::Vm>) -> Option<u32> {
+        if self.ctxs.len() as u32 >= MAX_CTX_ID {
+            return None;
+        }
+        while self.ctxs.contains_key(&self.next_ctx) {
+            self.next_ctx = if self.next_ctx >= MAX_CTX_ID { KERNEL_CTX + 1 } else { self.next_ctx + 1 };
+        }
         let m = self.m;
         let image = self.gtt.alloc(&m, gen12::CTX_PAGES)?;
-        let ring = self.gtt.alloc(&m, RING_PAGES)?;
-        let mut c = Ctx { image, ring, vm: mem::Vm::new()?, tail: 0, needs_wa: true };
+        let Some(ring) = self.gtt.alloc(&m, RING_PAGES) else {
+            self.gtt.release(&m, image);
+            return None;
+        };
+        let mut c = Ctx { image, ring, vm, tail: 0, needs_wa: true, banned: false, last: self.seqno };
         c.init_image(0);
-        self.ctxs.push(c);
-        Some(self.ctxs.len() - 1)
+        let id = self.next_ctx;
+        self.ctxs.insert(id, c);
+        // The next one gets another number, so that a stale one shows.
+        self.next_ctx = if id >= MAX_CTX_ID { KERNEL_CTX + 1 } else { id + 1 };
+        Some(id)
     }
 
-    /// Read the context status buffer: whether the engine went idle.
-    pub fn poll(&mut self) -> bool {
-        let write = self.hws.dw(gen12::CSB_WRITE_DW) & 0xf;
-        while self.csb != write && write < gen12::CSB_SIZE {
-            let next = (self.csb + 1) % gen12::CSB_SIZE;
-            let at = gen12::CSB_DW + next as usize * 2;
-            // The index can be seen before the entry is; i915's
-            // wa_csb_read takes the registers' copy then.
-            let hws = &self.hws;
-            let fresh = wait(
-                || {
-                    clflush(&hws.mem, at * 4, 8);
-                    hws.dw(at) & hws.dw(at + 1) != !0
-                },
-                1,
-            );
-            let (to, away) = if fresh {
-                (hws.dw(at), hws.dw(at + 1))
-            } else {
-                self.from_registers += 1;
-                let r = RCS + if next < 6 { RING_CSB + next * 8 } else { 0x3c0 + (next - 6) * 8 };
-                (self.m.r(r), self.m.r(r + 4))
-            };
-            if self.events < 4 {
-                println!("xegfx: status {next}: to {to:#x}, away from {away:#x}{}", if fresh { "" } else { " (registers)" });
-            }
-            self.events = self.events.saturating_add(1);
-            self.idle = gen12::csb_idle(to);
-            self.hws.set(at, !0);
-            self.hws.set(at + 1, !0);
-            clflush(&self.hws.mem, at * 4, 8);
-            self.csb = next;
-        }
-        self.idle
+    pub fn alloc(&mut self, pages: usize) -> Option<Buffer> {
+        let m = self.m;
+        self.gtt.alloc(&m, pages)
     }
-
-    fn passed(&self, seqno: u32) -> bool {
-        self.hws.dw(SEQNO_DW).wrapping_sub(seqno) as i32 >= 0
+    /// Give back a buffer from `alloc`; the GPU must be done with it.
+    pub fn release(&mut self, b: Buffer) {
+        let m = self.m;
+        self.gtt.release(&m, b)
+    }
+    pub fn mmio(&self) -> Mmio {
+        self.m
+    }
+    pub fn gtt_free_pages(&self) -> usize {
+        self.gtt.free_pages()
+    }
+    pub fn contexts(&self) -> usize {
+        self.ctxs.len()
     }
 
     /// Put `body` in the ring of context `id`, between an invalidation and
-    /// a flush with a sequence number, and give the context to the engine.
-    pub fn submit(&mut self, id: usize, body: &[u32]) -> Result<u32, Error> {
+    /// a flush with a sequence number, and give the context to the engine,
+    /// which must be idle.
+    fn submit_locked(&mut self, id: u32, body: &[u32]) -> Result<u32, Error> {
         if body.len() * 4 + 512 > RING_SIZE as usize {
             return Err(Error::TooBig);
         }
-        if !self.poll() {
-            return Err(Error::Busy);
-        }
         let seqno = self.seqno.wrapping_add(1);
         let breadcrumb = self.hws.addr(SEQNO_DW);
-        let c = &mut self.ctxs[id];
+        let c = self.ctxs.get_mut(&id).ok_or(Error::NoContext)?;
+        if c.banned {
+            return Err(Error::Banned);
+        }
         // gen12_emit_flush_rcs, both halves.
         let data = PC_STORE_DATA_INDEX | PC_QW_WRITE | PC_CS_STALL;
         let flush = gen12::PC_TILE_CACHE_FLUSH
@@ -589,7 +1024,7 @@ impl Gpu {
         c.write(&gen12::aux_invalidate());
         c.write(&[gen12::preparser(false)]);
         if c.needs_wa {
-            c.write(&gen12::context());
+            c.write(&gen12::context_lri());
             c.needs_wa = false;
         }
         c.write(body);
@@ -605,31 +1040,24 @@ impl Gpu {
         c.image.set(1024 + CTX_RING_TAIL, c.tail);
         clflush(&c.image.mem, PAGE + CTX_RING_TAIL * 4, 4);
         let desc = c.image.gtt | CTX_LEGACY_64B | CTX_VALID | CTX_PRIVILEGE | CTX_FORCE_RESTORE;
+        c.last = seqno;
         self.seqno = seqno;
         self.active = id;
-        self.idle = false;
+        LAST_SUBMITTED.store(seqno, Ordering::Release);
+        BUSY.store(true, Ordering::Release);
         // Port 1 is empty; the context's ID in the descriptor's bits 47:37.
         let m = &self.m;
         m.w(RCS + gen12::SQ_CONTENTS + 8, 0);
         m.w(RCS + gen12::SQ_CONTENTS + 12, 0);
         m.w(RCS + gen12::SQ_CONTENTS, desc);
-        m.w(RCS + gen12::SQ_CONTENTS + 4, (id as u32 + 1) << 5);
+        m.w(RCS + gen12::SQ_CONTENTS + 4, id << 5);
         m.w(RCS + gen12::EXECLIST_CONTROL, 1);
         Ok(seqno)
     }
 
-    /// Submit and wait for the end, and for the engine to go idle.
-    pub fn run(&mut self, id: usize, body: &[u32], ms: u64) -> Result<(), Error> {
-        let seqno = self.submit(id, body)?;
-        if !wait(|| self.passed(seqno), ms) {
-            return Err(Error::Timeout);
-        }
-        if !wait(|| self.poll(), ms) { Err(Error::Timeout) } else { Ok(()) }
-    }
-
     /// Reset the render engine and start it again, past everything
     /// submitted.
-    pub fn reset_engine(&mut self) -> bool {
+    fn reset_engine(&mut self) -> bool {
         let m = self.m;
         let ctl = m.r(RCS + RING_RESET_CTL);
         if ctl & RESET_CTL_CAT_ERROR != 0 {
@@ -642,39 +1070,27 @@ impl Gpu {
             }
         }
         m.w(GDRST, GRDOM_RENDER);
-        let ok = wait(|| m.r(GDRST) & GRDOM_RENDER == 0, 500);
+        let ok = wait(|| m.r(GDRST) & GRDOM_RENDER == 0, 50);
         m.w(RCS + RING_RESET_CTL, masked_off(RESET_CTL_REQUEST_RESET));
         if !ok {
             println!("xegfx: the render engine's reset did not finish ({:#x})", m.r(GDRST));
             return false;
         }
         self.resets += 1;
-        self.start_engine();
-        self.hws.set(SEQNO_DW, self.seqno);
-        let active = self.active;
-        if let Some(c) = self.ctxs.get_mut(active) {
+        // The active context's state was not saved: it starts again past
+        // the request. A program's context that hung takes no more.
+        let (active, seqno) = (self.active, self.seqno);
+        if let Some(c) = self.ctxs.get_mut(&active) {
             let at = c.tail;
             c.init_image(at);
+            if active != KERNEL_CTX && !passed(seqno) {
+                c.banned = true;
+                println!("xegfx: context {active} hung the GPU; banned");
+            }
         }
+        // Everything submitted counts as done, and the engine is free.
+        self.hws.set(SEQNO_DW, seqno);
+        self.start_engine();
         true
-    }
-
-    /// Whether a context's image was written back, for the log.
-    pub fn describe(&self, id: usize) -> String {
-        let c = &self.ctxs[id];
-        let r = |i: usize| c.image.dw(1024 + i);
-        alloc::format!(
-            "context {id}: control {:#x} head {:#x} tail {:#x} start {:#x}; status buffer at {} of {}, entry 0 {:#x}:{:#x}; number {} of {}",
-            r(CTX_CONTEXT_CONTROL),
-            r(CTX_RING_HEAD),
-            r(CTX_RING_TAIL),
-            r(CTX_RING_START),
-            self.csb,
-            self.hws.dw(gen12::CSB_WRITE_DW),
-            self.hws.dw(gen12::CSB_DW + 1),
-            self.hws.dw(gen12::CSB_DW),
-            self.hws.dw(SEQNO_DW),
-            self.seqno
-        )
     }
 }

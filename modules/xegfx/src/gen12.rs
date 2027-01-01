@@ -19,8 +19,57 @@ pub const EU_DISABLE: u32 = 0x9134;
 pub const GUC_STATUS: u32 = 0xc000;
 pub const FAULT: u32 = 0xcec4;
 
+// Interrupts (Gen11's scheme): a master register, two banks of one bit per
+// source, and for each bank a selector that makes the source's identity
+// (class, instance, what happened) readable.
 pub const MASTER: u32 = 0x19_0010;
+pub const MASTER_ENABLE: u32 = 1 << 31;
+pub const fn bank(n: u32) -> u32 {
+    0x19_0018 + n * 4
+}
+pub const fn identity(n: u32) -> u32 {
+    0x19_0060 + n * 4
+}
+pub const fn selector(n: u32) -> u32 {
+    0x19_0070 + n * 4
+}
+pub const IDENTITY_VALID: u32 = 1 << 31;
+/// The render engine in an identity: class 0 (bits 18:16), instance 0
+/// (bits 25:20).
+pub fn is_render(identity: u32) -> bool {
+    identity & (7 << 16 | 0x3f << 20) == 0
+}
+/// The render engine's half is the upper one.
 pub const RENDER_COPY_ENABLE: u32 = 0x19_0030;
+pub const RENDER_MASK: u32 = 0x19_0090;
+/// Everyone else's enables (written 0) and masks (written ~0): video and
+/// enhancement engines, GuC, power management, crypto; the copy engine.
+pub const OTHER_ENABLES: [u32; 4] = [0x19_0034, 0x19_0038, 0x19_003c, 0x19_0040];
+pub const OTHER_MASKS: [u32; 7] = [0x19_00a0, 0x19_00a8, 0x19_00ac, 0x19_00d0, 0x19_00e8, 0x19_00ec, 0x19_00f0];
+/// The display's interrupts as a whole, and the IMR of the "GU misc" and
+/// PCU groups (IIR and IER follow it).
+pub const DISPLAY_INT: u32 = 0x4_4200;
+pub const MISC_IMR: [u32; 2] = [0x4_44f4, 0x4_44e4];
+/// Which errors the engine reports (a set bit hides one); bit 0 is an
+/// invalid instruction.
+pub const RING_EMR: u32 = 0xb4;
+pub const ERROR_INSTRUCTION: u32 = 1;
+
+/// The command streamer timestamp's frequency (gen11_read_clock_frequency).
+pub fn timestamp_hz(m: &Mmio) -> u64 {
+    if m.r(0xa26c) & 1 != 0 {
+        return 0; // from the "divide logic": not seen on these chips
+    }
+    let c = m.r(0xd00);
+    let crystal = match c >> 3 & 7 {
+        0 => 24_000_000,
+        1 => 19_200_000,
+        2 => 38_400_000,
+        3 => 25_000_000,
+        _ => 0,
+    };
+    crystal >> (3 - (c >> 1 & 3))
+}
 
 // The render engine.
 pub const MODE_NO_LEGACY: u32 = 1 << 3;
@@ -155,10 +204,16 @@ impl Wa {
             m.w(self.reg, m.r(self.reg) & !self.clear | self.set);
         }
     }
+    pub fn is(&self, v: u32) -> bool {
+        v & (self.clear | self.set) == self.set
+    }
     pub fn holds(&self, m: &Mmio) -> bool {
-        m.r(self.reg) & (self.clear | self.set) == self.set
+        self.is(m.r(self.reg))
     }
 }
+
+/// The firmware may have locked it: not taking its workaround is no error.
+pub const MISCCPCTL: u32 = 0x9424;
 
 /// For the whole GT. Reads of registers each subslice has go to
 /// `subslice`, one that is there. (Wa_14011060649 is for the video
@@ -168,8 +223,8 @@ pub fn gt(subslice: u32) -> Vec<Wa> {
         Wa { reg: 0xfdc, clear: 0x7f << 24, set: (subslice & 7) << 24, masked: false },
         // Wa_14011059788
         or(0x9550, 1 << 9),
-        // Wa_14015795083 (the firmware may have locked it)
-        Wa { reg: 0x9424, clear: 1 << 1, set: 0, masked: false },
+        // Wa_14015795083
+        Wa { reg: MISCCPCTL, clear: 1 << 1, set: 0, masked: false },
     ]
 }
 
@@ -206,25 +261,37 @@ pub fn open_registers() -> [u32; 12] {
 }
 
 /// Written in each new context (gen12_ctx_workarounds_init).
-pub fn context() -> Vec<u32> {
-    alloc::vec![
-        mi_lri(5),
-        0x7304,
-        masked_on(1 << 9),
+pub fn context() -> [Wa; 5] {
+    [
+        on(0x7304, 1 << 9),
         // Preempt compute between thread groups
-        0x2580,
-        masked_field(3 << 1, 1 << 1),
+        Wa { reg: 0x2580, clear: 3 << 1, set: 1 << 1, masked: true },
         // Wa_16011163337, Wa_1608008084: the timers
-        0x6604,
-        224 << 24 | 4 << 16,
+        Wa { reg: FF_MODE2, clear: !0, set: 224 << 24 | 4 << 16, masked: false },
         // Wa_1806527549
-        0x7018,
-        masked_on(1 << 13),
+        on(0x7018, 1 << 13),
         // Wa_1606376872
-        0x7300,
-        masked_on(1 << 6),
-        MI_NOOP,
+        on(0x7300, 1 << 6),
     ]
+}
+
+/// Reads back wrong (Wa_1608008084).
+pub const FF_MODE2: u32 = 0x6604;
+
+/// The context's list as commands.
+pub fn context_lri() -> Vec<u32> {
+    let list = context();
+    let mut v = alloc::vec![mi_lri(list.len() as u32)];
+    for w in list {
+        v.extend_from_slice(&[w.reg, if w.masked { w.clear << 16 | w.set } else { w.set }]);
+    }
+    v.push(MI_NOOP);
+    v
+}
+
+/// Wait until the dword at `va` of the context's address space is `v`.
+pub fn semaphore(va: u64, v: u32) -> [u32; 5] {
+    [mi(0x1c, 3) | 1 << 15 | 4 << 12, v, va as u32, (va >> 32) as u32, 0]
 }
 
 /// The cache types page table entries select: write-back but for 1
