@@ -403,7 +403,13 @@ Boot stick ([SECURE-BOOT.md](SECURE-BOOT.md)), 2027-01-01:
   for a long time and the desktop then seemed stuck; the log ends without an
   error. It names no mouse: the touchpad is an I2C device, for which there is
   no driver, so a USB mouse is needed.
-- For the next start: the boot screen's memory is write-combining (`nowc`
+- Fourth start, with a USB mouse: the desktop works, nothing was stuck. The
+  times in BOOT.LOG: the kernel starts after 28.6 s (the firmware, and the
+  loader reading the 422 MB C.IMG from a USB 2 stick), and measuring the timer
+  took 105 s of the rest: the PIT moves a little there but never gets to its
+  end, and the wait for it had no limit in time. It has now (0.4 s on this
+  PC), which would leave about 36 s; to be confirmed.
+- New for that start: the boot screen's memory is write-combining (`nowc`
   turns that off), and with `bootdiag` BOOT.LOG's lines start with the
   seconds since the processor started, and a line every ten seconds counts
   the key and mouse events and the screen updates.

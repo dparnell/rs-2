@@ -288,6 +288,14 @@ fn calibrate() -> (u32, u64, &'static str) {
     (l, t, name)
 }
 
+/// Whether [`MS`] milliseconds from `tsc0` may not be over yet: twice as long
+/// on a processor of 10 GHz, 0.4 s on one of 2.5. By the time-stamp counter,
+/// as a port read takes 5 us on some PCs (20 million of them: 105 s on a
+/// Zenbook, whose PIT moves a little but never gets to its end).
+fn in_time(tsc0: u64) -> bool {
+    crate::arch::rdtsc().wrapping_sub(tsc0) < 20_000_000 * MS as u64
+}
+
 fn start_count() -> u64 {
     lapic_write(0x380, 0xffff_ffff);
     crate::arch::rdtsc()
@@ -320,10 +328,8 @@ fn by_pit() -> Option<(u32, u64)> {
         let first = counter();
         // (Each look takes microseconds.)
         let mut ok = (0..1000).any(|_| counter() != first);
-        let mut spins = 0u32;
         while ok && inb(0x61) & 0x20 == 0 {
-            spins += 1;
-            ok = spins < 20_000_000;
+            ok = in_time(t0);
             core::hint::spin_loop();
         }
         let r = counted(t0);
@@ -345,10 +351,8 @@ fn by_pm_timer() -> Option<(u32, u64)> {
     }
     let p0 = read();
     let t0 = start_count();
-    let mut spins = 0u32;
     while read().wrapping_sub(p0) & 0xff_ffff < 3_579_545 / 1000 * MS + 545 * MS / 1000 {
-        spins += 1;
-        if spins == 20_000_000 {
+        if !in_time(t0) {
             return None;
         }
         core::hint::spin_loop();

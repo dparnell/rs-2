@@ -74,6 +74,12 @@ impl Write for Console {
     }
 }
 
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write;
+        let _ = write!($crate::Console, $($arg)*);
+    }};
+}
 macro_rules! println {
     ($($arg:tt)*) => {{
         use core::fmt::Write;
@@ -589,6 +595,21 @@ fn disc_block_io(device: Handle) -> Option<*mut BlockIo> {
     unsafe { ((*(*bio).media).logical_partition == 0).then_some(bio) }
 }
 
+/// Milliseconds since the processor started, by its time-stamp counter and
+/// the rate CPUID gives (0 where it gives none: a virtual machine, AMD).
+fn ms() -> u64 {
+    use core::arch::x86_64::{__cpuid, _rdtsc};
+    if __cpuid(0).eax < 0x15 {
+        return 0;
+    }
+    let c = __cpuid(0x15);
+    if c.eax == 0 || c.ebx == 0 || c.ecx == 0 {
+        return 0;
+    }
+    let now = unsafe { _rdtsc() };
+    now / (c.ecx as u64 * c.ebx as u64 / c.eax as u64 / 1000).max(1)
+}
+
 /// Load the modules `\RS2\MODULES.LOC` lists from the disc itself (see the
 /// module documentation).
 fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mut secure::Checks) {
@@ -611,8 +632,12 @@ fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mu
         }
         let blocks = len.div_ceil(bsize);
         let base = alloc_pages(((blocks * bsize) as usize).div_ceil(4096));
+        // Hundreds of megabytes from a USB stick: a dot for every 16.
+        print!("  reading {} ({} MB) ", core::str::from_utf8(name).unwrap_or("?"), len >> 20);
+        let t0 = ms();
         let mut done = 0u64;
         while done < blocks {
+            print!(".");
             let n = (blocks - done).min((16 << 20) / bsize);
             let s = unsafe {
                 ((*bio).read_blocks)(bio, media.media_id, off / bsize + done, (n * bsize) as usize, (base + done * bsize) as *mut u8)
@@ -620,6 +645,8 @@ fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mu
             check(s, "MODULES.LOC: ReadBlocks");
             done += n;
         }
+        let t1 = ms();
+        println!();
         let mut mname = [0u8; 32];
         for (i, &b) in name.iter().take(31).enumerate() {
             mname[i] = b;
@@ -629,7 +656,7 @@ fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mu
             info.modules[idx] = Module { name: mname, base, len };
             checks.check(info.modules[idx].name(), base, len);
             info.module_count += 1;
-            println!("  module {} {:#x} bytes (from the disc)", info.modules[idx].name(), len);
+            println!("  module {} {:#x} bytes (from the disc), read in {} ms, checked in {} ms", info.modules[idx].name(), len, t1 - t0, ms() - t1);
         }
     }
     free_pages(lbase, (llen as usize).div_ceil(4096).max(1));
@@ -639,7 +666,7 @@ fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo, checks: &mu
 pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -> Status {
     unsafe { ST = system_table };
     (bs().set_watchdog_timer)(0, 0, 0, ptr::null());
-    println!("rs2 loader");
+    println!("rs2 loader, {} ms after the processor started", ms());
 
     let mut li: *mut c_void = ptr::null_mut();
     check((bs().handle_protocol)(image, &LOADED_IMAGE_GUID, &mut li), "LoadedImage");
