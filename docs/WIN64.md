@@ -622,16 +622,17 @@ Git for Windows 2.56.1.2, by its installer (`Git-2.56.1.2-64-bit.exe`) and
 as MinGit. Checked in QEMU on 2027-01-01: the installer from its licence
 page to the end, `git` from rs2's CMD (init, add, commit, log, a local
 bare repository pushed to and cloned from), Git's own shell with its tools
-and hooks, HTTPS from a server on the host, and Git Bash's window (colours,
+and hooks, HTTPS, and Git Bash's window (colours,
 the branch in the prompt, a commit).
 
-**HTTPS: choose OpenSSL.** On the installer's page "Choosing HTTPS
-transport backend" take "Use the OpenSSL library". The other, Windows'
-Secure Channel, is not there in rs2, and it is the default: MinGit and a
-Git installed with it say so at the first `https:` address. To change it
-later:
-
-    git config --system http.sslBackend openssl
+**HTTPS** works with either of the installer's "HTTPS transport backends",
+Windows' own (Secure Channel, the default and MinGit's) and OpenSSL. Git
+has Secure Channel ask whether a certificate was withdrawn; where that
+cannot be found out Git refuses the server, as on Windows
+(`http.schannelCheckRevoke`). Checked with a server on the host (clone and
+push; a server of an unknown authority, an old certificate and a withdrawn
+one are refused) and by listing a repository's branches at GitHub, GitLab
+and Bitbucket. More about it: "TLS" in [WIN32.md](WIN32.md).
 
 Git's shell, `bash`, and its tools are MSYS2's, that is Cygwin's runtime,
 which talks to NTDLL more than to KERNEL32. What it needed, for any

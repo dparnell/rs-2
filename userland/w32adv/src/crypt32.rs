@@ -5,8 +5,8 @@
 //! A system store ("ROOT", "CA", "MY"...) is what Windows has in the
 //! registry, Software\Microsoft\SystemCertificates\<store>\Certificates\
 //! <thumbprint>, value Blob, of the machine and the user; "ROOT" has
-//! Microsoft's roots too. Revocation lists are looked at for
-//! WinVerifyTrust (wintrust.rs) only.
+//! Microsoft's roots too. Whether certificates were withdrawn is looked
+//! at where a program asks for it (wintrust.rs: lists, and OCSP).
 //!
 //! What CERT_CONTEXTs, CERT_CHAIN_CONTEXTs and CMSG_SIGNER_INFOs point to
 //! is written by `Out`, which makes a structure for a given address, so
@@ -283,10 +283,12 @@ struct Context {
     refs: u32,
     cert: Cert,
     data: Vec<u8>,
+    /// The store goes when this goes.
+    owner: bool,
 }
 
 fn context(cert: Cert, store: usize) -> usize {
-    let mut b = Box::new(Context { encoding: X509_ASN, encoded: 0, cb: cert.raw.len() as u32, info: 0, store, refs: 1, cert, data: Vec::new() });
+    let mut b = Box::new(Context { encoding: X509_ASN, encoded: 0, cb: cert.raw.len() as u32, info: 0, store, refs: 1, cert, data: Vec::new(), owner: false });
     b.encoded = b.cert.raw.as_ptr() as usize;
     let make = |base: usize, c: &Cert| {
         let mut o = Out::new(base, CERT_INFO);
@@ -334,6 +336,9 @@ pub unsafe extern "stdcall" fn CertFreeCertificateContext(p: usize) -> i32 {
             let c = p as *mut Context;
             (*c).refs -= 1;
             if (*c).refs == 0 {
+                if (*c).owner {
+                    CertCloseStore((*c).store, 0);
+                }
                 drop(Box::from_raw(c));
             }
         }
@@ -468,8 +473,15 @@ unsafe fn text<T: Copy + Default>(s: &[T], out: *mut T, n: u32) -> u32 {
     k as u32 + 1
 }
 
+/// The DNS names a certificate is for.
+fn dns_names(c: &Cert) -> Vec<String> {
+    let names = c.extension(&[0x55, 0x1d, 17]).and_then(|e| read(&e.value)).map(|s| s.items());
+    names.into_iter().flatten().filter(|n| n.tag == 0x82).map(|n| n.body.iter().map(|&b| b as char).collect()).collect()
+}
+
 /// CertGetNameString: an e-mail address (1), the whole name (2), one
-/// attribute (3), a name to show (4, 5).
+/// attribute (3), a name to show (4, 5), a DNS name (6; with the flag 2
+/// all there are, each with a NUL).
 unsafe fn name_string(p: usize, ty: u32, flags: u32, para: usize) -> Vec<u16> {
     let Some(c) = (unsafe { cert_of(p) }) else { return Vec::new() };
     let name = if flags & 1 != 0 { &c.issuer } else { &c.subject };
@@ -483,6 +495,9 @@ unsafe fn name_string(p: usize, ty: u32, flags: u32, para: usize) -> Vec<u16> {
             let oid = unsafe { cstr(para as *const u8) };
             find(core::str::from_utf8(oid).unwrap_or("")).unwrap_or_default()
         }
+        // (Without such names the common name is meant.)
+        6 if flags & 1 == 0 && flags & 2 != 0 && !dns_names(c).is_empty() => dns_names(c).iter().flat_map(|n| n.encode_utf16().chain([0])).collect(),
+        6 => dns_names(c).first().filter(|_| flags & 1 == 0).map(|n| n.encode_utf16().collect()).or_else(|| find(SHOWN[0])).unwrap_or_default(),
         _ => SHOWN.iter().find_map(|o| find(o)).unwrap_or_default(),
     }
 }
@@ -693,6 +708,70 @@ fn web_roots() -> Vec<Cert> {
     load(HKLM, &store_path("ROOT"), &mut v);
     load(HKCU, &store_path("ROOT"), &mut v);
     v
+}
+
+/// A server's certificate and those above it, for who wants to speak with
+/// it: by the rules of the web (`authenticode::web`), up to its roots, the
+/// system's, or only `only`. What is wrong is said as Windows does: a root
+/// that nobody trusts, or an issuer that is not there.
+fn server_chain(c: &Cert, more: &[Cert], only: Option<&[Cert]>, t: u64) -> (Vec<Cert>, Trust) {
+    let all;
+    let trusted = match only {
+        Some(r) => r,
+        None => {
+            all = [web_roots(), roots()].concat();
+            &all
+        }
+    };
+    match authenticode::web::chain(c, more, trusted, t) {
+        (_, Trust::PartialChain) => match authenticode::chain(c, more, trusted, t, None) {
+            (v, Trust::UntrustedRoot) => (v, Trust::UntrustedRoot),
+            (v, _) => (v, Trust::PartialChain),
+        },
+        r => r,
+    }
+}
+
+/// What is known of certificates being withdrawn, for a chain; `online`:
+/// servers may be asked. `stapled` is what came with the first.
+fn revocation(chain: &[Cert], leaf: bool, online: bool, stapled: Option<Vec<u8>>) -> authenticode::crl::Status {
+    authenticode::crl::check(chain, leaf, None, now(), &mut wintrust::Lists { online, stapled })
+}
+
+pub(crate) use authenticode::crl::Status as Withdrawal;
+
+/// SChannel's question: are these a server's certificates (its own first)
+/// to be trusted? Then whether they were withdrawn, if that is asked
+/// (`Some(only the first)`).
+pub(crate) fn check_server(all: &[Vec<u8>], name: Option<&str>, revoked: Option<bool>, stapled: &[u8]) -> Result<Withdrawal, Refused> {
+    let certs: Vec<Cert> = all.iter().filter_map(|c| Cert::parse(c)).collect();
+    if certs.is_empty() || certs.len() != all.len() {
+        return Err(Refused::Chain(Trust::BadSignature));
+    }
+    let more = [&certs[1..], &system_store("CA", false)].concat();
+    let (chain, trust) = server_chain(&certs[0], &more, None, now());
+    if trust != Trust::Ok {
+        return Err(Refused::Chain(trust));
+    }
+    if name.is_some_and(|n| !authenticode::web::is_for(&certs[0], n)) {
+        return Err(Refused::Name);
+    }
+    Ok(revoked.map_or(Withdrawal::Good, |leaf| revocation(&chain, leaf, true, (!stapled.is_empty()).then(|| stapled.to_vec()))))
+}
+
+pub(crate) enum Refused {
+    Chain(Trust),
+    Name,
+}
+
+/// A certificate context in a store of its own with those that came along.
+pub(crate) fn server_context(all: &[Vec<u8>]) -> Option<usize> {
+    let certs: Vec<Cert> = all.iter().filter_map(|c| Cert::parse(c)).collect();
+    let c = certs.first()?.clone();
+    let h = new_store(certs, None);
+    let p = context(c, h);
+    unsafe { (*(p as *mut Context)).owner = true };
+    Some(p)
 }
 
 fn new_store(certs: Vec<Cert>, kept: Option<(u32, String)>) -> usize {
@@ -959,7 +1038,7 @@ struct Element {
 const _: () = assert!(size_of::<ChainContext>() == at(56, 72) && size_of::<SimpleChain>() == at(32, 40) && size_of::<Element>() == at(32, 56));
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usize, time: *const u64, more: usize, para: *const u32, _flags: u32, _reserved: usize, out: *mut usize) -> i32 {
+pub unsafe extern "stdcall" fn CertGetCertificateChain(engine: usize, cert: usize, time: *const u64, more: usize, para: *const u32, flags: u32, _reserved: usize, out: *mut usize) -> i32 {
     unsafe {
         let Some(c) = cert_of(cert) else { return fail(E_INVALIDARG, FALSE) };
         let mut list: Vec<Cert> = store(more).map_or(Vec::new(), |s| s.certs.clone());
@@ -967,6 +1046,8 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usi
             list.extend(s.certs.iter().cloned());
         }
         list.extend(system_store("CA", false));
+        let engine = engine_of(engine);
+        list.extend(engine.iter().flat_map(|e| e.more.iter().cloned()));
         let t = if time.is_null() { now() } else { time.read_unaligned() };
         // CERT_CHAIN_PARA { size, { all or any, { count, OIDs } } }
         let (mut usages, mut any) = (Vec::new(), false);
@@ -977,14 +1058,23 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usi
                 usages.push(cstr(*p.add(i) as *const u8));
             }
         }
-        let (mut v, mut trust) = authenticode::chain(c, &list, &roots(), t, None);
-        if trust != Trust::Ok && usages.contains(&&b"1.3.6.1.5.5.7.3.1"[..]) {
-            // A web server's.
-            let web = authenticode::web::chain(c, &list, &web_roots(), t);
-            if web.1 == Trust::Ok || trust == Trust::PartialChain {
-                (v, trust) = web;
-            }
-        }
+        let only = engine.and_then(|e| e.roots.as_deref());
+        // Whoever brings roots and names no use has servers in mind (curl
+        // with a file of authorities).
+        let server = usages.contains(&&b"1.3.6.1.5.5.7.3.1"[..]) || usages.is_empty() && only.is_some() && c.allows(authenticode::web::SERVER_AUTH);
+        let (v, mut trust) = if server {
+            server_chain(c, &list, only, t)
+        } else {
+            let all;
+            let trusted = match only {
+                Some(r) => r,
+                None => {
+                    all = roots();
+                    &all
+                }
+            };
+            authenticode::chain(c, &list, trusted, t, None)
+        };
         if trust == Trust::Ok && !usages.is_empty() {
             let has = |u: &&[u8]| match c.extension(&[0x55, 0x1d, 0x25]) {
                 Some(e) => read(&e.value).is_some_and(|s| s.items().any(|o| der::oid_text(o.body).as_bytes() == *u)),
@@ -994,7 +1084,26 @@ pub unsafe extern "stdcall" fn CertGetCertificateChain(_engine: usize, cert: usi
                 trust = Trust::WrongUsage;
             }
         }
+        // CERT_CHAIN_REVOCATION_CHECK_END_CERT, _CHAIN, _CHAIN_EXCLUDE_ROOT,
+        // _CACHE_ONLY: TRUST_IS_REVOKED, REVOCATION_STATUS_UNKNOWN,
+        // IS_OFFLINE_REVOCATION
+        let withdrawn = if flags & 0x7000_0000 != 0 && trust == Trust::Ok {
+            match revocation(&v, flags & 0x6000_0000 == 0, flags & 0x8000_0000 == 0, None) {
+                Withdrawal::Good => 0,
+                Withdrawal::Withdrawn => 4,
+                Withdrawal::NoList => 0x40,
+                Withdrawal::Unknown => 0x100_0040,
+            }
+        } else {
+            0
+        };
         *out = new_chain(v, trust, t);
+        let b = &mut *(*out as *mut Chain);
+        b.context.errors |= withdrawn;
+        b.simple.errors |= withdrawn;
+        if let Some(e) = b.elements.first_mut() {
+            e.errors |= withdrawn;
+        }
         TRUE
     }
 }
@@ -1048,14 +1157,50 @@ pub unsafe extern "stdcall" fn CertFreeCertificateChain(p: usize) {
     }
 }
 
+/// A chain engine of a program's own: with other roots than the system's,
+/// and more certificates to look among.
+struct Engine {
+    roots: Option<Vec<Cert>>,
+    more: Vec<Cert>,
+}
+
+/// (NULL, 1 and 2 are the system's.)
+unsafe fn engine_of<'a>(h: usize) -> Option<&'a Engine> {
+    (h > 0xffff).then(|| unsafe { &*(h as *const Engine) })
+}
+
+/// CERT_CHAIN_ENGINE_CONFIG { size, the restricted root, trust and other
+/// stores, count, more stores, flags, 3 numbers, the exclusive root and
+/// trusted people stores }
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CertCreateCertificateChainEngine(_config: usize, out: *mut usize) -> i32 {
-    unsafe { *out = 1 << 16 };
+pub unsafe extern "stdcall" fn CertCreateCertificateChainEngine(config: *const u32, out: *mut usize) -> i32 {
+    if config.is_null() || out.is_null() {
+        return fail(E_INVALIDARG, FALSE);
+    }
+    unsafe {
+        let certs = |at: usize| store(addr(config, at)).map(|s| s.certs.clone());
+        let size = *config as usize;
+        let mut more = certs(3 * PTR).unwrap_or_default();
+        let list = addr(config, 5 * PTR) as *const usize;
+        for i in 0..*config.byte_add(4 * PTR) as usize {
+            more.extend(store(*list.add(i)).into_iter().flat_map(|s| s.certs.iter().cloned()));
+        }
+        let exclusive = if size >= at(44, 72) { certs(at(40, 64)) } else { None };
+        // (Restricted roots must be the system's too.)
+        let all = || [web_roots(), roots()].concat();
+        let same = |a: &Cert, b: &Cert| a.subject == b.subject && a.key_info == b.key_info;
+        let roots = exclusive.or_else(|| certs(PTR).map(|r| r.into_iter().filter(|c| all().iter().any(|a| same(a, c))).collect()));
+        *out = Box::into_raw(Box::new(Engine { roots, more })) as usize;
+    }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CertFreeCertificateChainEngine(_h: usize) {}
+pub unsafe extern "stdcall" fn CertFreeCertificateChainEngine(h: usize) {
+    if h > 0xffff {
+        unsafe { drop(Box::from_raw(h as *mut Engine)) };
+    }
+}
 
 /// CertVerifyCertificateChainPolicy: is the chain good for a policy
 /// (base 1, Authenticode 2 and 3, SSL 4, basic constraints 5, NT 6,
@@ -1082,6 +1227,12 @@ pub unsafe extern "stdcall" fn CertVerifyCertificateChainPolicy(policy: usize, c
             0x800b_0101 // CERT_E_EXPIRED
         } else if bits & 0x10 != 0 && flags & 0x20 == 0 {
             0x800b_0110 // CERT_E_WRONG_USAGE
+        } else if bits & 4 != 0 {
+            if policy == 4 { 0x8009_2010 } else { 0x800b_010c } // CRYPT_E_REVOKED, CERT_E_REVOKED
+        } else if bits & 0x40 != 0 && flags & 0x500 != 0x500 {
+            // IGNORE_END_REV_UNKNOWN, _CA_: CRYPT_E_REVOCATION_OFFLINE,
+            // NO_REVOCATION_CHECK
+            if bits & 0x100_0000 != 0 { 0x8009_2013 } else { 0x8009_2012 }
         } else {
             0
         };
@@ -1533,6 +1684,31 @@ fn decode<'a>(ty: &[u8], d: &'a [u8]) -> Option<Box<dyn Fn(usize) -> Vec<u8> + '
             o.addr(PTR, b + at);
             for (i, x) in oids.iter().enumerate() {
                 o.oid(at + PTR * i, x);
+            }
+            o.v
+        }),
+        // X509_ALTERNATE_NAME { count, CERT_ALT_NAME_ENTRY { which, text
+        // or blob } }
+        b"12" | b"2.5.29.17" | b"2.5.29.18" => Box::new(move |b| {
+            let size = at(12, 24);
+            let names: Vec<Der> = top.items().collect();
+            let mut o = Out::new(b, BLOB);
+            o.put(0, names.len() as u32);
+            let list = o.more(size * names.len());
+            o.addr(PTR, b + list);
+            for (i, n) in names.iter().enumerate() {
+                let x = list + size * i;
+                o.put(x, (n.tag & 31) as u32 + 1);
+                match n.tag {
+                    // rfc822Name, dNSName, uniformResourceIdentifier
+                    0x81 | 0x82 | 0x86 => {
+                        let text: Vec<u8> = n.body.iter().map(|&b| b as u16).chain([0]).flat_map(u16::to_le_bytes).collect();
+                        let p = o.bytes(&text);
+                        o.addr(x + PTR, p);
+                    }
+                    0x88 => o.oid(x + PTR, n.body),
+                    _ => o.blob(x + PTR, n.body),
+                }
             }
             o.v
         }),

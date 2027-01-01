@@ -4,7 +4,7 @@
 //! and what the user installed: these roots vouch for the whole web, and
 //! only for its servers.
 //!
-//! Not looked at: revocation, and the policies. Certificates whose issuers
+//! Not looked at: revocation (`crl` is for that), and the policies. Certificates whose issuers
 //! are limited to some names (nameConstraints) are not trusted.
 
 use alloc::vec::Vec;
@@ -86,6 +86,10 @@ impl Search<'_> {
         if self.time < top.not_before || self.time > top.not_after {
             self.wrong = Trust::Expired;
             return false;
+        }
+        // (A server's own certificate that somebody trusts as it is.)
+        if self.roots.contains(&top) {
+            return true;
         }
         for (i, c) in self.roots.iter().chain(self.more).enumerate() {
             let is_root = i < self.roots.len();

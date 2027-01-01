@@ -1428,7 +1428,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WININET", STUB_DLL),
     ("UXTHEME", STUB_DLL),
     ("NETAPI32", STUB_DLL),
-    ("SECUR32", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
     ("MAPI32", STUB_DLL),
