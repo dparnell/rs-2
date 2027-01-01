@@ -212,6 +212,7 @@ pub fn control(kind: u32, epoch: u32, op: u32, id: u64, arg: &mut [u8]) -> Resul
 
 /// Queue commands in `context` on `ring`: their fence.
 pub fn submit(kind: u32, epoch: u32, context: Option<u64>, ring: Option<u32>, cmds: &[u8]) -> Result<u64, i32> {
+    crate::cpupower::busy();
     with(kind, epoch, |o, c| {
         let mut f = 0;
         match unsafe { (o.submit)(c, context.unwrap_or(u64::MAX), ring.unwrap_or(u32::MAX), cmds.as_ptr(), cmds.len(), &mut f) } {

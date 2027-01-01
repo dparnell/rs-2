@@ -899,9 +899,17 @@ which apply it on their next tick or before their next idle wait.
   (`apic::timer_stop`) and anything that needs it sends an IPI (a
   thread made ready, a TLB shootdown); it restarts the timer when the
   wait ends. Under QEMU with four CPUs an idle system takes ~800 timer
-  interrupts a second instead of ~3200. CPU 0 stays at 1 kHz: making it
-  tickless needs the per-tick pollers (xHCI, virtio, net, audio, screen,
-  SVGA) turned into deadlines first.
+  interrupts a second instead of ~3200. CPU 0 keeps its tick for the
+  per-tick pollers, but naps: when every other CPU is asleep, no sleeper
+  or timer is due, and there was no picture, sound, pointer movement or 3D
+  work for 250 ms (`cpupower::busy`), its timer is set for up to 8 ticks.
+  They are made up for, one by one, when it wakes (`irq::catch_up`);
+  another CPU that wakes ends the nap, and reads the time from the
+  time-stamp counter until then (`irq::ticks`). Not in a virtual machine
+  (`nap` on the command line: there too; `nonap`: nowhere). On a Zenbook
+  UX8402 with the 1 kHz tick the package was in C2 1.7% of the time and
+  never deeper, at 5 W with the cores using 0.1 W. The word `IDLE` of
+  ACPITRY.KMD logs the times in each state.
 - **Readings.** RAPL energy counters (Intel package, cores, DRAM; AMD
   17h+ package) and CPU 0's APERF/MPERF are sampled once a second by
   CPU 0's tick; RS2POWERINFO reports watts, CPU 0's average clock while

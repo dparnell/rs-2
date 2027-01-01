@@ -755,6 +755,9 @@ impl Mixer {
 
     /// Returns whether waiters should look again.
     fn tick(&mut self, now: u64) -> bool {
+        if !self.streams.is_empty() || self.cap.is_some() || self.out.as_ref().is_some_and(|o| o.running()) {
+            crate::cpupower::busy();
+        }
         let took = self.capture_tick(now);
         self.output_tick(now) || took
     }

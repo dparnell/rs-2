@@ -675,6 +675,10 @@ fn try_now(it: &mut Aml, line: &str) {
             out.push_str(&o.text().unwrap_or_else(|| String::from("something else")));
         }
     }
+    if path == "IDLE" {
+        crate::cpupower::idle_report(args.first().and_then(|a| a.int()), args.get(1).and_then(|a| a.int()));
+        return;
+    }
     if path == "TABLES" {
         for (s, t) in crate::acpi::info().into_iter().flat_map(|i| &i.tables) {
             let n = unsafe { (crate::mm::phys::phys_to_virt(t + 4) as *const u32).read_unaligned() };

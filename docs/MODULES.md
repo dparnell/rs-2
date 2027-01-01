@@ -324,7 +324,9 @@ process of its own in ring 3: every class but disks and 3D.
 Every call the kernel makes into a module goes through the module's
 `kmod::Gate`: its NIC, sound and disk tables, and its interrupt handlers.
 The kernel tells which module registered something by the address of a
-function in the table it was given (`kmod::gate_of`). `kmod::unload`:
+function in the table it was given (`kmod::gate_of`). `kmod::unload` first waits up to 5 s for the module's
+`init`, or another unload of it, to return, and fails if it does not (until
+2027-01-02 it freed the code `init` was running in). Then:
 
 1. A module with a mounted volume on one of its disks is refused (`a
    volume on its disk is in use`).
@@ -1252,7 +1254,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | Driver | Where | Why |
 |---|---|---|
 | PCnet, e1000/e1000e, vmxnet3 | `PCNET.KMD`, `E1000.KMD`, `VMXNET3.KMD` | Network: `NicOps` covers them fully |
-| HD Audio, AC'97, ES137x | `HDA.KMD`, `AC97.KMD`, `ES137X.KMD` | Sound: `AudioOutOps`/`AudioInOps`; the first device that comes up is used, so each declines when another is in use |
+| HD Audio, AC'97, ES137x | `HDA.KMD`, `AC97.KMD`, `ES137X.KMD` | Sound: `AudioOutOps`/`AudioInOps`; the first device that comes up is used, so each declines when another is in use. HDA takes PCI class 04.03, and 04.01 of Intel's chipsets with an audio DSP (most laptops since 2018), whose DSP is not used |
 | Bochs VGA, Intel Gen9 | `BGA.KMD`, `IGFX.KMD` | Display and GPU classes; the GOP frame buffer remains without them |
 | NVIDIA with a GSP | `NVGPU.KMD` | The 3D class (DDK 2.4) for Vulkan (NVK) and OpenGL (Zink), and the display class for the card's own output, with `nvgsp` on the command line only ([NVIDIA.md](NVIDIA.md)) |
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |

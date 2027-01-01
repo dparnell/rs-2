@@ -24,7 +24,12 @@
 //!   time slice, and whatever wakes it (a thread made ready, a TLB
 //!   shootdown, a sleeper due on the boot CPU) sends it an IPI. That is
 //!   1000 fewer interrupts a second per idle CPU. The boot CPU keeps its
-//!   tick (the clock, sleepers and the drivers polled every tick).
+//!   tick (the clock, sleepers and the drivers polled every tick), but
+//!   naps: with all others asleep, nothing due and no picture, sound or
+//!   pointer movement for 250 ms, its timer is set for up to 8 ticks, which
+//!   are made up for when it wakes (`irq::catch_up`). With a tick every
+//!   millisecond it never slept deeply, and with it the whole package
+//!   stayed awake: 5 W on a laptop that did nothing.
 //! - **Speed.** With Intel's hardware P-states (HWP) the plan sets the
 //!   request: Performance from the guaranteed to the highest level,
 //!   energy/performance preference 0; Balanced lowest to highest, 0x80;
@@ -44,7 +49,9 @@
 //! [`crate::arch::rdmsr_safe`] / [`crate::arch::wrmsr_safe`]: a register
 //! a CPU (or an emulator) lacks faults and is skipped.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use alloc::format;
+use alloc::string::String;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::{Relaxed, SeqCst}};
 
 use crate::arch::{cpuid, rdmsr_safe, wrmsr_safe};
 use crate::smp::{self, MAX_CPUS};
@@ -66,7 +73,38 @@ static TICK_STOPPED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) };
 /// too (for testing the idle path under QEMU).
 static FORCE_MWAIT: AtomicBool = AtomicBool::new(false);
 
+/// `nap` on the kernel command line: the boot CPU naps in a virtual machine
+/// too; `nonap`: nowhere.
+static FORCE_NAP: AtomicBool = AtomicBool::new(false);
+
+/// The boot CPU's longest sleep, in ticks.
+pub const NAP_MAX: u64 = 8;
+/// The one in use (0 and 1: every tick comes).
+static NAP: AtomicU64 = AtomicU64::new(NAP_MAX);
+/// No naps until this long after the last picture, sound, pointer movement
+/// or 3D work: those are looked after at every tick.
+const NAP_AFTER: u64 = 250;
+static BUSY_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Something went on that wants every tick.
+pub fn busy() {
+    BUSY_AT.store(crate::irq::ticks(), Relaxed);
+}
+
+/// Intel: whether the CPUs may choose C1 themselves where they were asked
+/// for a deeper state (bits 26 and 28 of MSR E2h); 0 as they are, 1 not.
+static NO_DEMOTION: AtomicBool = AtomicBool::new(false);
+
+/// Each CPU's time-stamp counter and time in C6 and C7, from the last time
+/// it woke (once a second at most).
+static RESIDENCY: [[AtomicU64; 3]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 3] }; MAX_CPUS];
+
 // Model-specific registers.
+const MSR_PKG_CST_CONFIG: u32 = 0xe2;
+const MSR_CORE_C6: u32 = 0x3fd;
+const MSR_CORE_C7: u32 = 0x3fe;
+/// Time the package spent in C2, C3, C6, C7, C8, C9, C10.
+const MSR_PKG_STATES: [(u32, u32); 7] = [(2, 0x60d), (3, 0x3f8), (6, 0x3f9), (7, 0x3fa), (8, 0x630), (9, 0x631), (10, 0x632)];
 const MSR_MPERF: u32 = 0xe7;
 const MSR_APERF: u32 = 0xe8;
 const MSR_PLATFORM_INFO: u32 = 0xce;
@@ -163,6 +201,12 @@ pub fn parse_plan(s: &str) -> Option<u32> {
 pub fn init(cmdline: &str) {
     if cmdline.split_whitespace().any(|w| w == "mwait") {
         FORCE_MWAIT.store(true, Relaxed);
+    }
+    if cmdline.split_whitespace().any(|w| w == "nap") {
+        FORCE_NAP.store(true, Relaxed);
+    }
+    if cmdline.split_whitespace().any(|w| w == "nonap") {
+        NAP.store(0, Relaxed);
     }
     let (max, b, c, d) = cpuid(0, 0);
     let intel = (b, d, c) == (0x756e_6547, 0x4965_6e69, 0x6c65_746e);
@@ -336,6 +380,11 @@ fn apply_here() {
     let i = smp::this().index();
     let g = GEN.load(Relaxed);
     let p = plan();
+    if NO_DEMOTION.load(Relaxed) && c.intel && !c.hypervisor {
+        if let Some(v) = rdmsr_safe(MSR_PKG_CST_CONFIG) {
+            wrmsr_safe(MSR_PKG_CST_CONFIG, v & !(1 << 26 | 1 << 28));
+        }
+    }
     if c.hwp {
         if rdmsr_safe(MSR_PM_ENABLE).is_some_and(|v| v & 1 == 0) {
             wrmsr_safe(MSR_PM_ENABLE, 1);
@@ -415,6 +464,95 @@ pub fn tick(idle: bool) {
     set_ratio(c, i, r);
 }
 
+/// How many ticks the boot CPU can sleep now: nothing is due, all others
+/// are asleep, and it has been quiet for a while.
+fn nap() -> u64 {
+    let max = NAP.load(Relaxed);
+    let Some(c) = caps() else { return 1 };
+    if max < 2 || !tickless() || (!FORCE_NAP.load(Relaxed) && (c.hypervisor || !c.arat || !c.invariant_tsc)) {
+        return 1;
+    }
+    let now = crate::irq::ticks();
+    if now.saturating_sub(BUSY_AT.load(Relaxed)) < NAP_AFTER {
+        return 1;
+    }
+    let due = crate::task::sched::next_due().min(crate::api::timer::next_due());
+    let n = due.saturating_sub(now).min(max);
+    if n < 2 {
+        return 1;
+    }
+    // One that wakes from here on ends the nap (`end_nap`).
+    crate::irq::NAPPING.store(true, SeqCst);
+    if smp::online().any(|c| c.index() != 0 && !TICK_STOPPED[c.index()].load(SeqCst)) {
+        crate::irq::NAPPING.store(false, SeqCst);
+        return 1;
+    }
+    n
+}
+
+/// Another CPU woke: the boot CPU's tick is wanted again.
+fn end_nap() {
+    if crate::irq::NAPPING.load(SeqCst) {
+        smp::kick(smp::cpu(0));
+    }
+}
+
+/// Keep this CPU's times in its sleep states for [`idle_report`].
+fn note_residency(i: usize) {
+    let now = crate::arch::rdtsc();
+    let r = &RESIDENCY[i];
+    if caps().is_some_and(|c| c.intel && !c.hypervisor) && now.wrapping_sub(r[0].load(Relaxed)) > crate::rtc::tsc_per_ms() as u64 * 1000 {
+        r[1].store(rdmsr_safe(MSR_CORE_C6).unwrap_or(0), Relaxed);
+        r[2].store(rdmsr_safe(MSR_CORE_C7).unwrap_or(0), Relaxed);
+        r[0].store(now, Relaxed);
+    }
+}
+
+/// For whoever works on this (`IDLE[,nap[,demotion]]` of ACPITRY.KMD): set
+/// the longest nap, and whether a CPU may choose C1 by itself; then log
+/// how long the package and each CPU slept in which state for some seconds.
+/// Thread context.
+pub fn idle_report(nap: Option<u64>, demotion: Option<u64>) {
+    if let Some(n) = nap {
+        NAP.store(n.min(NAP_MAX), Relaxed);
+    }
+    if demotion == Some(0) {
+        NO_DEMOTION.store(true, Relaxed);
+        set_plan(plan());
+    }
+    let Some(c) = caps() else { return };
+    if !c.intel || c.hypervisor {
+        crate::println!("idle: no such counters here; naps of up to {} ticks", NAP.load(Relaxed));
+        return;
+    }
+    let read = || {
+        let mut v = alloc::vec![[0u64; 3]; MAX_CPUS];
+        for (v, r) in v.iter_mut().zip(&RESIDENCY) {
+            *v = core::array::from_fn(|k| r[k].load(Relaxed));
+        }
+        (crate::arch::rdtsc(), MSR_PKG_STATES.map(|s| rdmsr_safe(s.1)), v)
+    };
+    // (What was just set has to show.)
+    crate::task::sched::sleep_ms(2000);
+    let a = read();
+    crate::task::sched::sleep_ms(4000);
+    let b = read();
+    let part = |new: u64, old: u64, all: u64| new.wrapping_sub(old) as u128 * 100 / all.max(1) as u128;
+    let mut s = String::new();
+    for (i, st) in MSR_PKG_STATES.iter().enumerate() {
+        if let (Some(x), Some(y)) = (b.1[i], a.1[i]) {
+            s += &format!(" C{} {}%", st.0, part(x, y, b.0 - a.0));
+        }
+    }
+    crate::println!("idle: package{s}; {} mW, cores {} mW; naps of up to {} ticks", PKG_MW.load(Relaxed), CORE_MW.load(Relaxed), NAP.load(Relaxed));
+    let mut s = String::new();
+    for c in smp::online() {
+        let (x, y) = (b.2[c.index()], a.2[c.index()]);
+        s += &format!(" {}:{}/{}", c.index(), part(x[1], y[1], x[0].wrapping_sub(y[0])), part(x[2], y[2], x[0].wrapping_sub(y[0])));
+    }
+    crate::println!("idle: CPUs, % in C6/C7:{s}; MSR E2h {:#x}, {} timer interrupts/s", rdmsr_safe(MSR_PKG_CST_CONFIG).unwrap_or(0), TIMER_IRQS_PER_S.load(Relaxed));
+}
+
 /// The idle wait of [`crate::task::sched::idle_loop`]: entered with
 /// interrupts off once nothing is ready, returns after an interrupt with
 /// them on.
@@ -425,9 +563,13 @@ pub fn idle_wait() {
     let stop = i != 0 && tickless();
     if stop {
         crate::apic::timer_stop();
-        TICK_STOPPED[i].store(true, Relaxed);
+        TICK_STOPPED[i].store(true, SeqCst);
     }
-    match mwait_hint(!stop) {
+    let nap = if i == 0 { nap() } else { 1 };
+    if nap > 1 {
+        crate::apic::timer_every(nap);
+    }
+    match mwait_hint(!stop && nap < 2) {
         Some(hint) => unsafe {
             let addr = &c.need_resched as *const AtomicBool;
             core::arch::asm!("monitor", in("rax") addr, in("ecx") 0, in("edx") 0, options(nostack));
@@ -437,10 +579,20 @@ pub fn idle_wait() {
     }
     if stop {
         crate::arch::without_interrupts(|| {
-            TICK_STOPPED[i].store(false, Relaxed);
+            TICK_STOPPED[i].store(false, SeqCst);
             crate::apic::timer_start();
         });
+        end_nap();
     }
+    if nap > 1 {
+        crate::arch::without_interrupts(|| {
+            crate::apic::timer_start();
+            if crate::irq::NAPPING.load(Relaxed) {
+                crate::irq::catch_up(0);
+            }
+        });
+    }
+    note_residency(i);
 }
 
 /// Once a second on the boot CPU (from its tick): energy and clock.

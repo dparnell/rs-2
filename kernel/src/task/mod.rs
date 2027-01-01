@@ -292,7 +292,7 @@ pub fn resolve_user_fault(addr: u64, error: u64, wait: bool) -> bool {
     matches!(r, Fault::Resolved | Fault::Guard)
 }
 
-pub fn timer_tick(_f: &mut TrapFrame) {
+pub fn timer_tick() {
     sched::tick();
     crate::api::timer::tick();
     crate::drivers::xhci::tick();

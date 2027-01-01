@@ -47,6 +47,11 @@ fn add(pid: u32, ms: u32, repeat: bool, action: Action) -> u32 {
     h
 }
 
+/// The tick the next timer fires at; 0 if the list is in use.
+pub fn next_due() -> u64 {
+    TIMERS.try_lock().map_or(0, |t| t.iter().map(|t| t.deadline).min().unwrap_or(u64::MAX))
+}
+
 /// Called from the timer interrupt. The actions run with the timer list
 /// locked, so a DosStopTimer on another CPU that returned has seen the
 /// last of its timer (its semaphore handle may be reused right after).

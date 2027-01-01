@@ -382,6 +382,11 @@ pub fn is_sleeper(t: &Arc<Thread>) -> Option<bool> {
     SCHED.try_lock().map(|s| s.sleepers.iter().any(|x| Arc::ptr_eq(x, t)))
 }
 
+/// The tick the next sleeper is due at, or an earlier one.
+pub fn next_due() -> u64 {
+    NEXT_DUE.load(Ordering::Relaxed)
+}
+
 /// Called from the timer interrupt on every CPU.
 pub fn tick() {
     let now = irq::ticks();

@@ -3,7 +3,7 @@
 //! Enough interrupt routing to bring the system up; the IOAPIC/LAPIC path
 //! replaces it once ACPI is parsed.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::idt::TrapFrame;
 use crate::arch::{inb, outb};
@@ -15,7 +15,43 @@ pub const HZ: u64 = 1000;
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
 pub fn ticks() -> u64 {
-    TICKS.load(Ordering::Relaxed)
+    let t = TICKS.load(Ordering::Relaxed);
+    // The boot CPU sleeps through some: the others go by the counter.
+    if NAPPING.load(Ordering::Relaxed) && crate::smp::this().index() != 0 {
+        return t.max(crate::rtc::mono_ms().saturating_sub(1) * HZ / 1000);
+    }
+    t
+}
+
+/// The boot CPU is idle and its timer is set for several ticks
+/// ([`crate::cpupower::idle_wait`]); cleared once they are made up for.
+pub static NAPPING: AtomicBool = AtomicBool::new(false);
+
+/// The boot CPU's periodic work, for the tick that came (`min` = 1) and
+/// those that did not: lost ones (interrupts that came late: QEMU without
+/// KVM drops about a third of them) and those of a nap are made up from the
+/// time-stamp counter, so that sleeps and timers keep to the clock.
+/// Interrupts off.
+pub fn catch_up(min: u64) {
+    let napped = NAPPING.load(Ordering::Relaxed);
+    let behind = crate::rtc::mono_ms().saturating_sub(TICKS.load(Ordering::Relaxed) * 1000 / HZ + min);
+    if behind > 1000 {
+        TICKS.fetch_add(behind - 1000, Ordering::Relaxed);
+    }
+    let n = min + behind.min(if napped { 2 * crate::cpupower::NAP_MAX } else { 4 });
+    let t0 = crate::arch::rdtsc();
+    for _ in 0..n {
+        TICKS.fetch_add(1, Ordering::Relaxed);
+        crate::rtc::tick();
+        crate::task::timer_tick();
+    }
+    if napped {
+        NAPPING.store(false, Ordering::SeqCst);
+    }
+    if n > 0 {
+        crate::mm::usershared::tick();
+    }
+    crate::bench::add_tick_cycles(crate::arch::rdtsc().wrapping_sub(t0));
 }
 
 /// Milliseconds since boot.
@@ -93,23 +129,7 @@ pub fn handle(irq: u8, f: &mut TrapFrame) {
         crate::prof::sample(f);
         crate::cpupower::tick(crate::smp::this().current().as_ref().is_none_or(|t| t.is_idle()));
         if crate::smp::this().index() == 0 {
-            // Ticks lost (interrupts that came late: QEMU without KVM
-            // drops about a third of them) are made up from the time-stamp
-            // counter, a few per interrupt, so that sleeps and timers keep
-            // to the clock.
-            let behind = crate::rtc::mono_ms().saturating_sub(ticks() * 1000 / HZ + 1);
-            if behind > 1000 {
-                TICKS.fetch_add(behind - 1000, Ordering::Relaxed);
-            }
-            let n = 1 + behind.min(4);
-            let t0 = crate::arch::rdtsc();
-            for _ in 0..n {
-                TICKS.fetch_add(1, Ordering::Relaxed);
-                crate::rtc::tick();
-                crate::task::timer_tick(f);
-            }
-            crate::mm::usershared::tick();
-            crate::bench::add_tick_cycles(crate::arch::rdtsc().wrapping_sub(t0));
+            catch_up(1);
         } else {
             crate::task::sched::tick();
         }

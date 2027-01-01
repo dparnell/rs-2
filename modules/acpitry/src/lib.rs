@@ -9,7 +9,10 @@
 //! `OUT2=port=value` writes one. `TABLES` has the kernel log where the
 //! firmware's ACPI tables are; `DUMP=address+length` (of one of those, and
 //! of nothing else: a wrong address ends rs2) puts them, one behind the
-//! other, in `\DEV\ACPI$` to be copied to a file.
+//! other, in `\DEV\ACPI$` to be copied to a file. `WAIT=ms` waits.
+//! `IDLE[,nap[,0]]` logs how deeply the processor sleeps, after setting the
+//! boot CPU's longest sleep in ticks and keeping CPUs from choosing C1 by
+//! themselves (`kernel/src/cpupower.rs`).
 //!
 //! ```text
 //! KMOD LOAD C:\ACPITRY.KMD _SB_.PC00.LPCB.EC0_.BAT0._STA PXP*
@@ -44,6 +47,10 @@ fn init(args: &str) -> bool {
             // SAFETY: a table whose place and size the kernel gave.
             let t = unsafe { core::slice::from_raw_parts(rs2_ddk::sys::ddk_phys_to_virt(at), n.min(8 << 20)) };
             all.extend_from_slice(t);
+            continue;
+        }
+        if let Some(ms) = w.strip_prefix("WAIT=").and_then(|n| n.parse().ok()) {
+            rs2_ddk::time::sleep_ms(ms);
             continue;
         }
         if let Some(rest) = w.strip_prefix("IN").or_else(|| w.strip_prefix("OUT")) {

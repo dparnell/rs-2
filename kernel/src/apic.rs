@@ -177,7 +177,12 @@ pub fn timer_stop() {
 
 /// Restart this CPU's periodic timer.
 pub fn timer_start() {
-    lapic_write(0x380, TIMER_COUNT.load(Ordering::Relaxed).max(1) as u32);
+    timer_every(1);
+}
+
+/// Have this CPU's timer interrupt every `ticks` ticks from now on.
+pub fn timer_every(ticks: u64) {
+    lapic_write(0x380, (TIMER_COUNT.load(Ordering::Relaxed) * ticks).clamp(1, u32::MAX as u64) as u32);
 }
 
 fn icr(dest: u32, low: u32) {

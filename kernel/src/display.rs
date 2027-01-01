@@ -251,6 +251,7 @@ static DAMAGE: SpinLock<Damage> = SpinLock::new(Damage::new());
 /// Note that the screen changed in (`x0`, `y0`)..(`x1`, `y1`) (pixels,
 /// rows from the top; clipped to the screen when taken).
 pub fn damage(x0: u32, y0: u32, x1: u32, y1: u32) {
+    crate::cpupower::busy();
     DAMAGE.lock().add((x0, y0, x1, y1));
 }
 
