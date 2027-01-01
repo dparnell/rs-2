@@ -395,8 +395,9 @@ Boot stick ([SECURE-BOOT.md](SECURE-BOOT.md)), 2027-01-01:
   line was `bootdiag: 20 interrupts on`. Next the kernel measured the local
   APIC's timer with the PIT, which recent Intel laptops may have switched off.
   It now notices a PIT that stands still and uses the ACPI timer, or the rate
-  CPUID gives (`kernel/src/apic.rs`). Checked in QEMU with `-machine pit=off`;
-  not yet on this PC.
+  CPUID gives (`kernel/src/apic.rs`). Checked in QEMU with `-machine pit=off`.
+- Third start, with that: the desktop comes up. 3D on the card has not been
+  tried there yet.
 
 ## Testing
 
