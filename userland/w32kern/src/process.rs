@@ -1470,6 +1470,12 @@ pub fn load_library(name: &[u8]) -> u32 {
         if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 64, mz.as_ptr(), &mut h) } != 0 {
             return fail(err::MOD_NOT_FOUND, 0);
         }
+        // The 64-bit ones are PE DLLs, whose DllMain W32NTDLL calls (it
+        // registers the rich edit's classes, for one).
+        #[cfg(target_arch = "x86_64")]
+        if unsafe { crate::Rs2W32InitModules() } != 0 {
+            return fail(1114, 0);
+        }
         return crate::facade::handle(h, 0, &base_name(name));
     }
     // MAPI32 is the mail client's when one is installed (Office's).

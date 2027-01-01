@@ -943,6 +943,10 @@ fn time(s: u32) -> String {
 fn session_cmd(a: &Args) -> u32 {
     let v = match server::sessions() {
         Ok(v) => v,
+        // (Windows' server always runs there: setup programs, Git's for
+        // one, see from the command's success that the user is an
+        // administrator. CMD in Windows' mode sets the variable.)
+        Err(lanreq::NERR_SERVER_NOT_STARTED) if a.switch("DELETE", 1).is_none() && lanreq::env("RS2_WINCMD").is_some() => Vec::new(),
         Err(e) => return fail(e),
     };
     let who = a.words.get(1).map(|s| String::from(s.trim_start_matches(['\\', '/'])).to_ascii_uppercase());

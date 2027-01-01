@@ -97,7 +97,23 @@ pub fn upload(h: u16) {
 /// The PM bitmap's bits into the program's buffer.
 fn download(h: u16) {
     let Some(s) = section(h) else { return };
+    if s.bpp != 32 {
+        read_dib(h, s.bmi.as_ptr(), s.bits as *mut u8, 0, s.height.abs());
+        return;
+    }
+    // PM keeps no alpha: a pel whose colour is as it was keeps its own.
+    // (Selecting a bitmap and deselecting it must not change it: Delphi
+    // does so before it multiplies the colours by the alpha.)
+    let bits = unsafe { core::slice::from_raw_parts_mut(s.bits as *mut u32, s.size / 4) };
+    let was = bits.to_vec();
     read_dib(h, s.bmi.as_ptr(), s.bits as *mut u8, 0, s.height.abs());
+    let m = masks(s.bmi.as_ptr(), 32, dib_fields(s.bmi.as_ptr()).3);
+    let all = m[0] | m[1] | m[2];
+    for (b, w) in bits.iter_mut().zip(was) {
+        if (*b ^ w) & all == 0 {
+            *b = w;
+        }
+    }
 }
 
 /// Run a call that draws on a DC (and reads from `src`), keeping DIB
@@ -303,6 +319,30 @@ fn read_dib(h: u16, bmi: *const u8, bits: *mut u8, start: i32, scans: i32) -> i3
         }
     }
     got as i32
+}
+
+/// Scans between a 32-bit DIB section and 32-bit bits of the same size and
+/// masks: as they are, the high byte (alpha), which PM's bitmaps do not
+/// have, too. None: the two are not alike. `bits` holds the scans from
+/// `start` on.
+fn copy_dib32(h: u16, bmi: *const u8, bits: *mut u8, start: i32, scans: i32, to_section: bool) -> Option<i32> {
+    let s = section(h).filter(|s| s.bpp == 32)?;
+    let (w, dh, bpp, comp) = dib_fields(bmi);
+    let scomp = dib_fields(s.bmi.as_ptr()).3;
+    if bpp != 32 || w != s.w || !matches!(comp, 0 | 3) || !matches!(scomp, 0 | 3) || l32(bmi, 0) < 40 || masks(bmi, 32, comp) != masks(s.bmi.as_ptr(), 32, scomp) {
+        return None;
+    }
+    let sh = s.height.abs();
+    let start = start.max(0);
+    let n = scans.clamp(0, (sh - start).max(0));
+    let stride = w as usize * 4;
+    for y in 0..n {
+        let srow = if s.height < 0 { sh - 1 - (start + y) } else { start + y };
+        let drow = if dh < 0 { n - 1 - y } else { y };
+        let (a, b) = ((s.bits + srow as usize * stride) as *mut u8, unsafe { bits.add(drow as usize * stride) });
+        unsafe { if to_section { core::ptr::copy(b, a, stride) } else { core::ptr::copy(a, b, stride) } };
+    }
+    Some(n)
 }
 
 /// CreateDIBSection(hdc, bmi, usage, ppvBits, hSection, offset): the bits
@@ -1185,9 +1225,9 @@ pub extern "stdcall" fn SelectObject(h: u32, o: u32) -> usize {
             crate::handle(old)
         }
         Some(Obj::Bitmap { .. }) => {
-            if let Some(old) = dc_section(hdc) {
-                download(old);
-            }
+            // (A DIB section selected until now has what was drawn in it:
+            // [`drawing`] sees to that. What the program has written to
+            // its bits since must stay.)
             let r = bitmap::select(hdc, o) as u32;
             if crate::tracing() {
                 trace(format_args!("W32 SelectObject {hdc:#x} bitmap {o:#x} -> {r:#x}"));
@@ -2496,9 +2536,6 @@ pub extern "stdcall" fn DeleteDC(h: u32) -> i32 {
     if dc(hdc).is_some_and(|d| d.kind != DcKind::Memory) {
         return 0;
     }
-    if let Some(b) = dc_section(hdc) {
-        download(b);
-    }
     gdi::release_dc(hdc) as i32
 }
 
@@ -2874,6 +2911,10 @@ pub extern "stdcall" fn SetDIBits(hdc: u32, hbm: u32, start: u32, scans: u32, bi
         return 0;
     }
     let b = h16(hbm);
+    if let Some(n) = copy_dib32(b, bmi, bits as *mut u8, start as i32, scans as i32, true) {
+        upload(b);
+        return n;
+    }
     let (hdr, data) = normalize_dib(h16(hdc), bmi, bits, usage as u16, scans as i32);
     let r = bitmap::with_ps(b, |hps, _| unsafe { GpiSetBitmapBits(hps, start as i32, scans as i32, data.as_ptr(), hdr.as_ptr()) }).unwrap_or(0).max(0);
     if section(b).is_some() {
@@ -2929,6 +2970,9 @@ pub extern "stdcall" fn GetDIBits(_hdc: u32, hbm: u32, start: u32, scans: u32, b
         for (i, v) in m.iter().enumerate() {
             unsafe { (bmi.add(40 + 4 * i) as *mut u32).write_unaligned(*v) };
         }
+    }
+    if let Some(n) = copy_dib32(b, bmi, bits, start as i32, scans as i32, false) {
+        return n;
     }
     read_dib(b, bmi, bits, start as i32, scans as i32)
 }
@@ -3059,6 +3103,9 @@ pub extern "stdcall" fn BitBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StretchBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 StretchBlt {h:#x} {x},{y} {w}x{hh} from {src:#x} {sx},{sy} {sw}x{sh} rop {rop:#x}"));
+    }
     let (dst, src) = (h16(h), h16(src));
     drawing(dst, src, || {
         crate::emf::blt(dst, x, y, w, hh, src, sx, sy, sw, sh, rop);
@@ -3167,6 +3214,11 @@ pub extern "stdcall" fn GdiAlphaBlend(h: u32, x: i32, y: i32, w: i32, hh: i32, s
     let Some(spx) = bitmap::read_pels(s, bw, bh) else { return 0 };
     // Per-pel alpha: the section's own bits have it.
     let abits = dc_section(s).and_then(section).filter(|sec| sec.bpp == 32).map(|sec| (sec.bits, sec.height));
+    if crate::tracing() {
+        let m = ((bh / 2) * bw + bw / 2) as usize;
+        let pa = abits.map(|(p, _)| unsafe { *((p + m * 4) as *const u32) });
+        trace(format_args!("W32 AlphaBlend {h:#x} {x},{y} {w}x{hh} from {src:#x} {sx},{sy} {sw}x{sh} ({bw}x{bh}) bf {bf:#x}, middle {pa:x?} read {:x?}", spx.get(m)));
+    }
     let (dw, dh) = gdi::dc_size(dst);
     if let Some(b) = dc_section(dst) {
         upload(b);
