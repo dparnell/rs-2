@@ -1521,7 +1521,7 @@ Stages:
    the cursor that killed the panel in 0.2 s now does nothing to it in 15.
 
    Run on the laptop: the start at boot, the 96 EUs, the light, the
-   desktop on both screens. Not yet: maximizing and touch on the lower
+   desktop on both screens with the pointer on either. Not yet: maximizing and touch on the lower
    one (`mainrows=N` on the kernel's command line splits any screen, to
    try PM's side in an emulator).
 
