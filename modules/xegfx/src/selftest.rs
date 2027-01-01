@@ -13,7 +13,10 @@
 //! 7. four threads at once, while a fifth hangs the GPU;
 //! 8. everything given back;
 //! 9. sleep: the GT in RC6 when idle, and the workarounds and the work
-//!    right after it.
+//!    right after it;
+//! 10. the display, by the checksum of what the pipe sends: a copy of the
+//!    picture flipped to looks the same, one pixel more or less does not,
+//!    and the cursor looks like the same pixels drawn in the picture.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -21,7 +24,9 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::mem::{self, Bo, Cache, Vm};
 use crate::regs::*;
-use crate::{context_banned, context_create, context_destroy, dump, exec, gen12, os, power, run, submit, timestamp, wait_seqno, with};
+use rs2_ddk::display::Display as _;
+
+use crate::{context_banned, context_create, context_destroy, dump, exec, gen12, kms, os, power, run, submit, timestamp, wait_seqno, with};
 use crate::{Error, Mmio, KERNEL_CTX};
 
 const VA_X: u64 = 0x7f12_3400_0000;
@@ -72,6 +77,8 @@ pub fn run_all() {
     let Some(m) = with(|g| g.mmio()) else { return };
     let awake = power::Awake::new(&m);
     power::pin(true);
+    // The system's clock makes up for the time KMOD LOAD kept interrupts off.
+    os::sleep_ms(200);
     if engine(&mut t, &m).is_none() || memory(&mut t, &m).is_none() || threads(&mut t).is_none() {
         crate::println!("xegfx: self-test stopped early");
         dump(&m, "then");
@@ -80,6 +87,7 @@ pub fn run_all() {
     drop(awake);
     power::pin(false);
     sleep(&mut t, &m);
+    display(&mut t, &m);
     let c = counts();
     crate::println!(
         "xegfx: self-test done: {} passed, {} failed; {} interrupts ({} user, {} context switch, {} error, {} other, {} unidentified), {} status entries from the registers",
@@ -438,4 +446,95 @@ fn sleep(t: &mut Tally, m: &Mmio) {
     }
     let (ms, rc6, parks) = (os::uptime_ms() - t0, power::rc6_ms(m).saturating_sub(rc6), power::parks() - parks);
     t.check(wrong == 0 && lost == 0 && parks >= 10 && rc6 > ms / 2, format_args!("sleep: {rc6} of {ms} ms in RC6, {parks} parks; 10 requests after it, {wrong} wrong, {lost} of {} registers lost", kept.len()));
+}
+
+/// 10.
+fn display(t: &mut Tally, m: &Mmio) {
+    let Some((fb, w, h, stride)) = kms::picture() else { return };
+    let show = |x: u32, y: u32, on: bool| kms::Display.move_cursor(x, y, on);
+    show(0, 0, false);
+    let (f0, t0) = (m.r(kms::FRAMES), os::uptime_ms());
+    os::sleep_ms(500);
+    let (frames, ms) = (m.r(kms::FRAMES).wrapping_sub(f0) as u64, os::uptime_ms() - t0);
+    let still = [kms::checksum(m, 0), kms::checksum(m, 0)];
+    t.check(frames > 10 && still[0] == still[1], format_args!("the panel: {} frames a second; a still picture's checksums {still:x?}", frames * 1000 / ms));
+
+    let bytes = stride as usize * h as usize;
+    let Some(copy) = Bo::new(bytes) else { return };
+    let src = os::phys::phys_to_virt(fb) as *const u32;
+    let line = |at: usize| unsafe { core::arch::x86_64::_mm_clflush(os::phys::phys_to_virt(copy.phys(at / 4096)).add(at % 4096)) };
+    for p in 0..copy.pages() {
+        unsafe {
+            let to = os::phys::phys_to_virt(copy.phys(p)) as *mut u32;
+            for i in 0..1024 {
+                to.add(i).write(src.add(p * 1024 + i).read_volatile());
+            }
+        }
+        for l in (0..4096).step_by(64) {
+            line(p * 4096 + l);
+        }
+        if p % 64 == 0 {
+            os::sleep_ms(1);
+        }
+    }
+    let Some(gtt) = with(|g| g.map_scanout(copy.page_list())).flatten() else { return };
+    let set = |x: u32, y: u32, v: u32| {
+        let at = y as usize * stride as usize + x as usize * 4;
+        let was = copy.read(at as u64);
+        copy.write(at as u64, v);
+        line(at);
+        was
+    };
+    let before = kms::checksum(m, 0);
+    let ok = kms::flip(gtt, stride, w, h);
+    let flipped = kms::checksum(m, 0);
+    let was = set(w / 2, h / 2, 0);
+    set(w / 2, h / 2, was ^ 0x0001_0000);
+    let other = kms::checksum(m, 0);
+    set(w / 2, h / 2, was);
+    t.check(ok && flipped == before && other != before, format_args!("a flip to a copy of the picture: {before:#x}, then {flipped:#x}; one pixel changed {other:#x}"));
+
+    // Half of the cursor is transparent. Each channel is off or full: the
+    // pipe widens the values between a little differently for a cursor.
+    const SIDE: u32 = 48;
+    let (x0, y0) = (w / 3, h / 3);
+    let image: Vec<u32> = (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let full = |on: u32, shift: u32| if on & 1 != 0 { 0xff << shift } else { 0 };
+            if x < y { 0xff00_0000 | full(x / 3, 16) | full(y / 5, 8) | full((x + y) / 7, 0) } else { 0 }
+        })
+        .collect();
+    let shown = kms::Display.define_cursor(SIDE, SIDE, 3, 5, &image);
+    show(x0 + 3, y0 + 5, true);
+    let hard = kms::checksum(m, 0);
+    show(0, 0, false);
+    for (i, &v) in image.iter().enumerate().filter(|(_, v)| **v != 0) {
+        set(x0 + i as u32 % SIDE, y0 + i as u32 / SIDE, v & 0xff_ffff);
+    }
+    let soft = kms::checksum(m, 0);
+    for i in 0..SIDE * SIDE {
+        let (x, y) = (x0 + i % SIDE, y0 + i / SIDE);
+        set(x, y, unsafe { src.add((y * stride / 4 + x) as usize).read_volatile() });
+    }
+    t.check(shown && hard == soft && hard != before, format_args!("the cursor: {hard:#x}, the same pixels drawn {soft:#x}, without {before:#x}"));
+
+    let t0 = os::uptime_ms();
+    let mut flips = 0;
+    for _ in 0..60 {
+        flips += kms::flip(gtt, stride, w, h) as u32;
+        kms::wait_frames(m, 0, 1);
+    }
+    let ms = os::uptime_ms() - t0;
+    let back = kms::release(gtt, bytes as u64);
+    with(|g| g.unmap_scanout(gtt));
+    let end = kms::checksum(m, 0);
+    let under = kms::underruns(m, 0);
+    // PM may have drawn meanwhile (a clock): then the checksum has to differ.
+    let drawn = end != before
+        && (0..copy.pages()).any(|p| unsafe {
+            let to = os::phys::phys_to_virt(copy.phys(p)) as *const u32;
+            (0..1024).any(|i| to.add(i).read() != src.add(p * 1024 + i).read_volatile())
+        });
+    t.check(back && flips == 60 && (end == before || drawn) && under == 0, format_args!("60 flips in {ms} ms, the framebuffer back: {end:#x}{}; underruns {under:#x}", if drawn { " (PM drew meanwhile)" } else { "" }));
 }

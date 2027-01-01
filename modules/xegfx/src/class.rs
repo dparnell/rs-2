@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use rs2_ddk::GpuInfo;
 
 use crate::regs::*;
-use crate::{mem, os, power, passed, process_csb, regs, reset, with, Error};
+use crate::{kms, mem, os, power, passed, process_csb, regs, reset, with, Error};
 use crate::{FAILED, HANG_MS, KERNEL_CTX, LAST_SUBMITTED, RESETTING, SUBMITTED_AT};
 
 pub struct Xe;
@@ -152,21 +152,22 @@ impl rs2_ddk::gpu::Gpu for Xe {
         crate::submit(id, cmds).map_err(code)
     }
 
-    // The display stays the firmware's so far.
-    fn scanout_map(&self, _pages: &[u64]) -> Option<u32> {
-        None
+    fn scanout_map(&self, pages: &[u64]) -> Option<u32> {
+        with(|g| g.map_scanout(pages)).flatten()
     }
-    fn scanout_unmap(&self, _gpu: u32, _n: usize) {}
-    fn flip(&self, _gpu: u32, _stride: u32, _w: u32, _h: u32) -> bool {
-        false
+    fn scanout_unmap(&self, gpu: u32, _n: usize) {
+        with(|g| g.unmap_scanout(gpu));
     }
-    fn end_flip(&self, _from_tick: bool) -> bool {
-        false
+    fn flip(&self, gpu: u32, stride: u32, w: u32, h: u32) -> bool {
+        kms::flip(gpu, stride, w, h)
     }
-    fn flip_release(&self, _gpu: u32, _bytes: u64) -> bool {
-        false
+    fn end_flip(&self, from_tick: bool) -> bool {
+        kms::end_flip(from_tick)
+    }
+    fn flip_release(&self, gpu: u32, bytes: u64) -> bool {
+        kms::release(gpu, bytes)
     }
     fn flips(&self) -> u64 {
-        0
+        kms::flips()
     }
 }

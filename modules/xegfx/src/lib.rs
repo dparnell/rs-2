@@ -40,6 +40,7 @@ mod os;
 #[allow(dead_code)]
 #[path = "../../igfx/src/regs.rs"]
 mod regs;
+mod kms;
 mod power;
 mod selftest;
 
@@ -63,6 +64,7 @@ rs2_ddk::module! {
 
 static START: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
+static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
 
 // Shared with the interrupt handler, which does not take GPU's lock.
@@ -101,6 +103,17 @@ const HANG_MS: u64 = 2000;
 fn init(args: &str) -> bool {
     let has = |w: &str| args.split_whitespace().any(|a| a.eq_ignore_ascii_case(w));
     TEST.store(has("/TEST"), Ordering::Relaxed);
+    // /PEEK=60000+40,...: log registers (hexadecimal, bytes) as found.
+    if let Some(l) = args.split_whitespace().find_map(|a| a.get(..6).filter(|p| p.eq_ignore_ascii_case("/PEEK=")).map(|_| &a[6..])) {
+        *PEEK.lock() = l
+            .split(',')
+            .filter_map(|r| {
+                let (at, n) = r.split_once('+').unwrap_or((r, "4"));
+                let (at, n) = (u32::from_str_radix(at, 16).ok()?, u32::from_str_radix(n, 16).ok()?);
+                (at % 4 == 0 && at < 0x1f_f000 && n <= 0x1000).then_some((at, n.div_ceil(4)))
+            })
+            .collect();
+    }
     START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
     true
 }
@@ -114,6 +127,13 @@ const STATE_DWORDS: usize = (gen12::CTX_PAGES - 2) * 1024;
 /// The part of the global GTT the driver uses: 16 MB at 3 GB.
 const WINDOW: usize = (3 << 30) / PAGE;
 const WINDOW_PAGES: usize = (16 << 20) / PAGE;
+/// Frames for the display engine: 128 MB at 1 GB.
+const SCAN: usize = (1 << 30) / PAGE;
+const SCAN_PAGES: usize = (128 << 20) / PAGE;
+/// A linear surface's alignment.
+pub const SCAN_ALIGN: u32 = 256 << 10;
+/// The display engine reads past a surface's end: scratch pages follow.
+const SCAN_PAD: usize = 168;
 /// The address bits of a global GTT entry.
 const GTT_ADDR: u64 = 0x3fff_ffff_f000;
 
@@ -207,6 +227,8 @@ struct Gtt {
     /// Free ranges (first page, pages), in order.
     free: Vec<(usize, usize)>,
     before: Vec<u64>,
+    /// The display engine's frames (first page, pages), in order.
+    scans: Vec<(usize, usize)>,
 }
 
 unsafe impl Send for Gtt {}
@@ -262,11 +284,44 @@ impl Gtt {
         }
     }
 
+    /// Map a frame's pages for the display engine: their first GTT page.
+    /// (What those entries held before was left over: nothing to keep.)
+    fn map_scan(&mut self, m: &Mmio, pages: &[u64]) -> Option<usize> {
+        let need = pages.len() + SCAN_PAD;
+        let step = SCAN_ALIGN as usize / PAGE;
+        let mut at = SCAN;
+        for &(s, n) in &self.scans {
+            if at + need <= s {
+                break;
+            }
+            at = (s + n).next_multiple_of(step);
+        }
+        if at + need > SCAN + SCAN_PAGES {
+            println!("xegfx: no room for a frame of {} pages in the GTT", pages.len());
+            return None;
+        }
+        let sp = mem::scratch_page() | 1;
+        self.write(m, pages.iter().map(|p| p | 1).chain(core::iter::repeat_n(sp, SCAN_PAD)).enumerate().map(|(i, v)| (at + i, v)));
+        let i = self.scans.partition_point(|&(s, _)| s < at);
+        self.scans.insert(i, (at, need));
+        Some(at)
+    }
+
+    fn unmap_scan(&mut self, m: &Mmio, first: usize) {
+        if let Some(i) = self.scans.iter().position(|&(s, _)| s == first) {
+            let (s, n) = self.scans.remove(i);
+            self.write(m, (s..s + n).map(|p| (p, 0)));
+        }
+    }
+
     fn free_pages(&self) -> usize {
         self.free.iter().map(|&(_, n)| n).sum()
     }
 
     fn give_back(&mut self, m: &Mmio) {
+        while let Some(&(s, _)) = self.scans.first() {
+            self.unmap_scan(m, s);
+        }
         self.write(m, self.before.iter().enumerate().map(|(i, &v)| (WINDOW + i, v)));
     }
 }
@@ -436,7 +491,7 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     let m = Mmio(rs2_ddk::mmio_map(bar0, 2 << 20));
-    let mut gtt = Gtt { gsm: rs2_ddk::mmio_map(bar0 + (8 << 20), gsm_size) as *mut u64, free: Vec::new(), before: Vec::new() };
+    let mut gtt = Gtt { gsm: rs2_ddk::mmio_map(bar0 + (8 << 20), gsm_size) as *mut u64, free: Vec::new(), before: Vec::new(), scans: Vec::new() };
     for p in 0..4u32 {
         let o = p * 0x1000;
         println!(
@@ -450,7 +505,7 @@ fn probe(d: &pci::Device) -> bool {
             m.r(PLANE_SURF_1_A + o)
         );
     }
-    let mut clash = false;
+    let (mut clash, mut fw_bytes) = (false, 0);
     for p in 0..4u32 {
         if m.r(PLANE_CTL_1_A + p * 0x1000) & 1 << 31 == 0 {
             continue;
@@ -458,7 +513,10 @@ fn probe(d: &pci::Device) -> bool {
         let first = m.r(PLANE_SURF_1_A + p * 0x1000) as usize / PAGE;
         let n = firmware_run(&gtt, first, pages, stolen, stolen_size);
         println!("xegfx: the firmware's picture: GTT pages {first:#x}-{:#x}, memory {:#x}", first + n, gtt.entry(first) & GTT_ADDR);
-        clash |= first < WINDOW + WINDOW_PAGES && first + n.max(1) > WINDOW;
+        clash |= first + n.max(1) > SCAN;
+        if p == 0 {
+            fw_bytes = (n * PAGE) as u64;
+        }
     }
     if !forcewake(&m, true) {
         forcewake(&m, false);
@@ -477,6 +535,14 @@ fn probe(d: &pci::Device) -> bool {
         m.r(gen12::MASTER)
     );
     dump(&m, "as found");
+    for &(at, n) in PEEK.lock().iter() {
+        for row in (0..n).step_by(8) {
+            let v: Vec<u32> = (row..n.min(row + 8)).map(|i| m.r(at + i * 4)).collect();
+            if v.iter().any(|x| *x != 0) {
+                println!("xegfx: [{:x}] {v:x?}", at + row * 4);
+            }
+        }
+    }
     if !START.load(Ordering::Relaxed) {
         forcewake(&m, false);
         println!("xegfx: only looked (/START runs the engine)");
@@ -559,6 +625,11 @@ fn probe(d: &pci::Device) -> bool {
     }
     with(|g| g.default = (0..STATE_DWORDS).map(|i| g.ctxs[&KERNEL_CTX].image.dw(1024 + i)).collect());
     drop(awake);
+    if let Some(fb) = rs2_ddk::kernel::framebuffer() {
+        if fb.base == bar2 + (m.r(PLANE_SURF_1_A) & !0xfff) as u64 && kms::init(m, &fb, fw_bytes) {
+            with(|g| g.info.flags |= rs2_ddk::GPU_FLIP);
+        }
+    }
     if TEST.load(Ordering::Relaxed) {
         // In a thread: KMOD LOAD is a system call, which runs with
         // interrupts off until it sleeps.
@@ -572,6 +643,9 @@ fn probe(d: &pci::Device) -> bool {
             }
         }
     }
+    if kms::present() && !rs2_ddk::display::register(kms::Display) {
+        println!("xegfx: another display driver runs; the cursor is not this one's");
+    }
     if !rs2_ddk::gpu::register(class::Xe) {
         println!("xegfx: programs use another GPU");
     }
@@ -579,6 +653,7 @@ fn probe(d: &pci::Device) -> bool {
 }
 
 fn exit() {
+    kms::exit();
     if let Some(m) = regs() {
         // The kernel takes the handler away after this.
         m.w(gen12::MASTER, 0);
@@ -1042,6 +1117,15 @@ impl Gpu {
     pub fn release(&mut self, b: Buffer) {
         let m = self.m;
         self.gtt.release(&m, b)
+    }
+    pub fn map_scanout(&mut self, pages: &[u64]) -> Option<u32> {
+        let m = self.m;
+        self.gtt.map_scan(&m, pages).map(|p| (p * PAGE) as u32)
+    }
+    /// The display must no longer read them.
+    pub fn unmap_scanout(&mut self, gtt: u32) {
+        let m = self.m;
+        self.gtt.unmap_scan(&m, gtt as usize / PAGE);
     }
     pub fn mmio(&self) -> Mmio {
         self.m
