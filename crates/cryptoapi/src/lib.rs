@@ -3,7 +3,8 @@
 //! symmetric ciphers with their modes. (SHA-1 and MD5 are rs2crypto's.)
 //!
 //! Not constant time: rs2 gives a program's keys to nobody but the
-//! program, and has one user.
+//! program, and has one user. Except [`ecdh`], whose secrets a server on the
+//! net could measure.
 
 #![no_std]
 
@@ -11,6 +12,7 @@ extern crate alloc;
 
 pub mod big;
 pub mod cipher;
+pub mod ecdh;
 pub mod ecdsa;
 pub mod rsa;
 pub mod sha2;

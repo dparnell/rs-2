@@ -15,4 +15,5 @@ os2 = { path = "../os2" }
 rs2crypto = { path = "../../crates/rs2crypto" }
 cryptoapi = { path = "../../crates/cryptoapi" }
 authenticode = { path = "../../crates/authenticode" }
+tlsclient = { path = "../../crates/tlsclient" }
 webpki-roots = "1.0.12"

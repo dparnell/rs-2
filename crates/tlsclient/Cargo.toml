@@ -1,0 +1,16 @@
+[package]
+name = "tlsclient"
+description = "TLS 1.2 and 1.3 for clients without std: rustls with rs2's own cryptography, for SChannel in W32ADV (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+rs2crypto = { path = "../rs2crypto" }
+cryptoapi = { path = "../cryptoapi" }
+authenticode = { path = "../authenticode" }
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+
+[dev-dependencies]
+# The other end of the tests: another implementation of everything.
+rustls = { version = "0.23.49", default-features = false, features = ["tls12", "std", "ring"] }

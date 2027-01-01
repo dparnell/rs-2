@@ -200,6 +200,23 @@ impl Cert {
         signature_by(issuer, &self.algorithm, &self.tbs, &self.signature)
     }
 
+    /// The size of the numbers of an elliptic curve's key: 32 (P-256), 48.
+    pub fn curve(&self) -> Option<usize> {
+        ec_key(self).map(|k| k.0.bytes)
+    }
+
+    /// `data` signed by this certificate's key (ECDSA, or PKCS #1's first
+    /// way)?
+    pub fn signed_data(&self, hash: Hash, data: &[u8], signature: &[u8]) -> bool {
+        let digest = hash.digest(data);
+        if self.curve().is_some() { check_ec(self, &digest, signature).unwrap_or(false) } else { check(self, hash, &digest, signature) }
+    }
+
+    /// The same with PSS.
+    pub fn signed_pss(&self, hash: Hash, data: &[u8], signature: &[u8]) -> bool {
+        self.key().is_some_and(|k| k.verify_pss(&hash.digest(data), signature, &|d| hash.digest(d)))
+    }
+
     pub fn self_signed(&self) -> bool {
         self.issuer == self.subject
     }
@@ -269,9 +286,8 @@ fn signature_by(issuer: &Cert, algorithm: &[u8], data: &[u8], signature: &[u8]) 
     check(issuer, hash, &hash.digest(data), signature)
 }
 
-/// An ECDSA signature (its two numbers' DER) of a hash by a certificate's
-/// key, on P-256 or P-384.
-fn check_ec(cert: &Cert, digest: &[u8], signature: &[u8]) -> Option<bool> {
+/// A certificate's key on P-256 or P-384.
+fn ec_key(cert: &Cert) -> Option<(&'static cryptoapi::ecdsa::Curve, &[u8])> {
     let mut it = read(&cert.key_info)?.items();
     let mut a = it.next()?.items();
     // 1.2.840.10045.2.1, then the curve
@@ -283,7 +299,13 @@ fn check_ec(cert: &Cert, digest: &[u8], signature: &[u8]) -> Option<bool> {
         [0x2b, 0x81, 4, 0, 0x22] => &cryptoapi::ecdsa::P384,
         _ => return None,
     };
-    let point = it.next()?.expect(der::BIT_STRING)?.body.get(1..)?;
+    Some((curve, it.next()?.expect(der::BIT_STRING)?.body.get(1..)?))
+}
+
+/// An ECDSA signature (its two numbers' DER) of a hash by a certificate's
+/// key.
+fn check_ec(cert: &Cert, digest: &[u8], signature: &[u8]) -> Option<bool> {
+    let (curve, point) = ec_key(cert)?;
     let mut rs = read(signature)?.expect(der::SEQUENCE)?.items();
     let (r, s) = (rs.next()?.expect(der::INTEGER)?, rs.next()?.expect(der::INTEGER)?);
     // (Negative numbers are none.)
