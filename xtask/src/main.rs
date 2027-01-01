@@ -565,7 +565,7 @@ fn main() -> ExitCode {
         eprintln!("usage: cargo xtask build|run|iso [options]");
         return ExitCode::FAILURE;
     };
-    let words = if matches!(cmd.as_str(), "diskget" | "userland" | "devdisk") { args[1..].iter().take_while(|a| *a != "-o").count() } else { 0 };
+    let words = if matches!(cmd.as_str(), "diskget" | "userland" | "devdisk" | "sign") { args[1..].iter().take_while(|a| *a != "-o").count() } else { 0 };
     let o = parse(&args[1 + words..]);
     let ok = match cmd.as_str() {
         "build" => build(&o).is_some(),
