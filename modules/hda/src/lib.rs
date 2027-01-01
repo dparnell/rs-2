@@ -25,7 +25,8 @@
 //! A loadable kernel module (docs/MODULES.md): it was the kernel's
 //! `drivers/hda.rs` and now reaches the kernel only through the DDK
 //! (`crates/rs2-ddk`). The kernel offers it every PCI function of class
-//! 04.03; the first sound device that comes up is the one used, so it
+//! 04.03, and of 04.01 for Intel's chipsets with an audio DSP (most laptops'
+//! from 2018 on), which say that they are that; the DSP is not used. In all, the first sound device that comes up is the one used, so it
 //! declines when another is in use, and a graphics card's sound for HDMI. Unloading it stops the streams and
 //! puts the controller in reset.
 
@@ -45,7 +46,7 @@ use rs2_ddk::{log, pci, time, PciMatch};
 
 rs2_ddk::module! {
     name: "Intel High Definition Audio",
-    pci: [PciMatch::class(4, 3)],
+    pci: [PciMatch::class(4, 3), PciMatch::class(4, 1)],
     probe: probe,
     exit: exit,
 }
@@ -140,6 +141,7 @@ const SET_STREAM: u32 = 0x706;
 const SET_PIN_CTL: u32 = 0x707;
 const SET_EAPD: u32 = 0x70c;
 const GET_CONFIG_DEFAULT: u32 = 0xf1c;
+const GET_SUBSYSTEM: u32 = 0xf20;
 // Verbs with a 16-bit payload (4-bit verb).
 const SET_FORMAT: u32 = 0x2;
 const SET_AMP: u32 = 0x3;
@@ -765,6 +767,11 @@ fn probe(dev: &pci::Device) -> bool {
         log!("hda {}: {:04x}:{:04x} is a graphics card's HDMI sound; left alone", dev.bdf(), dev.vendor, dev.device);
         return false;
     }
+    // 04.01 is any older sound chip too. HD Audio has its registers in
+    // memory, the AC'97 controllers of Intel's chipsets had I/O ports.
+    if dev.class == 4 && dev.subclass == 1 && (dev.vendor != 0x8086 || dev.read(0x10) & 1 != 0) {
+        return false;
+    }
     match bring_up(dev) {
         Some((out, inp)) => {
             let regs = out.regs;
@@ -792,7 +799,8 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     }
     // Intel: traffic class 0 for the controller's DMA (TCSEL), as the
     // ICH data sheets ask, against clicks.
-    if dev.0.vendor == 0x8086 {
+    // (Those with a DSP have their power gating there.)
+    if dev.0.vendor == 0x8086 && dev.0.subclass == 3 {
         let v = dev.read(0x44);
         dev.write(0x44, v & !7);
     }
@@ -824,6 +832,12 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         return None;
     }
     dev.enable();
+    // Intel's with a DSP: no clock gating of its own (CGCTL.MISCBDCGE) while
+    // it comes out of reset, or it may not find the codecs.
+    let gating = (dev.0.vendor == 0x8086 && dev.0.subclass == 1).then(|| dev.read(0x48));
+    if let Some(v) = gating {
+        dev.write(0x48, v & !(1 << 6));
+    }
     time::delay_ms(1);
     wr32(regs, GCTL, rd32(regs, GCTL) | 1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 != 0) {
@@ -833,6 +847,9 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     wait(regs, 100, || rd16(regs, STATESTS) & 0x7fff != 0);
     // Give late codecs the rest of their 521 us.
     time::delay_ms(2);
+    if let Some(v) = gating {
+        dev.write(0x48, v);
+    }
     let codecs = rd16(regs, STATESTS) & 0x7fff;
     wr16(regs, STATESTS, codecs);
     if codecs == 0 {
@@ -889,6 +906,11 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
             g.widgets.len(),
             if paths.is_empty() { String::from("no output path") } else { paths.join(", ") }
         );
+        // What a codec that stays silent needs depends on the machine: its
+        // ID, and what each pin is wired to.
+        let sub = link.cmd(cad, g.afg, GET_SUBSYSTEM << 8).unwrap_or(0);
+        let pins: Vec<String> = g.widgets.iter().filter(|w| w.kind() == W_PIN && w.config >> 30 != 1).map(|w| alloc::format!("{:#x}={:08x}", w.nid, w.config)).collect();
+        log!("{name}: codec {cad}: machine {sub:08x}, pins {}", pins.join(" "));
         if !paths.is_empty() && out.is_none() {
             out = Some(());
         }
