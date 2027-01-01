@@ -25,7 +25,7 @@
 //!   shootdown, a sleeper due on the boot CPU) sends it an IPI. That is
 //!   1000 fewer interrupts a second per idle CPU. The boot CPU keeps its
 //!   tick (the clock, sleepers and the drivers polled every tick), but
-//!   naps: with all others asleep, nothing due and no picture, sound or
+//!   can nap (`nap` on the command line): with all others asleep, nothing due and no picture, sound or
 //!   pointer movement for 250 ms, its timer is set for up to 8 ticks, which
 //!   are made up for when it wakes (`irq::catch_up`). With a tick every
 //!   millisecond it never slept deeply, and with it the whole package
@@ -73,14 +73,15 @@ static TICK_STOPPED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) };
 /// too (for testing the idle path under QEMU).
 static FORCE_MWAIT: AtomicBool = AtomicBool::new(false);
 
-/// `nap` on the kernel command line: the boot CPU naps in a virtual machine
-/// too; `nonap`: nowhere.
+/// `nap` on the kernel command line: the boot CPU naps ([`nap`]), in a
+/// virtual machine too. Off without it until it was measured on a real
+/// machine; the word `IDLE,8` of ACPITRY.KMD turns it on there.
 static FORCE_NAP: AtomicBool = AtomicBool::new(false);
 
 /// The boot CPU's longest sleep, in ticks.
 pub const NAP_MAX: u64 = 8;
 /// The one in use (0 and 1: every tick comes).
-static NAP: AtomicU64 = AtomicU64::new(NAP_MAX);
+static NAP: AtomicU64 = AtomicU64::new(0);
 /// No naps until this long after the last picture, sound, pointer movement
 /// or 3D work: those are looked after at every tick.
 const NAP_AFTER: u64 = 250;
@@ -204,9 +205,7 @@ pub fn init(cmdline: &str) {
     }
     if cmdline.split_whitespace().any(|w| w == "nap") {
         FORCE_NAP.store(true, Relaxed);
-    }
-    if cmdline.split_whitespace().any(|w| w == "nonap") {
-        NAP.store(0, Relaxed);
+        NAP.store(NAP_MAX, Relaxed);
     }
     let (max, b, c, d) = cpuid(0, 0);
     let intel = (b, d, c) == (0x756e_6547, 0x4965_6e69, 0x6c65_746e);

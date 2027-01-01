@@ -769,8 +769,25 @@ fn probe(dev: &pci::Device) -> bool {
     }
     // 04.01 is any older sound chip too. HD Audio has its registers in
     // memory, the AC'97 controllers of Intel's chipsets had I/O ports.
-    if dev.class == 4 && dev.subclass == 1 && (dev.vendor != 0x8086 || dev.read(0x10) & 1 != 0) {
-        return false;
+    if dev.class == 4 && dev.subclass == 1 {
+        if dev.vendor != 0x8086 || dev.read(0x10) & 1 != 0 {
+            return false;
+        }
+        // (A Zenbook UX8402 stopped right here when it started, 2027-01-02,
+        // before the first line in the log; not yet known at which step.)
+        if !DSP.load(Ordering::Relaxed) && !rs2_ddk::kernel::cmdline_has("hdadsp") {
+            log!("hda {}: {:04x}:{:04x} has an audio DSP; left alone without DSP or hdadsp", dev.bdf(), dev.vendor, dev.device);
+            return false;
+        }
+        // Out of D3.
+        if let Some(pm) = dev.find_cap(1) {
+            let v = dev.read16(pm + 4);
+            log!("hda {}: {:04x}:{:04x}, power state D{}", dev.bdf(), dev.vendor, dev.device, v & 3);
+            if v & 3 != 0 {
+                dev.write16(pm + 4, v & !3);
+                time::delay_ms(10);
+            }
+        }
     }
     match bring_up(dev) {
         Some((out, inp)) => {
@@ -880,6 +897,12 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
             log!("{name}: codec {cad} does not answer");
             continue;
         };
+        log!("{name}: codec {cad} is {id:08x}");
+        // The integrated graphics' HDMI sound: only digital pins, and it
+        // does not answer while the display's power is off.
+        if id >> 16 == 0x8086 || id == u32::MAX {
+            continue;
+        }
         let Some(g) = read_group(&mut link, cad) else {
             log!("{name}: codec {cad} {:04x}:{:04x}: no audio function group", id >> 16, id & 0xffff);
             continue;
