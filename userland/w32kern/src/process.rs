@@ -35,7 +35,13 @@ struct Proc {
     /// asked the next child to have.
     integrity: u32,
     next_integrity: Option<(u32, u32)>,
+    /// STARTUPINFO's lpReserved2, as the parent gave it.
+    reserved2: Vec<u8>,
 }
+
+/// The variable that carries STARTUPINFO's lpReserved2 to the child (which
+/// does not see it), in hexadecimal: a C runtime's files, Cygwin's fork.
+const RESERVED2_VAR: &[u8] = b"RS2_RESERVED2";
 
 /// S-1-16-12288, high: the one user is an administrator, and nothing asks
 /// before a program is one too.
@@ -63,7 +69,7 @@ pub fn given_handles() -> Vec<u8> {
     P.with(|x| core::mem::take(&mut x.handles))
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new(), integrity: HIGH_INTEGRITY, next_integrity: None });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), image_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0, handles: Vec::new(), integrity: HIGH_INTEGRITY, next_integrity: None, reserved2: Vec::new() });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -139,6 +145,11 @@ pub fn init() {
     });
     let given = env.iter().position(|e| key_of(e) == handles::VAR).map(|i| env.remove(i));
     let integrity = env.iter().position(|e| key_of(e) == INTEGRITY_VAR).map(|i| env.remove(i)).and_then(|e| core::str::from_utf8(&e[INTEGRITY_VAR.len() + 1..]).ok()?.parse().ok());
+    let reserved2 = env.iter().position(|e| key_of(e) == RESERVED2_VAR).map_or(Vec::new(), |i| {
+        let e = env.remove(i);
+        let d = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+        e[RESERVED2_VAR.len() + 1..].chunks_exact(2).map(|p| d(p[0]) << 4 | d(p[1])).collect()
+    });
     // CONFIG.SYS's TZ is in OS/2's form, which Microsoft's C runtimes read
     // as nonsense ("AEST-10..." as UTC). Windows sets none: they ask
     // GetTimeZoneInformation then. OS/2 programs started from here get it.
@@ -193,7 +204,29 @@ pub fn init() {
         x.tz = tz;
         x.pid = pib.pid;
         x.integrity = integrity.unwrap_or(HIGH_INTEGRITY);
+        x.reserved2 = reserved2;
         x.handles = given.map_or(Vec::new(), |e| e[handles::VAR.len() + 1..].to_vec());
+    });
+}
+
+/// The current directory in the process parameters: its name, with `\\` at
+/// the end.
+pub fn current_directory() {
+    static NAME: Global<[u16; 264]> = Global::new([0; 264]);
+    let p = unsafe { ((crate::teb_ptr(crate::TEB_PEB) + 4 * size_of::<usize>()) as *const usize).read() };
+    if p == 0 {
+        return;
+    }
+    NAME.with(|n| unsafe {
+        let mut len = crate::file::GetCurrentDirectoryW(262, n.as_mut_ptr()).min(262) as usize;
+        if len > 0 && n[len - 1] != b'\\' as u16 {
+            n[len] = b'\\' as u16;
+            len += 1;
+        }
+        n[len] = 0;
+        let s = p + 0x10 + 5 * size_of::<usize>();
+        (s as *mut u32).write(528 << 16 | 2 * len as u32);
+        ((s + size_of::<usize>()) as *mut usize).write(n.as_ptr() as usize);
     });
 }
 
@@ -226,6 +259,7 @@ pub fn parameters() {
         string(image + 2 * W, &x.cmdline_w);
     });
     unsafe { ((peb + 4 * W) as *mut usize).write(p) };
+    current_directory();
     // LoaderLock: a critical section nobody is in. (Crash reporters,
     // Sublime Text's, look there whether the thread that ends is loading
     // a DLL.)
@@ -671,6 +705,7 @@ mod si {
     pub const FLAGS: usize = 44;
     pub const SHOW: usize = 48;
     pub const STD: usize = 56;
+    pub const RESERVED2: usize = 52;
 }
 #[cfg(target_arch = "x86_64")]
 mod si {
@@ -678,6 +713,7 @@ mod si {
     pub const FLAGS: usize = 60;
     pub const SHOW: usize = 64;
     pub const STD: usize = 80;
+    pub const RESERVED2: usize = 72;
 }
 
 /// STARTUPINFO's dwFlags (0 without one).
@@ -776,6 +812,16 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     if level != HIGH_INTEGRITY {
         let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
         env_b.splice(at..at, [INTEGRITY_VAR, b"=", alloc::format!("{level}\0").as_bytes()].concat());
+    }
+    let extra = if si.is_null() { (0, 0) } else { unsafe { (si.byte_add(si::SHOW).cast::<u16>().add(1).read() as usize, si.byte_add(si::RESERVED2).cast::<usize>().read()) } };
+    if extra.0 != 0 && extra.1 != 0 {
+        let mut v = [RESERVED2_VAR, b"="].concat();
+        for &b in unsafe { core::slice::from_raw_parts(extra.1 as *const u8, extra.0) } {
+            v.extend([b >> 4, b & 15].map(|d| b"0123456789abcdef"[d as usize]));
+        }
+        v.push(0);
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, v);
     }
     if unsafe { si_flags(si) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
@@ -1026,10 +1072,14 @@ pub unsafe extern "stdcall" fn GetStartupInfoA(si: *mut u32) {
     unsafe {
         core::ptr::write_bytes(si as *mut u8, 0, si::SIZE);
         *si = si::SIZE as u32;
-        let show = P.with(|x| x.show);
+        let (show, extra) = P.with(|x| (x.show, (x.reserved2.len(), x.reserved2.as_ptr() as usize)));
+        if extra.0 != 0 {
+            si.byte_add(si::SHOW).cast::<u16>().add(1).write(extra.0 as u16);
+            si.byte_add(si::RESERVED2).cast::<usize>().write(extra.1);
+        }
         if show != 0 {
             si.byte_add(si::FLAGS).write(1);
-            si.byte_add(si::SHOW).write(show & 0xffff);
+            si.byte_add(si::SHOW).cast::<u16>().write(show as u16);
         }
         let std = si.byte_add(si::STD) as *mut usize;
         *std = handles::GetStdHandle(handles::STD_INPUT_HANDLE);

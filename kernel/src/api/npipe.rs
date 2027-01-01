@@ -103,6 +103,21 @@ pub fn peek_pipe(c: &mut Ctx) -> u32 {
     })())
 }
 
+/// Rs2W32PipeRoom(hf, pcb), RS2API 741: how many bytes a write to a pipe
+/// would take now without waiting (NTDLL's FilePipeLocalInformation).
+pub fn pipe_room(c: &mut Ctx) -> u32 {
+    status((|| {
+        let n = match get(c, c.arg(0)) {
+            Some(Handle::Pipe(p)) => p.room(),
+            Some(Handle::NPipe(e)) => e.room(),
+            Some(_) => return Err(npipe::ERROR_BAD_PIPE),
+            None => return Err(err::INVALID_HANDLE),
+        };
+        put(c, c.ptr(1), n as u32);
+        Ok(0)
+    })())
+}
+
 pub fn dos_query_nph_state(c: &mut Ctx) -> u32 {
     status(end(c, c.arg(0)).map(|e| {
         put(c, c.ptr(1), e.state_bits());

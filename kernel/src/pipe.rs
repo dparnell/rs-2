@@ -141,6 +141,11 @@ impl PipeEnd {
         }
     }
 
+    /// How much more a write would take without waiting.
+    pub fn room(&self) -> usize {
+        self.pipe.cap - self.pipe.buf.lock().len()
+    }
+
     /// Up to `n` of the bytes in the pipe, left in it, and how many there
     /// are: ERROR_BROKEN_PIPE when it is empty with no writer left (as
     /// Windows' PeekNamedPipe).

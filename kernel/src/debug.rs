@@ -60,17 +60,24 @@ pub fn dump_cpu(f: &crate::arch::idt::TrapFrame) {
 
 /// The words on a thread's user stack that look like return addresses
 /// (in a 32-bit program's code: 0x10000..0x20000000 and above the
-/// shared arena's data, a heuristic).
-fn user_stack(p: &crate::task::process::Process, esp: u32) -> alloc::string::String {
+/// shared arena's data, a heuristic). `wide`: 64-bit code's.
+fn user_stack(p: &crate::task::process::Process, esp: u64, wide: bool) -> alloc::string::String {
     let mut out = alloc::string::String::new();
     let Some(space) = p.space.try_lock() else { return out };
     let root = space.root;
     drop(space);
     let mut n = 0;
     for i in 0..2048u32 {
-        let va = esp.wrapping_add(i * 4);
-        let Some(pa) = crate::mm::paging::translate(root, va as u64) else { break };
-        let w = unsafe { *(crate::mm::phys::phys_to_virt(pa) as *const u32) };
+        let va = esp.wrapping_add(i as u64 * if wide { 8 } else { 4 });
+        if va >= 1 << 47 {
+            break;
+        }
+        let Some(pa) = crate::mm::paging::translate(root, va) else { break };
+        let p = crate::mm::phys::phys_to_virt(pa) as *const u32;
+        let w = unsafe { *p };
+        if wide && unsafe { *p.add(1) } != 0 {
+            continue;
+        }
         if (0x10000..0x7000_0000).contains(&w) && w & 0xffff_0000 != 0 {
             let at = w.wrapping_sub(5);
             // A call before it: E8 rel32 or FF /2.
@@ -177,7 +184,9 @@ pub fn thread_report() -> alloc::string::String {
                 emit!("    wake_at {} sleeper {:?} timed_out {}", t.wake_at(), crate::task::sched::is_sleeper(&t), t.timed_out());
             }
             if f.cs & 3 == 3 {
-                emit!("    user esp {:08x} ebp {:08x}:{}", f.rsp as u32, f.rbp as u32, user_stack(&p, f.rsp as u32));
+                let wide = f.cs == 0x6b;
+                let sp = if wide { f.rsp } else { f.rsp as u32 as u64 };
+                emit!("    user esp {:08x} ebp {:08x}:{}", sp, f.rbp, user_stack(&p, sp, wide));
             }
             // Return addresses between the saved stack pointer and the
             // user frame (a heuristic: any word that points into .text).
@@ -217,6 +226,14 @@ pub fn thread_report() -> alloc::string::String {
         }
         None => emit!("semaphore table busy"),
     }
+    // (To find what the user stacks' addresses are in.)
+    let mut v = alloc::string::String::new();
+    for m in crate::loader::try_modules() {
+        if let Some(o) = m.objects.first() {
+            v.push_str(&alloc::format!(" {}@{:x}", m.name, o.base));
+        }
+    }
+    emit!("modules:{v}");
     emit!("ticks {}", crate::irq::ticks());
     emit!("---- CPUs ----");
     crate::smp::dump_all();

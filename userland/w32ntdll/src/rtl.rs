@@ -167,6 +167,13 @@ pub struct Counted {
 }
 
 impl Counted {
+    pub fn new(len: usize, max: usize, text: usize) -> Self {
+        Counted { len: len as u16, max: max.min(0xffff) as u16, text }
+    }
+    /// How many bytes its text has room for.
+    pub fn room(&self) -> usize {
+        self.max as usize
+    }
     /// Where its text is.
     pub fn pointer(&self) -> usize {
         self.text

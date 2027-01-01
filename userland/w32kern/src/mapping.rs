@@ -144,9 +144,9 @@ mod high {
         #[link_name = "RS2API.738"]
         fn Rs2MapShared(p: *mut usize, addr: u32, cb: u32, prot: u32) -> u32;
     }
-    /// One more view of shared memory.
-    pub fn again(addr: u32, len: u32, write: bool) -> Result<usize, u32> {
-        let mut p = 0;
+    /// One more view of shared memory, at `at` if that is not 0.
+    pub fn again(at: usize, addr: u32, len: u32, write: bool) -> Result<usize, u32> {
+        let mut p = at;
         let prot = if write { os2::PAG_READ | os2::PAG_WRITE } else { os2::PAG_READ };
         match unsafe { Rs2MapShared(&mut p, addr, len, prot) } {
             0 => Ok(p),
@@ -348,11 +348,12 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     #[cfg(target_arch = "x86_64")]
     if m.hf.is_none() {
         let first = m.shared as usize;
-        if at == 0 && VIEWS.with(|v| v.iter().any(|v| !v.high && v.map.hf.is_none() && v.map.shared as usize == first)) {
+        // (Or where the program wants it: Cygwin's, above 4 GB.)
+        if at > u32::MAX as usize || at == 0 && VIEWS.with(|v| v.iter().any(|v| !v.high && v.map.hf.is_none() && v.map.shared as usize == first)) {
             if off_lo % 0x1_0000 != 0 {
                 return fail(1132, 0); // ERROR_MAPPED_ALIGNMENT
             }
-            return match high::again(m.shared + off_lo, len, write) {
+            return match high::again(at, m.shared + off_lo, len, write) {
                 Ok(addr) => {
                     VIEWS.with(|v| v.push(View { addr, map: m, offset: off_lo, len, write, high: true }));
                     addr

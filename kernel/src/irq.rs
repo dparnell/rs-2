@@ -108,6 +108,7 @@ pub fn handle(irq: u8, f: &mut TrapFrame) {
                 crate::rtc::tick();
                 crate::task::timer_tick(f);
             }
+            crate::mm::usershared::tick();
             crate::bench::add_tick_cycles(crate::arch::rdtsc().wrapping_sub(t0));
         } else {
             crate::task::sched::tick();

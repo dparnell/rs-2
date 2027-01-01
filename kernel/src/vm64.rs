@@ -237,8 +237,9 @@ impl AddressSpace {
 
     /// Another view, with an address of its own, of the `size` bytes at
     /// `addr` of shared memory the process has: Windows' MapViewOfFile,
-    /// which never gives the same address twice. Access `prot`.
-    pub fn view64(&mut self, addr: u32, size: u32, prot: u32) -> Result<u64, VmError> {
+    /// which never gives the same address twice. It is at `at` if that is
+    /// not 0. Access `prot`.
+    pub fn view64(&mut self, at: u64, addr: u32, size: u32, prot: u32) -> Result<u64, VmError> {
         let r = self.region(addr).ok_or(VmError::InvalidAddress)?;
         let Backing::Shared(of) = &r.backing else { return Err(VmError::InvalidAddress) };
         let first = addr - r.base;
@@ -246,7 +247,13 @@ impl AddressSpace {
             return Err(VmError::InvalidParameter);
         }
         let shown = Shown { of: of.clone(), first: (first / PAGE) as usize };
-        let base = self.place64(size as u64, Kind64::Shared)?;
+        let base = if at == 0 {
+            self.place64(size as u64, Kind64::Shared)?
+        } else {
+            let base = self.reserve64(at, size as u64, 0)?;
+            self.high64.get_mut(&base).unwrap().kind = Kind64::Shared;
+            base
+        };
         let r = self.high64.get_mut(&base).unwrap();
         r.pages.fill(Page64::new(PageState::Committed, prot));
         r.shows = Some(shown);

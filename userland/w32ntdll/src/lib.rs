@@ -31,8 +31,11 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 mod ldr;
+mod curdir;
 mod ntfile;
+mod ntobj;
 mod ntreg;
+mod ntsec;
 pub mod pe;
 mod rtl;
 mod security;
@@ -453,6 +456,7 @@ unsafe fn added_imports(base: u32) {
 fn start(entry: usize, base: u32) -> ! {
     EXE_BASE.store(base, Ordering::Relaxed);
     unsafe { added_imports(base) };
+    curdir::init(unsafe { teb_ptr(teb::PEB) } as usize);
     if !attach_new(1) {
         // A DLL refused to start: as Windows, the program does not run
         // (STATUS_DLL_INIT_FAILED).

@@ -7,6 +7,7 @@ pub mod mmio;
 pub mod paging;
 pub mod tlm;
 pub mod phys;
+pub mod usershared;
 
 pub fn init(info: &bootinfo::BootInfo) {
     phys::init(info);

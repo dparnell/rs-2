@@ -1140,11 +1140,13 @@ pub unsafe extern "stdcall" fn SetCurrentDirectoryA(path: *const u8) -> i32 {
         }
         rest = &p[2..];
         if rest.is_empty() {
+            crate::process::current_directory();
             return TRUE;
         }
     }
     let r = z(rest);
     let rc = unsafe { os2::DosSetCurrentDir(r.as_ptr()) };
+    crate::process::current_directory();
     if rc != 0 { fail(path_error(&p, rc, false), FALSE) } else { TRUE }
 }
 

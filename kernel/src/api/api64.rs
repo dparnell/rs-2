@@ -174,6 +174,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (738, 0),          // Rs2MapShared(ppv, addr, cb, prot)
     (739, 0),          // Rs2MemBase(pid, addr)
     (740, 0),          // Rs2Linux(op, pIn, cbIn, pOut, cbOut, pcbActual)
+    (741, 0b10),       // Rs2W32PipeRoom(hf, pcb)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),
@@ -826,14 +827,19 @@ pub fn sync_file(c: &mut Ctx) -> u32 {
 
 /// Rs2MapShared(ppv, addr, cb, prot), RS2API 738: another view, above 4 GB,
 /// of the `cb` bytes at `addr` of shared memory the process has, with the
-/// access `prot` (PAG_READ, WRITE, EXECUTE). It stays when the memory's own
+/// access `prot` (PAG_READ, WRITE, EXECUTE), at the address in `*ppv` if
+/// that is not 0 (a multiple of 64 KB, above 4 GB). It stays when the memory's own
 /// address is freed; Rs2UnmapFile ends it.
 pub fn map_shared(c: &mut Ctx) -> u32 {
     let (addr, cb, prot) = (c.arg(1), c.arg(2), c.arg(3));
     if !c.process.is64() || prot & !7 != 0 || prot & 7 == 0 {
         return err::INVALID_PARAMETER;
     }
-    let r = c.space().view64(addr, cb, prot);
+    let mut want = [0u8; 8];
+    if !c.uread(c.uptr(0), &mut want) {
+        return err::INVALID_ADDRESS;
+    }
+    let r = c.space().view64(u64::from_le_bytes(want), addr, cb, prot);
     match r {
         Ok(at) if c.uwrite(c.uptr(0), &at.to_le_bytes()) => 0,
         Ok(at) => {

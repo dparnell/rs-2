@@ -461,6 +461,22 @@ pub unsafe extern "stdcall" fn SetFileInformationByHandle(h: u32, class: u32, bu
                 set_error(0);
                 TRUE
             }
+            // FileRenameInfo and FileRenameInfoEx: whether what has the
+            // name is replaced (a BOOLEAN; bit 0), the directory the name is
+            // in (0: none given), its length in bytes, the name.
+            3 | 22 if size as usize > 2 * size_of::<usize>() + 4 => {
+                let w = size_of::<usize>();
+                let n = (buf.add(2 * w) as *const u32).read_unaligned() as usize / 2;
+                let text = buf.add(2 * w + 4) as *const u16;
+                let mut to = crate::text::from_wide(&(0..n).map(|i| text.add(i).read_unaligned()).collect::<Vec<u16>>());
+                let root = (buf.add(w) as *const usize).read_unaligned() as u32;
+                if root != 0 {
+                    let Some(d) = handle_path(root) else { return fail(err::INVALID_HANDLE, FALSE) };
+                    to = [&d[..], b"\\", &to].concat();
+                }
+                let Some(from) = handle_path(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+                crate::file::MoveFileExA(z(&from).as_ptr(), z(&to).as_ptr(), (*buf & 1) as u32)
+            }
             // FileDispositionInfo: delete at the close (a BOOLEAN).
             4 if size >= 1 => {
                 if crate::file::set_doomed(h, *buf != 0) { TRUE } else { fail(err::INVALID_HANDLE, FALSE) }

@@ -524,6 +524,11 @@ pub fn all_modules() -> Vec<Arc<Module>> {
     REGISTRY.lock().modules.clone()
 }
 
+/// The same for a report from an interrupt: none while the list is in use.
+pub fn try_modules() -> Vec<Arc<Module>> {
+    REGISTRY.try_lock().map_or(Vec::new(), |r| r.modules.clone())
+}
+
 pub fn by_handle(hmte: u16) -> Option<Arc<Module>> {
     REGISTRY.lock().modules.iter().find(|m| m.hmte == hmte).cloned()
 }

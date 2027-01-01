@@ -34,6 +34,8 @@ pub enum Kind {
     Semaphore { count: i32, max: i32 },
     Thread { tid: u32, done: bool, code: u32 },
     Process { pid: u32, done: bool, code: u32 },
+    /// The console's input: signalled while a key waits to be read.
+    Input { ready: bool },
     /// A named event, mutex or semaphore (shared.rs).
     Shared(crate::shared::Shared),
 }
@@ -81,6 +83,7 @@ fn ready(k: &Kind, tid: u32) -> bool {
         Kind::Mutex { owner, .. } => *owner == 0 || *owner == tid,
         Kind::Semaphore { count, .. } => *count > 0,
         Kind::Thread { done, .. } | Kind::Process { done, .. } => *done,
+        Kind::Input { ready } => *ready,
         Kind::Shared(_) => false,
     }
 }
@@ -125,10 +128,17 @@ fn consume(k: &mut Kind, tid: u32) {
     }
 }
 
-/// Look whether children waited on have ended (outside the lock).
+/// Look whether children waited on have ended, and whether the console has
+/// input (outside the lock).
 fn poll_processes(objs: &[Arc<Waitable>]) -> bool {
     let mut any = false;
     for o in objs {
+        if o.read(|k| matches!(k, Kind::Input { .. })) {
+            let now = crate::console::input_waits();
+            o.update(|k| *k = Kind::Input { ready: now });
+            any = true;
+            continue;
+        }
         let pid = o.read(|k| match k {
             Kind::Process { pid, done: false, .. } => Some(*pid),
             _ => None,
@@ -186,7 +196,7 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
 fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) -> u32 {
     let me = tid();
     let start = now_ms();
-    let has_process = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Process { .. })));
+    let has_process = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Process { .. } | Kind::Input { .. })));
     let me_pid = crate::shared::pid();
     loop {
         if has_process {
@@ -466,7 +476,13 @@ fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
         .map(|&h| match h {
             crate::handles::CURRENT_PROCESS => Some(crate::process::current_process_object()),
             CURRENT_THREAD => current_thread_object(),
-            _ => handles::waitable(h),
+            // (A file is always signalled here, as one without an operation
+            // under way: overlapped.rs has events of its own.)
+            _ => handles::waitable(h).or_else(|| {
+                let hf = handles::file(h)?;
+                let input = crate::console::is_console(hf) && hf != 1 && hf != 2;
+                Some(Waitable::new(if input { Kind::Input { ready: false } } else { Kind::Event { manual: true, signaled: true } }))
+            }),
         })
         .collect()
 }
@@ -779,6 +795,24 @@ pub extern "stdcall" fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32 
         }
         None => fail(err::TOO_MANY_POSTS, FALSE),
     }
+}
+
+/// Rs2W32QueryEvent(event, [manual, signaled]), for NtQueryEvent and
+/// NtQueryTimer: false for another object.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn Rs2W32QueryEvent(h: u32, out: *mut [u32; 2]) -> i32 {
+    let v = match with_shared(h, crate::shared::EVENT, |s| crate::shared::update(s, |e| Some([e.manual, (e.state != 0) as u32]))) {
+        Some(v) => v.flatten(),
+        None => handles::waitable(h).and_then(|o| {
+            o.read(|k| match k {
+                Kind::Event { manual, signaled } => Some([*manual as u32, *signaled as u32]),
+                _ => None,
+            })
+        }),
+    };
+    let Some(v) = v else { return fail(err::INVALID_HANDLE, FALSE) };
+    unsafe { *out = v };
+    TRUE
 }
 
 /// Rs2W32QuerySemaphore(h, out), for NTDLL's NtQuerySemaphore: its count

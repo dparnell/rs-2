@@ -490,6 +490,12 @@ impl End {
         if self.inst.cond.wait_until(None, read) { 0 } else { err::INTERRUPT }
     }
 
+    /// How much more a write would take without waiting.
+    pub fn room(&self) -> usize {
+        let cap = self.tx_cap();
+        cap.saturating_sub(self.tx(&mut self.inst.inner.lock()).data.len())
+    }
+
     /// DosPeekNPipe: (data, bytes in pipe, bytes in first message, state).
     pub fn peek(&self, n: usize) -> (Vec<u8>, u32, u32, u32) {
         let mut g = self.inst.inner.lock();

@@ -472,6 +472,7 @@ pub extern "stdcall" fn Rs2W32HandleType(h: u32) -> u32 {
         Some(Obj::Port(_)) => 8,
         Some(Obj::Wait(w)) => w.read(|k| match k {
             Kind::Event { .. } => 3,
+            Kind::Input { .. } => 1,
             Kind::Mutex { .. } => 4,
             Kind::Semaphore { .. } => 5,
             Kind::Process { .. } => 6,

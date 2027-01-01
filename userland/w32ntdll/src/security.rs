@@ -44,6 +44,20 @@ macro_rules! adv {
     }};
 }
 
+/// Call a function that returns an NTSTATUS itself.
+macro_rules! nt {
+    ($module:literal, $name:literal, ($($a:ident: $t:ty),*)) => {{
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
+        let f = lookup(&SLOT, concat!($module, "\0").as_bytes(), concat!($name, "\0").as_bytes());
+        if f == 0 {
+            STATUS_PROCEDURE_NOT_FOUND
+        } else {
+            let f: unsafe extern "stdcall" fn($($t),*) -> u32 = unsafe { core::mem::transmute(f) };
+            unsafe { f($($a),*) }
+        }
+    }};
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RtlCreateSecurityDescriptor(sd: usize, rev: u32) -> u32 {
     adv!("W32ADV", "InitializeSecurityDescriptor", (sd: usize, rev: u32))
@@ -102,6 +116,7 @@ pub extern "stdcall" fn NtClose(h: u32) -> u32 {
     if let Some(s) = crate::ntreg::close(h) {
         return s;
     }
+    crate::ntobj::closed(h);
     match adv!("W32KERN", "CloseHandle", (h: u32)) {
         STATUS_UNSUCCESSFUL => STATUS_INVALID_HANDLE,
         s => s,
@@ -211,10 +226,20 @@ unsafe fn place(offset: *const u64) -> [usize; 4] {
     ov
 }
 
-/// NtReadFile without an event or procedure call: at the end of a file no
-/// bytes and STATUS_END_OF_FILE.
+/// A transfer of a pipe for overlapped I/O: its status (STATUS_PENDING
+/// while it has not ended; `event` is told). None: another file.
+fn overlapped(h: u32, what: u32, event: u32, iosb: *mut usize, buf: usize, n: u32) -> Option<u32> {
+    let r = nt!("W32KERN", "Rs2W32NtTransfer", (h: u32, what: u32, event: u32, iosb: *mut usize, buf: usize, n: u32));
+    (r != u32::MAX).then_some(r)
+}
+
+/// NtReadFile, without a procedure call: at the end of a file no bytes and
+/// STATUS_END_OF_FILE.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtReadFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+pub unsafe extern "stdcall" fn NtReadFile(h: u32, event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    if let Some(r) = overlapped(h, 1, event, iosb, buf, n) {
+        return r;
+    }
     let mut got = 0u32;
     let mut ov = unsafe { place(offset) };
     let (g, o) = (&raw mut got as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
@@ -226,35 +251,36 @@ pub unsafe extern "stdcall" fn NtReadFile(h: u32, _event: u32, _apc: usize, _cx:
         }
         return 0xc000_0011;
     }
+    if event != 0 {
+        unsafe { SetEvent(event) };
+    }
     unsafe { transfer(r, got, iosb) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtWriteFile(h: u32, _event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+pub unsafe extern "stdcall" fn NtWriteFile(h: u32, event: u32, _apc: usize, _cx: usize, iosb: *mut usize, buf: usize, n: u32, offset: *const u64, _key: usize) -> u32 {
+    if let Some(r) = overlapped(h, 2, event, iosb, buf, n) {
+        return r;
+    }
     let mut put = 0u32;
+    // FILE_WRITE_TO_END_OF_FILE and FILE_USE_FILE_POINTER_POSITION.
+    let special = if offset.is_null() { 0 } else { unsafe { offset.read_unaligned() } };
+    if special == u64::MAX {
+        unsafe { SetFilePointerEx(h, 0, core::ptr::null_mut(), 2) };
+    }
+    let offset = if special >= u64::MAX - 1 { core::ptr::null() } else { offset };
     let mut ov = unsafe { place(offset) };
     let (p, o) = (&raw mut put as usize, if offset.is_null() { 0 } else { ov.as_mut_ptr() as usize });
     let r = adv!("W32KERN", "WriteFile", (h: u32, buf: usize, n: u32, p: usize, o: usize));
+    if event != 0 {
+        unsafe { SetEvent(event) };
+    }
     unsafe { transfer(r, put, iosb) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RtlDllShutdownInProgress() -> u8 {
     0
-}
-
-/// Call a function that returns an NTSTATUS itself.
-macro_rules! nt {
-    ($module:literal, $name:literal, ($($a:ident: $t:ty),*)) => {{
-        static SLOT: AtomicUsize = AtomicUsize::new(0);
-        let f = lookup(&SLOT, concat!($module, "\0").as_bytes(), concat!($name, "\0").as_bytes());
-        if f == 0 {
-            STATUS_PROCEDURE_NOT_FOUND
-        } else {
-            let f: unsafe extern "stdcall" fn($($t),*) -> u32 = unsafe { core::mem::transmute(f) };
-            unsafe { f($($a),*) }
-        }
-    }};
 }
 
 const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
@@ -275,6 +301,99 @@ unsafe extern "stdcall" {
     fn GetLastError() -> u32;
     #[link_name = "W32KERN.SetEvent"]
     fn SetEvent(h: u32) -> i32;
+    #[link_name = "W32KERN.SetFilePointerEx"]
+    fn SetFilePointerEx(h: u32, to: i64, at: *mut i64, how: u32) -> i32;
+    #[link_name = "W32KERN.GetVolumeInformationW"]
+    fn GetVolumeInformationW(root: *const u16, name: *mut u16, nsize: u32, serial: *mut u32, maxlen: *mut u32, flags: *mut u32, fsname: *mut u16, fssize: u32) -> i32;
+    #[link_name = "W32KERN.GetDiskFreeSpaceExW"]
+    fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    #[link_name = "W32KERN.GetFileAttributesExW"]
+    fn GetFileAttributesExW(name: *const u16, level: u32, info: *mut u32) -> i32;
+    #[link_name = "W32KERN.DeleteFileW"]
+    fn DeleteFileW(name: *const u16) -> i32;
+    #[link_name = "W32KERN.CreateDirectoryW"]
+    fn CreateDirectoryW(name: *const u16, sa: usize) -> i32;
+    #[link_name = "W32KERN.RemoveDirectoryW"]
+    fn RemoveDirectoryW(name: *const u16) -> i32;
+    #[link_name = "W32KERN.PeekNamedPipe"]
+    fn PeekNamedPipe(h: u32, buf: usize, n: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32;
+    #[link_name = "W32KERN.ConnectNamedPipe"]
+    fn ConnectNamedPipe(h: u32, ov: usize) -> i32;
+    #[link_name = "W32KERN.DisconnectNamedPipe"]
+    fn DisconnectNamedPipe(h: u32) -> i32;
+    #[link_name = "W32KERN.WaitNamedPipeW"]
+    fn WaitNamedPipeW(name: *const u16, ms: u32) -> i32;
+}
+
+/// NT's name of a file as KERNEL32's, with a NUL: without `\??\`; for
+/// `\??\UNC\`, and for pipes, the usual names; `\Device\Null`.
+pub fn dos_name(n: alloc::vec::Vec<u16>) -> alloc::vec::Vec<u16> {
+    let after = |p: &str| (n.len() >= p.len() && p.bytes().zip(&n).all(|(a, &b)| b < 128 && a.eq_ignore_ascii_case(&(b as u8)))).then(|| &n[p.len()..]);
+    let with = |p: &str, rest: &[u16]| p.encode_utf16().chain(rest.iter().copied()).collect();
+    if let Some(r) = after("\\??\\UNC\\") {
+        return with("\\\\", r);
+    }
+    for p in ["\\??\\pipe\\", "\\Device\\NamedPipe\\"] {
+        if let Some(r) = after(p) {
+            return with("\\\\.\\pipe\\", r);
+        }
+    }
+    if after("\\Device\\Null").is_some_and(|r| r == [0]) {
+        return with("NUL", &[0]);
+    }
+    match after("\\??\\") {
+        Some(r) => r.to_vec(),
+        None => n,
+    }
+}
+
+/// The path in an OBJECT_ATTRIBUTES, as KERNEL32 takes it, with a NUL.
+unsafe fn dos_path(attrs: *const usize) -> Result<alloc::vec::Vec<u16>, u32> {
+    let (root, name) = unsafe { (attrs.add(1).read() as u32, attrs.add(2).read() as *const crate::rtl::Counted) };
+    if name.is_null() {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let n = unsafe { (*name).wide() };
+    if root == 0 {
+        return Ok(dos_name(n));
+    }
+    let Some(mut dir) = path_of(root) else { return Err(STATUS_INVALID_HANDLE) };
+    if n.len() > 1 {
+        dir.pop();
+        if dir.last() != Some(&(b'\\' as u16)) {
+            dir.push(b'\\' as u16);
+        }
+        dir.extend_from_slice(&n);
+    }
+    Ok(dir)
+}
+
+/// NtQueryAttributesFile: FILE_BASIC_INFORMATION.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQueryAttributesFile(attrs: *const usize, out: *mut u32) -> u32 {
+    let p = match unsafe { dos_path(attrs) } {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let mut b = [0u32; 9];
+    if unsafe { GetFileAttributesExW(p.as_ptr(), 0, b.as_mut_ptr()) } == 0 {
+        return status_of(unsafe { GetLastError() });
+    }
+    // Attributes, created, read, written; changed is as written.
+    for (i, x) in [b[1], b[2], b[3], b[4], b[5], b[6], b[5], b[6], b[0], 0].into_iter().enumerate() {
+        unsafe { out.add(i).write_unaligned(x) };
+    }
+    STATUS_SUCCESS
+}
+
+/// NtDeleteFile: a file or an empty directory.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtDeleteFile(attrs: *const usize) -> u32 {
+    match unsafe { dos_path(attrs) } {
+        Ok(p) if unsafe { DeleteFileW(p.as_ptr()) != 0 || RemoveDirectoryW(p.as_ptr()) != 0 } => STATUS_SUCCESS,
+        Ok(_) => status_of(unsafe { GetLastError() }),
+        Err(e) => e,
+    }
 }
 
 /// NtCreateFile of the socket driver (`\Device\Afd...`, for
@@ -292,8 +411,16 @@ pub unsafe extern "stdcall" fn NtCreateFile(h: *mut usize, access: u32, attrs: *
     }
     let mut n = unsafe { (*name).wide() };
     let is = |n: &[u16], p: &str| n.len() >= p.len() && p.bytes().zip(n).all(|(a, &b)| b < 128 && a.eq_ignore_ascii_case(&(b as u8)));
-    // The file's place in its string.
-    let mut at = 4;
+    let mut root = root;
+    if root != 0 && crate::ntobj::is_directory(root) {
+        // The pipes' file system.
+        match unsafe { crate::ntobj::attributes(attrs) } {
+            Ok((_, Some(p))) => n = p,
+            _ => return STATUS_INVALID_HANDLE,
+        }
+        n.push(0);
+        root = 0;
+    }
     if root != 0 {
         // No name: the other end of a pipe NtCreateNamedPipeFile made.
         if n.len() == 1 {
@@ -314,22 +441,76 @@ pub unsafe extern "stdcall" fn NtCreateFile(h: *mut usize, access: u32, attrs: *
             dir.extend_from_slice(&n);
             n = dir;
         }
-        at = 0;
     }
     // OBJ_INHERIT
     let sa = [3 * core::mem::size_of::<usize>(), 0, 1];
     let sa = if flags & 2 != 0 { sa.as_ptr() as usize } else { 0 };
-    let r = if root == 0 && (is(&n, "\\Device\\Afd") || is(&n, "\\Device\\NamedPipe\\") && n.len() == 19) {
-        // A handle of its own that a completion port takes: NUL's. (The
-        // pipes' file system is only a root for NtCreateNamedPipeFile.)
+    if root == 0 && is(&n, "\\Device\\NamedPipe\\") && n.len() == 19 {
+        n.truncate(17);
+        let r = crate::ntobj::directory_at(n);
+        return match r {
+            Some(r) => unsafe {
+                *h = r;
+                if !iosb.is_null() {
+                    *iosb = 0;
+                    *iosb.add(1) = 1;
+                }
+                STATUS_SUCCESS
+            },
+            None => STATUS_UNSUCCESSFUL,
+        };
+    }
+    let mut what = 1usize;
+    let r = if root == 0 && is(&n, "\\Device\\Afd") {
+        // A handle of its own that a completion port takes: NUL's.
         let nul = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
         unsafe { CreateFileW(nul.as_ptr(), 0xc000_0000, 3, sa, 3, 0, 0) }
-    } else if root != 0 || is(&n, "\\??\\") {
+    } else if root != 0 || is(&n, "\\??\\") || is(&n, "\\Device\\Null\0") || is(&n, "\\Device\\NamedPipe\\") {
+        if root == 0 {
+            n = dos_name(n);
+        }
         // FILE_SUPERSEDE, OPEN, CREATE, OPEN_IF, OVERWRITE, OVERWRITE_IF.
         let how = [2, 3, 1, 4, 5, 2].get(disposition as usize).copied().unwrap_or(3);
         let dir = if options & 0x40 == 0 { 0x0200_0000 } else { 0 };
         let gone = if options & 0x1000 != 0 { 0x0400_0000 } else { 0 };
-        unsafe { CreateFileW(n.as_ptr().add(at), access, share, sa, how, fattr | dir | gone, 0) }
+        // Neither FILE_SYNCHRONOUS_IO_ALERT nor _NONALERT (for pipes).
+        let ovl = if options & 0x30 == 0 { 0x4000_0000 } else { 0 };
+        let attr = (fattr & 0x27) | dir | gone | ovl;
+        // FILE_DIRECTORY_FILE: made when it is not there.
+        let mut how = how;
+        if options & 1 != 0 {
+            if matches!(disposition, 2 | 3) {
+                if unsafe { CreateDirectoryW(n.as_ptr(), 0) } != 0 {
+                    what = 2;
+                } else if disposition == 2 || !matches!(unsafe { GetLastError() }, 80 | 183 | 5) {
+                    return status_of(unsafe { GetLastError() });
+                }
+            }
+            how = 3;
+        }
+        let there = if options & 0x41 != 0 || matches!(disposition, 0 | 3 | 5) {
+            let mut b = [0u32; 9];
+            (unsafe { GetFileAttributesExW(n.as_ptr(), 0, b.as_mut_ptr()) } != 0).then_some(b[0])
+        } else {
+            None
+        };
+        match there {
+            Some(a) if options & 0x40 != 0 && a & 0x10 != 0 => return 0xc000_00ba, // STATUS_FILE_IS_A_DIRECTORY
+            Some(a) if options & 1 != 0 && a & 0x10 == 0 => return 0xc000_0103, // STATUS_NOT_A_DIRECTORY
+            _ => {}
+        }
+        // FILE_SUPERSEDED 0, OPENED 1, CREATED 2, OVERWRITTEN 3.
+        if options & 1 == 0 {
+            what = match disposition {
+                2 => 2,
+                0 if there.is_some() => 0,
+                0 | 3 | 5 if there.is_none() => 2,
+                4 | 5 => 3,
+                _ => 1,
+            };
+        }
+        // DELETE alone, attributes alone: no access to the data.
+        unsafe { CreateFileW(n.as_ptr(), access, share, sa, how, attr, 0) }
     } else {
         return STATUS_OBJECT_NAME_NOT_FOUND;
     };
@@ -340,7 +521,7 @@ pub unsafe extern "stdcall" fn NtCreateFile(h: *mut usize, access: u32, attrs: *
         *h = r;
         if !iosb.is_null() {
             *iosb = 0;
-            *iosb.add(1) = 1;
+            *iosb.add(1) = what;
         }
     }
     STATUS_SUCCESS
@@ -369,7 +550,15 @@ pub fn status_of(e: u32) -> u32 {
         80 | 183 => 0xc000_0035,
         87 => STATUS_INVALID_PARAMETER,
         123 => 0xc000_0033,
+        109 => 0xc000_014b, // STATUS_PIPE_BROKEN
+        112 => 0xc000_007f, // STATUS_DISK_FULL
+        121 => 0xc000_00b5, // STATUS_IO_TIMEOUT
+        122 => 0xc000_0023,
+        145 => 0xc000_0101, // STATUS_DIRECTORY_NOT_EMPTY
+        230 | 232 => 0xc000_00b0, // STATUS_PIPE_DISCONNECTED
         231 => 0xc000_00ac, // STATUS_PIPE_NOT_AVAILABLE
+        535 => 0xc000_00b2, // STATUS_PIPE_CONNECTED
+        536 => 0xc000_00b3, // STATUS_PIPE_LISTENING
         _ => STATUS_UNSUCCESSFUL,
     }
 }
@@ -390,20 +579,28 @@ fn pipe_name(id: u32) -> alloc::vec::Vec<u16> {
     alloc::format!("\\\\.\\pipe\\rs2nt.{:x}.{id:x}\0", unsafe { GetCurrentProcessId() }).encode_utf16().collect()
 }
 
-/// NtCreateNamedPipeFile of a pipe without a name (its root is
-/// `\Device\NamedPipe\`), one instance, bytes or messages.
+/// NtCreateNamedPipeFile: a pipe without a name (its root is
+/// `\Device\NamedPipe\`), one instance, or one with a name there.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn NtCreateNamedPipeFile(h: *mut usize, access: u32, attrs: *const usize, iosb: *mut usize, _share: u32, _disposition: u32, options: u32, ty: u32, mode: u32, nowait: u32, max: u32, insize: u32, outsize: u32, timeout: *const i64) -> u32 {
     if h.is_null() || attrs.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
     let (name, flags) = unsafe { (attrs.add(2).read() as *const crate::rtl::Counted, attrs.add(3).read() as u32) };
-    if !name.is_null() && unsafe { (*name).wide() }.len() > 1 {
-        return 0xc000_00bb; // STATUS_NOT_SUPPORTED
-    }
+    let named = !name.is_null() && unsafe { (*name).wide() }.len() > 1;
     static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let n = pipe_name(id);
+    let n = if named {
+        match unsafe { crate::ntobj::attributes(attrs) } {
+            Ok((_, Some(mut p))) => {
+                p.push(0);
+                dos_name(p)
+            }
+            _ => return STATUS_INVALID_HANDLE,
+        }
+    } else {
+        pipe_name(id)
+    };
     // GENERIC_READ or FILE_READ_DATA: inbound; writing: outbound.
     let mut open = (access & 0x8000_0001 != 0) as u32 | ((access & 0x4000_0002 != 0) as u32) << 1;
     // Neither FILE_SYNCHRONOUS_IO_ALERT nor _NONALERT: overlapped.
@@ -418,7 +615,7 @@ pub unsafe extern "stdcall" fn NtCreateNamedPipeFile(h: *mut usize, access: u32,
     if r == usize::MAX || r == u32::MAX as usize {
         return status_of(unsafe { GetLastError() });
     }
-    {
+    if !named {
         let _g = PIPES.lock();
         unsafe { (*(&raw mut ENDS))[id as usize % 64] = (r as u32, id) };
     }
@@ -432,10 +629,124 @@ pub unsafe extern "stdcall" fn NtCreateNamedPipeFile(h: *mut usize, access: u32,
     STATUS_SUCCESS
 }
 
+/// What FileFsVolume- (1), Size- (3), Attribute- (5), FullSize- (7) and
+/// SectorSizeInformation (11) say of the volume a file is on.
+unsafe fn volume(h: u32, class: u32) -> Result<alloc::vec::Vec<u8>, u32> {
+    let mut v = alloc::vec::Vec::new();
+    let mut put = |x: &[u8]| v.extend_from_slice(x);
+    if class == 11 {
+        for x in [512u32, 4096, 4096, 4096, 3, 0, 0] {
+            put(&x.to_le_bytes());
+        }
+        return Ok(v);
+    }
+    let mut root = path_of(h).ok_or(STATUS_INVALID_HANDLE)?;
+    root.truncate(2);
+    root.extend([b'\\' as u16, 0]);
+    if class == 3 || class == 7 {
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+            return Err(status_of(unsafe { GetLastError() }));
+        }
+        put(&(total / 4096).to_le_bytes());
+        put(&(avail / 4096).to_le_bytes());
+        if class == 7 {
+            put(&(free / 4096).to_le_bytes());
+        }
+        put(&8u32.to_le_bytes());
+        put(&512u32.to_le_bytes());
+        return Ok(v);
+    }
+    let (mut name, mut fs) = ([0u16; 64], [0u16; 64]);
+    let (mut serial, mut longest, mut flags) = (0u32, 0u32, 0u32);
+    if unsafe { GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), 64, &mut serial, &mut longest, &mut flags, fs.as_mut_ptr(), 64) } == 0 {
+        return Err(status_of(unsafe { GetLastError() }));
+    }
+    let text = |s: &[u16]| s.iter().take_while(|&&c| c != 0).flat_map(|c| c.to_le_bytes()).collect::<alloc::vec::Vec<u8>>();
+    if class == 1 {
+        // Made when, serial number, the label's length, has object ids.
+        let n = text(&name);
+        put(&[0; 8]);
+        put(&serial.to_le_bytes());
+        put(&(n.len() as u32).to_le_bytes());
+        put(&[0, 0]);
+        put(&n);
+    } else {
+        let n = text(&fs);
+        put(&flags.to_le_bytes());
+        put(&longest.to_le_bytes());
+        put(&(n.len() as u32).to_le_bytes());
+        put(&n);
+    }
+    Ok(v)
+}
+
+/// NtFsControlFile: a named pipe's peek, listen, disconnect and wait. A
+/// file has no reparse point; the others are not known.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtFsControlFile(h: u32, event: u32, _apc: usize, _cx: usize, iosb: *mut usize, code: u32, inb: usize, inlen: u32, out: usize, outlen: u32) -> u32 {
+    let mut n = 0;
+    let r = match code {
+        // FSCTL_PIPE_PEEK: state (connected), bytes there, messages, the
+        // message's length; then the bytes.
+        0x0011_400c if outlen >= 16 => {
+            let (mut got, mut avail, mut left) = (0, 0, 0);
+            if unsafe { PeekNamedPipe(h, if outlen > 16 { out + 16 } else { 0 }, outlen - 16, &mut got, &mut avail, &mut left) } == 0 {
+                status_of(unsafe { GetLastError() })
+            } else {
+                unsafe { (out as *mut [u32; 4]).write_unaligned([3, avail, 0, 0]) };
+                n = 16 + got as usize;
+                STATUS_SUCCESS
+            }
+        }
+        // FSCTL_PIPE_LISTEN
+        0x0011_0008 => {
+            if let Some(r) = overlapped(h, 0, event, iosb, 0, 0) {
+                return r;
+            }
+            match unsafe { ConnectNamedPipe(h, 0) } {
+                0 => status_of(unsafe { GetLastError() }),
+                _ => STATUS_SUCCESS,
+            }
+        }
+        // FSCTL_PIPE_DISCONNECT
+        0x0011_0004 => match unsafe { DisconnectNamedPipe(h) } {
+            0 => status_of(unsafe { GetLastError() }),
+            _ => STATUS_SUCCESS,
+        },
+        // FSCTL_PIPE_WAIT: the time (negative, 100 ns), the name's length,
+        // whether a time is given, the name.
+        0x0011_0018 if inlen >= 14 => {
+            let (t, len, given) = unsafe { ((inb as *const i64).read_unaligned(), ((inb + 8) as *const u32).read_unaligned() as usize / 2, *((inb + 12) as *const u8)) };
+            let name: alloc::vec::Vec<u16> = "\\\\.\\pipe\\".encode_utf16().chain((0..len).map(|i| unsafe { ((inb + 14) as *const u16).add(i).read_unaligned() })).chain([0]).collect();
+            let ms = if given == 0 { 0 } else { ((-t).max(0) / 10_000).clamp(1, 0x7fff_ffff) as u32 };
+            match unsafe { WaitNamedPipeW(name.as_ptr(), ms) } {
+                0 => status_of(unsafe { GetLastError() }),
+                _ => STATUS_SUCCESS,
+            }
+        }
+        0x0009_00a8 => 0xc000_0275, // STATUS_NOT_A_REPARSE_POINT
+        _ => 0xc000_0010,           // STATUS_INVALID_DEVICE_REQUEST
+    };
+    if event != 0 {
+        unsafe { SetEvent(event) };
+    }
+    unsafe { crate::ntfile::done(iosb, r, n) }
+}
+
 /// NtQueryVolumeInformationFile: FileFsDeviceInformation (4), the kind of
-/// device a handle is for.
+/// device a handle is for, and what [`volume`] says.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn NtQueryVolumeInformationFile(h: u32, iosb: *mut usize, buf: *mut u32, len: u32, class: u32) -> u32 {
+    if matches!(class, 1 | 3 | 5 | 7 | 11) {
+        let v = match unsafe { volume(h, class) } {
+            Ok(v) => v,
+            Err(e) => return unsafe { crate::ntfile::done(iosb, e, 0) },
+        };
+        let n = v.len().min(len as usize);
+        unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), buf.cast(), n) };
+        return unsafe { crate::ntfile::done(iosb, if n < v.len() { 0x8000_0005 } else { 0 }, n) };
+    }
     if class != 4 {
         return 0xc000_0003; // STATUS_INVALID_INFO_CLASS
     }

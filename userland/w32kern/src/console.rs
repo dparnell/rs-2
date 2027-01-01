@@ -608,6 +608,16 @@ const OWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX - 1;
 const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
+/// The session whose console the program has, if it has one.
+pub fn session() -> Option<u32> {
+    match CONSOLE.load(Ordering::Relaxed) {
+        NONE => None,
+        OWN if pm_program() => None,
+        OWN => Some(crate::toolhelp::sessions().iter().find(|p| p.0 == crate::shared::pid()).map_or(0, |p| p.2)),
+        other => Some(other),
+    }
+}
+
 /// AttachConsole(process or -1, the parent): a console program has one (its
 /// session's screen) until FreeConsole; a PM program's session has none to
 /// give. Another session's console is only good for GetConsoleProcessList
@@ -642,13 +652,9 @@ pub unsafe extern "stdcall" fn GetConsoleProcessList(list: *mut u32, count: u32)
     if list.is_null() || count == 0 {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    let has = CONSOLE.load(Ordering::Relaxed);
-    if has == NONE || has == OWN && pm_program() {
-        return fail(err::INVALID_HANDLE, 0);
-    }
+    let Some(session) = session() else { return fail(err::INVALID_HANDLE, 0) };
     let all = crate::toolhelp::sessions();
     let me = crate::shared::pid();
-    let session = if has == OWN { all.iter().find(|p| p.0 == me).map_or(0, |p| p.2) } else { has };
     let mut pids = alloc::vec![me];
     pids.extend(all.iter().filter(|p| p.2 == session && p.3 && p.0 != me).map(|p| p.0));
     if pids.len() <= count as usize {
@@ -695,6 +701,11 @@ fn key_in(wait: bool) -> Option<[u8; 10]> {
     let b = unsafe { core::ptr::read_volatile(&b.0) };
     // fbStatus bit 6: a character is there.
     (rc == 0 && b[2] & 0x40 != 0).then(|| b[..10].try_into().unwrap())
+}
+
+/// Is there input to read (for a wait on the console's handle)?
+pub fn input_waits() -> bool {
+    INJECTED.with(|q| !q.is_empty()) || TYPED.with(|q| !q.is_empty()) || key_in(false).is_some()
 }
 
 /// The virtual key code of a key.

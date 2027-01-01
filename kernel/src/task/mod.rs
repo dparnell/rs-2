@@ -139,6 +139,9 @@ pub fn user_exception(f: &mut TrapFrame) {
             return;
         }
         let write = f.error & 2 != 0;
+        if crate::mm::usershared::fault(&p, addr, write) {
+            return;
+        }
         // The 64-bit arena (vm64.rs): demand paging, and the stack's
         // default growth for a guard page (64-bit code has no exception
         // handlers yet).

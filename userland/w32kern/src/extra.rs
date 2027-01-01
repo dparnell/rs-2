@@ -438,9 +438,16 @@ pub extern "stdcall" fn GetSystemDefaultUILanguage() -> u16 {
     0x0409
 }
 
+/// GetConsoleWindow: a console's window is not the program's to use (it is
+/// PM's, or the screen is all its own), but programs take 0 for having no
+/// console (Cygwin's then write nothing): a number of its session's, no
+/// window's.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetConsoleWindow() -> usize {
-    0
+    match crate::console::session() {
+        Some(s) => 0x7fc0_0000 | s as usize & 0xffff,
+        None => 0,
+    }
 }
 
 /// GetSystemWow64Directory: the 32-bit programs' system directory, for a
