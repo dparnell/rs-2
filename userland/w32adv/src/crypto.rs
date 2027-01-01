@@ -372,9 +372,8 @@ pub unsafe extern "stdcall" fn CryptGetDefaultProviderW(ty: u32, _res: usize, _f
 
 // ---- Random bytes ----
 
-/// Fill `buf` with random bytes: RANDOM$, else the time stamp counter
-/// stirred through SHA-1.
-pub fn random(buf: &mut [u8]) {
+/// Random bytes of the system's (RANDOM$): how many there were.
+fn system_random(buf: &mut [u8]) -> usize {
     let mut hf = 0;
     let mut action = 0;
     // OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE
@@ -386,6 +385,18 @@ pub fn random(buf: &mut [u8]) {
         }
         unsafe { os2::DosClose(hf) };
     }
+    done
+}
+
+/// Random bytes for keys, or false: nothing else will do.
+pub fn random_keys(buf: &mut [u8]) -> bool {
+    system_random(buf) == buf.len()
+}
+
+/// Fill `buf` with random bytes: the system's, else the time stamp counter
+/// stirred through SHA-1.
+pub fn random(buf: &mut [u8]) {
+    let mut done = system_random(buf);
     let mut state = [0u8; 20];
     while done < buf.len() {
         let (lo, hi): (u32, u32);

@@ -1,11 +1,8 @@
 //! SECUR32 (the kernel maps it here): the names of the user, and the
-//! security support providers' table of functions. rs2 has no providers
-//! (no SChannel, NTLM or Kerberos): what needs one is told so, which lets a
-//! program that only might use them start (curl's library, Git's, asks for
-//! the table in any case).
+//! security support providers' functions. There is one provider, SChannel
+//! (schannel.rs); NTLM and Kerberos are not there.
 
 use alloc::vec::Vec;
-
 
 use crate::{err, fail, to_wide, FALSE, TRUE};
 
@@ -64,92 +61,140 @@ pub unsafe extern "stdcall" fn GetUserNameExW(format: u32, buf: *mut u16, size: 
     }
 }
 
-const SEC_E_UNSUPPORTED_FUNCTION: u32 = 0x8009_0302;
-const SEC_E_SECPKG_NOT_FOUND: u32 = 0x8009_0305;
+/// What no provider here does.
+const NO: u32 = 0x8009_0302; // SEC_E_UNSUPPORTED_FUNCTION
 
-/// Functions of the table that fail, by their number of arguments (the
-/// callee takes them off the stack in 32-bit programs).
-macro_rules! none {
-    ($($name:ident $code:ident ($($a:ident)*);)*) => {
-        $(extern "stdcall" fn $name($(_: none!(@ $a)),*) -> u32 { $code })*
-    };
-    (@ $a:ident) => { usize };
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QueryCredentialsAttributesA(_cred: usize, _what: u32, _out: usize) -> u32 {
+    NO
 }
-none! {
-    none1 SEC_E_UNSUPPORTED_FUNCTION (a);
-    none2 SEC_E_UNSUPPORTED_FUNCTION (a b);
-    none3 SEC_E_UNSUPPORTED_FUNCTION (a b c);
-    none4 SEC_E_UNSUPPORTED_FUNCTION (a b c d);
-    none8 SEC_E_UNSUPPORTED_FUNCTION (a b c d e f g h);
-    none9 SEC_E_UNSUPPORTED_FUNCTION (a b c d e f g h i);
-    none12 SEC_E_UNSUPPORTED_FUNCTION (a b c d e f g h i j k l);
-    no_credentials SEC_E_SECPKG_NOT_FOUND (a b c d e f g h i);
-    no_package SEC_E_SECPKG_NOT_FOUND (a b);
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QueryCredentialsAttributesW(_cred: usize, _what: u32, _out: usize) -> u32 {
+    NO
 }
-
-/// EnumerateSecurityPackages: there are none.
-unsafe extern "stdcall" fn no_packages(count: *mut u32, list: *mut usize) -> u32 {
-    unsafe {
-        *count = 0;
-        *list = 0;
-    }
-    0
+/// (A server's half.)
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AcceptSecurityContext(_cred: usize, _ctx: usize, _input: usize, _req: u32, _rep: u32, _new: usize, _out: usize, _attr: usize, _expiry: usize) -> u32 {
+    NO
 }
-
-extern "stdcall" fn free_buffer(_p: usize) -> u32 {
-    0
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CompleteAuthToken(_ctx: usize, _token: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImpersonateSecurityContext(_ctx: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RevertSecurityContext(_ctx: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MakeSignature(_ctx: usize, _qop: u32, _message: usize, _seq: u32) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VerifySignature(_ctx: usize, _message: usize, _seq: u32, _qop: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExportSecurityContext(_ctx: usize, _flags: u32, _packed: usize, _token: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImportSecurityContextA(_package: usize, _packed: usize, _token: usize, _ctx: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImportSecurityContextW(_package: usize, _packed: usize, _token: usize, _ctx: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AddCredentialsA(_cred: usize, _who: usize, _package: usize, _uses: u32, _data: usize, _f: usize, _arg: usize, _expiry: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AddCredentialsW(_cred: usize, _who: usize, _package: usize, _uses: u32, _data: usize, _f: usize, _arg: usize, _expiry: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QuerySecurityContextToken(_ctx: usize, _token: usize) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetContextAttributesA(_ctx: usize, _what: u32, _d: usize, _n: u32) -> u32 {
+    NO
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetContextAttributesW(_ctx: usize, _what: u32, _d: usize, _n: u32) -> u32 {
+    NO
 }
 
 /// SecurityFunctionTable, version 1.
 #[repr(C)]
 pub struct Functions(u32, [usize; 27]);
 
-/// Made on the first call (addresses of functions are no constants).
-fn table() -> *const Functions {
-    static mut TABLE: Functions = Functions(1, [0; 27]);
-    let t: [usize; 27] = [
-        no_packages as *const () as usize,
-        none3 as *const () as usize,          // QueryCredentialsAttributes
-        no_credentials as *const () as usize, // AcquireCredentialsHandle
-        none1 as *const () as usize,          // FreeCredentialsHandle
-        0,
-        none12 as *const () as usize, // InitializeSecurityContext
-        none9 as *const () as usize,  // AcceptSecurityContext
-        none2 as *const () as usize,  // CompleteAuthToken
-        none1 as *const () as usize,  // DeleteSecurityContext
-        none2 as *const () as usize,  // ApplyControlToken
-        none3 as *const () as usize,  // QueryContextAttributes
-        none1 as *const () as usize,  // ImpersonateSecurityContext
-        none1 as *const () as usize,  // RevertSecurityContext
-        none4 as *const () as usize,  // MakeSignature
-        none4 as *const () as usize,  // VerifySignature
-        free_buffer as *const () as usize,
-        no_package as *const () as usize, // QuerySecurityPackageInfo
-        0,
-        0,
-        none4 as *const () as usize, // ExportSecurityContext
-        none4 as *const () as usize, // ImportSecurityContext
-        none8 as *const () as usize, // AddCredentials
-        0,
-        none2 as *const () as usize, // QuerySecurityContextToken
-        none4 as *const () as usize, // EncryptMessage
-        none4 as *const () as usize, // DecryptMessage
-        0,
-    ];
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.LoadLibraryA"]
+    fn LoadLibraryA(name: *const u8) -> usize;
+    #[link_name = "W32KERN.GetProcAddress"]
+    fn GetProcAddress(h: usize, name: *const u8) -> usize;
+}
+
+/// The functions in the table's order; those that end in * are there for
+/// both kinds of text.
+const NAMES: [&str; 27] = [
+    "EnumerateSecurityPackages*",
+    "QueryCredentialsAttributes*",
+    "AcquireCredentialsHandle*",
+    "FreeCredentialsHandle",
+    "",
+    "InitializeSecurityContext*",
+    "AcceptSecurityContext",
+    "CompleteAuthToken",
+    "DeleteSecurityContext",
+    "ApplyControlToken",
+    "QueryContextAttributes*",
+    "ImpersonateSecurityContext",
+    "RevertSecurityContext",
+    "MakeSignature",
+    "VerifySignature",
+    "FreeContextBuffer",
+    "QuerySecurityPackageInfo*",
+    "",
+    "",
+    "ExportSecurityContext",
+    "ImportSecurityContext*",
+    "AddCredentials*",
+    "",
+    "QuerySecurityContextToken",
+    "EncryptMessage",
+    "DecryptMessage",
+    "",
+];
+
+/// Made on the first call. The addresses are those the DLL exports, not
+/// the functions' here: what stands before these sees to the stack Rust
+/// wants (thunks.rs, and the 64-bit DLL's stubs).
+unsafe fn table(table: *mut Functions, kind: char) -> *const Functions {
     unsafe {
-        (&raw mut TABLE.1).write(t);
-        &raw const TABLE
+        let h = LoadLibraryA(c"SECUR32.DLL".as_ptr() as *const u8);
+        let all = NAMES.map(|n| if n.is_empty() { 0 } else { GetProcAddress(h, alloc::format!("{}\0", n.replace('*', kind.encode_utf8(&mut [0; 4]))).as_ptr()) });
+        table.write(Functions(1, all));
+        table
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InitSecurityInterfaceA() -> *const Functions {
-    table()
+    static mut TABLE: Functions = Functions(1, [0; 27]);
+    unsafe { table(&raw mut TABLE, 'A') }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InitSecurityInterfaceW() -> *const Functions {
-    table()
+    static mut TABLE: Functions = Functions(1, [0; 27]);
+    unsafe { table(&raw mut TABLE, 'W') }
 }
 
 // ---- AUTHZ (the kernel maps it here): what Cygwin and MSYS2 ask a file's

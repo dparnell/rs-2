@@ -137,6 +137,40 @@ impl Key {
         sig.len() == self.size() && self.signed(oid, hash).is_some_and(|m| self.public(sig).is_some_and(|s| s == m))
     }
 
+    /// A PSS signature (RFC 8017, 9.1.2; highest byte first) of a hash by
+    /// the function `hash`, which also makes the mask, with a salt as long
+    /// as the hash: what TLS wants.
+    pub fn verify_pss(&self, digest: &[u8], sig: &[u8], hash: &dyn Fn(&[u8]) -> Vec<u8>) -> bool {
+        let n = digest.len();
+        let bits = big::bits(&self.n) - 1;
+        if sig.len() != self.size() {
+            return false;
+        }
+        let s: Vec<u8> = sig.iter().rev().copied().collect();
+        let Some(mut m) = self.public(&s) else { return false };
+        m.reverse();
+        // (A byte less if the key has 8 n + 1 bits.)
+        let length = bits.div_ceil(8);
+        let (over, em) = m.split_at(m.len() - length);
+        if over.iter().any(|&b| b != 0) || length < 2 * n + 2 || em[length - 1] != 0xbc {
+            return false;
+        }
+        let (masked, rest) = em.split_at(length - n - 1);
+        let h = &rest[..n];
+        let top = 0xffu8 >> (8 * length - bits);
+        if masked[0] & !top != 0 {
+            return false;
+        }
+        let mut db = masked.to_vec();
+        for (i, c) in db.chunks_mut(n).enumerate() {
+            let m = hash(&[h, &(i as u32).to_be_bytes()].concat());
+            c.iter_mut().zip(m).for_each(|(x, y)| *x ^= y);
+        }
+        db[0] &= top;
+        let (pad, salt) = db.split_at(db.len() - n);
+        pad[..pad.len() - 1].iter().all(|&b| b == 0) && pad[pad.len() - 1] == 1 && hash(&[&[0; 8], digest, salt].concat()) == h
+    }
+
     /// 00 01 FF... 00 DigestInfo, the other way round.
     fn signed(&self, oid: &[u8], hash: &[u8]) -> Option<Vec<u8>> {
         let t = oid.len() + hash.len();

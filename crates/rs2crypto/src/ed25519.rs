@@ -251,6 +251,44 @@ fn pow2523(i: &Gf) -> Gf {
     c
 }
 
+/// X25519 (RFC 7748): the point with this u coordinate, `k` times; for key
+/// exchange. The time it takes does not depend on `k`. None when nothing
+/// secret comes out (points of small order, which an honest peer does not
+/// send).
+pub fn x25519(k: &[u8; 32], u: &[u8; 32]) -> Option<[u8; 32]> {
+    const A24: Gf = [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut z = *k;
+    z[0] &= 248;
+    z[31] = z[31] & 127 | 64;
+    let x = unpack25519(u);
+    let (mut a, mut b, mut c, mut d) = (GF1, x, GF0, GF1);
+    for i in (0..255).rev() {
+        let r = (z[i >> 3] >> (i & 7) & 1) as i64;
+        select(&mut a, &mut b, r);
+        select(&mut c, &mut d, r);
+        let e = add(&a, &c);
+        let a1 = sub(&a, &c);
+        let c1 = add(&b, &d);
+        let b1 = sub(&b, &d);
+        let (d2, f) = (sq(&e), sq(&a1));
+        let (a2, c2) = (mul(&c1, &a1), mul(&b1, &e));
+        let e = add(&a2, &c2);
+        let a3 = sub(&a2, &c2);
+        b = sq(&a3);
+        let c3 = sub(&d2, &f);
+        a = mul(&c3, &A24);
+        a = add(&a, &d2);
+        c = mul(&c3, &a);
+        a = mul(&d2, &f);
+        d = mul(&b, &x);
+        b = sq(&e);
+        select(&mut a, &mut b, r);
+        select(&mut c, &mut d, r);
+    }
+    let r = pack25519(&mul(&a, &inverse(&c)));
+    (r.iter().fold(0, |v, b| v | b) != 0).then_some(r)
+}
+
 // ---- The curve: extended coordinates (X, Y, Z, T) ----
 
 type Point = [Gf; 4];
@@ -442,6 +480,22 @@ mod tests {
 
     fn hex(s: &str) -> alloc::vec::Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn x25519_rfc7748() {
+        let h = |s: &str| -> [u8; 32] { core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()) };
+        let (k, u) = (h("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), h("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"));
+        assert_eq!(x25519(&k, &u), Some(h("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")));
+        // 5.2, a thousand times.
+        let mut nine = [0u8; 32];
+        nine[0] = 9;
+        let (mut k, mut u) = (nine, nine);
+        for _ in 0..1000 {
+            (k, u) = (x25519(&k, &u).unwrap(), k);
+        }
+        assert_eq!(k, h("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"));
+        assert_eq!(x25519(&k, &[0; 32]), None);
     }
 
     #[test]

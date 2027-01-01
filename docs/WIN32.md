@@ -2578,8 +2578,29 @@ What had to be there, beyond single functions:
   P-384) with SHA-2, authorities marked as such, their depth, the dates,
   the usage. CertVerifyCertificateChainPolicy (SSL) compares the server's
   name with the certificate's. Refused although Windows takes them: an
-  authority with name constraints, SHA-1. **Revocation is not looked at.**
-  The roots are as old as the build.
+  authority with name constraints, SHA-1. Revocation is looked at when the
+  program asks for it: the authority is asked about the certificate
+  (OCSP), else its list is fetched, also one that is about a part of its
+  certificates only. With neither to be had the chain says "unknown" or
+  "offline", and it is for the program to say whether that will do. An
+  engine of the program's own (CertCreateCertificateChainEngine) may name
+  the only roots that count. The roots are as old as the build.
+- **TLS** (SChannel, in SECUR32): TLS 1.2 and 1.3 for clients, so that
+  programs which use Windows' own TLS reach `https:` addresses. The
+  protocol is the rustls crate's (Apache-2.0, ISC or MIT; with
+  rustls-webpki and untrusted, ISC, and subtle, BSD-3-Clause), its arithmetic rs2's own
+  (crates/tlsclient, crates/cryptoapi, crates/rs2crypto); the package is
+  userland/w32adv/src/schannel.rs. AES-GCM with X25519, P-256 and P-384,
+  server names, ALPN, both credential structures (SCHANNEL_CRED and
+  SCH_CREDENTIALS). The server's certificate is checked as above, with its
+  name, unless the program says it checks for itself; random numbers come
+  from RANDOM$ or there is no connection. Not there: servers, certificates
+  of the client, TLS before 1.2, ChaCha20 and CBC suites, resuming an
+  earlier session, fetching an authority's certificate that the server
+  left out. `SCHAN32.EXE` and `SCHAN64.EXE` check it against
+  `userland/win32test/tlsserver.py` on the host, with certificates that are
+  good, for another name, out of date, withdrawn and of an unknown
+  authority.
 - **Security descriptors** (sd.rs) are kept and given back, absolute,
   self-relative and as SDDL; nothing enforces them. ImpersonateSelf,
   token statistics and IsWellKnownSid answer for the one user.

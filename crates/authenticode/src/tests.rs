@@ -205,3 +205,79 @@ fn signs_a_program() {
     bad[0x202] = 8;
     assert_eq!(check(&bad), Err(Trust::BadDigest));
 }
+
+/// Answers and partial lists made by OpenSSL (tests-data/ocsp/make.sh).
+#[test]
+fn asked() {
+    use alloc::{string::String, vec};
+    use ocsp::Answer;
+    macro_rules! f {
+        ($n:literal) => {
+            &include_bytes!(concat!("../tests-data/ocsp/", $n))[..]
+        };
+    }
+    let c = |d: &[u8]| Cert::parse(d).unwrap();
+    let (ca, one, two) = (c(f!("ca.cer")), c(f!("one.cer")), c(f!("two.cer")));
+    let day = |s: &str| der::time(&der::read(&der::wrap(0x17, s.as_bytes())).unwrap()).unwrap();
+    let now = day("280101000000Z");
+    // The question is the one OpenSSL asks.
+    assert_eq!(ocsp::servers(&one), ["http://ocsp.test"]);
+    let a = ocsp::address("http://ocsp.test", &one, &ca).unwrap();
+    let text = a.strip_prefix("http://ocsp.test/").unwrap().replace("%2B", "+").replace("%2F", "/").replace("%3D", "=");
+    let digit = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|x| *x == c).unwrap_or(0) as u32;
+    let mut d: Vec<u8> = text.as_bytes().chunks(4).flat_map(|c| (c.iter().fold(0, |v, &x| v << 6 | digit(x)) << 8).to_be_bytes()[..3].to_vec()).collect();
+    d.truncate(d.len() - text.matches('=').count());
+    assert_eq!(d, f!("one.req"));
+
+    assert_eq!(ocsp::answer(f!("good.rsp"), &one, &ca, now), Some(Answer::Good));
+    assert_eq!(ocsp::answer(f!("by-ca.rsp"), &one, &ca, now), Some(Answer::Good));
+    assert!(matches!(ocsp::answer(f!("gone.rsp"), &two, &ca, now), Some(Answer::Withdrawn(_))));
+    // About another certificate; signed by one that is not for this; out
+    // of date; damaged; too early.
+    assert_eq!(ocsp::answer(f!("good.rsp"), &two, &ca, now), None);
+    assert_eq!(ocsp::answer(f!("gone.rsp"), &one, &ca, now), None);
+    assert_eq!(ocsp::answer(f!("bad.rsp"), &one, &ca, now), None);
+    assert_eq!(ocsp::answer(f!("old.rsp"), &one, &ca, now), None);
+    assert_eq!(ocsp::answer(f!("good.rsp"), &one, &ca, day("260601000000Z")), None);
+    for i in (0..f!("good.rsp").len()).step_by(7) {
+        let mut bad = f!("good.rsp").to_vec();
+        bad[i] ^= 0x10;
+        // (Some bits are in nothing that is looked at; none turns it.)
+        assert!(!matches!(ocsp::answer(&bad, &one, &ca, now), Some(Answer::Withdrawn(_))));
+        assert_eq!(ocsp::answer(&bad, &two, &ca, now), None);
+    }
+
+    struct Net(Vec<(&'static str, &'static [u8])>, Option<&'static [u8]>, Vec<String>);
+    impl crl::Source for Net {
+        fn stapled(&mut self) -> Option<Vec<u8>> {
+            self.1.map(|d| d.to_vec())
+        }
+        fn kept(&mut self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn fetch(&mut self, a: &str) -> Option<Vec<u8>> {
+            self.2.push(a.into());
+            self.0.iter().find(|x| a.starts_with(x.0)).map(|x| x.1.to_vec())
+        }
+        fn keep(&mut self, _: &str, _: &[u8]) {}
+    }
+    use crl::Status::*;
+    let (o, l) = ("http://ocsp.test/", "http://crl.test/5.crl");
+    let (one, two) = ([one, ca.clone()], [two, ca]);
+    let run = |c: &[Cert; 2], n: Vec<(&'static str, &'static [u8])>, s| {
+        let mut n = Net(n, s, Vec::new());
+        (crl::check(c, false, None, now, &mut n), n.2.len())
+    };
+    // What came along is enough; else the server is asked, then the list.
+    assert_eq!(run(&one, vec![], Some(f!("good.rsp"))), (Good, 0));
+    assert_eq!(run(&two, vec![], Some(f!("gone.rsp"))), (Withdrawn, 0));
+    assert_eq!(run(&two, vec![(o, f!("gone.rsp"))], Some(f!("good.rsp"))), (Withdrawn, 1));
+    assert_eq!(run(&one, vec![(o, f!("good.rsp"))], None), (Good, 1));
+    assert_eq!(run(&one, vec![(o, f!("bad.rsp")), (l, f!("list.crl"))], None), (Good, 2));
+    assert_eq!(run(&two, vec![(l, f!("list.crl"))], None), (Withdrawn, 2));
+    // A list about others says nothing.
+    for d in [f!("other.crl"), f!("authorities.crl")] {
+        assert_eq!(run(&one, vec![(l, d)], None), (Unknown, 2));
+    }
+    assert_eq!(run(&one, vec![], None), (Unknown, 2));
+}

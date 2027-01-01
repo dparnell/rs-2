@@ -164,7 +164,7 @@ fn withdrawn(v: &authenticode::Verified, whole: u32, flags: u32) -> u32 {
         return 0;
     }
     // WTD_CACHE_ONLY_URL_RETRIEVAL
-    let mut lists = Lists { online: flags & 0x1000 == 0 };
+    let mut lists = Lists { online: flags & 0x1000 == 0, stapled: None };
     match crl::check(&v.chain, flags & 0xe0 == 0x20, v.time, now(), &mut lists) {
         crl::Status::Good => 0,
         crl::Status::Withdrawn => 0x800b_010c, // CERT_E_REVOKED
@@ -285,8 +285,10 @@ pub unsafe extern "stdcall" fn WTHelperCertIsSelfSigned(_encoding: u32, info: *c
 
 /// Kept in the Windows directory's CRLCACHE, a file for each address.
 /// (They are signed: whoever changes one only makes it no good.)
-struct Lists {
-    online: bool,
+pub(super) struct Lists {
+    pub online: bool,
+    /// An answer that came with the first certificate.
+    pub stapled: Option<Vec<u8>>,
 }
 
 fn kept_name(address: &str, make: bool) -> Vec<u16> {
@@ -307,6 +309,9 @@ fn kept_name(address: &str, make: bool) -> Vec<u16> {
 const MOST: u64 = 32 << 20;
 
 impl crl::Source for Lists {
+    fn stapled(&mut self) -> Option<Vec<u8>> {
+        self.stapled.take()
+    }
     fn kept(&mut self, address: &str) -> Option<Vec<u8>> {
         let mut f = unsafe { File::open(kept_name(address, false).as_ptr(), 0) }?;
         if f.size > MOST {
