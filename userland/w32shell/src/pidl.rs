@@ -780,6 +780,39 @@ pub unsafe extern "stdcall" fn SHCreateDirectory(hwnd: u32, path: *const u16) ->
     unsafe { SHCreateDirectoryExW(hwnd, path, 0) }
 }
 
+/// SHPathPrepareForWrite(window, site, path, flags): whether files can be
+/// written to a directory; SHPPFW_DIRCREATE (1) and SHPPFW_ASKDIRCREATE (2)
+/// make it, SHPPFW_IGNOREFILENAME (4): the path ends with a file's name.
+fn prepare_for_write(path: &[u8], flags: u32) -> u32 {
+    let mut p = path;
+    if flags & 4 != 0 {
+        p = &p[..p.iter().rposition(|&c| c == b'\\').unwrap_or(0)];
+    }
+    if p.len() == 2 && p[1] == b':' || p.len() == 3 && p.ends_with(b":\\") {
+        return if exists(&[&p[..2], b"\\"].concat()) { S_OK } else { 0x8007_0015 }; // ERROR_NOT_READY
+    }
+    if !exists(p) && flags & 3 != 0 {
+        make_dirs(p);
+    }
+    if exists(p) { S_OK } else { 0x8007_0003 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHPathPrepareForWriteA(_hwnd: u32, _site: usize, path: *const u8, flags: u32) -> u32 {
+    if path.is_null() {
+        return 0x8007_0057;
+    }
+    prepare_for_write(unsafe { core::ffi::CStr::from_ptr(path as *const _) }.to_bytes(), flags)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHPathPrepareForWriteW(_hwnd: u32, _site: usize, path: *const u16, flags: u32) -> u32 {
+    if path.is_null() {
+        return 0x8007_0057;
+    }
+    prepare_for_write(&narrow(&wstr(path)), flags)
+}
+
 /// Ordinal 680 (and by name).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsUserAnAdmin() -> i32 {

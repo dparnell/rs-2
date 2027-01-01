@@ -14,6 +14,7 @@
 //! - crypt32.rs: CRYPT32 and WINTRUST (the kernel maps them here).
 //! - etw.rs: event tracing, which no session listens to.
 //!
+//! - sspi.rs: SECUR32 (the kernel maps it here), without providers.
 //! - svc.rs: the service control manager, with no services.
 //!
 //! Everything else is W32STUB's polite stubs (the kernel binds an import
@@ -41,6 +42,7 @@ mod logon;
 mod reg;
 mod sd;
 mod security;
+mod sspi;
 mod svc;
 #[cfg(target_arch = "x86")]
 mod thunks;

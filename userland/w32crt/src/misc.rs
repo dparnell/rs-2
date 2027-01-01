@@ -482,6 +482,31 @@ pub unsafe extern "C" fn _wgetenv(name: *const u16) -> *const u16 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wgetenv_s(len: *mut usize, buf: *mut u16, n: usize, name: *const u16) -> i32 {
+    unsafe {
+        let v = _wgetenv(name);
+        if v.is_null() {
+            *len = 0;
+            if n > 0 && !buf.is_null() {
+                *buf = 0;
+            }
+            return 0;
+        }
+        let s = wstr(v);
+        *len = s.len() + 1;
+        if n == 0 {
+            return 0;
+        }
+        if buf.is_null() || n < s.len() + 1 {
+            return crate::ERANGE;
+        }
+        core::ptr::copy_nonoverlapping(s.as_ptr(), buf, s.len());
+        *buf.add(s.len()) = 0;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn getenv_s(len: *mut usize, buf: *mut u8, n: usize, name: *const u8) -> i32 {
     let v = unsafe { getenv(name) };
     if v.is_null() {

@@ -145,16 +145,16 @@ VerifyVersionInfo report Windows XP (5.1.2600, Service Pack 3) unless the enviro
 `__COMPAT_LAYER`, Windows' own variable for its compatibility modes,
 names another: `WIN95` (4.0.950, VER_PLATFORM_WIN32_WINDOWS), `WIN98`
 (4.10.1998), `NT4SP5` (4.0.1381, Service Pack 5), `WIN2000` (5.0.2195,
-SP3), `WINXPSP2`, `VISTASP2` (6.0.6002) or `WIN7RTM` (6.1.7600). Child processes inherit it, so `SET
+SP3), `WINXPSP2`, `VISTASP2` (6.0.6002), `WIN7RTM` (6.1.7600), `WIN8RTM`, `WIN81RTM` (6.3.9600) or `WIN10RTM` (10.0.19045). Child processes inherit it, so `SET
 __COMPAT_LAYER=NT4SP5` before a setup program covers the programs it
 starts (IE 5's setup offers nothing above NT 4). The PEB's version stays
 XP's, and RtlGetVersion's too unless the layer is for a newer Windows.
 
 Without the variable, a program in W32KERN's small list (misc.rs, `APPS`,
-by its version resource's CompanyName and InternalName) gets a layer by
+by its version resource's CompanyName and InternalName or FileDescription) gets a layer by
 itself, as Windows' compatibility database gives them, and sets the
 variable for the programs it starts: Java 8's installers, which take XP
-for too old, get `WIN7RTM`.
+for too old, get `WIN7RTM`, and Git's, which refuses Windows 7, `WIN81RTM`.
 
 A Win32 thread's **TEB is its OS/2 TIB**: `Thread::tib` is the TEB, FS
 (`TIB_SEL`) points at it, and DosGetInfoBlocks returns it. The first

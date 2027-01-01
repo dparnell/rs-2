@@ -619,6 +619,14 @@ pub(crate) fn locale_info(ty: u32) -> Option<Vec<u8>> {
         0x100c => b"6",                 // LOCALE_IFIRSTDAYOFWEEK (Sunday)
         0x59 => b"en",                  // LOCALE_SISO639LANGNAME
         0x5a => b"US",                  // LOCALE_SISO3166CTRYNAME
+        0x5c => b"en-US",               // LOCALE_SNAME
+        0x67 => b"eng",                 // LOCALE_SISO639LANGNAME2
+        0x68 => b"USA",                 // LOCALE_SISO3166CTRYNAME2
+        0x6c => b"Latn;",               // LOCALE_SSCRIPTS
+        0x6d => b"en",                  // LOCALE_SPARENT
+        0x6e => b"en-US",               // LOCALE_SCONSOLEFALLBACKNAME
+        0x70 | 0x71 => b"0",            // LOCALE_IREADINGLAYOUT, INEUTRAL
+        0x72 | 0x73 => b"English (United States)", // LOCALE_SENGLISHDISPLAYNAME, SNATIVEDISPLAYNAME
         _ => return None,
     };
     Some(s.to_vec())

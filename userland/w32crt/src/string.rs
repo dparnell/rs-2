@@ -185,6 +185,26 @@ pub extern "C" fn iswctype(c: u32, mask: u32) -> i32 {
     (wclass(c & 0xffff) & mask as u16) as i32
 }
 
+/// wctype: the class of a name, for iswctype; 0 for none of them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wctype(name: *const u8) -> u16 {
+    match unsafe { crate::cstr(name) } {
+        b"alnum" => ALPHA | DIGIT,
+        b"alpha" => ALPHA,
+        b"blank" => BLANK,
+        b"cntrl" => CONTROL,
+        b"digit" => DIGIT,
+        b"graph" => ALPHA | DIGIT | PUNCT,
+        b"lower" => LOWER,
+        b"print" => ALPHA | DIGIT | PUNCT | BLANK,
+        b"punct" => PUNCT,
+        b"space" => SPACE,
+        b"upper" => UPPER,
+        b"xdigit" => HEX,
+        _ => 0,
+    }
+}
+
 macro_rules! iswfn {
     ($name:ident, $mask:expr) => {
         #[unsafe(no_mangle)]

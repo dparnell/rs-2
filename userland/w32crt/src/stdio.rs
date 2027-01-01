@@ -601,6 +601,17 @@ pub unsafe extern "C" fn freopen(name: *const u8, mode: *const u8, file: *mut Fi
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn freopen_s(pf: *mut *mut File, name: *const u8, mode: *const u8, file: *mut File) -> i32 {
+    if pf.is_null() || mode.is_null() || file.is_null() {
+        set_errno(EINVAL);
+        return EINVAL;
+    }
+    let f = unsafe { freopen(name, mode, file) };
+    unsafe { *pf = f };
+    if f.is_null() { crate::errno() } else { 0 }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn _wfreopen(name: *const u16, mode: *const u16, file: *mut File) -> *mut File {
     let (n, m) = unsafe { (crate::z(&crate::narrow(wstr(name))), crate::z(&crate::narrow(wstr(mode)))) };
     unsafe { freopen(n.as_ptr(), m.as_ptr(), file) }

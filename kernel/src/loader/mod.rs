@@ -1329,6 +1329,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // URL monikers and downloads (files only: userland/w32ole/src/urlmon.rs).
     ("URLMON", "W32OLE"),
     ("RPCRT4", "W32OLE"),
+    // SECUR32 and the half of it newer programs name (w32adv/src/sspi.rs).
+    ("SECUR32", "W32ADV"),
+    ("SSPICLI", "W32ADV"),
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),

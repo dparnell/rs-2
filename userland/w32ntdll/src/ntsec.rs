@@ -539,6 +539,49 @@ pub unsafe extern "stdcall" fn RtlUnicodeStringToAnsiString(to: *mut Counted, fr
     STATUS_SUCCESS
 }
 
+/// RtlAnsiStringToUnicodeString, the other way.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlAnsiStringToUnicodeString(to: *mut Counted, from: *const Counted, alloc: u32) -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.MultiByteToWideChar"]
+        fn MultiByteToWideChar(cp: u32, flags: u32, s: *const u8, n: i32, out: *mut u16, room: i32) -> i32;
+    }
+    unsafe {
+        let t = (*from).bytes(); // with a NUL
+        let n = MultiByteToWideChar(0, 0, t.as_ptr(), t.len() as i32, core::ptr::null_mut(), 0) as usize;
+        let (p, room) = if alloc & 0xff != 0 {
+            (HeapAlloc(GetProcessHeap(), 0, n * 2), n * 2)
+        } else {
+            ((*to).pointer(), (*to).room())
+        };
+        if p == 0 {
+            return STATUS_NO_MEMORY;
+        }
+        if n * 2 > 0xffff {
+            return 0xc000_00f0; // STATUS_INVALID_PARAMETER_2
+        }
+        if room < n * 2 {
+            return 0x8000_0005;
+        }
+        MultiByteToWideChar(0, 0, t.as_ptr(), t.len() as i32, p as *mut u16, n as i32);
+        to.write(Counted::new(n * 2 - 2, room, p));
+    }
+    STATUS_SUCCESS
+}
+
+/// RtlUnicodeStringToAnsiSize: the bytes of the text as an ANSI one, with
+/// its NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RtlUnicodeStringToAnsiSize(s: *const Counted) -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.WideCharToMultiByte"]
+        fn WideCharToMultiByte(cp: u32, flags: u32, s: *const u16, n: i32, out: *mut u8, room: i32, def: usize, used: usize) -> i32;
+    }
+    let mut t = unsafe { text(s) };
+    t.push(0);
+    unsafe { WideCharToMultiByte(0, 0, t.as_ptr(), t.len() as i32, core::ptr::null_mut(), 0, 0, 0) as u32 }
+}
+
 // ---- The rest ----
 
 #[unsafe(no_mangle)]

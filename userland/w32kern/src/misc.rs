@@ -19,7 +19,7 @@ pub extern "stdcall" fn SetLastError(e: u32) {
 /// The Windows rs2 reports: Windows XP (5.1, build 2600, Service Pack 3), unless the
 /// environment's `__COMPAT_LAYER` (Windows' own compatibility modes,
 /// which child processes inherit) names another: WIN95, WIN98, NT4SP5,
-/// WIN2000, WINXPSP2, VISTASP2 or WIN7RTM. IE 5's setup, for one, offers
+/// WIN2000, WINXPSP2, VISTASP2, WIN7RTM, WIN8RTM, WIN81RTM or WIN10RTM. IE 5's setup, for one, offers
 /// nothing above NT 4. Without one, a program of `APPS` gets its layer.
 pub struct WinVer {
     pub major: u32,
@@ -41,19 +41,24 @@ const LAYERS: &[(&str, WinVer)] = &[
     ("WINXPSP2", WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 2", sp: (2, 0) }),
     ("VISTASP2", WinVer { major: 6, minor: 0, build: 6002, platform: 2, csd: "Service Pack 2", sp: (2, 0) }),
     ("WIN7RTM", WinVer { major: 6, minor: 1, build: 7600, platform: 2, csd: "", sp: (0, 0) }),
+    ("WIN8RTM", WinVer { major: 6, minor: 2, build: 9200, platform: 2, csd: "", sp: (0, 0) }),
+    ("WIN81RTM", WinVer { major: 6, minor: 3, build: 9600, platform: 2, csd: "", sp: (0, 0) }),
+    ("WIN10RTM", WinVer { major: 10, minor: 0, build: 19045, platform: 2, csd: "", sp: (0, 0) }),
 ];
 
 /// Programs that get a layer by themselves, as Windows' application
-/// compatibility database gives them one: CompanyName and InternalName of
-/// their version resource, and the layer. Java 8's installers warn that
-/// Java "requires a newer version of Windows" on XP, where it works.
-const APPS: &[(&str, &str, &str)] = &[("Oracle Corporation", "Setup Launcher", "WIN7RTM")];
+/// compatibility database gives them one: CompanyName and InternalName (or,
+/// without one, FileDescription) of their version resource, and the layer.
+/// Java 8's installers warn that Java "requires a newer version of Windows"
+/// on XP, where it works, and Git's refuses Windows 7.
+const APPS: &[(&str, &str, &str)] = &[("Oracle Corporation", "Setup Launcher", "WIN7RTM"), ("The Git Development Community", "Git Setup", "WIN81RTM")];
 
 /// The layer `APPS` has for this process's program.
 fn app_layer() -> Option<&'static str> {
+    // (Inno Setup pads them with spaces.)
     let company = crate::version::program_string("CompanyName")?;
-    let internal = crate::version::program_string("InternalName")?;
-    APPS.iter().find(|a| a.0.as_bytes() == company && a.1.as_bytes() == internal).map(|a| a.2)
+    let name = crate::version::program_string("InternalName").or_else(|| crate::version::program_string("FileDescription"))?;
+    APPS.iter().find(|a| a.0.as_bytes() == company.trim_ascii_end() && a.1.as_bytes() == name.trim_ascii_end()).map(|a| a.2)
 }
 
 /// Arguments a program gets besides its own `args` (the other half of an
@@ -952,6 +957,52 @@ pub unsafe extern "stdcall" fn GetSystemPreferredUILanguages(flags: u32, count: 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetProcessPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
     unsafe { ui_languages(flags, count, buf, size) }
+}
+
+/// GetThreadUILanguage: English, as the other ones (Delphi calls it
+/// without looking whether it is there).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetThreadUILanguage() -> u16 {
+    0x0409
+}
+
+/// Set{Thread,Process}PreferredUILanguages: the languages counted, and not
+/// used (the messages are English).
+unsafe fn set_ui_languages(langs: *const u16, count: *mut u32) -> i32 {
+    let mut n = 0;
+    if !langs.is_null() {
+        let mut p = langs;
+        unsafe {
+            while *p != 0 {
+                while *p != 0 {
+                    p = p.add(1);
+                }
+                p = p.add(1);
+                n += 1;
+            }
+        }
+    }
+    if !count.is_null() {
+        unsafe { *count = n };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetThreadPreferredUILanguages(_flags: u32, langs: *const u16, count: *mut u32) -> i32 {
+    unsafe { set_ui_languages(langs, count) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetProcessPreferredUILanguages(_flags: u32, langs: *const u16, count: *mut u32) -> i32 {
+    unsafe { set_ui_languages(langs, count) }
+}
+
+/// SetSearchPathMode: where SearchPath looks at the current directory
+/// (BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE and its kind): not changed.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetSearchPathMode(_flags: u32) -> i32 {
+    1
 }
 
 /// rs2 is no 64-bit Windows: no process is under WOW64.

@@ -591,12 +591,99 @@ pub extern "C" fn _findclose(h: isize) -> i32 {
     ok_or_errno(unsafe { k::FindClose(h as u32) } != 0)
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _utime(_p: *const u8, _t: *const u8) -> i32 {
-    0
+/// The wide _findfirst64i32's _wfinddata64i32_t: a UTF-16 name.
+unsafe fn find_wide(r: isize, a: &[u8; 300], out: *mut u8) {
+    if r == -1 {
+        return;
+    }
+    let mut w = crate::widen(unsafe { cstr(a.as_ptr().add(36)) });
+    w.truncate(259);
+    w.push(0);
+    unsafe {
+        core::ptr::copy_nonoverlapping(a.as_ptr(), out, 36);
+        core::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, out.add(36), w.len() * 2);
+    }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _utime64(_p: *const u8, _t: *const u8) -> i32 {
-    0
+pub unsafe extern "C" fn _wfindfirst64i32(spec: *const u16, out: *mut u8) -> isize {
+    let mut a = [0u8; 300];
+    unsafe {
+        let r = find_first(z(&crate::narrow(wstr(spec))).as_ptr(), a.as_mut_ptr(), 1);
+        find_wide(r, &a, out);
+        r
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wfindnext64i32(h: isize, out: *mut u8) -> i32 {
+    let mut a = [0u8; 300];
+    unsafe {
+        let r = find_next(h, a.as_mut_ptr(), 1);
+        find_wide(r as isize, &a, out);
+        r
+    }
+}
+
+// ---- A file's times ----
+
+/// Set the times of an open file: the last access and the last change, in
+/// seconds since 1970 (`t` null: now).
+unsafe fn set_times(h: u32, t: *const i64) -> i32 {
+    let mut ft = [0u64; 2];
+    unsafe {
+        if t.is_null() {
+            k::GetSystemTimeAsFileTime(&mut ft[0]);
+            ft[1] = ft[0];
+        } else {
+            for (i, f) in ft.iter_mut().enumerate() {
+                let s = t.add(i).read_unaligned();
+                if s < 0 {
+                    set_errno(EINVAL);
+                    return -1;
+                }
+                *f = (s as u64 + 11_644_473_600) * 10_000_000;
+            }
+        }
+        ok_or_errno(k::SetFileTime(h, core::ptr::null(), &ft[0], &ft[1]) != 0)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _utime64(p: *const u8, t: *const i64) -> i32 {
+    unsafe {
+        // GENERIC_WRITE, shared; OPEN_EXISTING.
+        let h = k::CreateFileA(p, 0x4000_0000, 3, core::ptr::null(), 3, 0, 0);
+        if h == 0xffff_ffff {
+            set_dos_errno(last());
+            return -1;
+        }
+        let r = set_times(h, t);
+        k::CloseHandle(h);
+        r
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _utime32(p: *const u8, t: *const i32) -> i32 {
+    let wide = (!t.is_null()).then(|| unsafe { [t.read_unaligned() as i64, t.add(1).read_unaligned() as i64] });
+    unsafe { _utime64(p, wide.as_ref().map_or(core::ptr::null(), |w| w.as_ptr())) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _utime(p: *const u8, t: *const u8) -> i32 {
+    unsafe { if T64 { _utime64(p, t.cast()) } else { _utime32(p, t.cast()) } }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wutime64(p: *const u16, t: *const i64) -> i32 {
+    unsafe { _utime64(z(&crate::narrow(wstr(p))).as_ptr(), t) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _futime64(fd: i32, t: *const i64) -> i32 {
+    match crate::io::_get_osfhandle(fd) as u32 {
+        0xffff_ffff => -1,
+        h => unsafe { set_times(h, t) },
+    }
 }

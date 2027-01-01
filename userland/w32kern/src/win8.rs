@@ -482,6 +482,11 @@ pub extern "stdcall" fn GetUserGeoID(_class: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemDefaultLocaleName(buf: *mut u16, n: i32) -> i32 {
+    unsafe { GetUserDefaultLocaleName(buf, n) }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetUserDefaultLocaleName(buf: *mut u16, n: i32) -> i32 {
     unsafe {
         // LOCALE_SNAME.
