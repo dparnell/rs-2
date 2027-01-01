@@ -37,7 +37,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
 use rs2_ddk::dma::Dma;
@@ -46,9 +46,19 @@ use rs2_ddk::{log, pci, time, PciMatch};
 
 rs2_ddk::module! {
     name: "Intel High Definition Audio",
+    init: init,
     pci: [PciMatch::class(4, 3), PciMatch::class(4, 1)],
     probe: probe,
     exit: exit,
+}
+
+/// `DSP` as an argument (KMOD LOAD), or `hdadsp` on the command line: take
+/// Intel's controllers with an audio DSP.
+static DSP: AtomicBool = AtomicBool::new(false);
+
+fn init(args: &str) -> bool {
+    DSP.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("dsp")), Ordering::Relaxed);
+    true
 }
 
 /// The register windows of the controllers this module runs, for
@@ -826,6 +836,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         log!("hda {}: cannot map BAR 0 at {bar:#x}", dev.bdf());
         return None;
     }
+    log!("hda {}: registers at {bar:#x}", dev.bdf());
     let gcap = rd16(regs, GCAP);
     if gcap == 0xffff {
         log!("hda {}: its registers do not answer", dev.bdf());
@@ -868,6 +879,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         dev.write(0x48, v);
     }
     let codecs = rd16(regs, STATESTS) & 0x7fff;
+    log!("{name}: out of reset, codecs {codecs:#x}");
     wr16(regs, STATESTS, codecs);
     if codecs == 0 {
         log!("{name}: no codecs");
