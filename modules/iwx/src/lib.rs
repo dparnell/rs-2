@@ -60,7 +60,9 @@ static RUNNING: SpinLock<Vec<Arc<Card>>> = SpinLock::new(Vec::new());
 /// Unloading: leave the network and stop the chip, so that it no longer
 /// writes to the memory the kernel frees afterwards.
 fn exit() {
-    for card in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for card in all {
         card.disconnect();
         let mut g = card.inner.lock();
         g.up = false;
@@ -639,7 +641,7 @@ impl Card {
         r.clear(GP_CNTRL, INIT_DONE);
         r.set(RESET, SW_RESET);
         time::delay_ms(5);
-        *self.tx.lock() = Tx::default();
+        self.forget_queues();
         let mut rx = self.rx.lock();
         rx.ring = None;
         rx.at = 0;
@@ -1315,6 +1317,12 @@ impl Card {
         Ok(())
     }
 
+    /// (Their memory is freed after the lock is let go.)
+    fn forget_queues(&self) {
+        let old = core::mem::take(&mut *self.tx.lock());
+        drop(old);
+    }
+
     fn forget_network(&self, g: &mut Inner) {
         g.have = 0;
         g.bss = None;
@@ -1323,7 +1331,7 @@ impl Card {
         *self.standard.lock() = "";
         self.keyed.store(false, Ordering::Release);
         self.rate.store(0, Ordering::Relaxed);
-        *self.tx.lock() = Tx::default();
+        self.forget_queues();
         self.rx.lock().forget();
         self.mgmt.lock().clear();
     }

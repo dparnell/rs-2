@@ -58,7 +58,9 @@ static RUNNING: SpinLock<Vec<usize>> = SpinLock::new(Vec::new());
 /// controller in reset (no more DMA into the memory the kernel frees
 /// afterwards).
 fn exit() {
-    for regs in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for regs in all {
         quiet(regs as *mut u8);
         log!("hda: controller at {regs:#x} stopped");
     }

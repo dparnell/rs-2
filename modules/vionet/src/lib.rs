@@ -175,7 +175,9 @@ fn probe(d: &pci::Device) -> bool {
 
 /// Unloading: stop the adapters before their memory is freed.
 fn exit() {
-    for nic in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for nic in all {
         nic.dev.reset();
         log!("{}: stopped", nic.name);
     }

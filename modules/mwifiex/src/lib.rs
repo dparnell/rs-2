@@ -68,7 +68,9 @@ static RUNNING: SpinLock<Vec<Arc<Card>>> = SpinLock::new(Vec::new());
 /// running and initialises it again), mask its interrupts and stop its
 /// DMA into the memory the kernel frees afterwards.
 fn exit() {
-    for card in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for card in all {
         card.disconnect();
         {
             let mut g = card.inner.lock();

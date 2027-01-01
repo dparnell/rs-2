@@ -51,7 +51,9 @@ static RUNNING: rs2_ddk::sync::SpinLock<alloc::vec::Vec<(u16, u32)>> = rs2_ddk::
 /// Unloading: DACs, ADC and interrupts off (no more DMA into the rings,
 /// which the kernel frees afterwards).
 fn exit() {
-    for (io, ctrl) in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for (io, ctrl) in all {
         quiet(io, ctrl);
         log!("es137x: I/O {io:#x} stopped");
     }

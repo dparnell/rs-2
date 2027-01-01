@@ -278,6 +278,19 @@ fn init(args: &str) -> bool {
             log!("ddktest: /PORT: got {v:#04x}");
         });
     }
+    // Waiting under a spin lock: interrupts are off, and on the CPU that
+    // runs the clock no time passes for the kernel.
+    if has(args, "/HELDWAIT") {
+        static HELD: rs2_ddk::sync::SpinLock<()> = rs2_ddk::sync::SpinLock::new(());
+        let (a, rate) = (rs2_ddk::kernel::rdtsc(), rs2_ddk::kernel::tsc_per_ms().max(1));
+        {
+            let _g = HELD.lock();
+            time::delay_ms(20);
+        }
+        let ms = rs2_ddk::kernel::rdtsc().wrapping_sub(a) / rate;
+        c.check("delay_ms under a spin lock ends in time", (18..200).contains(&ms));
+        log!("ddktest: /HELDWAIT: {ms} ms");
+    }
     if has(args, "/HANG") {
         log!("ddktest: /HANG: init does not return");
         loop {

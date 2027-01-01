@@ -65,7 +65,9 @@ static RUNNING: SpinLock<Vec<u16>> = SpinLock::new(Vec::new());
 /// Unloading: every engine stopped (no more DMA into the rings, which
 /// the kernel frees afterwards).
 fn exit() {
-    for bm in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for bm in all {
         quiet(bm);
         log!("ac97: controller at I/O {bm:#x} stopped");
     }

@@ -81,7 +81,9 @@ static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<E1000>)>> = SpinLock::new(
 /// Unloading: stop every adapter (no more DMA or interrupts). The kernel
 /// frees them afterwards.
 fn exit() {
-    for (d, nic) in core::mem::take(&mut *RUNNING.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *RUNNING.lock());
+    for (d, nic) in all {
         shut_down(&pci::Device(d), &nic.regs);
         let r = nic.rings.lock();
         log!("{}: stopped; {} interrupts, {} frames received, {} sent", nic.name, INTERRUPTS.load(Ordering::Relaxed), r.received, r.sent);

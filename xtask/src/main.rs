@@ -2165,29 +2165,32 @@ fn dos_tests() -> image::FileList {
 /// Firmware for the WiFi chips rs2 drives, from linux-firmware (not in
 /// the repository: fetched into work/firmware on first use). Missing
 /// files only mean that chip cannot start.
-const FIRMWARE: &[(&str, &str, &str)] = &[(
-    "pcie8897_uapsta.bin",
-    "mrvl/pcie8897_uapsta.bin",
-    "RS2\\FIRMWARE\\PCIE8897.BIN",
-)];
+/// (Name, linux-firmware's release and path, what it starts with and where,
+/// place on rs2. The AX211's interface version 77 is only in the releases up
+/// to 2025.)
+#[allow(clippy::type_complexity)]
+const FIRMWARE: &[(&str, &str, &str, (usize, &[u8]), &str)] = &[
+    ("pcie8897_uapsta.bin", "main", "mrvl/pcie8897_uapsta.bin", (0, &[1, 0, 0, 0]), "RS2\\FIRMWARE\\PCIE8897.BIN"),
+    ("iwlwifi-so-a0-gf-a0-77.ucode", "20250613", "iwlwifi-so-a0-gf-a0-77.ucode", (4, b"IWL\n"), "RS2\\FIRMWARE\\IWLSOGF.BIN"),
+    ("iwlwifi-so-a0-gf-a0.pnvm", "20250613", "iwlwifi-so-a0-gf-a0.pnvm", (0, &[0x40, 0, 0, 0]), "RS2\\FIRMWARE\\IWLSOGF.PNV"),
+];
 
 fn firmware() -> image::FileList {
     let dir = root().join("work/firmware");
     let _ = std::fs::create_dir_all(&dir);
     let mut v = Vec::new();
-    for (name, upstream, dest) in FIRMWARE {
+    for (name, release, upstream, (at, magic), dest) in FIRMWARE {
         let path = dir.join(name);
-        // A real image starts with a download command (01 00 00 00), not
-        // an HTML error page.
-        let valid = |p: &Path| std::fs::read(p).is_ok_and(|b| b.len() > 65536 && b[..4] == [1, 0, 0, 0]);
+        // (Not an HTML error page.)
+        let valid = |p: &Path| std::fs::read(p).is_ok_and(|b| b.len() > 16384 && b[*at..].starts_with(magic));
         if !valid(&path) {
-            for base in [
-                "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/",
-                "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/",
+            for url in [
+                format!("https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/{upstream}?h={release}"),
+                format!("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{release}/{upstream}"),
             ] {
                 eprintln!("fetching {upstream} from linux-firmware");
                 let tmp = dir.join(format!("{name}.part"));
-                let ok = Command::new("curl").args(["-sSfL", "--retry", "2", "-o"]).arg(&tmp).arg(format!("{base}{upstream}")).status().is_ok_and(|s| s.success());
+                let ok = Command::new("curl").args(["-sSfL", "--retry", "2", "-o"]).arg(&tmp).arg(&url).status().is_ok_and(|s| s.success());
                 if ok && valid(&tmp) {
                     let _ = std::fs::rename(&tmp, &path);
                     break;

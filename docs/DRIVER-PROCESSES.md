@@ -943,6 +943,7 @@ reason no longer holds, and the table is changed with it.
 | BGA | Can be moved | Works in a process in QEMU (stage 4) |
 | SVGA, VIOGPU | Can be moved, without 3D | Work in a process in QEMU as plain displays (stage 4); not tried on VMware |
 | MWIFIEX | Can be moved | Its class works with a simulated chip (stage 4); the chip itself not tried |
+| IWX | Can be moved | Not tried in a process |
 | E1000, VIONET, VMXNET3, PCNET | Ring 0 by default | [Stage 3's figures](#stage-3s-figures) on VMware: sending 39 % slower, receiving 18 % |
 | All other modules | To be moved | Stages 2 to 4 |
 

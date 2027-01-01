@@ -764,6 +764,24 @@ impl Event {
 /// first hundred polls. Before the timer runs (during boot) time is
 /// estimated from the polls, each of which includes `pace`.
 pub fn poll(ms: u64, mut pace: impl FnMut(), mut cond: impl FnMut() -> bool) -> bool {
+    // Under a spin lock interrupts are off and the CPU cannot be given
+    // away. On the CPU that runs the clock it stands still meanwhile: the
+    // time-stamp counter does not.
+    let rate = crate::rtc::tsc_per_ms();
+    if rate != 0 && crate::sync::held_spin_locks() != 0 {
+        let start = crate::arch::rdtsc();
+        loop {
+            if cond() {
+                return true;
+            }
+            if crate::arch::rdtsc().wrapping_sub(start) > ms.saturating_mul(rate) {
+                return cond();
+            }
+            pace();
+            crate::smp::service_tlb();
+            core::hint::spin_loop();
+        }
+    }
     let t0 = crate::irq::ticks();
     let limit = ms * crate::irq::HZ / 1000;
     let mut polls = 0u64;

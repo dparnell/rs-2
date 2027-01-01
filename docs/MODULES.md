@@ -834,6 +834,30 @@ module), WIFI STATUS with the module's diagnostics, KMOD UNLOAD (wlan0
 WIFI.CFG). MWIFIEX.KMD loads and unloads without a chip; the 88W8897
 itself is tested only on the Surface.
 
+**Intel AX211** (`modules/iwx`, `IWX.KMD`, 8086:51F0, 51F1 and 54F0): the
+WiFi of laptops with a 12th to 14th generation Core. A port of OpenBSD's and
+FreeBSD's `iwx`; commands, notifications and frames are in `crates/wlan`
+(`iwx.rs`, with tests), the module has the registers, rings and the order of
+things. It is not a full-MAC chip in every respect: the firmware scans,
+encrypts, aggregates and picks the rates, while the module authenticates,
+associates, answers block-ack requests, puts received aggregates in order and
+drops replayed frames. Firmware: linux-firmware's `iwlwifi-so-a0-gf-a0-77.ucode`
+and `.pnvm` (release 20250613; later ones have dropped version 77) as
+`C:\RS2\FIRMWARE\IWLSOGF.BIN` and `.PNV`. On the Zenbook UX8402 (2027-01-01) the
+chip starts in 0.24 s and its scans find some 45 access points on both bands.
+**Joining a network is written but has not been tried.** It has no power saving,
+no WPA3 and no 802.11ax.
+
+**Do not wait with a spin lock held.** `for card in
+core::mem::take(&mut *RUNNING.lock()) {` keeps the lock for the whole loop (a
+`for` line's temporaries live that long), and ten modules' `exit` did. A wait
+inside then runs with interrupts off, and a thread that gives way there can go
+on on another CPU, which leaves both CPUs' count of held locks wrong. Take the
+list in a statement of its own. `delay_ms` under a spin lock now counts
+time-stamp cycles and keeps the CPU; DDKTEST's `/HELDWAIT` checks it. (The
+Zenbook stopped answering at the third unload in a row of IWX.KMD before this
+was put right; whether this was why is not known.)
+
 ## VMware SVGA II
 
 DDK 1.7 (51 exports) adds the SVGA3D class, and VMware's SVGA II driver
@@ -1234,6 +1258,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | VMware backdoor (absolute pointer, `VMWARE$`) | `VMWARE.KMD` | The input class with DDK 2.2's PS/2 port hook and the character device class ([VMware backdoor](#vmware-backdoor)); under `rs2nomod` the pointer is relative PS/2 and VMAGENT has no channel |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the 3D class (DDK 1.7's SVGA3D class until 2.0) for the device behind RS2API 710-712 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
+| Intel AX211 Wi-Fi (`iwx`) | `IWX.KMD` | New, never in the kernel ([WiFi chips](#wifi-chips)) |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
 That leaves no PCI driver that could move out without giving up booting

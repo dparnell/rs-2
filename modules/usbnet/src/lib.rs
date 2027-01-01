@@ -578,7 +578,9 @@ fn init(_args: &str) -> bool {
 /// Unloading: the adapters stop (the kernel drops their NICs and
 /// deconfigures the devices).
 fn exit() {
-    for n in core::mem::take(&mut *NICS.lock()) {
+    // (Taken first: in the `for` line the lock would be held throughout.)
+    let all = core::mem::take(&mut *NICS.lock());
+    for n in all {
         n.alive.store(false, Ordering::Release);
     }
 }
