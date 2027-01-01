@@ -409,7 +409,14 @@ Boot stick ([SECURE-BOOT.md](SECURE-BOOT.md)), 2027-01-01:
   took 105 s of the rest: the PIT moves a little there but never gets to its
   end, and the wait for it had no limit in time. It has now (0.4 s on this
   PC), which would leave about 36 s; to be confirmed.
-- New for that start: the boot screen's memory is write-combining (`nowc`
+- Fifth start: VKDEMO64 /SCENE runs, at about 14 frames a second. The scene
+  traces rays for every pixel, four samples each, and its window is 90 % of
+  the screen each way: about 2592x1620, 4.2 million pixels, 2.6 times those
+  of the 71 frames a second on the RTX 5070 above, on a card with a little
+  over half the cores. That gives about 15. At 93 ns a pixel, as the
+  uncached screen took at the start of the kernel, copying a frame to the
+  screen alone would take 0.4 s, so write-combining works as well.
+- New for the fourth start: the boot screen's memory is write-combining (`nowc`
   turns that off), and with `bootdiag` BOOT.LOG's lines start with the
   seconds since the processor started, and a line every ten seconds counts
   the key and mouse events and the screen updates.
