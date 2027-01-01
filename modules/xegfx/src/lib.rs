@@ -313,7 +313,11 @@ impl Ctx {
                 }
             }
         }
-        set(i, MI_BATCH_BUFFER_END | 1);
+        // An end here ends the restore as well: with a default state the
+        // other registers follow.
+        if default.is_empty() {
+            set(i, MI_BATCH_BUFFER_END | 1);
+        }
         let inhibit = if default.is_empty() { CTX_CTRL_RESTORE_INHIBIT } else { 0 };
         set(CTX_CONTEXT_CONTROL, masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH) | CTX_CTRL_RESTORE_INHIBIT << 16 | inhibit);
         set(gen12::CTX_TIMESTAMP, 0);

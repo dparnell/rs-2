@@ -7,7 +7,7 @@
 //! 3. a batch of 64 stores through the global GTT;
 //! 4. waiting: how long after the GPU is done a sleeping thread runs on;
 //! 5. a hang and a command the engine refuses: reset, and work after it;
-//! 6. memory for programs: PAT and MOCS, batches in address spaces of
+//! 6. memory for programs: registers a context keeps to itself, PAT and MOCS, batches in address spaces of
 //!    their own, stray writes, page table boundaries, unbinding, a
 //!    context that hangs banned;
 //! 7. four threads at once, while a fifth hangs the GPU;
@@ -204,6 +204,21 @@ impl Drop for Space {
 }
 
 fn memory(t: &mut Tally, m: &Mmio) -> Option<()> {
+    // A register of the 3D pipeline is each context's own. (GT_MODE bit 10:
+    // how binding table pointers are read.)
+    const GT_MODE: u32 = 0x7008;
+    let at = with(|g| g.scratch.addr(0x40))?;
+    let (a, b) = (Space::new()?, Space::new()?);
+    let read = [MI_STORE_REGISTER_MEM, GT_MODE, at, 0];
+    let mut seen = [0u32; 3];
+    let mut r = Ok(());
+    for (i, (c, body)) in [(a.ctx, [&[mi_lri(1), GT_MODE, 1 << 26 | 1 << 10][..], &read].concat()), (b.ctx, read.to_vec()), (a.ctx, read.to_vec())].iter().enumerate() {
+        r = r.and(run(*c, body, 500));
+        seen[i] = with(|g| g.scratch.dw(0x40)).unwrap_or(0) & 1 << 10;
+    }
+    t.check(r.is_ok() && seen == [0x400, 0, 0x400], format_args!("a register set by one context: {r:?}, there {:#x}, in a new one {:#x}, back in the first {:#x}", seen[0], seen[1], seen[2]));
+    drop((a, b));
+
     // 6a. PAT and MOCS.
     let pat: [u32; 8] = core::array::from_fn(|i| m.r(0x4800 + i as u32 * 4) & 3);
     let bad = (0..64)
