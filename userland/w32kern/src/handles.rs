@@ -77,6 +77,25 @@ pub fn inheritable(h: usize, on: i32) -> usize {
     h
 }
 
+/// What W32KERN knows of an OS/2 file handle beyond what OS/2 does, to go
+/// with it to a duplicate or another process: 1 for overlapped I/O, 2 only
+/// to append, 4 the console's input.
+pub fn file_marks(hf: u32) -> u32 {
+    crate::overlapped::is(hf) as u32 | (crate::file::is_append_only(hf) as u32) << 1 | ((crate::console::is_input(hf) && crate::console::is_console(hf)) as u32) << 2
+}
+
+pub fn mark_file(hf: u32, marks: u32) {
+    if marks & 1 != 0 {
+        crate::overlapped::register(hf);
+    }
+    if marks & 2 != 0 {
+        crate::file::append_only(hf);
+    }
+    if marks & 4 != 0 {
+        crate::console::input(hf);
+    }
+}
+
 /// The variable that tells a child process which handles it inherits (it
 /// does not see it): "value kind argument" each, separated by commas.
 /// Chromium's crash reporter gives its handles to its server so.
@@ -88,7 +107,7 @@ pub fn for_child() -> (Vec<u8>, Vec<usize>) {
     let (mut s, mut slots) = (Vec::new(), Vec::new());
     for h in INHERIT.with(|v| v.clone()) {
         let what = match get(h) {
-            Some(Obj::File { hf }) if hf > 2 => alloc::format!("{h} 0 {hf} {},", crate::overlapped::is(hf) as u32),
+            Some(Obj::File { hf }) if hf > 2 => alloc::format!("{h} 0 {hf} {},", file_marks(hf)),
             Some(Obj::Mapping(m)) => match crate::dup::mapping(&m) {
                 Some((kind, arg, size)) => alloc::format!("{h} {kind} {arg} {size},"),
                 None => continue,
@@ -124,9 +143,7 @@ pub fn inherited(var: &[u8]) {
         let (Some(h), Some(kind), Some(arg)) = (n.next(), n.next(), n.next()) else { continue };
         let o = match kind {
             0 => {
-                if n.next() == Some(1) {
-                    crate::overlapped::register(arg);
-                }
+                mark_file(arg, n.next().unwrap_or(0));
                 Some(Obj::File { hf: arg })
             }
             _ => crate::dup::object(kind, arg, n.next().unwrap_or(0)),
@@ -252,6 +269,7 @@ fn close(h: u32) -> i32 {
             // their end; their OS/2 handles belong to the session).
             if hf > 2 {
                 crate::overlapped::closed(hf);
+                crate::console::input_closed(hf);
                 crate::file::append_closed(hf);
                 crate::pool::file_closed(hf);
                 unsafe { os2::DosClose(hf) };
@@ -351,12 +369,7 @@ pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut usiz
             if unsafe { os2::DosDupHandle(hf, &mut new) } != 0 {
                 return fail(err::INVALID_HANDLE, FALSE);
             }
-            if crate::file::is_append_only(hf) {
-                crate::file::append_only(new);
-            }
-            if crate::overlapped::is(hf) {
-                crate::overlapped::register(new);
-            }
+            mark_file(new, file_marks(hf));
             Obj::File { hf: new }
         }
         x => x,

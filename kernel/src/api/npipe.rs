@@ -118,6 +118,31 @@ pub fn pipe_room(c: &mut Ctx) -> u32 {
     })())
 }
 
+/// Rs2FileHandles(hf, pcHandles), RS2API 742: how many handles all processes
+/// have for the file or pipe end `hf` is for, as NtQueryObject says
+/// (Cygwin compares a pipe's two ends to see its readers gone). A process's
+/// standard handles 0 to 2 are not counted beside another of its own: for
+/// a Windows program they are that other one.
+pub fn file_handles(c: &mut Ctx) -> u32 {
+    use crate::fs::Handle::*;
+    let Some(h) = get(c, c.arg(0)) else { return err::INVALID_HANDLE };
+    let same = |x: &Handle| match (x, &h) {
+        (File(a), File(b)) => alloc::sync::Arc::ptr_eq(a, b),
+        (Pipe(a), Pipe(b)) => alloc::sync::Arc::ptr_eq(a, b),
+        (NPipe(a), NPipe(b)) => alloc::sync::Arc::ptr_eq(a, b),
+        _ => false,
+    };
+    let mut n = 0;
+    for p in crate::task::process::all() {
+        let t = p.handles.lock();
+        let of = |v: &[Option<Handle>]| v.iter().flatten().filter(|x| same(x)).count();
+        let (std, others) = t.split_at(t.len().min(3));
+        n += of(others).max(of(std).min(1));
+    }
+    put(c, c.ptr(1), n.max(1) as u32);
+    0
+}
+
 pub fn dos_query_nph_state(c: &mut Ctx) -> u32 {
     status(end(c, c.arg(0)).map(|e| {
         put(c, c.ptr(1), e.state_bits());

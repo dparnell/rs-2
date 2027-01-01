@@ -117,6 +117,28 @@ pub fn dos_alloc_shared_mem(c: &mut Ctx) -> u32 {
     }
 }
 
+/// Rs2SharedNames(pszPrefix, index, pBuf, cb), RS2API 743: the name of the
+/// index-th named object whose name begins so, or ERROR_NO_MORE_FILES
+/// (NTDLL's NtQueryDirectoryObject).
+pub fn shared_names(c: &mut Ctx) -> u32 {
+    let prefix = match shared_name(c, c.arg(0)) {
+        Ok(Some(n)) => n,
+        Ok(None) => return err::INVALID_NAME,
+        Err(e) => return e,
+    };
+    let all: Vec<_> = OBJECTS.lock().iter().filter_map(|e| e.obj.upgrade()).collect();
+    let Some(o) = all.iter().filter(|o| o.name.as_ref().is_some_and(|n| n.starts_with(&prefix))).nth(c.arg(1) as usize) else {
+        return 18;
+    };
+    let mut n = o.name.clone().unwrap_or_default().into_bytes();
+    n.push(0);
+    if n.len() > c.arg(3) as usize {
+        return 111; // ERROR_BUFFER_OVERFLOW
+    }
+    let to = c.ptr(2);
+    if c.write(to, &n) { 0 } else { err::INVALID_ADDRESS }
+}
+
 pub fn dos_get_named_shared_mem(c: &mut Ctx) -> u32 {
     // DosGetNamedSharedMem(ppb, pszName, flag)
     let (ppb, pname, flags) = (c.arg(0), c.arg(1), c.arg(2));

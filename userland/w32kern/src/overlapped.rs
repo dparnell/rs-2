@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn DosSetNPipeSem(h: u32, sem: u32, key: u32) -> u32;
     #[link_name = "RS2API.741"]
     fn Rs2PipeRoom(hf: u32, room: *mut u32) -> u32;
+    #[link_name = "RS2API.742"]
+    fn Rs2FileHandles(hf: u32, n: *mut u32) -> u32;
     #[link_name = "RS2API.439"]
     fn Rs2W32PeekPipe(hf: u32, buf: *mut u8, cb: u32, read: *mut u32, avail: *mut u32) -> u32;
 }
@@ -229,6 +231,17 @@ pub unsafe extern "stdcall" fn Rs2W32PipeRoom(h: u32, room: *mut u32) -> i32 {
         0 => TRUE,
         rc => fail(win_error(rc), FALSE),
     }
+}
+
+/// Rs2W32HandleCount(handle): how many handles there are for its file, pipe
+/// end or named object, in all processes.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32HandleCount(h: u32) -> u32 {
+    let mut n = 1;
+    if let Some(hf) = handles::file(h) {
+        unsafe { Rs2FileHandles(hf, &mut n) };
+    }
+    n
 }
 
 /// A new request: TRUE or its error when it ends at once.

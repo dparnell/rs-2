@@ -299,6 +299,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 737) => super::file::rs2_dup_file_handle,
         (8, 740) => crate::linux::rs2_linux,
         (8, 741) => super::npipe::pipe_room,
+        (8, 742) => super::npipe::file_handles,
+        (8, 743) => super::shmem::shared_names,
         (8, 800) => super::kmodapi::list,
         (8, 801) => super::kmodapi::load,
         (8, 802) => super::kmodapi::unload,

@@ -129,7 +129,7 @@ pub fn portable(o: &Obj) -> Option<(u32, u32, u32)> {
     let w = match o {
         Obj::Wait(w) => w,
         Obj::Mapping(m) => return mapping(m),
-        Obj::File { hf } => return Some((FILE, *hf, crate::overlapped::is(*hf) as u32 | (crate::file::is_append_only(*hf) as u32) << 1)),
+        Obj::File { hf } => return Some((FILE, *hf, crate::handles::file_marks(*hf))),
         _ => return None,
     };
     match w.read(|k| if let Kind::Process { pid, .. } = k { Some(*pid) } else { None }) {
@@ -150,12 +150,7 @@ pub fn object(kind: u32, arg: u32, more: u32) -> Option<Obj> {
         MEMORY | MEMORY_READ => Obj::Mapping(Arc::new(crate::mapping::inherited(arg, more, kind == MEMORY_READ)?)),
         FILEMAP | FILEMAP_READ => Obj::Mapping(Arc::new(crate::mapping::of_handle(arg, more, kind == FILEMAP_READ))),
         FILE => {
-            if more & 1 != 0 {
-                crate::overlapped::register(arg);
-            }
-            if more & 2 != 0 {
-                crate::file::append_only(arg);
-            }
+            crate::handles::mark_file(arg, more);
             Obj::File { hf: arg }
         }
         _ => return None,

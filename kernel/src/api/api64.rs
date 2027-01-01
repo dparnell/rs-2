@@ -175,6 +175,8 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (739, 0),          // Rs2MemBase(pid, addr)
     (740, 0),          // Rs2Linux(op, pIn, cbIn, pOut, cbOut, pcbActual)
     (741, 0b10),       // Rs2W32PipeRoom(hf, pcb)
+    (742, 0b10),       // Rs2FileHandles(hf, pcHandles)
+    (743, 0b101),      // Rs2SharedNames(pszPrefix, index, pBuf, cb)
     // DRVHOST's (drvproc.rs, rs2_ddk::process): any address.
     (810, 0),
     (811, 0),

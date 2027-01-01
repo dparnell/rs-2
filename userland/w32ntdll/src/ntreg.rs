@@ -316,7 +316,12 @@ pub unsafe extern "stdcall" fn NtQueryObject(h: u32, class: u32, buf: *mut u8, l
                 "Key" => 0x000f_003f,
                 _ => 0x001f_01ff,
             };
-            (buf as *mut [u32; 4]).write_unaligned([0, access, 1, 1]);
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let n = match lookup(&COUNT, b"W32KERN\0", b"Rs2W32HandleCount\0") {
+                0 => 1,
+                f => core::mem::transmute::<usize, unsafe extern "stdcall" fn(u32) -> u32>(f)(h),
+            };
+            (buf as *mut [u32; 4]).write_unaligned([0, access, n, n]);
         } else if class == 2 {
             let at = buf.add(head) as *mut u16;
             core::ptr::copy_nonoverlapping(w.as_ptr(), at, w.len());

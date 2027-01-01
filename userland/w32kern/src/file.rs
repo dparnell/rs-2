@@ -130,6 +130,27 @@ fn device(name: &[u8]) -> Option<u32> {
     }
 }
 
+/// CONIN$ and CONOUT$: the console, whatever the standard handles are.
+unsafe fn open_console(input: bool, sa: *const u32) -> usize {
+    if crate::console::session().is_none() {
+        return fail(err::INVALID_HANDLE, crate::handle(INVALID_HANDLE_VALUE));
+    }
+    let inherit = !sa.is_null() && unsafe { (sa as *const usize).add(2).read() as u32 } != 0;
+    let mode = 0x42 | if inherit { 0 } else { 0x80 };
+    let (mut hf, mut action) = (0u32, 0u32);
+    if unsafe { os2::DosOpen(b"CON\0".as_ptr(), &mut hf, &mut action, 0, 0, 1, mode, core::ptr::null_mut()) } != 0 {
+        return fail(err::INVALID_HANDLE, crate::handle(INVALID_HANDLE_VALUE));
+    }
+    if input {
+        crate::console::input(hf);
+    }
+    let h = handles::add(Obj::File { hf });
+    if inherit {
+        handles::set_inherit(h, true);
+    }
+    crate::handle(h)
+}
+
 /// W32FILE=1 in the environment: every CreateFile that fails on the
 /// serial log, with its path and error.
 pub fn file_trace() -> bool {
@@ -153,11 +174,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         return fail(err::PATH_NOT_FOUND, crate::handle(INVALID_HANDLE_VALUE));
     }
     if let Some(std) = device(n) {
-        let mut hf = 0xffff_ffffu32;
-        if unsafe { os2::DosDupHandle(std, &mut hf) } != 0 {
-            return fail(err::INVALID_HANDLE, crate::handle(INVALID_HANDLE_VALUE));
-        }
-        return crate::handle(handles::add(Obj::File { hf }));
+        return unsafe { open_console(std == 0, sa) };
     }
     let open_flags = match disposition {
         CREATE_NEW => 0x10,
@@ -259,7 +276,7 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if crate::overlapped::is(hf) {
         return crate::overlapped::read(hf, buf, n, read, ov);
     }
-    if hf == 0 && crate::console::is_console(hf) {
+    if crate::console::is_console(hf) && crate::console::is_input(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
     let at = unsafe { at_offset(hf, ov as usize) };

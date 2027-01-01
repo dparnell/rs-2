@@ -480,7 +480,7 @@ fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
             // under way: overlapped.rs has events of its own.)
             _ => handles::waitable(h).or_else(|| {
                 let hf = handles::file(h)?;
-                let input = crate::console::is_console(hf) && hf != 1 && hf != 2;
+                let input = crate::console::is_console(hf) && crate::console::is_input(hf);
                 Some(Waitable::new(if input { Kind::Input { ready: false } } else { Kind::Event { manual: true, signaled: true } }))
             }),
         })

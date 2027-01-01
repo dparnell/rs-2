@@ -72,6 +72,28 @@ pub fn is_console(hf: u32) -> bool {
     crate::file::handle_type(hf) == crate::file::FILE_TYPE_CHAR
 }
 
+/// The handles of the console's input besides standard input (CONIN$ and
+/// duplicates): OS/2 has one console device for both directions.
+static INPUTS: crate::Global<Vec<u32>> = crate::Global::new(Vec::new());
+
+/// Is a console handle one for its input?
+pub fn is_input(hf: u32) -> bool {
+    hf == 0 || hf > 2 && INPUTS.with(|v| v.contains(&hf))
+}
+
+pub fn input(hf: u32) {
+    INPUTS.with(|v| {
+        if !v.contains(&hf) {
+            v.push(hf);
+        }
+    });
+}
+
+/// The handle is closed.
+pub fn input_closed(hf: u32) {
+    INPUTS.with(|v| v.retain(|&x| x != hf));
+}
+
 fn size() -> (u16, u16) {
     match os2::vio::vio_get_mode() {
         Ok(m) => (m.col, m.row),
@@ -295,14 +317,14 @@ pub unsafe extern "stdcall" fn ReadConsoleW(h: u32, buf: *mut u16, n: u32, read:
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetConsoleMode(h: u32, mode: *mut u32) -> i32 {
     let Some(hf) = console_handle(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    unsafe { *mode = if hf == 0 { MODE_IN.load(Ordering::Relaxed) } else { MODE_OUT.load(Ordering::Relaxed) } };
+    unsafe { *mode = if is_input(hf) { MODE_IN.load(Ordering::Relaxed) } else { MODE_OUT.load(Ordering::Relaxed) } };
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetConsoleMode(h: u32, mode: u32) -> i32 {
     let Some(hf) = console_handle(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    if hf == 0 { MODE_IN.store(mode, Ordering::Relaxed) } else { MODE_OUT.store(mode, Ordering::Relaxed) }
+    if is_input(hf) { MODE_IN.store(mode, Ordering::Relaxed) } else { MODE_OUT.store(mode, Ordering::Relaxed) }
     TRUE
 }
 
@@ -842,7 +864,7 @@ pub unsafe extern "stdcall" fn PeekConsoleInputW(h: u32, rec: *mut u8, n: u32, r
 pub unsafe extern "stdcall" fn GetNumberOfConsoleInputEvents(h: u32, n: *mut u32) -> i32 {
     // (Standard output and error have none: Python tells an input from an
     // output handle by that.)
-    if !console_handle(h).is_some_and(|hf| hf != 1 && hf != 2) {
+    if !console_handle(h).is_some_and(is_input) {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     unsafe { *n = INJECTED.with(|q| q.len() as u32) + key_in(false).is_some() as u32 };

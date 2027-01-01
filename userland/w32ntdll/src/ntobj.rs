@@ -21,6 +21,11 @@ const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
 const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xc000_0034;
 const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001a;
 
+unsafe extern "C" {
+    #[link_name = "RS2API.743"]
+    fn Rs2SharedNames(prefix: *const u8, i: u32, buf: *mut u8, cb: u32) -> u32;
+}
+
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.CreateEventW"]
     fn CreateEventW(sa: usize, manual: i32, initial: i32, name: *const u16) -> usize;
@@ -208,27 +213,154 @@ pub unsafe extern "stdcall" fn NtOpenDirectoryObject(h: *mut usize, _access: u32
     unsafe { directory(h, attrs) }
 }
 
-/// NtQueryDirectoryObject: what is in one is not known.
+/// What a symbolic link's object (shared memory) is called after its name.
+const LINK: &str = "~link";
+
+/// NtQueryDirectoryObject: the sections and symbolic links in a directory,
+/// in small letters (their names are kept in capitals; Cygwin looks for its
+/// processes' links so). Events and their kind are not listed.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn NtQueryDirectoryObject(_h: u32, _buf: usize, _len: u32, _single: u32, _restart: u32, _cx: usize, _need: usize) -> u32 {
-    STATUS_NO_MORE_ENTRIES
+pub unsafe extern "stdcall" fn NtQueryDirectoryObject(h: u32, buf: *mut u8, len: u32, single: u32, restart: u32, cx: *mut u32, need: *mut u32) -> u32 {
+    let path = {
+        let _g = LOCK.lock();
+        match unsafe { (*(&raw const DIRS)).iter().find(|d| d.0 == h) } {
+            Some(d) => d.1.clone(),
+            None => return 0xc000_0008,
+        }
+    };
+    // As W32KERN's mapping.rs names them.
+    let prefix: Vec<u8> = b"\\SHAREMEM\\W32\\".iter().copied().chain(kernel_name(&path).iter().take_while(|&&c| c != 0).map(|&c| if c < 128 && !b"/:*?\"<>| ".contains(&(c as u8)) { (c as u8).to_ascii_uppercase() } else { b'_' })).chain(*b"_\0").collect();
+    let word = size_of::<Counted>();
+    let (mut at, mut text, mut n) = (0usize, len as usize, 0);
+    let first = if restart & 0xff != 0 || cx.is_null() { 0 } else { unsafe { *cx } };
+    loop {
+        let mut name = [0u8; 300];
+        if unsafe { Rs2SharedNames(prefix.as_ptr(), first + n, name.as_mut_ptr(), name.len() as u32) } != 0 {
+            break;
+        }
+        let name = alloc::string::String::from_utf8_lossy(&name[prefix.len() - 1..]).to_ascii_lowercase();
+        let name = name.split('\0').next().unwrap_or("");
+        let (name, ty) = name.strip_suffix(LINK).map_or((name, "Section"), |n| (n, "SymbolicLink"));
+        // (An entry of zeros ends the list.)
+        let all = (name.len() + ty.len() + 2) * 2;
+        if at + 4 * word + all > text {
+            if n == 0 {
+                if !need.is_null() {
+                    unsafe { *need = (4 * word + all) as u32 };
+                }
+                return 0xc000_0023; // STATUS_BUFFER_TOO_SMALL
+            }
+            break;
+        }
+        for (i, s) in [name, ty].into_iter().enumerate() {
+            let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
+            text -= w.len() * 2;
+            unsafe {
+                core::ptr::copy_nonoverlapping(w.as_ptr().cast::<u8>(), buf.add(text), w.len() * 2);
+                buf.add(at + i * word).cast::<Counted>().write_unaligned(Counted::new(w.len() * 2 - 2, w.len() * 2, buf as usize + text));
+            }
+        }
+        at += 2 * word;
+        n += 1;
+        if single & 0xff != 0 {
+            break;
+        }
+    }
+    if n == 0 {
+        return STATUS_NO_MORE_ENTRIES;
+    }
+    unsafe {
+        core::ptr::write_bytes(buf.add(at), 0, 2 * word);
+        if !cx.is_null() {
+            *cx = first + n;
+        }
+        if !need.is_null() {
+            *need = len;
+        }
+    }
+    STATUS_SUCCESS
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtCreateSymbolicLinkObject(h: *mut usize, _access: u32, attrs: *const usize, _target: usize) -> u32 {
-    unsafe { directory(h, attrs) }
+fn link_name(n: *const u16) -> Vec<u16> {
+    let mut v = Vec::new();
+    for i in 0.. {
+        match unsafe { *n.add(i) } {
+            0 => break,
+            c => v.push(c),
+        }
+    }
+    v.extend(LINK.encode_utf16().chain([0]));
+    v
 }
 
-/// NtOpenSymbolicLinkObject: there are none, but programs (Cygwin) ask with
-/// it whether a device is there: its answer is that it is no link.
+/// NtCreateSymbolicLinkObject: where it leads is in shared memory of its
+/// name, its length first. (Cygwin's processes tell each other so which of
+/// its process IDs a Windows one has: fork's return value.)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn NtOpenSymbolicLinkObject(_h: usize, _access: u32, attrs: *const usize) -> u32 {
-    let name = unsafe { attrs.add(2).read() as *const crate::rtl::Counted };
-    if name.is_null() {
+pub unsafe extern "stdcall" fn NtCreateSymbolicLinkObject(h: *mut usize, _access: u32, attrs: *const usize, target: *const Counted) -> u32 {
+    if target.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    let n = alloc::string::String::from_utf16_lossy(&unsafe { (*name).wide() });
-    if n.trim_end_matches('\0').eq_ignore_ascii_case("\\Device\\Null") { 0xc000_0024 } else { STATUS_OBJECT_NAME_NOT_FOUND }
+    let mut w = unsafe { (*target).wide() };
+    w.pop();
+    let bytes = w.len() * 2;
+    unsafe {
+        object(h, attrs, false, |sa, _, n| {
+            if n.is_null() {
+                return 0;
+            }
+            let r = CreateFileMappingW(u32::MAX, sa, 4, 0, bytes as u32 + 4, link_name(n).as_ptr());
+            if r != 0 && GetLastError() != 183 {
+                let p = MapViewOfFileEx(r as u32, 2, 0, 0, 0, 0) as *mut u8;
+                if !p.is_null() {
+                    core::ptr::copy_nonoverlapping(w.as_ptr().cast(), p.add(4), bytes);
+                    p.cast::<u32>().write(bytes as u32);
+                    UnmapViewOfFile(p as usize);
+                }
+                SetLastError(0);
+            }
+            r
+        })
+    }
+}
+
+/// NtOpenSymbolicLinkObject. Programs (Cygwin) ask with it too whether a
+/// device is there: the answer is that it is no link.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtOpenSymbolicLinkObject(h: *mut usize, _access: u32, attrs: *const usize) -> u32 {
+    if let Ok((_, Some(n))) = unsafe { attributes(attrs) } {
+        if alloc::string::String::from_utf16_lossy(&n).eq_ignore_ascii_case("\\Device\\Null") {
+            return 0xc000_0024;
+        }
+    }
+    unsafe { object(h, attrs, true, |_, inherit, n| OpenFileMappingW(4, inherit, link_name(n).as_ptr())) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn NtQuerySymbolicLinkObject(h: u32, target: *mut Counted, need: *mut u32) -> u32 {
+    if target.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    unsafe {
+        let p = MapViewOfFileEx(h, 4, 0, 0, 0, 0) as *const u8;
+        if p.is_null() {
+            return 0xc000_0008;
+        }
+        let n = p.cast::<u32>().read() as usize;
+        let t = target.read_unaligned();
+        let r = if t.room() < n {
+            0xc000_0023 // STATUS_BUFFER_TOO_SMALL
+        } else {
+            core::ptr::copy_nonoverlapping(p.add(4), t.pointer() as *mut u8, n);
+            target.write_unaligned(Counted::new(n, t.room(), t.pointer()));
+            STATUS_SUCCESS
+        };
+        if !need.is_null() {
+            *need = n as u32;
+        }
+        UnmapViewOfFile(p as usize);
+        r
+    }
 }
 
 /// NtTestAlert: run the calling thread's queued calls.
@@ -236,11 +368,6 @@ pub unsafe extern "stdcall" fn NtOpenSymbolicLinkObject(_h: usize, _access: u32,
 pub extern "stdcall" fn NtTestAlert() -> u32 {
     unsafe { SleepEx(0, 1) };
     0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn NtQuerySymbolicLinkObject(_h: u32, _target: usize, _need: usize) -> u32 {
-    0xc000_0008
 }
 
 // ---- Events, mutants, semaphores ----
