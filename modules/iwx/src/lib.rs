@@ -416,6 +416,10 @@ pub struct Card {
     /// A join is under way: it takes the management frames.
     joining: AtomicBool,
     mgmt: SpinLock<VecDeque<Vec<u8>>>,
+    /// What the chip last said about frames sent.
+    report: SpinLock<String>,
+    /// The firmware keeps to the channel for a join.
+    session: AtomicBool,
     /// The network joined (or being joined).
     bssid: SpinLock<Option<[u8; 6]>>,
     /// Its clock, DTIM count and DTIM period.
@@ -487,6 +491,8 @@ fn probe(d: &pci::Device) -> bool {
         beacons: SpinLock::new(Vec::new()),
         joining: AtomicBool::new(false),
         mgmt: SpinLock::new(VecDeque::new()),
+        report: SpinLock::new(String::new()),
+        session: AtomicBool::new(false),
         bssid: SpinLock::new(None),
         timing: SpinLock::new(None),
         keyed: AtomicBool::new(false),
@@ -1087,6 +1093,8 @@ impl Card {
             (ix::SESSION_PROTECTION, _) => {
                 if word(4) != 0 && word(8) != 0 {
                     self.note(NOTE_SESSION);
+                } else {
+                    self.session.store(false, Ordering::Release);
                 }
             }
             (ix::TLC_UPDATE, _) => {
@@ -1116,13 +1124,21 @@ impl Card {
                 if let Some((ok, end)) = ix::tx_done(d) {
                     if !ok {
                         self.tx_failed.fetch_add(1, Ordering::Relaxed);
+                        if self.joining.load(Ordering::Acquire) {
+                            wlog!("{}: a frame of the join was not sent (status {:#x}, {} tries)", self.name, word(40) & 0xff, d.get(3).copied().unwrap_or(0) as u32 + 1);
+                        }
                     }
                     if let Some(e) = end {
                         self.sent(p.queue as u16, e);
                     }
                 }
             }
-            ((0 | 1, _), ix::BA_NOTIF) => ix::block_acks(d).for_each(|(q, end)| self.sent(q, end)),
+            ((0 | 1, _), ix::BA_NOTIF) => {
+                let text = alloc::format!("BA {}", hex(&d[..d.len().min(72)]));
+                let old = core::mem::replace(&mut *self.report.lock(), text);
+                drop(old);
+                ix::block_acks(d).for_each(|(q, end)| self.sent(q, end))
+            }
             ((0 | 1, _), ix::MISSED_BEACONS) => {
                 // Two seconds without anything from the access point.
                 if word(4) >= 20 && self.bssid.lock().is_some() {
@@ -1324,6 +1340,7 @@ impl Card {
     }
 
     fn forget_network(&self, g: &mut Inner) {
+        self.session.store(false, Ordering::Release);
         g.have = 0;
         g.bss = None;
         *self.bssid.lock() = None;
@@ -1340,13 +1357,23 @@ impl Card {
     fn leave(&self, g: &mut Inner) {
         let have = g.have;
         let bss = g.bss.take();
+        // A time event, a block-ack session or queued frames left behind
+        // make the firmware fail when the station or the binding goes.
+        for tid in 0..16 {
+            self.end_block_ack(g, tid);
+        }
         let mut run = |c: Cmd, body: &[u8]| {
             if let Err(e) = self.command(g, c, body) {
                 wlog!("{}: {}: {e}", self.name, ix::command_name(c));
             }
         };
+        if self.session.swap(false, Ordering::AcqRel) {
+            run(ix::SESSION_PROTECT, &ix::session_end());
+        }
         if have & HAVE_STATION != 0 {
+            run(ix::ADD_STA, &ix::drain_sta(true));
             run(ix::TXPATH_FLUSH, &ix::flush_queues());
+            run(ix::ADD_STA, &ix::drain_sta(false));
         }
         if have & HAVE_DATA != 0 {
             run(ix::SCD_QUEUE, &ix::queue_remove(0));
@@ -1387,6 +1414,7 @@ impl Card {
         // Stay on the channel until this is done.
         self.notes.fetch_and(!NOTE_SESSION, Ordering::AcqRel);
         self.command(g, ix::SESSION_PROTECT, &ix::session_protection(bss.beacon_interval.max(100) as u32 * 9))?;
+        self.session.store(true, Ordering::Release);
         if let Err(e) = self.wait(NOTE_SESSION, 600, "time on the channel") {
             if self.dead.load(Ordering::Acquire) {
                 return Err(e);
@@ -1401,6 +1429,7 @@ impl Card {
         }
 
         let bssid = bss.bssid;
+        let failed = self.tx_failed.load(Ordering::Relaxed);
         let ask = |frame: &[u8], sub: u8, what: &str| -> Result<Vec<u8>, WlanError> {
             for _ in 0..3 {
                 if !self.send_mgmt(frame, ch) {
@@ -1415,6 +1444,11 @@ impl Card {
                     None => {}
                 }
             }
+            // (Acknowledged and not answered: the access point does not want
+            // us here. Some send a computer to their 5 GHz side so.)
+            let (sent, asked) = self.tx.lock().mgmt.as_ref().map_or((0, 0), |q| (q.read, q.write));
+            let failed = self.tx_failed.load(Ordering::Relaxed) - failed;
+            wlog!("{}: no answer to {what}: {sent} of {asked} frames done, {failed} not acknowledged", self.name);
             Err(WlanError::Timeout(what.into()))
         };
         let f = ask(&ix::auth_frame(mac, bssid), ix::SUB_AUTH, "authentication")?;
@@ -1707,7 +1741,12 @@ impl Wlan for Card {
                 [&t.mgmt, &t.data].into_iter().flatten().any(|q| q.pending() > 0 && now - q.moved > 10_000)
             };
             if stuck && !self.dead.swap(true, Ordering::AcqRel) {
-                wlog!("{}: nothing sent for 10 s", self.name);
+                let t = self.tx.lock();
+                let place = |q: &Option<Ring>| q.as_ref().map_or((0, 0, 0), |q| (q.queue, q.read, q.write));
+                let (m, d) = (place(&t.mgmt), place(&t.data));
+                drop(t);
+                let r = &self.regs;
+                wlog!("{}: nothing sent for 10 s (queue, sent, written: {m:?} {d:?}); causes {:#x} {:#x}, last report {}", self.name, r.r(MSIX_FH_CAUSES), r.r(MSIX_HW_CAUSES), self.report.lock().clone());
                 self.log_error();
             }
             if self.dead.load(Ordering::Acquire) {

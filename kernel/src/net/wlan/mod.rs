@@ -632,9 +632,9 @@ fn step(i: usize, a: &Arc<Adapter>) {
     let mut c = a.conn.lock();
     match r {
         Ok(()) => {}
-        Err(e) => {
-            crate::wlog!("wlan{i}: cannot join {}: {e}", wlan::ie::ssid_text(&profile.ssid));
-            lost(a, &mut c, e, 5000);
+        Err((e, others)) => {
+            crate::wlog!("wlan{i}: cannot join {}: {e}{}", wlan::ie::ssid_text(&profile.ssid), if others { "; trying another access point" } else { "" });
+            lost(a, &mut c, e, if others { 100 } else { 5000 });
         }
     }
 }
@@ -678,15 +678,48 @@ fn random32() -> [u8; 32] {
     r
 }
 
+/// Access points that did not let us in, and until when (uptime ms) others
+/// are tried first. Some acknowledge a request at 2.4 GHz and never answer
+/// it, to send a computer they have seen at 5 GHz there ("band steering").
+static AVOID: SpinLock<Vec<([u8; 6], u64)>> = SpinLock::new(Vec::new());
+const AVOID_MS: u64 = 60_000;
+
+/// Returns whether that is news.
+fn avoid(bssid: [u8; 6]) -> bool {
+    let now = crate::irq::uptime_ms();
+    let mut l = AVOID.lock();
+    l.retain(|e| e.1 > now);
+    let new = !l.iter().any(|e| e.0 == bssid);
+    if new {
+        l.push((bssid, now + AVOID_MS));
+    }
+    new
+}
+
+/// How good an access point is: its signal; 5 GHz (wider channels, fewer
+/// neighbours, no USB 3 or Bluetooth beside it) is worth 20 dB while it is
+/// not weak. One that has just turned us away comes last.
+fn preference(b: &Bss) -> i32 {
+    let now = crate::irq::uptime_ms();
+    let avoided = AVOID.lock().iter().any(|e| e.0 == b.bssid && e.1 > now);
+    b.rssi as i32 + if b.channel > 14 && b.rssi >= -70 { 20 } else { 0 } - if avoided { 200 } else { 0 }
+}
+
 /// Scan, pick the best access point of `p`'s network, associate, and set
-/// up the handshake. Errors are described for WIFI STATUS.
-fn join(i: usize, a: &Arc<Adapter>, p: &Profile) -> Result<(), String> {
+/// up the handshake. Errors are described for WIFI STATUS; with whether
+/// another access point of the network is to be tried at once.
+fn join(i: usize, a: &Arc<Adapter>, p: &Profile) -> Result<(), (String, bool)> {
+    let mut others = false;
+    join_best(i, a, p, &mut others).map_err(|e| (e, others))
+}
+
+fn join_best(i: usize, a: &Arc<Adapter>, p: &Profile, others: &mut bool) -> Result<(), String> {
     let name = wlan::ie::ssid_text(&p.ssid);
     let found = scan(i, &ScanRequest { ssid: p.ssid.clone() }).map_err(|e| alloc::format!("scan: {e}"))?;
     let bss = found
         .iter()
         .filter(|b| b.ssid == p.ssid && p.bssid.is_none_or(|m| m == b.bssid))
-        .max_by_key(|b| b.rssi)
+        .max_by_key(|b| preference(b))
         .ok_or_else(|| alloc::format!("{name} is not in range"))?
         .clone();
     let sec = bss.security();
@@ -725,7 +758,11 @@ fn join(i: usize, a: &Arc<Adapter>, p: &Profile) -> Result<(), String> {
     };
     let aid = {
         let _g = a.busy.lock();
-        a.drv.connect(&bss, rsn.as_deref()).map_err(|e| alloc::format!("{e}"))?
+        a.drv.connect(&bss, rsn.as_deref()).map_err(|e| {
+            let more = found.iter().any(|b| b.ssid == p.ssid && b.bssid != bss.bssid && p.bssid.is_none());
+            *others = avoid(bss.bssid) && more;
+            alloc::format!("{e}")
+        })?
     };
     let mut c = a.conn.lock();
     c.bss = Some(bss.clone());

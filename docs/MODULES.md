@@ -845,8 +845,19 @@ drops replayed frames. Firmware: linux-firmware's `iwlwifi-so-a0-gf-a0-77.ucode`
 and `.pnvm` (release 20250613; later ones have dropped version 77) as
 `C:\RS2\FIRMWARE\IWLSOGF.BIN` and `.PNV`. On the Zenbook UX8402 (2027-01-01) the
 chip starts in 0.24 s and its scans find some 45 access points on both bands.
-**Joining a network is written but has not been tried.** It has no power saving,
-no WPA3 and no 802.11ax.
+It joins WPA2
+networks on both bands: 802.11ac at 80 MHz carried 64 Mbit/s to the laptop and
+98 from it with scp (24 MB each way, the cable's interface down). Left to do:
+power saving, WPA3, 802.11ax. Two things iwx does not show: the firmware's block-ack report has the
+queues' table before the stations', and time events, block-ack sessions and
+queued frames must be gone before the station and the binding are removed, or the
+firmware stops.
+
+Of a network's access points, one at 5 GHz is preferred (20 dB) while its signal
+is -70 dBm or better. One that does not let us in comes last for a minute, and
+the next is tried at once: the user's access points acknowledge a request at
+2.4 GHz from a laptop they have seen at 5 GHz and never answer it (band
+steering; they ended a 2.4 GHz link with reason 34 once, too).
 
 **Do not wait with a spin lock held.** `for card in
 core::mem::take(&mut *RUNNING.lock()) {` keeps the lock for the whole loop (a

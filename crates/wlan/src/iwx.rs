@@ -543,6 +543,17 @@ pub fn session_protection(tu: u32) -> Vec<u8> {
     Body::new(24).w(4, ACTION_ADD).w(12, tu).0
 }
 
+/// The chip may leave the channel again.
+pub fn session_end() -> Vec<u8> {
+    Body::new(24).w(4, ACTION_REMOVE).0
+}
+
+/// Drop what is queued for the station, or send again.
+pub fn drain_sta(on: bool) -> Vec<u8> {
+    const DRAIN: u32 = 1 << 12;
+    Body::new(48).b(0, 1).b(16, STATION).w(20, if on { DRAIN } else { 0 }).w(24, DRAIN).0
+}
+
 /// RX_BAID: a receive block-ack session of `window` frames from `ssn`, or
 /// its end.
 pub fn baid_add(tid: u8, ssn: u16, window: u16) -> Vec<u8> {
@@ -1127,8 +1138,9 @@ pub fn tx_done(d: &[u8]) -> Option<(bool, Option<u16>)> {
 /// Block acknowledgements: (queue, where its ring may be freed up to).
 pub fn block_acks(d: &[u8]) -> impl Iterator<Item = (u16, u16)> + '_ {
     let n = if d.len() < 32 { 0 } else { le16(d, 28) as usize };
-    let at = 32 + 4 * le16(d, 30) as usize;
-    (0..n.min(64)).map(move |i| at + 8 * i).take_while(|a| a + 8 <= d.len()).map(|a| (le16(d, a), le16(d, a + 2)))
+    // (The queues' table comes first, then the stations', whatever the
+    // order in iwx's structure.)
+    (0..n.min(64)).map(|i| 32 + 8 * i).take_while(|a| a + 8 <= d.len()).map(|a| (le16(d, a), le16(d, a + 2)))
 }
 
 #[cfg(test)]
@@ -1356,5 +1368,14 @@ mod tests {
         let ids: Vec<u8> = ie::elements(&f[28..]).map(|e| e.0).collect();
         assert_eq!(ids, [0, 1, 48, 45, 191, 221]);
         assert_eq!(le16(&f, 24), 0x11);
+    }
+
+    /// As an AX211 sent it: queue 2 is done up to 2257.
+    #[test]
+    fn block_ack_report_of_the_chip() {
+        let d = [
+            1, 0, 0, 0, 0, 0, 0, 0, 0x58, 0x15, 0, 0, 4, 0, 4, 0, 4, 0, 0, 0, 0x66, 0, 0, 0, 0x18, 0xd3, 0x10, 0, 1, 0, 1, 0, 2, 0, 0xd1, 8, 2, 0, 0, 0, 2, 0, 0xd1, 8,
+        ];
+        assert_eq!(block_acks(&d).collect::<Vec<_>>(), [(2, 2257)]);
     }
 }
