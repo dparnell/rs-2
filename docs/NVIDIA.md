@@ -299,6 +299,12 @@ card's configuration is put back, when NVGPU is unloaded, as it is before a
 restart. `nvpower` on the command line leaves the card on. The fans' speeds
 are ASUS's (`0x00110013`, `0x00110014` through its WMI method, in 100 rpm).
 
+With the card off the processor's fan held 3000 rpm at 45 degrees for
+minutes. Writing ASUS's fan profile (`0x00110019`) to 1 (quiet) and back to 0
+(standard) stopped it at once; it stayed off at 51 degrees, started by itself
+at 70 under load, and slowed down again after. Whether it also stops by itself
+was not seen, and rs2 does not write the profile.
+
 ## Ending it
 
 GSP-RM is firmware that runs on when rs2 is gone. `kmod::before_power_off`
