@@ -88,6 +88,9 @@ pub fn run_all() {
     power::pin(false);
     sleep(&mut t, &m);
     display(&mut t, &m);
+    crate::lower::test(&mut |ok, what| {
+        t.check(ok, what);
+    });
     let c = counts();
     crate::println!(
         "xegfx: self-test done: {} passed, {} failed; {} interrupts ({} user, {} context switch, {} error, {} other, {} unidentified), {} status entries from the registers",

@@ -30,6 +30,7 @@ macro_rules! println {
 pub(crate) use println;
 
 mod class;
+mod dp;
 mod gen12;
 #[allow(dead_code)]
 #[path = "../../igfx/src/mem.rs"]
@@ -41,6 +42,7 @@ mod os;
 #[path = "../../igfx/src/regs.rs"]
 mod regs;
 mod kms;
+mod lower;
 mod power;
 mod selftest;
 
@@ -63,6 +65,8 @@ rs2_ddk::module! {
 }
 
 static START: AtomicBool = AtomicBool::new(false);
+static PANELS: AtomicBool = AtomicBool::new(false);
+static LOWER: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
 static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
@@ -114,6 +118,8 @@ fn init(args: &str) -> bool {
             })
             .collect();
     }
+    LOWER.store(has("/LOWER"), Ordering::Relaxed);
+    PANELS.store(has("/PANELS"), Ordering::Relaxed);
     START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
     true
 }
@@ -458,6 +464,37 @@ fn firmware_run(gtt: &Gtt, first: usize, pages: usize, stolen: u64, size: u64) -
         .count()
 }
 
+/// The firmware's table of the display's wiring (VBT), from the OpRegion.
+fn firmware_table(d: &pci::Device) -> Vec<u8> {
+    let at = d.read(0xfc) as u64;
+    if at == 0 || at == 0xffff_ffff {
+        return Vec::new();
+    }
+    let bytes = |at: u64, n: usize| -> Vec<u8> {
+        let p = rs2_ddk::mmio_map(at & !0xfff, (n as u64 + (at & 0xfff)).next_multiple_of(4096));
+        (0..n).map(|i| unsafe { p.add((at & 0xfff) as usize + i).read_volatile() }).collect()
+    };
+    let op = bytes(at, 0x2000);
+    println!("xegfx: OpRegion at {at:#x}: {:?}, version {:x?}", core::str::from_utf8(&op[..16]), &op[20..24]);
+    let rvda = u64::from_le_bytes(op[0x3ba..0x3c2].try_into().unwrap());
+    let rvds = u32::from_le_bytes(op[0x3c2..0x3c6].try_into().unwrap()) as usize;
+    if rvda != 0 && (1..0x10000).contains(&rvds) {
+        // Relative to the OpRegion from version 2.1 on.
+        return bytes(if rvda < 0x10_0000 { at + rvda } else { rvda }, rvds);
+    }
+    op[0x400..0x1c00].to_vec()
+}
+
+fn hex(name: &str, v: &[u8]) {
+    for (i, c) in v.chunks(32).enumerate() {
+        let mut s = alloc::string::String::new();
+        for b in c {
+            let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+        }
+        println!("xegfx: {name} {:04x} {s}", i * 32);
+    }
+}
+
 fn probe(d: &pci::Device) -> bool {
     if d.vendor != 0x8086 || d.class != 3 || d.bus != 0 {
         return false;
@@ -540,6 +577,20 @@ fn probe(d: &pci::Device) -> bool {
             let v: Vec<u32> = (row..n.min(row + 8)).map(|i| m.r(at + i * 4)).collect();
             if v.iter().any(|x| *x != 0) {
                 println!("xegfx: [{:x}] {v:x?}", at + row * 4);
+            }
+        }
+    }
+    if PANELS.load(Ordering::Relaxed) {
+        hex("VBT", &firmware_table(d));
+        for port in 0..2 {
+            let was_off = dp::aux_power(&m, port, true);
+            hex(if port == 0 { "DPCD A" } else { "DPCD B" }, &dp::read(&m, port, 0, 16).unwrap_or_else(|e| { println!("xegfx: DPCD: {e:#x}"); Vec::new() }));
+            for (at, n) in [(0x10, 16), (0x100, 16), (0x200, 8), (0x600, 1), (0x700, 64), (0x2200, 16), (0x60, 16), (0x70, 4)] {
+                println!("xegfx: port {port} DPCD {at:#x}: {:x?}", dp::read(&m, port, at, n));
+            }
+            hex(if port == 0 { "EDID A" } else { "EDID B" }, &dp::edid(&m, port).unwrap_or_else(|e| { println!("xegfx: EDID: {e:#x}"); Vec::new() }));
+            if was_off {
+                dp::aux_power(&m, port, false);
             }
         }
     }
@@ -630,6 +681,9 @@ fn probe(d: &pci::Device) -> bool {
             with(|g| g.info.flags |= rs2_ddk::GPU_FLIP);
         }
     }
+    if LOWER.load(Ordering::Relaxed) {
+        lower::init(m);
+    }
     if TEST.load(Ordering::Relaxed) {
         // In a thread: KMOD LOAD is a system call, which runs with
         // interrupts off until it sleeps.
@@ -653,6 +707,7 @@ fn probe(d: &pci::Device) -> bool {
 }
 
 fn exit() {
+    lower::exit();
     kms::exit();
     if let Some(m) = regs() {
         // The kernel takes the handler away after this.
