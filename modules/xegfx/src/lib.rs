@@ -66,7 +66,6 @@ rs2_ddk::module! {
 
 static START: AtomicBool = AtomicBool::new(false);
 static PANELS: AtomicBool = AtomicBool::new(false);
-static LOWER: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
 static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
@@ -118,7 +117,6 @@ fn init(args: &str) -> bool {
             })
             .collect();
     }
-    LOWER.store(has("/LOWER"), Ordering::Relaxed);
     PANELS.store(has("/PANELS"), Ordering::Relaxed);
     START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
     true
@@ -681,9 +679,6 @@ fn probe(d: &pci::Device) -> bool {
             with(|g| g.info.flags |= rs2_ddk::GPU_FLIP);
         }
     }
-    if LOWER.load(Ordering::Relaxed) {
-        lower::init(m);
-    }
     if TEST.load(Ordering::Relaxed) {
         // In a thread: KMOD LOAD is a system call, which runs with
         // interrupts off until it sleeps.
@@ -707,8 +702,8 @@ fn probe(d: &pci::Device) -> bool {
 }
 
 fn exit() {
-    lower::exit();
     kms::exit();
+    lower::exit();
     if let Some(m) = regs() {
         // The kernel takes the handler away after this.
         m.w(gen12::MASTER, 0);

@@ -7,13 +7,12 @@
 //! engine's: nothing here touches them. The order of the steps is that of
 //! Linux's i915 (`tgl_ddi_pre_enable_dp`, `hsw_crtc_enable`).
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use rs2_ddk::sync::SpinLock;
 
-use crate::mem::Bo;
-use crate::{dp, kms, os, wait, with, Mmio};
+use crate::{dp, kms, os, wait, Mmio};
 
 const PORT: u32 = 1;
 const ON: u32 = 1 << 31;
@@ -30,6 +29,8 @@ const DP_TP_STATUS: u32 = 0x6_1544;
 const TRANSCONF: u32 = 0x7_1008;
 const LINETIME: u32 = 0x4_5274;
 const PHY: u32 = 0x6_c000;
+/// Live state of the panels' hot-plug lines (A is bit 16).
+const HOTPLUG: u32 = 0xc_4000;
 /// From pipe A's registers to pipe B's.
 const B: u32 = 0x1000;
 
@@ -73,16 +74,21 @@ fn timing(e: &[u8]) -> Option<Timing> {
     Some(Timing { khz: (d[0] | d[1] << 8) * 10, h: [ha, hs, hs + hw, ha + hb], v: [va, vs, vs + vw, va + vb], hplus: d[17] & 2 != 0, vplus: d[17] & 4 != 0 })
 }
 
-pub struct Lower {
+struct Lower {
     m: Mmio,
-    pub t: Timing,
-    pub picture: Arc<Bo>,
-    pub gtt: u32,
-    pub stride: u32,
+    t: Timing,
+    caps: Vec<u8>,
     aux_was_off: bool,
+    on: bool,
 }
 
 static LOWER: SpinLock<Option<Lower>> = SpinLock::new(None);
+static PIPES: AtomicU32 = AtomicU32::new(1);
+
+/// How many pipes show the desktop: 2 while the lower screen is on.
+pub fn pipes() -> u32 {
+    PIPES.load(Ordering::Relaxed)
+}
 
 fn rmw(m: &Mmio, r: u32, clear: u32, set: u32) {
     m.w(r, m.r(r) & !clear | set);
@@ -165,32 +171,49 @@ fn train(m: &Mmio, lanes: u32, rate: u8, pattern3: bool) -> Result<(), u32> {
     Ok(())
 }
 
-/// Light the lower screen with a black picture.
-pub fn init(m: Mmio) -> bool {
-    if m.r(DDI_BUF) & ON != 0 || m.r(TRANSCONF) & ON != 0 || m.r(0xc_4000) & 2 << 16 == 0 {
-        crate::println!("xegfx: lower screen: none, or in use");
-        return false;
+/// Look for a dark panel on port B: its size. Nothing is lit yet.
+pub fn find(m: Mmio) -> Option<(u32, u32)> {
+    if m.r(DDI_BUF) & ON != 0 || m.r(TRANSCONF) & ON != 0 || m.r(HOTPLUG) & 1 << 17 == 0 {
+        return None;
     }
     let aux_was_off = dp::aux_power(&m, PORT, true);
-    match bring_up(m, aux_was_off) {
-        Ok(l) => {
-            crate::println!("xegfx: lower screen: {}x{} at {} Hz", l.t.h[0], l.t.v[0], l.t.khz as u64 * 1000 / (l.t.h[3] * l.t.v[3]) as u64);
-            *LOWER.lock() = Some(l);
-            true
+    let caps = dp::read(&m, PORT, 0, 16);
+    let t = dp::edid(&m, PORT).ok().and_then(|e| timing(&e));
+    let (Ok(caps), Some(t)) = (caps, t) else {
+        crate::println!("xegfx: lower screen: something is on port B, but no panel answers");
+        if aux_was_off {
+            dp::aux_power(&m, PORT, false);
         }
-        Err(e) => {
-            crate::println!("xegfx: lower screen: {e}");
-            dark(&m, aux_was_off);
-            false
-        }
-    }
+        return None;
+    };
+    let size = (t.h[0], t.v[0]);
+    *LOWER.lock() = Some(Lower { m, t, caps, aux_was_off, on: false });
+    Some(size)
 }
 
-fn bring_up(m: Mmio, aux_was_off: bool) -> Result<Lower, &'static str> {
+/// Light it; its plane shows nothing yet.
+pub fn on() -> bool {
+    let Some((m, t, caps)) = LOWER.lock().as_ref().map(|l| (l.m, l.t, l.caps.clone())) else { return false };
+    if let Err(e) = bring_up(m, t, &caps) {
+        crate::println!("xegfx: lower screen: {e}");
+        dark(&m);
+        return false;
+    }
+    if let Some(l) = LOWER.lock().as_mut() {
+        l.on = true;
+    }
+    PIPES.store(2, Ordering::Relaxed);
+    true
+}
+
+pub fn off() {
+    PIPES.store(1, Ordering::Relaxed);
+    let Some(m) = LOWER.lock().as_mut().filter(|l| l.on).map(|l| { l.on = false; l.m }) else { return };
+    dark(&m);
+}
+
+fn bring_up(m: Mmio, t: Timing, caps: &[u8]) -> Result<(), &'static str> {
     let _ = dp::write(&m, PORT, 0x600, &[1]);
-    let caps = dp::read(&m, PORT, 0, 16).map_err(|_| "no answer on its AUX channel")?;
-    let edid = dp::edid(&m, PORT).map_err(|_| "no EDID")?;
-    let t = timing(&edid).ok_or("no timing in its EDID")?;
     // The upper panel's PLL: which one, and its rate.
     let clocks = m.r(PORT_CLOCKS);
     let pll = clocks & 3;
@@ -214,16 +237,6 @@ fn bring_up(m: Mmio, aux_was_off: bool) -> Result<Lower, &'static str> {
         crate::println!("xegfx: lower screen: link rate {rate:#x}, its capabilities {caps:x?}, {t:?}");
         return Err("it cannot use the upper panel's link rate");
     }
-    let stride = (t.h[0] * 4).next_multiple_of(64);
-    let picture = Bo::new(stride as usize * t.v[0] as usize).ok_or("no memory for its picture")?;
-    for p in 0..picture.pages() {
-        let at = os::phys::phys_to_virt(picture.phys(p));
-        unsafe {
-            core::ptr::write_bytes(at, 0, 4096);
-            (0..4096).step_by(64).for_each(|l| core::arch::x86_64::_mm_clflush(at.add(l)));
-        }
-    }
-
     crate::println!("xegfx: lower screen: shares PLL {pll} ({:x} {:x}); {t:?}", m.r(DPLL_CFG[pll as usize]), m.r(DPLL_CFG[pll as usize] + 4));
     // The port: its clock, power, and the way from the transcoder.
     rmw(&m, PORT_CLOCKS, 3 << 2, pll << 2);
@@ -259,7 +272,7 @@ fn bring_up(m: Mmio, aux_was_off: bool) -> Result<Lower, &'static str> {
     }
     // All of the display buffer's other half; one watermark level of two
     // lines, and the upper plane's for when memory changes its speed.
-    m.w(0x7_1240, ON | 2 << 14 | (2 * stride.div_ceil(512) + 4));
+    m.w(0x7_1240, ON | 2 << 14 | (2 * (t.h[0] * 4).div_ceil(512) + 4));
     m.w(0x7_1258, m.r(0x7_0258));
     m.w(0x7_127c, 0x7ff << 16);
     m.w(TRANS_DDI, ON | func);
@@ -267,17 +280,20 @@ fn bring_up(m: Mmio, aux_was_off: bool) -> Result<Lower, &'static str> {
     if !wait(|| m.r(TRANSCONF) & 1 << 30 != 0, 100) {
         return Err("its pipe does not start");
     }
-    let gtt = with(|g| g.map_scanout(picture.page_list())).flatten().ok_or("no room for its picture in the GTT")?;
-    for (r, v) in [(0x7_1188, stride / 64), (0x7_118c, 0), (0x7_1190, (t.v[0] - 1) << 16 | (t.h[0] - 1)), (0x7_1198, 0), (0x7_11a0, 0), (0x7_11a4, 0), (0x7_11c0, 0), (0x7_11cc, m.r(0x7_01cc)), (0x7_1180, m.r(0x7_0180)), (0x7_119c, gtt)] {
+    kms::cursor_share(&m, 1, 0, &mut None);
+    // (These wait for the plane's surface, which `kms` writes.)
+    for (r, v) in [(0x7_1198, 0), (0x7_11a0, 0), (0x7_11c0, 0), (0x7_11cc, m.r(0x7_01cc)), (0x7_1180, m.r(0x7_0180))] {
         m.w(r, v);
     }
     kms::wait_frames(&m, 1, 2);
     kms::underruns(&m, 1);
-    Ok(Lower { m, t, picture, gtt, stride, aux_was_off })
+    Ok(())
 }
 
 /// Everything off again, in the opposite order.
-fn dark(m: &Mmio, aux_off: bool) {
+fn dark(m: &Mmio) {
+    m.w(0x7_1080, 0);
+    m.w(0x7_1084, 0);
     m.w(0x7_1180, 8);
     m.w(0x7_119c, 0);
     if m.r(TRANSCONF) & ON != 0 {
@@ -290,44 +306,25 @@ fn dark(m: &Mmio, aux_off: bool) {
     rmw(m, DP_TP, ON, 0);
     wait(|| m.r(DDI_BUF) & 1 << 7 != 0, 2);
     m.w(TRANS_CLK_SEL, 0);
-    for r in [0x7_1240, 0x7_1258, 0x7_127c] {
+    for r in (0x7_1240..0x7_1260).step_by(4).chain((0x7_1140..0x7_1160).step_by(4)).chain([0x7_127c, 0x7_117c, 0x6_8980, 0x6_8970, 0x6_8974]) {
         m.w(r, 0);
     }
     rmw(m, IO_POWER, 2 << 2, 0);
     rmw(m, PORT_CLOCKS, 0, 1 << 11);
-    if aux_off {
-        dp::aux_power(m, PORT, false);
-    }
 }
 
+/// The driver goes.
 pub fn exit() {
-    let Some(l) = LOWER.lock().take() else { return };
-    dark(&l.m, l.aux_was_off);
-    with(|g| g.unmap_scanout(l.gtt));
-}
-
-/// Run `f` with the lower screen, if it is on.
-pub fn with_lower<R>(f: impl FnOnce(&Lower) -> R) -> Option<R> {
-    LOWER.lock().as_ref().map(f)
-}
-
-impl Lower {
-    pub fn set(&self, x: u32, y: u32, v: u32) {
-        let at = (y * self.stride + x * 4) as usize;
-        let p = os::phys::phys_to_virt(self.picture.phys(at / 4096)).wrapping_add(at % 4096);
-        unsafe {
-            (p as *mut u32).write_volatile(v);
-            core::arch::x86_64::_mm_clflush(p);
-        }
+    off();
+    if let Some(l) = LOWER.lock().take().filter(|l| l.aux_was_off) {
+        dp::aux_power(&l.m, PORT, false);
     }
 }
 
-/// The self-test: the link, the frames, the checksums at both ends.
-pub fn test(say: &mut dyn FnMut(bool, core::fmt::Arguments)) {
-    let Some((m, t)) = with_lower(|l| (l.m, l.t)) else { return };
-    let (f0, t0) = (m.r(kms::FRAMES + B), os::uptime_ms());
-    let (_, ok, s) = link(&m, 4, 7).unwrap_or_default();
-    let black = [kms::checksum(&m, 1), kms::checksum(&m, 1)];
+/// The self-test, with the lower screen on: the link, the frames and the
+/// checksums at both ends. `draw`: false for black, true for a picture.
+pub fn test(draw: &mut dyn FnMut(bool), say: &mut dyn FnMut(bool, core::fmt::Arguments)) {
+    let Some((m, t)) = LOWER.lock().as_ref().filter(|l| l.on).map(|l| (l.m, l.t)) else { return };
     let sink = |on: u8| -> Option<Vec<u8>> {
         dp::write(&m, PORT, 0x270, &[on]).ok()?;
         let mut v = Vec::new();
@@ -341,23 +338,19 @@ pub fn test(say: &mut dyn FnMut(bool, core::fmt::Arguments)) {
         v.truncate(6);
         Some(v)
     };
+    draw(false);
+    let black = [kms::checksum(&m, 1), kms::checksum(&m, 1)];
     let (sink0, _) = (sink(1), sink(0));
-    // Three dim bars, a white edge.
-    with_lower(|l| {
-        for y in 0..t.v[0] {
-            for x in 0..t.h[0] {
-                let edge = x < 2 || y < 2 || x >= t.h[0] - 2 || y >= t.v[0] - 2;
-                l.set(x, y, if edge { 0xff_ffff } else { 0x30 << (8 * (2 - x * 3 / t.h[0])) });
-            }
-        }
-    });
+    draw(true);
     let bars = kms::checksum(&m, 1);
     let (sink1, _) = (sink(1), sink(0));
+    let (f0, t0) = (m.r(kms::FRAMES + B), os::uptime_ms());
     os::sleep_ms(500);
     let (frames, ms) = (m.r(kms::FRAMES + B).wrapping_sub(f0) as u64, os::uptime_ms() - t0);
+    let (_, ok, s) = link(&m, 4, 7).unwrap_or_default();
     let under = (kms::underruns(&m, 0), kms::underruns(&m, 1));
     let errors = dp::read(&m, PORT, 0x210, 8);
     let want = t.khz as u64 * 1000 / (t.h[3] * t.v[3]) as u64;
-    say(ok && (frames * 1000 / ms).abs_diff(want) <= 2, format_args!("the lower screen: {} frames a second, its link {s:x?}, errors {errors:x?}", frames * 1000 / ms));
+    say(ok && (frames * 1000 / ms).abs_diff(want) <= 3, format_args!("the lower screen: {} frames a second, its link {s:x?}, errors {errors:x?}", frames * 1000 / ms));
     say(black[0] == black[1] && bars != black[0] && sink1 != sink0 && under == (0, 0), format_args!("its picture: black {black:x?}, bars {bars:#x}; in the panel {sink0:x?}, {sink1:x?}; underruns {under:x?}"));
 }

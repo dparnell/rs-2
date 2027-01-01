@@ -16,7 +16,10 @@
 //!    right after it;
 //! 10. the display, by the checksum of what the pipe sends: a copy of the
 //!    picture flipped to looks the same, one pixel more or less does not,
-//!    and the cursor looks like the same pixels drawn in the picture.
+//!    and the cursor looks like the same pixels drawn in the picture;
+//! 11. resolutions: one colour looks the same at each; the lower screen of
+//!    a desktop that goes on there, by its link, its pipe's checksum and
+//!    the panel's own; the cursor there.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -88,9 +91,7 @@ pub fn run_all() {
     power::pin(false);
     sleep(&mut t, &m);
     display(&mut t, &m);
-    crate::lower::test(&mut |ok, what| {
-        t.check(ok, what);
-    });
+    modes(&mut t, &m);
     let c = counts();
     crate::println!(
         "xegfx: self-test done: {} passed, {} failed; {} interrupts ({} user, {} context switch, {} error, {} other, {} unidentified), {} status entries from the registers",
@@ -540,4 +541,75 @@ fn display(t: &mut Tally, m: &Mmio) {
             (0..1024).any(|i| to.add(i).read() != src.add(p * 1024 + i).read_volatile())
         });
     t.check(back && flips == 60 && (end == before || drawn) && under == 0, format_args!("60 flips in {ms} ms, the framebuffer back: {end:#x}{}; underruns {under:#x}", if drawn { " (PM drew meanwhile)" } else { "" }));
+}
+
+/// 11.
+fn modes(t: &mut Tally, m: &Mmio) {
+    use rs2_ddk::display::Display as _;
+    let Some((_, w, h, _)) = kms::picture() else { return };
+    let fill = |fb: &rs2_ddk::Framebuffer, from: u32, f: &dyn Fn(u32, u32) -> u32| {
+        let px = os::phys::phys_to_virt(fb.base) as *mut u32;
+        for y in from..fb.height {
+            for x in 0..fb.width {
+                unsafe { px.add((y * fb.stride + x) as usize).write_volatile(f(x, y - from)) };
+            }
+        }
+        // Out of the processor's write buffers.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    };
+    const GREY: u32 = 0x40_4040;
+    let list = kms::Display.modes();
+    let Some(fb) = kms::set_mode(w, h, false) else { return };
+    fill(&fb, 0, &|_, _| GREY);
+    let full = kms::checksum(m, 0);
+    let mut wrong = Vec::new();
+    for &(mw, mh) in list.iter().filter(|s| s.0 < w && s.0 * h == s.1 * w) {
+        let sum = kms::set_mode(mw, mh, true).map(|fb| {
+            fill(&fb, 0, &|_, _| GREY);
+            kms::checksum(m, 0)
+        });
+        if sum != Some(full) {
+            wrong.push((mw, mh, sum));
+        }
+    }
+    let under = kms::underruns(m, 0);
+    t.check(wrong.is_empty() && under == 0, format_args!("resolutions {list:?}: one colour at the panel's own {full:#x}, different at {wrong:x?}; underruns {under:#x}"));
+
+    let Some(&(_, tall)) = list.iter().find(|s| s.0 == w && s.1 > h) else {
+        kms::set_mode(w, h, true);
+        return;
+    };
+    let Some(fb) = kms::set_mode(w, tall, false).or_else(|| { t.check(false, format_args!("the lower screen does not light")); None }) else { return };
+    let upper = kms::checksum(m, 0);
+    let bars = |x: u32, y: u32| if x < 2 || y < 2 || x >= w - 2 || y >= tall - h - 2 { 0xff_ffff } else { 0x30 << (8 * (2 - x * 3 / w)) };
+    crate::lower::test(&mut |on| fill(&fb, h, &|x, y| if on { bars(x, y) } else { 0 }), &mut |ok, what| {
+        t.check(ok, what);
+    });
+    // The cursor half on each screen, and the same pixels drawn.
+    let sums = || [kms::checksum(m, 0), kms::checksum(m, 1)];
+    let none = sums();
+    kms::Display.define_cursor(32, 32, 0, 0, &[0xffff_ff00; 32 * 32]);
+    kms::Display.move_cursor(700, h - 16, true);
+    let hard = sums();
+    kms::Display.move_cursor(0, 0, false);
+    let px = os::phys::phys_to_virt(fb.base) as *mut u32;
+    for i in 0..32 * 32 {
+        unsafe { px.add(((h - 16 + i / 32) * fb.stride + 700 + i % 32) as usize).write_volatile(0xff_ff00) };
+    }
+    let soft = sums();
+    t.check(upper == full && hard == soft && hard[0] != none[0] && hard[1] != none[1], format_args!("the cursor across both: {hard:x?}, drawn {soft:x?}, without {none:x?}"));
+    // And off and on again, at a smaller size.
+    let small = list.iter().find(|s| s.0 == w / 2 && s.1 * 2 == tall).and_then(|s| kms::set_mode(s.0, s.1, true));
+    let part = small.as_ref().map(|fb| {
+        fill(fb, 0, &|_, _| GREY);
+        sums()
+    });
+    let back = kms::set_mode(w, h, true).is_some() && crate::lower::pipes() == 1;
+    let again = kms::set_mode(w, tall, true).map(|fb| {
+        fill(&fb, 0, &|_, _| GREY);
+        sums()
+    });
+    let under = (kms::underruns(m, 0), kms::underruns(m, 1));
+    kms::set_mode(w, h, true);
+    t.check(back && part.is_some() && part == again && under == (0, 0), format_args!("both at half the size {part:x?}, at their own {again:x?}; underruns {under:x?}"));
 }
