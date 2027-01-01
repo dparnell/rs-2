@@ -1025,7 +1025,7 @@ kind 2 for a CD, kind 1 with the GPT or MBR partition otherwise).
 | `crates/msgf`, `tools/mkmsgf` | OS/2 message files: MKMSGF's compiler, a reader and a decompiler ([PM.md](PM.md#rs2s-own-messages-and-help)) |
 | `userland/msg`, `userland/help` | rs2's own system message files (MKMSGF source) and help books (IPF source) |
 | `userland-std` | Programs using Rust's std: rs2libc (the C library std needs, over the OS/2 API), STDTEST, webcore and the web browsers WEBTEXT and WEB ([BROWSER.md](BROWSER.md)) |
-| `crates/livedisc`, `userland/apply`, `userland-std/rs2upd` | Updating an installation from within ([UPDATE.md](UPDATE.md)); what of the live ISO is installed, shared with the installer |
+| `crates/livedisc`, `userland/apply`, `userland-std/rs2upd`, `userland/pmupd` | Updating an installation from within ([UPDATE.md](UPDATE.md)); what of the live ISO is installed, shared with the installer |
 | `tools/ghidra` | Headless Ghidra scripts for reverse engineering |
 | `tools/scripts` | One-off analysis scripts (Python) |
 | `docs` | Design notes and research |

@@ -343,6 +343,11 @@ fn draw(name: &str, size: i32) -> Option<Image> {
             p.frame(9.0, 6.5, 23.0, 25.5, DARK);
             p.disc(12.5, 22.0, 1.3, WHITE, WHITE);
         }
+        // Update rs2: a monitor, and an arrow down into it.
+        "PMUPD" => {
+            monitor(&mut p, rgb(0x308080));
+            p.polygon(&[(13.0, 31.0), (19.0, 31.0), (19.0, 21.0), (24.0, 21.0), (16.0, 12.5), (8.0, 21.0), (13.0, 21.0)], GREEN, DARK);
+        }
         // Hoop Flyer: a dart flying into a gold hoop down a dark corridor.
         "HOOPFLY" => {
             let night = rgb(0x18123a);
@@ -365,7 +370,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
     "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCONT", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
-    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "DRVSETUP", "HOOPFLY",
+    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "DRVSETUP", "PMUPD", "HOOPFLY",
     "INSTALL", "UNINSTAL", "CALIBRAT",
 ];
 

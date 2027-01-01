@@ -372,10 +372,10 @@ entries are merged into the existing `CONFIG.SYS`. On the command line,
 or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
 install without asking.
 
-An installed rs2 also updates itself: `RS2UPD` at a command prompt downloads
-the latest release and applies it at the next start
-([docs/UPDATE.md](docs/UPDATE.md)). Versions without RS2UPD are updated from
-the ISO once more.
+An installed rs2 also updates itself: **Update rs2** in System Setup, or
+`RS2UPD` at a command prompt, downloads the latest release and applies it at
+the next start ([docs/UPDATE.md](docs/UPDATE.md)). Versions without it are
+updated from the ISO once more.
 
 The web browser and the JavaScript engine
 (`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
