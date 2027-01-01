@@ -855,8 +855,9 @@ inside then runs with interrupts off, and a thread that gives way there can go
 on on another CPU, which leaves both CPUs' count of held locks wrong. Take the
 list in a statement of its own. `delay_ms` under a spin lock now counts
 time-stamp cycles and keeps the CPU; DDKTEST's `/HELDWAIT` checks it. (The
-Zenbook stopped answering at the third unload in a row of IWX.KMD before this
-was put right; whether this was why is not known.)
+Zenbook stood still for 816 seconds in the third unload of IWX.KMD before this
+was put right: the wait was on the CPU that runs the clock, and only the next
+mouse movement let it go on. Since then 12 reloads in a row were clean.)
 
 ## VMware SVGA II
 
@@ -1325,6 +1326,9 @@ touchpads, on the controllers Intel and AMD use (Synopsys DesignWare):
   xHCI driver uses too, reads the reports.
 - A touchpad sends mouse reports until it is switched to its touchpad mode,
   which is not done: pointer, buttons, and a wheel if its mouse has one.
+- A touch screen's first finger is the pointer, touching is button 1. Gestures
+  and more fingers are not used. A very wide one is a laptop's second screen
+  (the Zenbook's ScreenPad) and is left alone: rs2 shows nothing there.
 - No interrupts: they arrive at a GPIO controller, for which there is no
   driver. A thread asks each device every 8 ms, every 20 ms when still.
 - `KMOD UNLOAD I2CHID.KMD` and `KMOD LOAD I2CHID.KMD log` write the report

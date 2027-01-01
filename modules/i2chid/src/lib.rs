@@ -162,7 +162,12 @@ fn device(d: &I2cHidInfo) {
             log!("i2chid: {name} {:03x}: {}", i * 32, hex(l));
         }
     }
-    let mouse = hidreport::parse(&desc).mouse;
+    let found = hidreport::parse(&desc);
+    // A very wide touch screen is a laptop's second one, below the main
+    // one. Nothing is shown there, and its touches are not the main one's.
+    let second = found.touch.is_some_and(|t| (t.x.max - t.x.min) > (t.y.max - t.y.min).saturating_mul(5) / 2);
+    let touch = found.touch.filter(|_| !second);
+    let mouse = touch.or(found.mouse);
     log!(
         "i2chid: {name} {:04x}:{:04x} at {:#x}, reports of {} bytes: {}",
         hid.desc.vendor,
@@ -170,6 +175,8 @@ fn device(d: &I2cHidInfo) {
         d.addr,
         hid.desc.max_input,
         match &mouse {
+            _ if second => "the touch screen of a second display, not used",
+            Some(_) if touch.is_some() => "a touch screen",
             Some(m) if m.wheel.is_some() => "a mouse with a wheel",
             Some(_) => "a mouse without a wheel",
             None => "no mouse",
