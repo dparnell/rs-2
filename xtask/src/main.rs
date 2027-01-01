@@ -95,6 +95,9 @@
 //! Ubuntu's shim (bootx64.efi and mmx64.efi in DIR) and a key of one's own
 //! (docs/SECURE-BOOT.md).
 //!
+//! `RS2_SSH_KEY=FILE.pub` makes an image whose SSH server lets that key in and
+//! starts at boot (docs/SSH.md): for test machines.
+//!
 //! `iso --complete` fails when Mesa or the web browser, which scripts of
 //! their own build, are missing.
 //!
@@ -1035,6 +1038,7 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
         }
     }
     files.extend(firmware());
+    ssh_access(&mut files);
     if !o.dist {
         files.extend(dos_tests());
     }
@@ -2008,6 +2012,7 @@ const STD_PROGRAMS64: &[(&str, &str)] = &[
     ("js64", "OS2\\APPS\\JS64.EXE"),
     ("pmjs64", "OS2\\APPS\\PMJS64.EXE"),
     ("container", "OS2\\APPS\\CONTAINE.EXE"),
+    ("sshd", "OS2\\SSHD.EXE"),
 ];
 
 /// WGPUTEST (WebGPU on VULKAN.DLL), built when userland64/mesa/build.sh has
@@ -2222,6 +2227,37 @@ fn nvidia_firmware() -> image::FileList {
             (p, format!("RS2\\FIRMWARE\\NVIDIA\\{dest}"))
         })
         .collect()
+}
+
+/// SSH access to what starts from the image (docs/SSH.md): the public key
+/// file RS2_SSH_KEY names may log in, and CONFIG.SYS starts SSHD. The server's
+/// own key is this computer's (~/.config/rs2/ssh), the same in every image, so
+/// that a client can tell it is the right machine.
+fn ssh_access(files: &mut image::FileList) {
+    let Some(key) = std::env::var_os("RS2_SSH_KEY").map(PathBuf::from) else { return };
+    let text = std::fs::read_to_string(&key).unwrap_or_else(|e| panic!("RS2_SSH_KEY: {}: {e}", key.display()));
+    // (A secret key's file by mistake would go out with the image.)
+    assert!(text.starts_with("ssh-ed25519 "), "RS2_SSH_KEY: {} is not an ssh-ed25519 public key", key.display());
+    let dir = PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".config/rs2/ssh");
+    std::fs::create_dir_all(&dir).expect("~/.config/rs2/ssh");
+    let host = dir.join("host.key");
+    if !host.exists() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut seed = [0u8; 32];
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).expect("/dev/urandom");
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&host).and_then(|mut f| f.write_all(&seed)).expect("host.key");
+    }
+    let config = files.iter().rev().find(|f| f.1.eq_ignore_ascii_case("CONFIG.SYS")).map(|f| f.0.clone()).expect("no CONFIG.SYS in the image");
+    let text = std::fs::read_to_string(&config).expect("CONFIG.SYS");
+    let (before, after) = text.split_once("REM The shell:").expect("CONFIG.SYS: no shell");
+    let ours = root().join("target/ssh-config.sys");
+    std::fs::write(&ours, format!("{before}REM The SSH server (keys in \\RS2\\SSH\\AUTH.KEY).\nRUN=C:\\OS2\\SSHD.EXE\nREM The shell:{after}")).unwrap();
+    for f in files.iter_mut().filter(|f| f.1.eq_ignore_ascii_case("CONFIG.SYS")) {
+        f.0 = ours.clone();
+    }
+    files.push((key, "RS2\\SSH\\AUTH.KEY".to_string()));
+    files.push((host, "RS2\\SSH\\HOST.KEY".to_string()));
 }
 
 /// The Windows 3.x test programs (userland/win16test, built with Open

@@ -1622,6 +1622,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs2crypto"
+version = "0.1.0"
+
+[[package]]
 name = "rs2ld"
 version = "0.1.0"
 dependencies = [
@@ -1861,6 +1865,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "sshd"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+ "rs2libc",
 ]
 
 [[package]]

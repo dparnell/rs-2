@@ -1,0 +1,12 @@
+[package]
+name = "sshd"
+description = "SSHD.EXE: an SSH server with keys only (docs/SSH.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+rs2crypto = { path = "../../crates/rs2crypto" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rs2libc = { path = "../rs2libc" }
