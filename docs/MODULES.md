@@ -1273,6 +1273,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the 3D class (DDK 1.7's SVGA3D class until 2.0) for the device behind RS2API 710-712 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
 | Intel AX211 Wi-Fi (`iwx`) | `IWX.KMD` | New, never in the kernel ([WiFi chips](#wifi-chips)) |
+| Intel Gen12 graphics (`xegfx`) | `XEGFX.KMD` | New, never in the kernel; only looks at the GPU unless loaded with `/START` (docs/GPU.md, "Intel Gen12") |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
 That leaves no PCI driver that could move out without giving up booting

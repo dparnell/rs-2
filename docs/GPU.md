@@ -1087,7 +1087,8 @@ First target: Intel Gen9 (Skylake HD 520), the Surface Pro 4's GPU
 execlists without GuC firmware, and Mesa's iris and anv support it.
 NVIDIA (RTX 40 and 50, with Mesa's NVK, and Zink for OpenGL): both run on an
 RTX 5070, with page flips, since December 2026, on request:
-[NVIDIA.md](NVIDIA.md). AMD (amdgpu) is not started.
+[NVIDIA.md](NVIDIA.md). Intel Gen12 (Iris Xe) is begun:
+[below](#intel-gen12-iris-xe-plan-and-status). AMD (amdgpu) is not started.
 
 Modesetting comes with it: the native driver also replaces the firmware
 framebuffer (GOP) for the screens and PM, with mode switching and
@@ -1397,6 +1398,59 @@ of the desktop, its PASS/FAIL lines going into the log too, or
 or `igfxmodetest` to cycle display modes),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
+
+### Intel Gen12 (Iris Xe): plan and status
+
+For laptops with Alder Lake and Raptor Lake processors; the test machine
+is a Zenbook UX8402VU (`8086:a7a0` rev 4: 96 EUs in 6 dual subslices, 100
+to 1500 MHz), whose RTX 4050 is NVIDIA.md's business. The driver is a
+module of its own, `XEGFX.KMD` (`modules/xegfx`), not a part of
+`IGFX.KMD`: unlike that one it can be unloaded, so a new build is tried
+over ssh without a restart, and the Surface's driver stays as it is. It
+shares IGFX's page tables (`mem.rs`), its DDK helpers and the register
+numbers that did not change. The reference is i915 of Linux 6.12.
+
+**GuC or not.** i915 lets the GuC's firmware schedule on these chips. The
+engine still takes contexts directly (execlists), which needs no
+firmware, so that is what the driver does.
+
+Stages:
+
+1. **Engine and contexts** (done, 2027-01-01). `KMOD LOAD XEGFX.KMD`
+   looks at the chip and changes nothing lasting. With `/START` it takes
+   forcewake (render, GT), programs PAT, MOCS and the workarounds of
+   Alder Lake-P, starts the render engine with execlists and runs a
+   self-test. It polls; there are no interrupts yet. `KMOD UNLOAD` resets
+   the engine and puts the global GTT's entries back.
+   On the Zenbook all of it passes: an empty request, a store through the
+   global GTT, a batch in an address space of its own, 1000 requests in
+   two contexts in turn, and a batch that never ends, reset, with work
+   after it. Six loads in a row did.
+
+   What the chip showed:
+   - The firmware's framebuffer is GTT pages 0-0x4000 (64 MB of stolen
+     memory at 0x64800000), one run. Half of the GTT's other entries have
+     the present bit set, left over. The driver uses 16 MB at 3 GB.
+   - The first entry of the context status buffer does not always reach
+     the status page (i915: HSDES 22011327657). The driver then reads the
+     registers' copy; without that, the first request never seemed to
+     end. It happened once per load, in over 2000 requests.
+   - The firmware leaves the GPU at its lowest clock. 1000 requests, one
+     at a time, take 285 ms at 100 MHz and 94 ms with 1500 MHz asked for
+     (1150 MHz was the most seen).
+   - MISCCPCTL (0x9424) reads 0xfffffffe and does not take
+     Wa_14015795083. i915 expects that where the firmware locked it.
+2. **Interrupts and requests**: Gen11's interrupt banks (by MSI), waiting
+   without polling, the workarounds read back after each reset, and the
+   Gen9 driver's self-tests for memory.
+3. **3D for programs**: register with the DDK's Intel 3D class; the i915
+   interface (`api/gpu_i915.rs`) answers for Gen12 (topology, MOCS, the
+   engines); Mesa's iris and anv for it. Gears and vkcube in windows.
+4. **Clock and power**: the clock governor, RC6.
+5. **Display**: the firmware's picture stays until then. Plane flips and
+   the cursor first, then modes, and the Zenbook's lower screen.
+
+Several GPUs at once in one machine come after stage 3.
 
 ## Open questions
 

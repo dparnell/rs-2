@@ -550,6 +550,13 @@ pub fn start_aps() {
         (dst.add(off(core::ptr::addr_of!(tr_cr3)) as usize) as *mut u64).write_unaligned(pml4);
         (dst.add(off(core::ptr::addr_of!(tr_entry)) as usize) as *mut u64).write_unaligned(ap_main as *const () as u64);
     }
+    if has_tsc_adjust() {
+        TSC_ADJUST.store(arch::rdmsr_safe(MSR_TSC_ADJUST).unwrap_or(0), Ordering::Relaxed);
+    }
+    AP_ADJUST.store(TSC_ADJUST.load(Ordering::Relaxed), Ordering::Relaxed);
+    // Processors whose offset differed, by how much at most, and those
+    // whose counter still reads a time outside their start.
+    let (mut offset, mut most, mut apart) = (0, 0i64, 0);
     let mut started = 0;
     for (n, &apic) in ids.iter().enumerate() {
         let index = n + 1;
@@ -565,6 +572,7 @@ pub fn start_aps() {
             (dst.add(off(core::ptr::addr_of!(tr_arg)) as usize) as *mut u64).write_unaligned(c as *const PerCpu as u64);
         }
         // INIT, then two STARTUPs (the vector is the page number).
+        let t0 = arch::rdtsc();
         crate::apic::send_init(apic);
         delay_ms(10);
         for _ in 0..2 {
@@ -581,15 +589,61 @@ pub fn start_aps() {
         }
         if c.online.load(Ordering::Acquire) {
             started += 1;
+            let d = AP_ADJUST.load(Ordering::Relaxed).wrapping_sub(TSC_ADJUST.load(Ordering::Relaxed)) as i64;
+            if d != 0 {
+                offset += 1;
+                if d.unsigned_abs() > most.unsigned_abs() {
+                    most = d;
+                }
+            }
+            if !(t0..=arch::rdtsc()).contains(&AP_TSC.load(Ordering::Relaxed)) {
+                apart += 1;
+            }
         } else {
             crate::println!("smp: processor {apic} did not start");
         }
     }
     crate::println!("smp: {} processor(s) online", started + 1);
+    if offset != 0 {
+        crate::println!("smp: {offset} time-stamp counter(s) had an offset of their own (up to {most}); now the first processor's");
+    }
+    if apart != 0 {
+        crate::println!("smp: {apart} time-stamp counter(s) do not agree with the first processor's");
+    }
 }
 
 fn cmdline_has(w: &str) -> bool {
     crate::boot_info().cmdline().split_whitespace().any(|x| x.eq_ignore_ascii_case(w))
+}
+
+/// The offset a processor adds to its time-stamp counter.
+const MSR_TSC_ADJUST: u32 = 0x3b;
+/// The BSP's offset.
+static TSC_ADJUST: AtomicU64 = AtomicU64::new(0);
+/// What the AP that started last found in its own, and its counter after
+/// taking the BSP's.
+static AP_ADJUST: AtomicU64 = AtomicU64::new(0);
+static AP_TSC: AtomicU64 = AtomicU64::new(0);
+
+fn has_tsc_adjust() -> bool {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx & 1 << 1 != 0
+}
+
+/// Every processor's time-stamp counter has to read the same: time is
+/// taken from whichever one a thread runs on. Some firmware leaves them
+/// with offsets of their own (0.3 s apart on a Zenbook with a Raptor Lake
+/// processor), so each AP takes the BSP's.
+fn tsc_like_bsp() {
+    if has_tsc_adjust() {
+        let bsp = TSC_ADJUST.load(Ordering::Relaxed);
+        let own = arch::rdmsr_safe(MSR_TSC_ADJUST).unwrap_or(bsp);
+        AP_ADJUST.store(own, Ordering::Relaxed);
+        if own != bsp {
+            arch::wrmsr_safe(MSR_TSC_ADJUST, bsp);
+        }
+    }
+    AP_TSC.store(arch::rdtsc(), Ordering::Relaxed);
 }
 
 /// First Rust code on an AP (from the trampoline, on its own stack).
@@ -608,6 +662,7 @@ extern "C" fn ap_main(c: &'static PerCpu) -> ! {
     }
     arch::init_fpu();
     unsafe { arch::wrmsr(MSR_PAT, PAT.load(Ordering::Relaxed)) };
+    tsc_like_bsp();
     crate::apic::init_ap();
     let idle = Thread::new_idle();
     *c.idle() = Some(idle.clone());
