@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 4;
+pub const DDK_MINOR: u16 = 5;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -1199,6 +1199,36 @@ pub struct AcpiDevice {
     pub _reserved: [u8; 2],
 }
 
+/// A HID device on an I2C bus ([`sig::ddk_acpi_i2c_hid`], DDK 2.5), as ACPI
+/// describes it and its controller.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct I2cHidInfo {
+    /// The controller's registers; 0: it is the PCI function below.
+    pub mmio: u64,
+    pub bus: u8,
+    pub dev: u8,
+    pub func: u8,
+    pub _reserved: u8,
+    /// Bits a second.
+    pub speed: u32,
+    /// The device's address on the bus.
+    pub addr: u16,
+    /// The register of its HID descriptor.
+    pub desc_reg: u16,
+    /// The pin of its interrupt; 0xffff: not a GPIO.
+    pub gpio: u16,
+    /// The bus's timing for `speed`, in the controller's clock cycles, where
+    /// the firmware gives it (else 0).
+    pub high: u16,
+    pub low: u16,
+    pub _reserved2: u16,
+    pub sda_hold: u32,
+    /// _HID of the device and of its controller, ended by a zero byte.
+    pub hid: [u8; 16],
+    pub controller: [u8; 16],
+}
+
 /// A character device a module serves (DDK 1.8): `\DEV\NAME`, which
 /// programs open with DosOpen and drive with DosDevIOCtl
 /// ([`sig::ddk_chardev_register`]). Calls come from the program's thread
@@ -1489,6 +1519,9 @@ api! {
     /// DDK 2.1. The `index`-th present device in the ACPI namespace whose
     /// _HID is `hid` ("PNP0400"), with its resources.
     fn ddk_acpi_device(hid: *const u8, hid_len: usize, index: u32, out: *mut AcpiDevice) -> bool;
+    /// DDK 2.5. The `index`-th HID device on an I2C bus: 1, and `out` is
+    /// filled in; 0, there is none; -1, ACPI is not that far yet (ask again).
+    fn ddk_acpi_i2c_hid(index: u32, out: *mut I2cHidInfo) -> i32;
     /// DDK 2.1. Take ISA interrupt level `level` (1-15, not 2): false if
     /// the kernel uses it. Modules may share a level.
     fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usize) -> bool;
@@ -1566,6 +1599,7 @@ mod tests {
         assert_eq!(size_of::<ParportWrite>(), 8);
         assert_eq!(size_of::<ParportOps>(), 8 * 8);
         assert_eq!(size_of::<AcpiDevice>(), 20);
+        assert_eq!(size_of::<I2cHidInfo>(), 64);
     }
 
     #[test]

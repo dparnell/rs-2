@@ -7,6 +7,7 @@
 //! KMOD LOAD /P path [args]     load it into a process of its own
 //!                              (docs/DRIVER-PROCESSES.md)
 //! KMOD UNLOAD file             unload one ("KMOD UNLOAD PCNET.KMD")
+//! KMOD LOG [lines]             the kernel's log (the last lines of it)
 //! KMOD SET                     where each runs, and from the next start on
 //! KMOD SET file PROCESS|KERNEL where it is to run from the next start on
 //! ```
@@ -31,6 +32,8 @@ unsafe extern "C" {
     fn Rs2ModQueryChoices(buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
     #[link_name = "RS2API.805"]
     fn Rs2ModSetChoice(file: *const u8, process: u32, msg: *mut u8, cb: u32) -> u32;
+    #[link_name = "RS2API.806"]
+    fn Rs2QueryKernelLog(buf: *mut u8, cb: u32) -> u32;
 }
 
 fn sz(s: &str) -> Vec<u8> {
@@ -99,6 +102,22 @@ fn list() -> u32 {
     0
 }
 
+/// KMOD LOG: the end of the kernel's log, or all it still has.
+fn log(lines: Option<usize>) -> u32 {
+    let mut buf = alloc::vec![0u8; 256 * 1024];
+    let n = unsafe { Rs2QueryKernelLog(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let b = &buf[..n.min(buf.len())];
+    let mut from = 0;
+    if let Some(lines) = lines {
+        let ends = b.iter().enumerate().rev().filter(|(i, c)| **c == b'\n' && i + 1 < b.len());
+        from = ends.map(|(i, _)| i + 1).nth(lines.saturating_sub(1)).unwrap_or(0);
+    }
+    for l in b[from..].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        outln(&l.iter().filter(|&&c| c >= b' ').map(|&c| c as char).collect::<String>());
+    }
+    0
+}
+
 fn main(s: &os2::Startup) -> u32 {
     let mut a = args(s);
     let process = a.len() >= 3 && a[0].eq_ignore_ascii_case("LOAD") && a[1].eq_ignore_ascii_case("/P");
@@ -128,6 +147,8 @@ fn main(s: &os2::Startup) -> u32 {
             }
             rc
         }
+        Some("LOG") if a.len() == 1 => log(None),
+        Some("LOG") if a.len() == 2 && a[1].parse::<usize>().is_ok() => log(a[1].parse().ok()),
         Some("SET") if a.len() == 1 => choices(),
         Some("SET") if a.len() == 3 && matches!(a[2].to_ascii_uppercase().as_str(), "PROCESS" | "KERNEL") => {
             let process = a[2].eq_ignore_ascii_case("PROCESS");
@@ -140,7 +161,7 @@ fn main(s: &os2::Startup) -> u32 {
             rc
         }
         _ => {
-            eprint("Usage: KMOD [LOAD [/P] path [arguments] | UNLOAD file |\r\n             SET [file PROCESS | KERNEL]]\r\n");
+            eprint("Usage: KMOD [LOAD [/P] path [arguments] | UNLOAD file |\r\n             LOG [lines] | SET [file PROCESS | KERNEL]]\r\n");
             1
         }
     }

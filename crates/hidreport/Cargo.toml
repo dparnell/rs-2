@@ -1,0 +1,9 @@
+[package]
+name = "hidreport"
+description = "no_std: HID report descriptors: the mouse and the keyboard in them, and their reports"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

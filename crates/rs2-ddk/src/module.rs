@@ -438,7 +438,20 @@ pub mod irq {
 
 /// The ACPI namespace (DDK 2.1).
 pub mod acpi {
-    use crate::{sys, AcpiDevice};
+    use crate::{sys, AcpiDevice, I2cHidInfo};
+
+    /// DDK 2.5. The `index`-th HID device on an I2C bus (a touchpad, a touch
+    /// screen); waits until ACPI knows. Threads only.
+    pub fn i2c_hid(index: u32) -> Option<I2cHidInfo> {
+        let mut out = I2cHidInfo::default();
+        loop {
+            match unsafe { sys::ddk_acpi_i2c_hid(index, &mut out) } {
+                1 => return Some(out),
+                -1 if !super::thread::stopping() => super::time::sleep_ms(50),
+                _ => return None,
+            }
+        }
+    }
 
     /// The `index`-th present device whose _HID is `hid`, with the I/O
     /// ranges and interrupt of its current resources.

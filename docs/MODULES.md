@@ -1220,6 +1220,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks |
+| Touchpads on I2C buses (HID over I2C) | `I2CHID.KMD` | The input class, and DDK 2.5's list of such devices ([I2C touchpads](#i2c-touchpads)) |
 | USB Ethernet (CDC ECM, NCM) | `USBNET.KMD` | The USB driver class of DDK 2.1 ([USB drivers](#usb-drivers)); xHCI runs its transfers |
 | Parallel ports | `PARPORT.KMD` | The parallel port class of DDK 2.1 ([Parallel ports](#parallel-ports)); the kernel keeps LPT1-LPT3, their IOCtls and the spooler |
 | virtio (block, SCSI) | built in | Boot disks ([What stays built in](#what-stays-built-in)) |
@@ -1277,3 +1278,28 @@ The drivers it would bring are almost all for hardware rs2's own drivers
 cover better, or that no longer exists (ISA sound cards, Token Ring, old SCSI
 adapters). If one specific driver is ever needed, the right move is a native
 module for that hardware, written by studying the IBM binary in Ghidra.
+
+## I2C touchpads
+
+Most laptops' touchpads (and some touch screens) are HID devices on an I2C bus
+of the chipset. ACPI lists them as `PNP0C50`. `I2CHID.KMD` drives the
+touchpads, on the controllers Intel and AMD use (Synopsys DesignWare):
+
+- DDK 2.5 adds one export, `ddk_acpi_i2c_hid` (`rs2_ddk::acpi::i2c_hid`). The
+  kernel's `acpi` thread runs the AML: it finds the devices that are there
+  (`_STA`), their address and controller (`_CRS`), the register of the HID
+  descriptor (`_DSM`), the bus's timing (`FMCN`, `SSCN`), and gives device and
+  controller power (`_PR0`, `_PS0`). The log has one line for each
+  (`acpi: ...: HID on ...`).
+- `crates/i2chid` is the protocol and the controller, tested on the host
+  against a simulated controller with a device; `crates/hidreport`, which the
+  xHCI driver uses too, reads the reports.
+- A touchpad sends mouse reports until it is switched to its touchpad mode,
+  which is not done: pointer, buttons, and a wheel if its mouse has one.
+- No interrupts: they arrive at a GPIO controller, for which there is no
+  driver. A thread asks each device every 8 ms, every 20 ms when still.
+- `KMOD UNLOAD I2CHID.KMD` and `KMOD LOAD I2CHID.KMD log` write the report
+  descriptor and the first 200 reports to the log (`KMOD LOG`).
+
+QEMU has no such controller. There, only the ACPI part was run, with a table of
+its own (`-acpitable`) that describes a touchpad.

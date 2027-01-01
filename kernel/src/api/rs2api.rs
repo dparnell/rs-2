@@ -206,6 +206,15 @@ pub fn rs2_query_thread_report(c: &mut Ctx) -> u32 {
     n as u32
 }
 
+/// Rs2QueryKernelLog(pBuf, cbBuf) (806): the end of the kernel's log; the
+/// bytes written.
+pub fn rs2_query_kernel_log(c: &mut Ctx) -> u32 {
+    let (buf, cb) = (c.arg(0), c.arg(1) as usize);
+    let mut v = alloc::vec![0u8; cb.min(crate::klog::SIZE)];
+    let n = crate::klog::tail(&mut v);
+    if c.write(buf, &v[..n]) { n as u32 } else { 0 }
+}
+
 /// Rs2DebugTrace(psz): a line on the serial port (debugging aid for rs2's
 /// own DLLs).
 pub fn rs2_debug_trace(c: &mut Ctx) -> u32 {

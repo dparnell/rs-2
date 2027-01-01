@@ -152,6 +152,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hidreport"
+version = "0.1.0"
+
+[[package]]
 name = "hostfuzz"
 version = "0.1.0"
 dependencies = [
@@ -174,6 +178,10 @@ dependencies = [
 
 [[package]]
 name = "hpfs"
+version = "0.1.0"
+
+[[package]]
+name = "i2chid"
 version = "0.1.0"
 
 [[package]]
@@ -426,7 +434,9 @@ dependencies = [
  "ext4",
  "fat",
  "fuse",
+ "hidreport",
  "hpfs",
+ "i2chid",
  "jfs",
  "keychain",
  "linux",

@@ -306,6 +306,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 802) => super::kmodapi::unload,
         (8, 803) => super::kmodapi::load_process,
         (8, 804) => super::kmodapi::choices,
+        (8, 806) => super::rs2api::rs2_query_kernel_log,
         (8, 805) => super::kmodapi::choose,
         (8, 810..=rs2_ddk::process::ORD_LAST) => return crate::drvproc::api(ordinal),
         (8, smb::remote::ord::SERVE..=smb::remote::ord::LAST) => return crate::fs::redirproc::api(ordinal),

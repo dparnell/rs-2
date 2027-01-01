@@ -104,11 +104,15 @@ pub fn status() -> Option<Status> {
 }
 
 pub fn start(cmdline: &str) {
+    // (Nobody is to wait for what will not come.)
+    let none = || *I2C_HID.lock() = Some(Vec::new());
     if cmdline.split_whitespace().any(|w| w == "noaml") {
         crate::println!("acpi: AML interpreter off (noaml)");
+        none();
         return;
     }
     if crate::acpi::info().is_none_or(|i| i.aml.is_empty()) {
+        none();
         return;
     }
     crate::task::kthread::spawn("acpi", run);
@@ -456,6 +460,95 @@ fn read_state(it: &mut Aml, b: &mut Battery) {
     }
 }
 
+/// The HID devices on I2C buses; None: not looked for yet.
+static I2C_HID: SpinLock<Option<Vec<rs2_ddk::I2cHidInfo>>> = SpinLock::new(None);
+
+pub fn i2c_hid() -> Option<Vec<rs2_ddk::I2cHidInfo>> {
+    I2C_HID.lock().clone()
+}
+
+/// Full power for `dev`: the power resources of its `_PR0`, then `_PS0`.
+fn power_up(it: &mut Aml, dev: &str) {
+    let needs = format!("{dev}._PR0");
+    if it.exists(&needs) {
+        for r in it.eval(&needs, vec![]).ok().and_then(|o| o.elements()).unwrap_or_default() {
+            if let Obj::NameRef(p) = r {
+                if let Err(e) = it.eval(&format!("{p}._ON"), vec![]) {
+                    crate::println!("acpi: {p}._ON: {e:?}");
+                }
+            }
+        }
+    }
+    let on = format!("{dev}._PS0");
+    if it.exists(&on) {
+        if let Err(e) = it.eval(&on, vec![]) {
+            crate::println!("acpi: {on}: {e:?}");
+        }
+    }
+}
+
+/// Find the touchpads and touch screens on I2C buses (`PNP0C50`), and switch
+/// them and their controllers on.
+fn find_i2c_hid(it: &mut Aml) -> Vec<rs2_ddk::I2cHidInfo> {
+    let mut all = Vec::new();
+    for dev in it.find_devices("PNP0C50") {
+        // (A laptop's tables list every touchpad it may have been built with.)
+        if it.sta(&dev) & 1 == 0 {
+            continue;
+        }
+        let crs = it.eval(&format!("{dev}._CRS"), vec![]).ok().and_then(|o| o.bytes()).unwrap_or_default();
+        let res = i2chid::acpi::resources(&crs);
+        let Some(bus) = i2chid::acpi::path(&res.controller, &dev, |p| it.exists(p)) else {
+            crate::println!("acpi: {dev}: no I2C bus ({:?}, {} bytes of _CRS)", res.controller, crs.len());
+            continue;
+        };
+        let args = vec![Obj::buffer(i2chid::acpi::DSM.to_vec()), Obj::Int(1), Obj::Int(1), Obj::package(vec![])];
+        let desc_reg = match it.eval(&format!("{dev}._DSM"), args) {
+            Ok(Obj::Int(r)) => r as u16,
+            r => {
+                crate::println!("acpi: {dev}._DSM: {r:?}");
+                continue;
+            }
+        };
+        let mut d = rs2_ddk::I2cHidInfo { speed: res.speed, addr: res.addr, desc_reg, gpio: res.gpio.unwrap_or(0xffff), ..Default::default() };
+        let crs = it.eval(&format!("{bus}._CRS"), vec![]).ok().and_then(|o| o.bytes()).unwrap_or_default();
+        let adr = it.exists(&format!("{bus}._ADR")).then(|| it.eval_int(&format!("{bus}._ADR"), vec![]).ok()).flatten();
+        if let Some(&(base, _)) = i2chid::acpi::resources(&crs).memory.first().filter(|_| adr.is_none()) {
+            d.mmio = base;
+        } else if let (Some(adr), Some(n)) = (adr, bus.rsplit_once('.').and_then(|(up, _)| bus_below(it, up, &mut BTreeMap::new()))) {
+            (d.bus, d.dev, d.func) = (n, (adr >> 16) as u8 & 31, adr as u8 & 7);
+        } else {
+            crate::println!("acpi: {dev}: {bus} is neither a PCI function nor has registers");
+            continue;
+        }
+        // The controller's timing: a package of high, low and hold.
+        let timing = format!("{bus}.{}", if res.speed > 100_000 { "FMCN" } else { "SSCN" });
+        if it.exists(&timing) {
+            let v: Vec<u64> = it.eval(&timing, vec![]).ok().and_then(|o| o.elements()).unwrap_or_default().iter().filter_map(Obj::int).collect();
+            if let [high, low, hold] = v[..] {
+                (d.high, d.low, d.sda_hold) = (high as u16, low as u16, hold as u32);
+            }
+        }
+        let text = |s: Option<String>| {
+            let mut b = [0u8; 16];
+            let s = s.unwrap_or_default();
+            let n = s.len().min(15);
+            b[..n].copy_from_slice(&s.as_bytes()[..n]);
+            b
+        };
+        d.hid = text(it.ids(&dev).into_iter().next());
+        d.controller = text(it.ids(&bus).into_iter().next());
+        power_up(it, &bus);
+        power_up(it, &dev);
+        crate::println!(
+            "acpi: {dev}: HID on {bus} (pci {:02x}:{:02x}.{}, registers {:#x}), address {:#x}, {} bit/s, descriptor {desc_reg:#x}, pin {:#x}, timing {}/{}/{}",
+            d.bus, d.dev, d.func, d.mmio, d.addr, d.speed, d.gpio, d.high, d.low, d.sda_hold
+        );
+        all.push(d);
+    }
+    all
+}
+
 fn run() {
     let Some(info) = crate::acpi::info() else { return };
     let t0 = crate::rtc::mono_ms();
@@ -486,6 +579,8 @@ fn run() {
         adapters.len(),
         crate::rtc::mono_ms() - t0
     );
+    let found = find_i2c_hid(&mut it);
+    *I2C_HID.lock() = Some(found);
     if bats.is_empty() && adapters.is_empty() && ec.is_none() {
         return;
     }

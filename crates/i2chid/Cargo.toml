@@ -1,0 +1,9 @@
+[package]
+name = "i2chid"
+description = "no_std: HID over I2C (touchpads of laptops) on Synopsys DesignWare I2C controllers"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

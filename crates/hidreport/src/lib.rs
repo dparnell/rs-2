@@ -10,6 +10,10 @@
 //! ID, so it is no boot keyboard either. Tablets (QEMU's usb-tablet, KVM switches) are mice with absolute
 //! X and Y.
 
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
 use alloc::vec::Vec;
 
 /// One field of an input report.

@@ -3,7 +3,7 @@
 pub mod ahci;
 pub mod floppy;
 pub mod hid;
-pub mod hidreport;
+pub use ::hidreport;
 pub mod hotplug;
 pub mod hub;
 pub mod ide;

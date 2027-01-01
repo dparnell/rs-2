@@ -125,6 +125,7 @@ exports! {
     ddk_may_sleep,
     ddk_thread_interrupted,
     ddk_input_touch,
+    ddk_acpi_i2c_hid,
 }
 
 /// The address of export `name`, for the module loader.
@@ -1619,6 +1620,17 @@ unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out
         unsafe { *out = d };
     }
     true
+}
+
+unsafe extern "C" fn ddk_acpi_i2c_hid(index: u32, out: *mut rs2_ddk::I2cHidInfo) -> i32 {
+    let Some(all) = crate::acpipm::i2c_hid() else { return -1 };
+    match all.get(index as usize) {
+        Some(d) if !out.is_null() => {
+            unsafe { *out = *d };
+            1
+        }
+        _ => 0,
+    }
 }
 
 /// The `index`-th present ACPI device `hid`: its ports and interrupt.
