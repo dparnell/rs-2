@@ -128,6 +128,7 @@ exports! {
     ddk_input_pointer_screen,
     ddk_acpi_second_screen,
     ddk_probe_later,
+    ddk_acpi_try,
     ddk_acpi_i2c_hid,
 }
 
@@ -928,11 +929,27 @@ pub mod display {
         .unwrap_or(false)
     }
 
+    /// Whether the kernel's map of memory holds `fb` up to `end`. What lies
+    /// beyond the firmware's own framebuffer, which may be one screen and
+    /// no more, is made write-combining as that was.
+    fn reached(fb: &rs2_ddk::Framebuffer, end: u64) -> bool {
+        let known = crate::screen::framebuffer().map_or(0, |f| f.base + f.size);
+        if end <= known.max(4 << 30) {
+            return true;
+        }
+        if !crate::mm::paging::direct_mapped(fb.base, end - fb.base) {
+            return false;
+        }
+        if fb.base < known && !crate::boot_info().cmdline().split_whitespace().any(|w| w == "nowc") {
+            crate::mm::paging::write_combine_more(known, end - known);
+        }
+        true
+    }
+
     /// The screens draw into `fb`, `w` x `h`, from now on.
     fn move_to(w: u32, h: u32, fb: rs2_ddk::Framebuffer) -> bool {
-        let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
         let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
-        if (fb.width, fb.height) != (w, h) || fb.stride < w || end > top || end > fb.base + fb.size || fb.format > 1 {
+        if (fb.width, fb.height) != (w, h) || fb.stride < w || !reached(&fb, end) || end > fb.base + fb.size || fb.format > 1 {
             crate::println!("ddk: display: the module's framebuffer for {w}x{h} is not usable ({fb:?})");
             return false;
         }
@@ -1043,9 +1060,8 @@ pub mod display {
         if DISPLAY.lock().is_some() {
             return false;
         }
-        let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
         let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
-        if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || end > top || end > fb.base + fb.size || fb.format > 1 {
+        if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || !reached(fb, end) || end > fb.base + fb.size || fb.format > 1 {
             crate::println!("ddk: display_framebuffer: not usable ({fb:?})");
             return false;
         }
@@ -1686,6 +1702,10 @@ extern "C" fn ddk_probe_later() -> bool {
         PROBE_LATER.store(true, Ordering::Release);
     }
     early
+}
+
+unsafe extern "C" fn ddk_acpi_try(line: *const u8, len: usize) {
+    crate::acpipm::try_later(unsafe { text(line, len) });
 }
 
 extern "C" fn ddk_acpi_second_screen(on: bool) {

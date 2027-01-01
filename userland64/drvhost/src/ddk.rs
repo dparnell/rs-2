@@ -39,7 +39,7 @@ exports! {
     ddk_file_read, ddk_wlan_register, ddk_wlan_kick, ddk_wlan_log, ddk_display_framebuffer, ddk_chardev_register,
     ddk_entropy_register, ddk_gpu3d_register, ddk_gpu3d_signal, ddk_display_host_size_changed, ddk_usb_register,
     ddk_usb_control, ddk_usb_start, ddk_usb_send, ddk_usb_recv, ddk_parport_register, ddk_acpi_device, ddk_isa_irq_setup,
-    ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch, ddk_input_pointer_screen, ddk_acpi_second_screen, ddk_probe_later, ddk_acpi_i2c_hid,
+    ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch, ddk_input_pointer_screen, ddk_acpi_second_screen, ddk_probe_later, ddk_acpi_try, ddk_acpi_i2c_hid,
 }
 
 /// Not in a driver process yet.
@@ -185,6 +185,9 @@ unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usiz
 
 /// (Display drivers with a second panel run in the kernel only.)
 extern "C" fn ddk_acpi_second_screen(_on: bool) {}
+
+/// (Only for modules in the kernel.)
+extern "C" fn ddk_acpi_try(_line: *const u8, _len: usize) {}
 
 /// (A process's driver starts when threads run.)
 extern "C" fn ddk_probe_later() -> bool {

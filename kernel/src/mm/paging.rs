@@ -294,6 +294,33 @@ pub fn write_combine(phys: u64, size: u64) {
     }
 }
 
+/// Whether the physical map has all of `phys..phys + size`.
+pub fn direct_mapped(phys: u64, size: u64) -> bool {
+    let root = kernel_root();
+    (phys >> 21..=(phys + size.max(1) - 1) >> 21).all(|m| {
+        let va = bootinfo::PHYS_MAP_BASE + (m << 21);
+        let mut t = root;
+        for level in [3, 2, 1] {
+            let e = table(t)[idx(va, level)];
+            if e & PRESENT == 0 {
+                return false;
+            }
+            if e & HUGE != 0 {
+                return true;
+            }
+            t = e & ADDR_MASK;
+        }
+        true
+    })
+}
+
+/// [`write_combine`] when the other processors run: they forget what they
+/// remember of it too.
+pub fn write_combine_more(phys: u64, size: u64) {
+    write_combine(phys, size);
+    crate::smp::tlb_shootdown(!0);
+}
+
 /// Every translation this processor remembers, the global ones too.
 unsafe fn flush_all() {
     let cr4: u64;

@@ -453,6 +453,12 @@ pub mod acpi {
         }
     }
 
+    /// DDK 2.6. For writing a driver: call `PATH[,argument...]` and log what
+    /// it returns (see `ddk_acpi_try`). Does not wait.
+    pub fn try_method(line: &str) {
+        unsafe { sys::ddk_acpi_try(line.as_ptr(), line.len()) }
+    }
+
     /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
     /// built-in screen on or off. Does not wait.
     pub fn second_screen(on: bool) {

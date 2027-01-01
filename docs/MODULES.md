@@ -1361,6 +1361,9 @@ DDK 2.6 adds what that needs, for screens one above the other:
 - `ddk_acpi_second_screen` (`rs2_ddk::acpi::second_screen`): the light and the
   power of the second screen, where the firmware has them (ASUS). Without
   them the panel is not on its port.
+- `ddk_acpi_try` (`rs2_ddk::acpi::try_method`): calls an ACPI method and logs
+  what it returns, for writing drivers. `ACPITRY.KMD` (`modules/acpitry`, not
+  on the live image) does it from a command line, and reads device registers.
 - `ddk_probe_later` (`rs2_ddk::kernel::probe_later`): a boot module's probe
   runs with the clock standing still and nothing able to sleep. One that
   needs them asks for a second call, before PM and the network start.

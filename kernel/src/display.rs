@@ -548,6 +548,11 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     }
     let set = module::set_mode;
     if !set(width, height) {
+        // (The driver may have switched, and cleared the picture, before
+        // that could not be used.)
+        if module::present() && set(old.width, old.height) && DISPLAY.get().is_some() {
+            mode_changed(old.width, old.height);
+        }
         return false;
     }
     if DISPLAY.get().is_some() {

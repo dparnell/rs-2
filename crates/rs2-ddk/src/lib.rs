@@ -1576,6 +1576,11 @@ api! {
     /// and is called again when they do, before PM and the network start.
     /// False: they run already, go ahead.
     fn ddk_probe_later() -> bool;
+    /// DDK 2.6. For writing a driver: have the ACPI thread call a method,
+    /// `PATH[,argument...]` (a number, or a buffer of 32-bit numbers,
+    /// `[1;2;3]`; `NAME*` lists the objects with NAME in their path), and
+    /// log what it returns. Does not wait.
+    fn ddk_acpi_try(line: *const u8, len: usize);
     /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
     /// built-in screen on or off, where that is its business (ASUS); done
     /// within a second, by the ACPI thread. Does not wait.

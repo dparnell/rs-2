@@ -627,6 +627,63 @@ fn find_i2c_hid(it: &mut Aml) -> Vec<rs2_ddk::I2cHidInfo> {
     all
 }
 
+/// Methods to call for somebody who writes a driver ([`try_later`]).
+static TRIES: SpinLock<Vec<String>> = SpinLock::new(Vec::new());
+
+/// Have the ACPI thread evaluate `line`, `PATH[,argument...]`, and log what
+/// comes back: an argument is a number, or a buffer of 32-bit numbers,
+/// `[1;2;3]`.
+pub fn try_later(line: &str) {
+    TRIES.lock().push(String::from(line));
+}
+
+fn try_now(it: &mut Aml, line: &str) {
+    let number = |s: &str| s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u64::from_str_radix(h, 16).ok());
+    let mut parts = line.split(',');
+    let path = parts.next().unwrap_or("");
+    let mut args = Vec::new();
+    for p in parts {
+        let arg = match p.strip_prefix('[').and_then(|p| p.strip_suffix(']')) {
+            Some(list) => list.split(';').map(number).collect::<Option<Vec<u64>>>().map(|v| Obj::buffer(v.iter().flat_map(|&x| (x as u32).to_le_bytes()).collect())),
+            None => number(p).map(Obj::Int),
+        };
+        let Some(arg) = arg else {
+            crate::println!("acpi: {line}: {p} is not a number");
+            return;
+        };
+        args.push(arg);
+    }
+    fn show(o: &Obj, out: &mut String) {
+        if let Some(v) = o.int() {
+            out.push_str(&format!("{v:#x}"));
+        } else if let Some(b) = o.bytes() {
+            out.push_str(&format!("{b:02x?}"));
+        } else if let Obj::NameRef(p) = o {
+            out.push_str(p);
+        } else if let Some(v) = o.elements() {
+            out.push('{');
+            for e in &v {
+                show(e, out);
+                out.push(' ');
+            }
+            out.push('}');
+        } else {
+            out.push_str(&o.text().unwrap_or_else(|| String::from("something else")));
+        }
+    }
+    if path.ends_with('*') {
+        let all: Vec<String> = it.paths().map(|(p, _)| p.clone()).filter(|p| p.contains(path.trim_end_matches('*'))).take(200).collect();
+        crate::println!("acpi: {line}: {}", all.join(" "));
+        return;
+    }
+    let mut out = String::new();
+    match it.eval(path, args) {
+        Ok(o) => show(&o, &mut out),
+        Err(e) => out = format!("{e:?}"),
+    }
+    crate::println!("acpi: {line} = {out}");
+}
+
 /// What was asked of the second screen's light: 0 nothing, 1 off, 2 on.
 static SECOND_SCREEN: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
@@ -753,6 +810,10 @@ fn run() {
         match (SECOND_SCREEN.swap(0, core::sync::atomic::Ordering::Acquire), &asus) {
             (0, _) | (_, None) => {}
             (v, Some(a)) => a.light(&mut it, v == 2),
+        }
+        let tries = core::mem::take(&mut *TRIES.lock());
+        for t in &tries {
+            try_now(&mut it, t);
         }
         for (path, v) in it.take_notifications() {
             if bats.iter().any(|b| b.path == path) || adapters.contains(&path) {
