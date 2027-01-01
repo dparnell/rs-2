@@ -200,7 +200,7 @@ pub fn find(m: Mmio) -> Option<(u32, u32)> {
 static OFF_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a panel holds the hot plug line.
-fn plugged(m: &Mmio) -> bool {
+pub fn plugged(m: &Mmio) -> bool {
     m.r(HOTPLUG) & 1 << 17 != 0
 }
 
@@ -213,13 +213,23 @@ fn powered(m: &Mmio) -> bool {
     while os::uptime_ms() < OFF_AT.load(Ordering::Relaxed) + 1500 {
         os::sleep_ms(10);
     }
-    for _ in 0..300 {
-        if plugged(m) {
-            return true;
+    let wait = |ms: u64| {
+        let t0 = os::uptime_ms();
+        while !plugged(m) && os::uptime_ms() - t0 < ms {
+            os::sleep_ms(10);
         }
-        os::sleep_ms(10);
+        plugged(m)
+    };
+    if wait(1500) {
+        return true;
     }
-    false
+    // One that turned itself off (a bad signal does that) is still on to
+    // the firmware: off and on again.
+    crate::println!("xegfx: lower screen: no sign of the panel; its power off and on");
+    rs2_ddk::acpi::second_screen(false);
+    os::sleep_ms(1500);
+    rs2_ddk::acpi::second_screen(true);
+    wait(3000)
 }
 
 /// Light it; its plane shows nothing yet.
@@ -394,4 +404,10 @@ pub fn test(draw: &mut dyn FnMut(bool), say: &mut dyn FnMut(bool, core::fmt::Arg
     let want = t.khz as u64 * 1000 / (t.h[3] * t.v[3]) as u64;
     say(ok && (frames * 1000 / ms).abs_diff(want) <= 3, format_args!("the lower screen: {} frames a second, its link {s:x?}, errors {errors:x?}", frames * 1000 / ms));
     say(black[0] == black[1] && bars != black[0] && sink1 != sink0 && under == (0, 0), format_args!("its picture: black {black:x?}, bars {bars:#x}; in the panel {sink0:x?}, {sink1:x?}; underruns {under:x?}"));
+}
+
+/// The link as the panel sees it: lanes, alignment, sink.
+pub fn state() -> Option<Vec<u8>> {
+    let m = LOWER.lock().as_ref().map(|l| l.m)?;
+    dp::read(&m, PORT, 0x200, 6).ok()
 }

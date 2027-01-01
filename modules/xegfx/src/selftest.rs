@@ -636,3 +636,55 @@ pub fn show() {
     }
     println!("xegfx: colour bars on the lower screen");
 }
+
+/// `/STRESS`: after [`show`], the lower screen is watched while nothing
+/// moves, with a cursor standing on it, and with one that moves; the log
+/// has the moment its data runs out or its panel goes.
+pub fn stress() {
+    let (Some((_, w, tall, _)), Some(m)) = (kms::picture(), crate::regs()) else { return };
+    let Some(h) = rs2_ddk::display::Display::main_rows(&kms::Display) else { return };
+    let white = alloc::vec![0xffff_ffffu32; 200 * 200];
+    kms::Display.define_cursor(32, 32, 0, 0, &white);
+    for (name, seconds) in [("nothing", 2), ("a still cursor", 2), ("a moving cursor", 10), ("one across both", 10), ("one over the edges", 8), ("one that jumps between them", 6), ("one of changing shape", 6)] {
+        (kms::underruns(&m, 0), kms::underruns(&m, 1));
+        let (t0, f0) = (os::uptime_ms(), m.r(kms::FRAMES + 0x1000));
+        let (mut ran_dry, mut gone, mut n, mut times) = (None, None, 0u32, 0);
+        while os::uptime_ms() - t0 < seconds * 1000 && !rs2_ddk::thread::stopping() {
+            let at = os::uptime_ms() - t0;
+            n += 1;
+            match name {
+                "nothing" => kms::Display.move_cursor(0, 0, false),
+                "a still cursor" => kms::Display.move_cursor(w / 2, h + 300, true),
+                "a moving cursor" => kms::Display.move_cursor(n * 7 % (w - 32), h + n * 3 % (tall - h - 32), true),
+                "one that jumps between them" => {
+                    kms::Display.move_cursor(n * 7 % (w - 32), if n % 2 == 0 { h + n * 3 % (tall - h - 32) } else { n * 3 % h }, true)
+                }
+                "one of changing shape" => {
+                    let side = [32, 48, 100, 200][(n / 8 % 4) as usize];
+                    if n % 8 == 0 {
+                        kms::Display.define_cursor(side, side, side / 2, side / 2, &white);
+                    }
+                    kms::Display.move_cursor(n * 7 % (w - 32), h - 200 + n * 3 % 600, true)
+                }
+                "one across both" => kms::Display.move_cursor(n * 7 % (w - 32), h - 200 + n % 400, true),
+                _ => kms::Display.move_cursor(w - 100 + n % 100, tall - 1 - n / 100 % 80, true),
+            }
+            let under = (kms::underruns(&m, 0), kms::underruns(&m, 1));
+            times += (under != (0, 0)) as u32;
+            if under != (0, 0) && ran_dry.is_none() {
+                ran_dry = Some((at, under));
+            }
+            if !crate::lower::plugged(&m) && gone.is_none() {
+                gone = Some(at);
+            }
+            os::sleep_ms(1);
+        }
+        let frames = m.r(kms::FRAMES + 0x1000).wrapping_sub(f0) as u64 * 1000 / (os::uptime_ms() - t0).max(1);
+        println!("xegfx: stress: {name}: {n} moves, {frames} frames a second; out of data {times} times, first {ran_dry:x?}, panel gone at {gone:?} ms; link {:x?}", crate::lower::state());
+        if gone.is_some() {
+            return;
+        }
+    }
+    kms::Display.move_cursor(0, 0, false);
+    println!("xegfx: stress: done");
+}

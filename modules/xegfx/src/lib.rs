@@ -10,7 +10,8 @@
 //! On the others it knows it only looks, unless loaded with `/START`.
 //! `/LOOK`, or `noxegfx` on the kernel's command line, leaves any GPU as the
 //! firmware set it up; `/TEST` also runs the self-test, `/SHOW` has
-//! colour bars on the lower screen, `/PANELS` logs the
+//! colour bars on the lower screen, `/STRESS` moves a
+//! cursor there and logs when its data runs out, `/PANELS` logs the
 //! panels' EDID and DPCD and the firmware's table of them, `/PEEK=` logs
 //! registers. Unloading puts the firmware's display back, resets the render
 //! engine and restores the global GTT's entries.
@@ -72,6 +73,7 @@ static LOOK: AtomicBool = AtomicBool::new(false);
 static PANELS: AtomicBool = AtomicBool::new(false);
 /// An ASUS machine, whose firmware has the second screen's power.
 pub static ASUS: AtomicBool = AtomicBool::new(false);
+static STRESS: AtomicBool = AtomicBool::new(false);
 static SHOW: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
 static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
@@ -126,7 +128,8 @@ fn init(args: &str) -> bool {
     }
     PANELS.store(has("/PANELS"), Ordering::Relaxed);
     let off = has("/LOOK") || has("/PANELS") || !PEEK.lock().is_empty() || rs2_ddk::kernel::cmdline_has("noxegfx");
-    SHOW.store(has("/SHOW"), Ordering::Relaxed);
+    STRESS.store(has("/STRESS"), Ordering::Relaxed);
+    SHOW.store(has("/SHOW") || has("/STRESS"), Ordering::Relaxed);
     START.store(has("/START") || has("/TEST") || has("/SHOW"), Ordering::Relaxed);
     LOOK.store(off, Ordering::Relaxed);
     true
@@ -715,6 +718,9 @@ fn probe(d: &pci::Device) -> bool {
     }
     if SHOW.load(Ordering::Relaxed) {
         selftest::show();
+    }
+    if STRESS.load(Ordering::Relaxed) {
+        rs2_ddk::thread::spawn("xegfx-stress", selftest::stress);
     }
     if kms::present() && !rs2_ddk::display::register(kms::Display) {
         println!("xegfx: another display driver runs; the cursor is not this one's");

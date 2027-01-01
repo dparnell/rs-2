@@ -73,7 +73,22 @@ const PIPE: u32 = 0x1000;
 /// Resolutions besides the panel's own.
 const SIZES: [(u32, u32); 7] = [(800, 600), (1024, 768), (1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2240, 1400)];
 
+/// The row the pipe is at.
+const SCANLINE: u32 = 0x7_0000;
+
+/// A cursor's three registers are taken over together when a frame ends:
+/// not while they are being written (as i915 does; no difference measured).
+fn evade(m: &Mmio, at: u32) {
+    let rows = m.r(VTOTAL + at) & 0x1fff;
+    crate::wait(|| {
+        let row = m.r(SCANLINE + at) & 0xf_ffff;
+        row + 8 < rows || row > rows + 2
+    }, 1);
+}
+
 struct Cursor {
+    /// Its square: 64, 128 or 256 pixels.
+    side: i32,
     buf: Buffer,
     /// CUR_CTL for the image's size (0: none defined).
     mode: u32,
@@ -133,7 +148,7 @@ pub fn init(m: Mmio, fb: &Framebuffer, bytes: u64) -> bool {
     let mut k = Kms { m, panel: mode, below, mode, rows: mode.1, first_stride: stride, fb_base: fb.base, surf: m.r(PLANE_SURF) & !0xfff, fb_bytes: bytes, stride, format: fb.format, cursor: None, share: None, flip: None };
     if let Some(buf) = with(|g| g.alloc(CURSOR_PAGES)).flatten() {
         if cursor_share(&m, 0, k.surf, &mut k.share) {
-            k.cursor = Some(Cursor { buf, mode: 0, hot: (0, 0), now: [(0, 0); 2] });
+            k.cursor = Some(Cursor { side: 64, buf, mode: 0, hot: (0, 0), now: [(0, 0); 2] });
         } else {
             with(|g| g.release(buf));
         }
@@ -293,6 +308,7 @@ impl Kms {
             c.buf.fill((y * side) as usize, &row);
         }
         c.mode = CURSOR_ARB_SLOTS | mode;
+        c.side = side as i32;
         c.hot = (hx, hy);
         c.now = [(!0, 0); 2];
         true
@@ -304,7 +320,10 @@ impl Kms {
         for pipe in 0..lower::pipes() {
             let (first, rows) = if pipe == 0 { (0, self.rows) } else { (self.rows, self.mode.1 - self.rows) };
             let (px, py) = (x as i32 - c.hot.0 as i32, y as i32 - c.hot.1 as i32 - first as i32);
-            let on = visible && py < rows as i32 && py > -256;
+            // Only where some of it is on this screen: one that is enabled
+            // and wholly outside starves the port, and the Zenbook's lower
+            // panel turns itself off.
+            let on = visible && py < rows as i32 && py > -c.side && px < self.mode.0 as i32 && px > -c.side;
             let ctl = if on { c.mode } else { 0 };
             let coord = |p: i32| if p < 0 { 1 << 15 | (-p as u32 & 0x7fff) } else { p as u32 & 0x7fff };
             let pos = coord(py) << 16 | coord(px);
@@ -313,6 +332,7 @@ impl Kms {
                 continue;
             }
             let at = pipe * PIPE;
+            evade(&m, at);
             m.w(CUR_CTL + at, ctl);
             m.w(CUR_POS + at, pos);
             m.w(CUR_BASE + at, if ctl != 0 { c.buf.gtt } else { 0 });
