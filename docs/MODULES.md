@@ -1273,7 +1273,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the 3D class (DDK 1.7's SVGA3D class until 2.0) for the device behind RS2API 710-712 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
 | Intel AX211 Wi-Fi (`iwx`) | `IWX.KMD` | New, never in the kernel ([WiFi chips](#wifi-chips)) |
-| Intel Gen12 graphics (`xegfx`) | `XEGFX.KMD` | New, never in the kernel; only looks at the GPU unless loaded with `/START` (docs/GPU.md, "Intel Gen12") |
+| Intel Gen12 graphics (`xegfx`) | `XEGFX.KMD` | New, never in the kernel: the 3D class and the display class, with the Zenbook's second screen; starts by itself on `8086:a7a0` only ([GPU.md](GPU.md), "Intel Gen12") |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
 That leaves no PCI driver that could move out without giving up booting
@@ -1342,11 +1342,25 @@ touchpads, on the controllers Intel and AMD use (Synopsys DesignWare):
   which is not done: pointer, buttons, and a wheel if its mouse has one.
 - A touch screen's first finger is the pointer, touching is button 1. Gestures
   and more fingers are not used. A very wide one is a laptop's second screen
-  (the Zenbook's ScreenPad) and is left alone: rs2 shows nothing there.
+  (the Zenbook's ScreenPad): its touches are for the part of the desktop that
+  is there, and do nothing while there is none.
 - No interrupts: they arrive at a GPIO controller, for which there is no
   driver. A thread asks each device every 8 ms, every 20 ms when still.
 - `KMOD UNLOAD I2CHID.KMD` and `KMOD LOAD I2CHID.KMD log` write the report
   descriptor and the first 200 reports to the log (`KMOD LOG`).
+
+DDK 2.6 adds what that needs, for screens one above the other:
+
+- `DisplayOps::main_rows` (`Display::main_rows`): the desktop's rows on the
+  main screen, when the mode goes on on a second one below it. The kernel asks
+  after each mode change, and tells PM (`Rs2QueryDisplay`, the flags' high
+  half). `mainrows=N` on the kernel's command line makes the first N rows of any
+  display the main screen, to try PM's side in an emulator.
+- `ddk_input_pointer_screen` (`Handle::pointer_screen`): an absolute position
+  on screen 0 or 1.
+- `ddk_acpi_second_screen` (`rs2_ddk::acpi::second_screen`): the light of the
+  second screen, where the firmware has it (ASUS).
+- `GpuInfo::max_subslices` and `max_eus`, how its EU mask is laid out.
 
 QEMU has no such controller. There, only the ACPI part was run, with a table of
 its own (`-acpitable`) that describes a touchpad.

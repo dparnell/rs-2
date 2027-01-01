@@ -464,10 +464,12 @@ pub fn apply_shell_position(h: u32) {
 
 fn shell_position() -> Rect {
     let s = st();
-    let (w, h) = (s.surface.width, s.surface.height);
+    let r = s.main_screen();
+    let (w, h) = (r.width(), r.height());
     let off = 32 + s.cascade * 24;
     s.cascade = (s.cascade + 1) % 8;
-    Rect::new(off, h / 3 - off / 2, off + w * 3 / 5, h / 3 - off / 2 + h * 3 / 5)
+    let y = r.bottom + h / 3 - off / 2;
+    Rect::new(off, y, off + w * 3 / 5, y + h * 3 / 5)
 }
 
 /// Rs2SetMinimizeViewer(hwnd) (rs2-private): from now on minimized

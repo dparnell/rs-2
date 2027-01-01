@@ -453,6 +453,12 @@ pub mod acpi {
         }
     }
 
+    /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
+    /// built-in screen on or off. Does not wait.
+    pub fn second_screen(on: bool) {
+        unsafe { sys::ddk_acpi_second_screen(on) }
+    }
+
     /// The `index`-th present device whose _HID is `hid`, with the I/O
     /// ranges and interrupt of its current resources.
     pub fn device(hid: &str, index: u32) -> Option<AcpiDevice> {
@@ -1079,6 +1085,11 @@ pub mod display {
         fn preferred(&self) -> Option<(u32, u32)> {
             None
         }
+        /// DDK 2.6: the desktop's rows on the main screen, if the mode goes
+        /// on on a second one below it.
+        fn main_rows(&self) -> Option<u32> {
+            None
+        }
         /// Whether it has a hardware pointer ([`Display::define_cursor`],
         /// [`Display::move_cursor`]).
         const CURSOR: bool = false;
@@ -1133,6 +1144,10 @@ pub mod display {
         }
     }
 
+    unsafe extern "C" fn main_rows<D: Display>(c: *mut c_void) -> u32 {
+        unsafe { this::<D>(c) }.main_rows().unwrap_or(0)
+    }
+
     unsafe extern "C" fn preferred<D: Display>(c: *mut c_void, w: *mut u32, h: *mut u32) -> bool {
         match unsafe { this::<D>(c) }.preferred() {
             Some((pw, ph)) => {
@@ -1168,6 +1183,7 @@ pub mod display {
             define_cursor: if D::CURSOR { Some(define_cursor::<D>) } else { None },
             move_cursor: if D::CURSOR { Some(move_cursor::<D>) } else { None },
             preferred: Some(preferred::<D>),
+            main_rows: Some(main_rows::<D>),
         };
         let ctx = Box::into_raw(Box::new(display)) as *mut c_void;
         let ok = unsafe { sys::ddk_display_register(&ops, ctx) };
@@ -1951,6 +1967,11 @@ pub mod input {
         /// An absolute position: `x` in 0..=`max_x`, `y` in 0..=`max_y`.
         pub fn pointer_abs(&self, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
             unsafe { sys::ddk_input_pointer_abs(self.0, buttons, x, y, max_x, max_y) }
+        }
+        /// DDK 2.6: an absolute position on one of the machine's own
+        /// screens: 0 the main one, 1 the one below it.
+        pub fn pointer_screen(&self, screen: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+            unsafe { sys::ddk_input_pointer_screen(self.0, screen, buttons, x, y, max_x, max_y) }
         }
         /// The wheel turned: `v` notches up (negative down), `h` notches
         /// right (negative left). DDK 1.4.

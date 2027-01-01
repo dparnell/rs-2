@@ -309,7 +309,8 @@ pub fn server_alttab(f: u32) {
             return;
         }
         let s = st();
-        let (sw, sh) = (s.surface.width, s.surface.height);
+        let r = s.main_screen();
+        let (sw, sh) = (r.width(), 2 * r.bottom + r.height());
         if BOX == 0 || !st().desk.exists(BOX) {
             // WS_SAVEBITS; on top of everything.
             BOX = win::WinCreateWindow(1, b"RS2AltTab\0".as_ptr(), b"\0".as_ptr(), 0x0400_0000, (sw - BOX_W) / 2, (sh - BOX_H) / 2, BOX_W, BOX_H, 0, 3, 0, 0, 0);

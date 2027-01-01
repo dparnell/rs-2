@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 5;
+pub const DDK_MINOR: u16 = 6;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -356,10 +356,16 @@ pub struct DisplayOps {
     /// a mode change to (0, 0). The kernel reads it only when `size`
     /// covers it.
     pub preferred: Option<unsafe extern "C" fn(ctx: *mut c_void, width: *mut u32, height: *mut u32) -> bool>,
+    /// DDK 2.6 (optional): in the current mode, how many of the desktop's
+    /// rows, from the top, are on the main screen; the others are on a second
+    /// one below it. 0: there is one screen. Asked after each mode change.
+    pub main_rows: Option<unsafe extern "C" fn(ctx: *mut c_void) -> u32>,
 }
 
 /// `DisplayOps::size` of DDK 1.3 and 1.4 (no `preferred`).
 pub const DISPLAY_OPS_SIZE_1_3: usize = 7 * 8;
+/// `DisplayOps::size` of DDK 1.5 to 2.5 (no `main_rows`).
+pub const DISPLAY_OPS_SIZE_1_5: usize = 8 * 8;
 
 /// What a GPU is ([`GPU3D_Q_INTEL_INFO`]), for programs' 3D drivers (Mesa's
 /// device info). Intel's terms: slices, subslices, execution units.
@@ -372,8 +378,13 @@ pub struct GpuInfo {
     pub slice_mask: u8,
     /// Enabled subslices (the same in each slice).
     pub subslice_mask: u8,
-    pub _reserved: [u8; 3],
-    /// Enabled EUs per slice and subslice.
+    /// DDK 2.6: how `eu_mask` is laid out: subslices per slice and EUs per
+    /// subslice it has room for. 0: 4 and 8, in 3 slices, as before.
+    pub max_subslices: u8,
+    pub max_eus: u8,
+    pub _reserved: u8,
+    /// Enabled EUs: for each slice, for each of its subslices, one bit an
+    /// EU in whole bytes ([`GpuInfo::layout`]).
     pub eu_mask: [[u8; 4]; 3],
     pub subslices: u32,
     pub eus: u32,
@@ -383,6 +394,27 @@ pub struct GpuInfo {
     pub ggtt_size: u64,
     /// The render engine's timestamp counter, ticks per second.
     pub timestamp_hz: u64,
+}
+
+impl GpuInfo {
+    /// What `eu_mask` has room for: slices, subslices in each, EUs in each
+    /// of those.
+    pub const fn layout(&self) -> (u16, u16, u16) {
+        if self.max_subslices == 0 || self.max_eus == 0 {
+            return (3, 4, 8);
+        }
+        let bytes = self.max_subslices as u16 * (self.max_eus as u16).div_ceil(8);
+        (if bytes > 12 { 0 } else { 12 / bytes }, self.max_subslices as u16, self.max_eus as u16)
+    }
+
+    /// `eu_mask` in order.
+    pub fn eu_bytes(&self) -> [u8; 12] {
+        let mut v = [0; 12];
+        for (i, b) in v.iter_mut().enumerate() {
+            *b = self.eu_mask[i / 4][i % 4];
+        }
+        v
+    }
 }
 
 /// [`GpuInfo::flags`]: the driver runs the display and can page flip
@@ -1539,6 +1571,14 @@ api! {
     /// (calibration, thresholds, click locking; `\DEV\TOUCH$`) turns it
     /// into pointer motion and button 1. Also from interrupt context.
     fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32);
+    /// DDK 2.6. Ask the firmware to turn the light of a laptop's second
+    /// built-in screen on or off, where that is its business (ASUS); done
+    /// within a second, by the ACPI thread. Does not wait.
+    fn ddk_acpi_second_screen(on: bool);
+    /// DDK 2.6. As [`sig::ddk_input_pointer_abs`], from a touch screen in
+    /// front of one of the machine's own screens: 0 the main one, 1 the one
+    /// below it (ignored while the desktop does not go on there).
+    fn ddk_input_pointer_screen(handle: u32, screen: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32);
 }
 
 /// A module in a process of its own: the kernel's and DRVHOST's side.
@@ -1567,7 +1607,7 @@ mod tests {
         assert_eq!(size_of::<AudioInOps>(), 10 * 8);
         assert_eq!(size_of::<BlockOps>(), 6 * 8);
         assert_eq!(size_of::<ModuleInfo>(), 80);
-        assert_eq!(size_of::<DisplayOps>(), DISPLAY_OPS_SIZE_1_3 + 8);
+        assert_eq!(size_of::<DisplayOps>(), DISPLAY_OPS_SIZE_1_5 + 8);
         assert_eq!(size_of::<GpuInfo>(), 48);
         assert_eq!(size_of::<Gpu3dOps>(), 18 * 8);
         assert_eq!(size_of::<Gpu3dBind>(), 32);

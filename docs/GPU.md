@@ -1087,7 +1087,7 @@ First target: Intel Gen9 (Skylake HD 520), the Surface Pro 4's GPU
 execlists without GuC firmware, and Mesa's iris and anv support it.
 NVIDIA (RTX 40 and 50, with Mesa's NVK, and Zink for OpenGL): both run on an
 RTX 5070, with page flips, since December 2026, on request:
-[NVIDIA.md](NVIDIA.md). Intel Gen12 (Iris Xe) is begun:
+[NVIDIA.md](NVIDIA.md). Intel Gen12 (Iris Xe):
 [below](#intel-gen12-iris-xe-plan-and-status). AMD (amdgpu) is not started.
 
 Modesetting comes with it: the native driver also replaces the firmware
@@ -1470,14 +1470,64 @@ Stages:
      they sleep. Reading the whole GTT there (half a second) put the clock
      behind, and it caught up at five times its speed. The driver now
      reads only the firmware's range, and tests in a thread.
-3. **3D for programs**: register with the DDK's Intel 3D class; the i915
-   interface (`api/gpu_i915.rs`) answers for Gen12 (topology, MOCS, the
-   engines); Mesa's iris and anv for it. Gears and vkcube in windows.
-4. **Clock and power**: the clock governor, RC6.
-5. **Display**: the firmware's picture stays until then. Plane flips and
-   the cursor first, then modes, and the Zenbook's lower screen.
+3. **3D for programs** (done, 2027-01-01). The driver registers with the
+   DDK's Intel 3D class, and Mesa's iris and anv draw with it: OpenGL ES
+   3.2 and Vulkan 1.4, in windows. GPUT64, GLDEMO64 and VKDEMO64
+   `/SELFTEST` have no failures, in any order.
 
-Several GPUs at once in one machine come after stage 3.
+   - A context's image must not always end with `MI_BATCH_BUFFER_END`. It
+     stops the restore there, so a new context kept the 3D registers of
+     the one before: after an OpenGL program, every Vulkan command buffer
+     lost all draws but its first (iris sets GT_MODE's binding table
+     format). New contexts now start from a state saved at the first
+     request, and the self-test checks it.
+   - Gen12 has more units than the interface had room for (6 dual
+     subslices of 16 EUs; it took 4 of 8). DDK 2.6 lays `GpuInfo` out as
+     the driver says. Until then Mesa was told of 32 EUs of the 96.
+4. **Clock and power** (done, 2027-01-01). A governor asks for the clock
+   by how busy the engine is. The GPU sleeps (RC6) two ticks after the
+   last work, 480 of 500 idle ms. Of 131 registers checked only 0xe18c
+   (SAMPLER_MODE) does not survive that; it is written again at each wake.
+5. **Display** (done, 2027-01-01; not yet seen by a person). `kms.rs` and
+   `lower.rs`, for the DDK's display class:
+   - Page flips for full-screen programs, at the next vertical blank.
+   - A hardware cursor, which takes 32 blocks of plane 1's share of the
+     display buffer.
+   - Smaller resolutions through the pipe's scaler.
+   - The Zenbook's **lower screen** (port B, which the firmware leaves
+     dark). Both panels are 2880 wide, so a desktop can go on there:
+     2880x2664 is one framebuffer whose first 1800 rows pipe A shows and
+     the other 864 pipe B. Resolutions of the panel's shape have such a
+     taller one too. The user picks it like any resolution (System Setup,
+     System, Screen). PM maximizes a window on the screen it is on, and
+     puts dialogs and new windows on the main one. Each touch screen
+     works on its own part.
+
+   The port runs at the upper panel's link rate and shares its PLL, which
+   nothing changes. The lower panel's power and backlight are the embedded
+   controller's: the second power sequencer is blank and its pins are not
+   routed to the graphics chip, so the driver leaves them alone. The
+   kernel's ACPI thread asks the firmware for the light, by ASUS's WMI
+   method (devices 0x50031 and 0x50032, as Linux's asus-wmi does).
+
+   All of it is checked without eyes. The pipe has a checksum of what it
+   sends (`PIPE_CRC_CTL`): a flip to a copy of the picture gives the same
+   one, a changed pixel another, and the cursor the same as its pixels
+   drawn in the picture. The lower panel also counts checksums of what it
+   receives (DPCD 0x240), and its link reports all lanes locked with no
+   errors. The self-test has 27 checks.
+
+   The pipe's checksums differ for half-bright cursor pixels: it widens a
+   cursor's 8 bits a little differently from a plane's. The test uses
+   channels that are off or full.
+
+`XEGFX.KMD` starts by itself on `8086:a7a0`, where it was tried. On the
+other chips it knows it only looks, unless loaded with `/START`. `/LOOK`, or
+`noxegfx` on the kernel's command line, leaves the firmware's picture.
+`/TEST` runs the self-test, `/PANELS` logs the panels' EDID, DPCD and the
+firmware's table (VBT), and `/PEEK=60000+40,...` logs registers.
+
+Several GPUs at once in one machine come next.
 
 ## Open questions
 

@@ -1616,13 +1616,13 @@ impl rs2_ddk::gpu::Gpu for Igfx {
             rev: i.rev,
             slice_mask: i.slice_mask,
             subslice_mask: i.subslice_mask,
-            _reserved: [0; 3],
             eu_mask: i.eu_mask,
             subslices: i.subslices,
             eus: i.eus,
             flags: if kms::present() { rs2_ddk::GPU_FLIP } else { 0 },
             ggtt_size: i.ggtt_size,
             timestamp_hz: TIMESTAMP_HZ,
+            ..Default::default()
         }
     }
 

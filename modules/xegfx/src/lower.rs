@@ -203,6 +203,7 @@ pub fn on() -> bool {
         l.on = true;
     }
     PIPES.store(2, Ordering::Relaxed);
+    rs2_ddk::acpi::second_screen(true);
     true
 }
 
@@ -210,6 +211,7 @@ pub fn off() {
     PIPES.store(1, Ordering::Relaxed);
     let Some(m) = LOWER.lock().as_mut().filter(|l| l.on).map(|l| { l.on = false; l.m }) else { return };
     dark(&m);
+    rs2_ddk::acpi::second_screen(false);
 }
 
 fn bring_up(m: Mmio, t: Timing, caps: &[u8]) -> Result<(), &'static str> {

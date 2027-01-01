@@ -179,6 +179,9 @@ fn apply(info: DisplayInfo) {
     let s = st();
     let (ow, oh) = (s.surface.width, s.surface.height);
     let (w, h) = (info.width as i32, info.height as i32);
+    // Windows stay on the main screen when one below it comes or goes.
+    let below = s.main_screen().bottom;
+    s.main_rows = (info.flags >> 16) as i32;
     let shadowed = s.surface.pixels() as usize != s.screen;
     s.screen = info.address as usize;
     let mut surface = unsafe { Surface::new(info.address as *mut u32, w, h, info.stride as i32, info.flags & 1 != 0) };
@@ -188,6 +191,7 @@ fn apply(info: DisplayInfo) {
     }
     s.shadow = alloc::vec::Vec::new();
     s.surface = surface;
+    let up = s.main_screen().bottom - below;
     s.damage.clear();
     crate::pointer::forget(s);
     if shadowed {
@@ -202,23 +206,26 @@ fn apply(info: DisplayInfo) {
     let tops: alloc::vec::Vec<u32> = s.desk.get(HWND_DESKTOP).map_or(alloc::vec::Vec::new(), |d| d.children.clone());
     for t in tops {
         let Some(win) = st().desk.get(t) else { continue };
-        let (x, y, cx, cy, style) = (win.x, win.y, win.cx, win.cy, win.style);
-        if t == st().desk.pinned || (x, y, cx, cy) == (0, 0, ow, oh) {
+        let (x, was, cx, cy, style) = (win.x, win.y, win.cx, win.cy, win.style);
+        let y = was + up;
+        if t == st().desk.pinned || (x, was, cx, cy) == (0, 0, ow, oh) {
             WinSetWindowPos(t, 0, 0, 0, w, h, 0x0003);
         } else if style & ws::MAXIMIZED != 0 && st().frames.contains_key(&t) {
             let (bx, by) = crate::frame::border_of(t);
-            WinSetWindowPos(t, 0, -bx, -by, w + 2 * bx, h + 2 * by, 0x0003);
+            let r = st().screen_at(y + cy / 2);
+            WinSetWindowPos(t, 0, r.left - bx, r.bottom - by, r.width() + 2 * bx, r.height() + 2 * by, 0x0003);
         } else if style & ws::MINIMIZED == 0 {
             // At least 64 pixels of it on the screen, its top edge (the
             // title bar) below the top of the screen.
             let nx = x.min(w - 64).max(64 - cx);
             let ny = (y + cy).min(h) - cy;
-            let ny = ny.max(64 - cy);
-            if (nx, ny) != (x, y) {
+            // (One that was on the lower screen comes up to this one.)
+            let ny = if up < 0 && was + cy / 2 < below { ny.max(0) } else { ny.max(64 - cy) };
+            if (nx, ny) != (x, was) {
                 WinSetWindowPos(t, 0, nx, ny, 0, 0, 0x0002);
             }
-        } else if x >= w || y >= h {
-            WinSetWindowPos(t, 0, x.min(w - cx.min(w)), y.min(h - cy.min(h)), 0, 0, 0x0002);
+        } else if x >= w || y >= h || up != 0 {
+            WinSetWindowPos(t, 0, x.min(w - cx.min(w)), y.min(h - cy.min(h)).max(0), 0, 0, 0x0002);
         }
     }
     let pack = |a: i32, b: i32| (a as u32 & 0xffff) | (b as u32) << 16;

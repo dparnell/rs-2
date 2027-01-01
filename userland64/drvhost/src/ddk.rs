@@ -39,7 +39,7 @@ exports! {
     ddk_file_read, ddk_wlan_register, ddk_wlan_kick, ddk_wlan_log, ddk_display_framebuffer, ddk_chardev_register,
     ddk_entropy_register, ddk_gpu3d_register, ddk_gpu3d_signal, ddk_display_host_size_changed, ddk_usb_register,
     ddk_usb_control, ddk_usb_start, ddk_usb_send, ddk_usb_recv, ddk_parport_register, ddk_acpi_device, ddk_isa_irq_setup,
-    ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch, ddk_acpi_i2c_hid,
+    ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch, ddk_input_pointer_screen, ddk_acpi_second_screen, ddk_acpi_i2c_hid,
 }
 
 /// Not in a driver process yet.
@@ -182,6 +182,9 @@ unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usiz
     let mut id = 0;
     unsafe { sys::isa_irq(level as u32, &mut id) == 0 && rt::handle(id, handler, ctx) }
 }
+
+/// (Display drivers with a second panel run in the kernel only.)
+extern "C" fn ddk_acpi_second_screen(_on: bool) {}
 
 /// (The I2C touchpads' module runs in the kernel only.)
 unsafe extern "C" fn ddk_acpi_i2c_hid(_index: u32, _out: *mut rs2_ddk::I2cHidInfo) -> i32 {
@@ -454,6 +457,9 @@ extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
 }
 extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
     input_event(handle, proto::EVENT_TOUCH, [contact, x, y, max_x, max_y, z]);
+}
+extern "C" fn ddk_input_pointer_screen(handle: u32, screen: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+    input_event(handle, proto::EVENT_POINTER_SCREEN, [screen << 8 | buttons as u32, x, y, max_x, max_y, 0]);
 }
 unsafe extern "C" fn ddk_framebuffer(out: *mut Framebuffer) -> bool {
     let mut fb = Framebuffer::default();

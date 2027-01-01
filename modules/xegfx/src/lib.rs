@@ -1,16 +1,18 @@
 //! Intel Gen12 integrated graphics (Xe-LP: the Iris Xe of Alder Lake and
-//! Raptor Lake laptops). In the making (docs/GPU.md, "Intel Gen12"): it
-//! wakes the GPU, sets up execlists and interrupts, and runs requests on
-//! the render engine from the kernel's context and from contexts with
-//! address spaces of their own. Requests go to the engine one at a time;
-//! one that hangs or that the engine refuses ends in a reset, and the
-//! context it came from takes no more. The display stays as the firmware left it, and no
-//! program can use the GPU through it yet.
+//! Raptor Lake laptops; docs/GPU.md, "Intel Gen12"): execlists, contexts
+//! with address spaces of their own, interrupts, clock and sleep (`power`)
+//! for the kernel's 3D class, which Mesa's iris and anv use; and the
+//! display (`kms`, `lower`) for its display class. Requests go to the
+//! engine one at a time; one that hangs or that the engine refuses ends in
+//! a reset, and the context it came from takes no more.
 //!
-//! `KMOD LOAD XEGFX.KMD` looks at the chip and changes nothing that
-//! lasts. `/START` starts the render engine and runs the self-test.
-//! Unloading resets the render engine and puts the global GTT's entries
-//! back.
+//! It starts by itself on the GPU it was tried on (a Zenbook's `8086:a7a0`).
+//! On the others it knows it only looks, unless loaded with `/START`.
+//! `/LOOK`, or `noxegfx` on the kernel's command line, leaves any GPU as the
+//! firmware set it up; `/TEST` also runs the self-test, `/PANELS` logs the
+//! panels' EDID and DPCD and the firmware's table of them, `/PEEK=` logs
+//! registers. Unloading puts the firmware's display back, resets the render
+//! engine and restores the global GTT's entries.
 //!
 //! The chip's own list for Linux uses the GuC's firmware to schedule;
 //! this driver submits to the engine itself (execlists), which the chip
@@ -65,6 +67,7 @@ rs2_ddk::module! {
 }
 
 static START: AtomicBool = AtomicBool::new(false);
+static LOOK: AtomicBool = AtomicBool::new(false);
 static PANELS: AtomicBool = AtomicBool::new(false);
 static TEST: AtomicBool = AtomicBool::new(false);
 static PEEK: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
@@ -118,7 +121,9 @@ fn init(args: &str) -> bool {
             .collect();
     }
     PANELS.store(has("/PANELS"), Ordering::Relaxed);
+    let off = has("/LOOK") || has("/PANELS") || !PEEK.lock().is_empty() || rs2_ddk::kernel::cmdline_has("noxegfx");
     START.store(has("/START") || has("/TEST"), Ordering::Relaxed);
+    LOOK.store(off, Ordering::Relaxed);
     true
 }
 
@@ -558,7 +563,9 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     let dss = m.r(gen12::DSS_ENABLE) & 0x3f;
-    let eus = (!m.r(gen12::EU_DISABLE) & 0xff).count_ones() * 2;
+    // (One bit for two EUs, the same in each dual subslice.)
+    let pairs = !m.r(gen12::EU_DISABLE) & 0xff;
+    let eus = pairs.count_ones() * 2;
     let cap = m.r(RP_STATE_CAP);
     println!(
         "xegfx: awake: slices {:#x}, dual subslices {dss:#x} with {eus} EUs each ({} in all); clock {} to {} MHz; GuC {:#x}; master interrupt {:#x}",
@@ -592,7 +599,8 @@ fn probe(d: &pci::Device) -> bool {
             }
         }
     }
-    if !START.load(Ordering::Relaxed) {
+    let tried = d.device == 0xa7a0;
+    if !START.load(Ordering::Relaxed) && (!tried || LOOK.load(Ordering::Relaxed)) {
         forcewake(&m, false);
         println!("xegfx: only looked (/START runs the engine)");
         return true;
@@ -619,6 +627,11 @@ fn probe(d: &pci::Device) -> bool {
     gen12::program_pat(&m);
     gen12::program_mocs(&m);
     let subslice = dss.trailing_zeros();
+    let mut eu_mask = [[0u8; 4]; 3];
+    for i in (0..12).filter(|i| dss & 1 << (i / 2) != 0) {
+        let four = pairs >> (4 * (i % 2)) & 0xf;
+        eu_mask[i / 4][i % 4] = (0..4).filter(|b| four & 1 << b != 0).fold(0, |v, b| v | 3 << (2 * b));
+    }
     for w in gen12::gt(subslice) {
         w.apply(&m);
     }
@@ -641,11 +654,13 @@ fn probe(d: &pci::Device) -> bool {
             device: d.device,
             rev: (d.read(8) & 0xff) as u8,
             slice_mask: 1,
-            subslice_mask: (dss & 0xf) as u8,
-            _reserved: [0; 3],
-            eu_mask: [[0xff; 4], [0; 4], [0; 4]],
-            subslices: (dss & 0xf).count_ones(),
-            eus: (dss & 0xf).count_ones() * 8,
+            subslice_mask: dss as u8,
+            max_subslices: 6,
+            max_eus: 16,
+            _reserved: 0,
+            eu_mask,
+            subslices: dss.count_ones(),
+            eus: dss.count_ones() * eus,
             flags: 0,
             ggtt_size: pages as u64 * PAGE as u64,
             timestamp_hz: gen12::timestamp_hz(&m),

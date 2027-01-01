@@ -164,9 +164,9 @@ fn device(d: &I2cHidInfo) {
     }
     let found = hidreport::parse(&desc);
     // A very wide touch screen is a laptop's second one, below the main
-    // one. Nothing is shown there, and its touches are not the main one's.
+    // one: its touches are for the part of the desktop that is there.
     let second = found.touch.is_some_and(|t| (t.x.max - t.x.min) > (t.y.max - t.y.min).saturating_mul(5) / 2);
-    let touch = found.touch.filter(|_| !second);
+    let touch = found.touch;
     let mouse = touch.or(found.mouse);
     log!(
         "i2chid: {name} {:04x}:{:04x} at {:#x}, reports of {} bytes: {}",
@@ -175,7 +175,7 @@ fn device(d: &I2cHidInfo) {
         d.addr,
         hid.desc.max_input,
         match &mouse {
-            _ if second => "the touch screen of a second display, not used",
+            _ if second => "the touch screen of a second display",
             Some(_) if touch.is_some() => "a touch screen",
             Some(m) if m.wheel.is_some() => "a mouse with a wheel",
             Some(_) => "a mouse without a wheel",
@@ -233,7 +233,11 @@ fn device(d: &I2cHidInfo) {
         } else {
             let at = |f: &hidreport::Field, v: i32| ((v - f.min).max(0) as u32, (f.max - f.min).max(1) as u32);
             let ((x, mx), (y, my)) = (at(&m.x, x), at(&m.y, y));
-            h.pointer_abs(m.buttons(p), x, y, mx, my);
+            if touch.is_some() {
+                h.pointer_screen(second as u32, m.buttons(p), x, y, mx, my);
+            } else {
+                h.pointer_abs(m.buttons(p), x, y, mx, my);
+            }
         }
         let turn = |f: Option<hidreport::Field>| f.filter(|f| f.relative).and_then(|f| f.read(p)).unwrap_or(0);
         let (v, w) = (turn(m.wheel), turn(m.pan));

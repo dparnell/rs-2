@@ -40,7 +40,10 @@ pub fn rs2_map_display(c: &mut Ctx) -> u32 {
 
 fn write_info(c: &mut Ctx, d: &display::Info) {
     let at = c.arg(0);
-    for (i, v) in [d.obj.base + d.offset, d.width, d.height, d.stride, d.red_low as u32 | (display::colors256() as u32) << 1].into_iter().enumerate() {
+    // (Bits 16-31: the rows on the main screen when others are on a second
+    // one below it, else 0.)
+    let main = crate::ddk::display::main_rows().filter(|&r| r < d.height.min(0x1_0000)).unwrap_or(0);
+    for (i, v) in [d.obj.base + d.offset, d.width, d.height, d.stride, d.red_low as u32 | (display::colors256() as u32) << 1 | main << 16].into_iter().enumerate() {
         c.write_u32(at.wrapping_add(i as u32 * 4), v);
     }
 }

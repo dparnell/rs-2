@@ -477,6 +477,10 @@ impl rs2_ddk::display::Display for Display {
         KMS.lock().as_ref().map(|k| k.panel)
     }
 
+    fn main_rows(&self) -> Option<u32> {
+        KMS.lock().as_ref().filter(|k| k.mode.1 > k.rows).map(|k| k.rows)
+    }
+
     const CURSOR: bool = true;
 
     fn define_cursor(&self, w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {

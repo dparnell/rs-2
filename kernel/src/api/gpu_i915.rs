@@ -1083,26 +1083,20 @@ fn reg_read(c: &mut Ctx, arg: u64) -> R {
 /// and EUs per subslice, as masks.
 fn topology_info() -> Vec<u8> {
     let Some(i) = igfx::info() else { return Vec::new() };
-    const SLICES: u16 = 3;
-    const SUBSLICES: u16 = 4;
-    const EUS: u16 = 8;
-    let ss_stride = SUBSLICES.div_ceil(8);
-    let eu_stride = EUS.div_ceil(8);
-    let ss_offset = SLICES.div_ceil(8);
-    let eu_offset = ss_offset + SLICES * ss_stride;
+    let (slices, subslices, eus) = i.layout();
+    let ss_stride = subslices.div_ceil(8);
+    let eu_stride = eus.div_ceil(8);
+    let ss_offset = slices.div_ceil(8);
+    let eu_offset = ss_offset + slices * ss_stride;
     let mut v = Vec::new();
-    for x in [0, SLICES, SUBSLICES, EUS, ss_offset, ss_stride, eu_offset, eu_stride] {
+    for x in [0, slices, subslices, eus, ss_offset, ss_stride, eu_offset, eu_stride] {
         v.extend_from_slice(&x.to_le_bytes());
     }
     v.push(i.slice_mask);
-    for s in 0..SLICES {
+    for s in 0..slices {
         v.push(if i.slice_mask & 1 << s != 0 { i.subslice_mask } else { 0 });
     }
-    for s in 0..SLICES as usize {
-        for ss in 0..SUBSLICES as usize {
-            v.push(i.eu_mask[s][ss]);
-        }
-    }
+    v.extend_from_slice(&i.eu_bytes()[..(slices * subslices * eu_stride) as usize]);
     v
 }
 

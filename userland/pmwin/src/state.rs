@@ -219,6 +219,9 @@ pub struct State {
     /// fill (left, bottom, right, top; None: all of it). The WarpCenter
     /// keeps its bar out of it.
     pub work: Option<(i32, i32, i32, i32)>,
+    /// The height of the main screen, when the desktop goes on on a second
+    /// one below it (else 0).
+    pub main_rows: i32,
     /// When the last keyboard or mouse input came (ms, `now()`).
     pub last_input: u32,
     /// Type-ahead: keys held while a started program comes up.
@@ -340,6 +343,20 @@ pub fn st() -> &'static mut State {
     get().expect("PM not initialised")
 }
 
+impl State {
+    /// The part of the desktop on the main screen (all of it with one).
+    pub fn main_screen(&self) -> gpi::Rect {
+        let (w, h) = (self.surface.width, self.surface.height);
+        gpi::Rect::new(0, if self.main_rows > 0 && self.main_rows < h { h - self.main_rows } else { 0 }, w, h)
+    }
+
+    /// The part on the screen that row `y` is on.
+    pub fn screen_at(&self, y: i32) -> gpi::Rect {
+        let m = self.main_screen();
+        if y >= m.bottom { m } else { gpi::Rect::new(0, 0, m.right, m.bottom) }
+    }
+}
+
 /// Create the state (the first PM process does).
 pub fn init(surface: Surface, colors256: bool) {
     let desk = Desktop::new(surface.width, surface.height);
@@ -373,6 +390,7 @@ pub fn init(surface: Surface, colors256: bool) {
         hide_buttons: false,
         min_hides: false,
         work: None,
+        main_rows: 0,
         last_input: 0,
         start_lock: None,
         pp: BTreeMap::new(),

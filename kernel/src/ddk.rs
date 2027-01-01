@@ -125,6 +125,8 @@ exports! {
     ddk_may_sleep,
     ddk_thread_interrupted,
     ddk_input_touch,
+    ddk_input_pointer_screen,
+    ddk_acpi_second_screen,
     ddk_acpi_i2c_hid,
 }
 
@@ -818,13 +820,16 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
         crate::println!("ddk: display_register: operations table missing or too small");
         return false;
     }
-    // A DDK 1.3 or 1.4 table ends before `preferred`.
-    let ops = if unsafe { (*ops).size } >= core::mem::size_of::<DisplayOps>() {
-        unsafe { core::ptr::read(ops) }
-    } else {
-        let mut o = core::mem::MaybeUninit::<DisplayOps>::zeroed();
-        unsafe { core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, rs2_ddk::DISPLAY_OPS_SIZE_1_3) };
-        unsafe { o.assume_init() }
+    // An older DDK's table ends before `main_rows` (2.6) or `preferred` (1.5).
+    let size = match unsafe { (*ops).size } {
+        n if n >= core::mem::size_of::<DisplayOps>() => core::mem::size_of::<DisplayOps>(),
+        n if n >= rs2_ddk::DISPLAY_OPS_SIZE_1_5 => rs2_ddk::DISPLAY_OPS_SIZE_1_5,
+        _ => rs2_ddk::DISPLAY_OPS_SIZE_1_3,
+    };
+    let mut o = core::mem::MaybeUninit::<DisplayOps>::zeroed();
+    let ops = unsafe {
+        core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, size);
+        o.assume_init()
     };
     let Some(gate) = gate_of(ops.set_mode as usize) else {
         crate::println!("ddk: display_register: the table is not a module's");
@@ -854,6 +859,8 @@ fn display_add(server: DisplayServer, gate: Arc<Gate>, updates: bool) -> bool {
 /// The module display driver's side of `display`.
 pub mod display {
     use super::*;
+
+    static MAIN_ROWS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
     /// Whether a module drives the display.
     pub fn present() -> bool {
@@ -936,8 +943,31 @@ pub mod display {
             stride: fb.stride,
             format: fb.format,
         });
+        let rows = with(|s| match s {
+            DisplayServer::Module(o, c) => o.main_rows.map_or(0, |f| unsafe { f(*c as *mut c_void) }),
+            DisplayServer::Process(..) => 0,
+        });
+        MAIN_ROWS.store(rows.unwrap_or(0), Ordering::Relaxed);
         crate::println!("ddk: display: mode {w}x{h}");
         true
+    }
+
+    /// The desktop's rows on the main screen, while it goes on on a second
+    /// one below (DDK 2.6).
+    pub fn main_rows() -> Option<u32> {
+        // (`mainrows=N`: any display's first N rows are the main screen, to
+        // try PM's side without two panels.)
+        static TRY: crate::sync::SpinLock<Option<u32>> = crate::sync::SpinLock::new(None);
+        let test = || {
+            *TRY.lock().get_or_insert_with(|| {
+                crate::boot_info().cmdline().split_whitespace().find_map(|w| w.strip_prefix("mainrows=").and_then(|v| v.parse().ok())).unwrap_or(0)
+            })
+        };
+        Some(match MAIN_ROWS.load(Ordering::Relaxed) {
+            0 => test(),
+            n => n,
+        })
+        .filter(|&r| r != 0)
     }
 
     /// The display's own resolution (DDK 1.5 drivers).
@@ -1203,6 +1233,7 @@ pub fn input_event(d: &crate::drvproc::Driver, handle: u32, e: &rs2_ddk::process
         p::EVENT_POINTER => ddk_input_pointer(handle, a[0] as u8, a[1] as i32, a[2] as i32),
         p::EVENT_POINTER_ABS => ddk_input_pointer_abs(handle, a[0] as u8, a[1], a[2], a[3], a[4]),
         p::EVENT_WHEEL => ddk_input_wheel(handle, a[0] as i32, a[1] as i32),
+        p::EVENT_POINTER_SCREEN => ddk_input_pointer_screen(handle, a[0] >> 8, a[0] as u8, a[1], a[2], a[3], a[4]),
         p::EVENT_TOUCH => ddk_input_touch(handle, a[0], a[1], a[2], a[3], a[4], a[5]),
         _ => return false,
     }
@@ -1229,6 +1260,24 @@ extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, ma
     if max_x > 0 && max_y > 0 && input_note(handle, rs2_ddk::INPUT_POINTER, |i| i.buttons = buttons & 7 != 0) {
         crate::mouse::motion_abs(buttons & 7, x.min(max_x), y.min(max_y), max_x, max_y);
     }
+}
+
+extern "C" fn ddk_input_pointer_screen(handle: u32, screen: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+    if max_x == 0 || max_y == 0 || !input_note(handle, rs2_ddk::INPUT_POINTER, |i| i.buttons = buttons & 7 != 0) {
+        return;
+    }
+    // The screen's rows of the desktop's.
+    let all = crate::screen::framebuffer().map_or(0, |fb| fb.height);
+    let main = display::main_rows().filter(|&m| m < all);
+    let (first, rows, all) = match (main, screen) {
+        (Some(m), 0) => (0, m, all),
+        (Some(m), 1) => (m, all - m, all),
+        (None, 0) => (0, 1, 1),
+        _ => return,
+    };
+    const FULL: u32 = 0xffff;
+    let at = (first as u64 * max_y as u64 + y.min(max_y) as u64 * rows as u64) * FULL as u64 / (all as u64 * max_y as u64);
+    crate::mouse::motion_abs(buttons & 7, (x.min(max_x) as u64 * FULL as u64 / max_x as u64) as u32, at as u32, FULL, FULL);
 }
 
 extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
@@ -1620,6 +1669,10 @@ unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out
         unsafe { *out = d };
     }
     true
+}
+
+extern "C" fn ddk_acpi_second_screen(on: bool) {
+    crate::acpipm::second_screen(on);
 }
 
 unsafe extern "C" fn ddk_acpi_i2c_hid(index: u32, out: *mut rs2_ddk::I2cHidInfo) -> i32 {

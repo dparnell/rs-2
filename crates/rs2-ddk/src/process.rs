@@ -282,6 +282,8 @@ pub const EVENT_POINTER_ABS: u32 = 3;
 pub const EVENT_WHEEL: u32 = 4;
 /// Contact, x, y, largest x, largest y, pressure.
 pub const EVENT_TOUCH: u32 = 5;
+/// Screen << 8 | buttons, x, y, max_x, max_y.
+pub const EVENT_POINTER_SCREEN: u32 = 6;
 
 pub const IRQ_SEND: u32 = 1;
 pub const NET_FRAMES: u32 = 0;

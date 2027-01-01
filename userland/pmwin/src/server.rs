@@ -694,7 +694,8 @@ fn open_window_list() {
         return;
     }
     let (w, h) = (360, 260);
-    WinSetWindowPos(frame, 0, (sw - w) / 2, (sh - h) / 2, w, h, 0x0003);
+    let r = st().main_screen();
+    WinSetWindowPos(frame, 0, (r.width() - w) / 2, r.bottom + (r.height() - h) / 2, w, h, 0x0003);
     let (cw, ch) = st().desk.get(client).map_or((0, 0), |c| (c.cx, c.cy));
     let lb = win::WinCreateWindow(client, 0xffff_0007 as *const u8, b"\0".as_ptr(), 0x8000_0000, 8, 40, cw - 16, ch - 48, client, 0, ID_LIST, 0, 0);
     let bw = (cw - 32) / 3;

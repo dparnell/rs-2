@@ -880,6 +880,18 @@ pub fn work_area() -> (i32, i32, i32, i32) {
     }
 }
 
+/// The work area on the screen window `h` is (mostly) on.
+pub fn work_area_of(h: u32) -> (i32, i32, i32, i32) {
+    let (x, y, cx, cy) = work_area();
+    let s = st();
+    let Some(w) = s.desk.get(h) else { return (x, y, cx, cy) };
+    // (A minimized one goes where it was.)
+    let (wy, wh) = if w.style & ws::MINIMIZED != 0 { s.frames.get(&h).and_then(|f| f.restore).map_or((w.y, w.cy), |r| (r.1, r.3)) } else { (w.y, w.cy) };
+    let r = s.screen_at(wy + wh / 2);
+    let (b, t) = (y.max(r.bottom), (y + cy).min(r.top));
+    if t - b < 64 { (r.left, r.bottom, r.width(), r.height()) } else { (x, b, cx, t - b) }
+}
+
 /// WinSetDesktopWorkArea(hwndDesktop, prcl) (PMWIN.1068, PMMERGE.5468;
 /// later Toolkits): the part of the desktop maximized windows fill (a
 /// bar such as the WarpCenter keeps the rest); NULL gives the whole
@@ -903,8 +915,8 @@ pub extern "C" fn WinSetDesktopWorkArea(_desk: u32, r: *const i32) -> u32 {
         .copied()
         .filter(|&f| !is_child_frame(f) && s.desk.get(f).is_some_and(|w| w.style & ws::MAXIMIZED != 0))
         .collect();
-    let (x, y, cx, cy) = work_area();
     for f in maxed {
+        let (x, y, cx, cy) = work_area_of(f);
         let (bx, by) = asked_border(f);
         WinSetWindowPos(f, 0, x - bx, y - by, cx + 2 * bx, cy + 2 * by, 0x0003);
     }
@@ -951,7 +963,7 @@ pub extern "C" fn WinGetMaxPosition(h: u32, pswp: *mut u32) -> u32 {
     }
     let (bx, by) = asked_border(h);
     let parent = ctl::parent(h);
-    let (x, y, cx, cy) = if parent == HWND_DESKTOP || parent == 0 { work_area() } else { (0, 0, ctl::size(parent).0, ctl::size(parent).1) };
+    let (x, y, cx, cy) = if parent == HWND_DESKTOP || parent == 0 { work_area_of(h) } else { (0, 0, ctl::size(parent).0, ctl::size(parent).1) };
     put_swp(pswp, h, (x - bx, y - by, cx + 2 * bx, cy + 2 * by));
     1
 }
@@ -1138,7 +1150,7 @@ pub fn maximize(h: u32, on: bool) {
     let (bx, by) = asked_border(h);
     // A frame inside another window fills that window.
     let child = is_child_frame(h);
-    let (wx, wy, sw, sh) = if child { (0, 0, ctl::size(ctl::parent(h)).0, ctl::size(ctl::parent(h)).1) } else { work_area() };
+    let (wx, wy, sw, sh) = if child { (0, 0, ctl::size(ctl::parent(h)).0, ctl::size(ctl::parent(h)).1) } else { work_area_of(h) };
     let s = st();
     let Some(f) = s.frames.get_mut(&h) else { return };
     let target = if on {

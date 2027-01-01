@@ -70,6 +70,7 @@ pub fn ensure_mapped() -> bool {
                 Surface::new(info.address as *mut u32, info.width as i32, info.height as i32, info.stride as i32, info.flags & 1 != 0)
             };
             state::init(surface, info.flags & 2 != 0);
+            st().main_rows = (info.flags >> 16) as i32;
             win::register_builtin();
         }
         crate::fonts::init();
@@ -350,7 +351,8 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     // MB_RS2_WIN32 (0x0001_0000, rs2's own, from W32USER's MessageBox):
     // Windows' width instead, 4/5 of the screen less the icon and its gap
     // (ReactOS's SoftModalMessageBox).
-    let (sw, sh) = (st().surface.width, st().surface.height);
+    let main = st().main_screen();
+    let (sw, sh) = (main.width(), main.height());
     let max = if style & 0x0001_0000 != 0 { sw * 4 / 5 - if style & 0x70 != 0 { 48 } else { 0 } } else { (sw * 2 / 5).max(320) };
     let mut lines: Vec<Vec<u8>> = Vec::new();
     for l in text.split(|&b| b == b'\n') {
@@ -420,7 +422,7 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
         text: title,
         style: 0x0080 | 0x0200,
         x: (sw - w) / 4,
-        y: (sh - h) / 4,
+        y: (2 * main.bottom + main.height() - h) / 4,
         cx: w / 2,
         cy: h / 2,
         id: id & 0xffff,

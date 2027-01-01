@@ -627,6 +627,67 @@ fn find_i2c_hid(it: &mut Aml) -> Vec<rs2_ddk::I2cHidInfo> {
     all
 }
 
+/// What was asked of the second screen's light: 0 nothing, 1 off, 2 on.
+static SECOND_SCREEN: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Have the firmware turn a laptop's second screen's light on or off (the
+/// ACPI thread does, within a second).
+pub fn second_screen(on: bool) {
+    SECOND_SCREEN.store(1 + on as u8, core::sync::atomic::Ordering::Release);
+}
+
+/// ASUS's firmware interface: the method behind its WMI GUID
+/// 97845ED0-4E6D-11DE-8A39-0800200C9A66 (Linux's asus-wmi).
+struct Asus(String);
+
+impl Asus {
+    const GUID: [u8; 16] = [0xd0, 0x5e, 0x84, 0x97, 0x6d, 0x4e, 0xde, 0x11, 0x8a, 0x39, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66];
+    const GET: u32 = 0x5354_5344;
+    const SET: u32 = 0x5356_4544;
+    const POWER: u32 = 0x0005_0031;
+    const LIGHT: u32 = 0x0005_0032;
+
+    fn find(it: &mut Aml) -> Option<Asus> {
+        for d in it.find_devices("PNP0C14") {
+            let Some(b) = it.eval(&format!("{d}._WDG"), vec![]).ok().and_then(|o| o.bytes()) else { continue };
+            // GUID, object ID, instances, flags (2: a method).
+            if let Some(g) = b.chunks_exact(20).find(|g| g[..16] == Self::GUID && g[19] & 2 != 0) {
+                return Some(Asus(format!("{d}.WM{}{}", g[16] as char, g[17] as char)));
+            }
+        }
+        None
+    }
+
+    fn call(&self, it: &mut Aml, what: u32, device: u32, v: u32) -> Option<u32> {
+        let args: Vec<u8> = [device, v, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        match it.eval(&self.0, vec![Obj::Int(0), Obj::Int(what as u64), Obj::buffer(args)]) {
+            Ok(o) => o.int().map(|r| r as u32).filter(|&r| r != 0xffff_fffe),
+            Err(e) => {
+                crate::println!("acpi: {}: {e:?}", self.0);
+                None
+            }
+        }
+    }
+
+    /// The light of the second screen. It is turned on by a brightness, and
+    /// keeps the one it has if it is on.
+    fn light(&self, it: &mut Aml, on: bool) {
+        let was = self.call(it, Self::GET, Self::POWER, 0);
+        let Some(p) = was.filter(|p| p & 1 << 16 != 0) else {
+            crate::println!("acpi: the firmware has no second screen's light ({was:x?})");
+            return;
+        };
+        let bright = self.call(it, Self::GET, Self::LIGHT, 0);
+        let done = match (on, p & 1 != 0) {
+            (true, false) => self.call(it, Self::SET, Self::LIGHT, 128),
+            (false, true) => self.call(it, Self::SET, Self::POWER, 0),
+            _ => Some(1),
+        };
+        let now = self.call(it, Self::GET, Self::POWER, 0);
+        crate::println!("acpi: second screen's light {}: was {p:#x} at {bright:x?}, {done:x?}, now {now:x?}", if on { "on" } else { "off" });
+    }
+}
+
 fn run() {
     let Some(info) = crate::acpi::info() else { return };
     let t0 = crate::rtc::mono_ms();
@@ -659,7 +720,11 @@ fn run() {
     );
     let found = find_i2c_hid(&mut it);
     *I2C_HID.lock() = Some(found);
-    if bats.is_empty() && adapters.is_empty() && ec.is_none() {
+    let asus = Asus::find(&mut it);
+    if let Some(a) = &asus {
+        crate::println!("acpi: ASUS's interface: {}", a.0);
+    }
+    if bats.is_empty() && adapters.is_empty() && ec.is_none() && asus.is_none() {
         return;
     }
     let mut next_read = 0u64;
@@ -684,6 +749,10 @@ fn run() {
                     _ => break,
                 }
             }
+        }
+        match (SECOND_SCREEN.swap(0, core::sync::atomic::Ordering::Acquire), &asus) {
+            (0, _) | (_, None) => {}
+            (v, Some(a)) => a.light(&mut it, v == 2),
         }
         for (path, v) in it.take_notifications() {
             if bats.iter().any(|b| b.path == path) || adapters.contains(&path) {
