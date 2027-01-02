@@ -115,3 +115,6 @@ The profile (bookmarks, history, cookies) is in `Ombrine` in the home
 directory and needs long file names. On a live system, or one installed on
 FAT, there are none: Ombrine then opens a private window and saves nothing.
 Downloads with long names need an HPFS, JFS, NTFS or exFAT drive too.
+
+To web sites it says it runs on Windows (about:settings has other choices):
+rs2 runs Windows programs, so download pages offer one that works here.

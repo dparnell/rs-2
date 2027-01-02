@@ -14,7 +14,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 url=https://github.com/dparnell/ombrine.git
-commit=37d0183e47311080f3a33e26f55ba254e38ac1e4
+commit=ac4ab0c55d2908dd8af693dd478e6349abbd9784
 go=${GO_DIR:-$root/work/go}/go/bin/go
 goroot=$root/target/go64/go
 if [ ! -x "$go" ] || [ ! -f "$goroot/lib/cacert.pem" ]; then "$here/../go/build.sh"; fi
