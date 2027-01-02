@@ -287,23 +287,19 @@ pub struct Packet<'a> {
     pub data: &'a [u8],
 }
 
-const PACKET_ALIGN: usize = 64;
 pub const PACKET_INVALID: u32 = 0x5555_0000;
 
-/// The messages of a receive buffer.
-pub fn packets(b: &[u8]) -> impl Iterator<Item = Packet<'_>> {
-    let mut at = 0;
-    core::iter::from_fn(move || {
-        let h = b.get(at..at + 8)?;
-        let word = le32(h, 0);
-        let n = (word & 0x3fff) as usize;
-        if word == PACKET_INVALID || n < 4 || (h[4], h[6], h[7]) == (0, 0, 0) {
-            return None;
-        }
-        let data = b.get(at + 8..at + 4 + n)?;
-        at += (4 + n).next_multiple_of(PACKET_ALIGN);
-        Some(Packet { code: h[4], flags: h[5], slot: h[6], queue: h[7], data })
-    })
+/// The message of a receive buffer. There is one: AX210 and later chips put
+/// no second one behind it, and leave there what was in the buffer before
+/// (pieces of older frames, which look like messages now and then).
+pub fn packet(b: &[u8]) -> Option<Packet<'_>> {
+    let h = b.get(..8)?;
+    let word = le32(h, 0);
+    let n = (word & 0x3fff) as usize;
+    if word == PACKET_INVALID || n < 4 || (h[4], h[6], h[7]) == (0, 0, 0) {
+        return None;
+    }
+    Some(Packet { code: h[4], flags: h[5], slot: h[6], queue: h[7], data: b.get(8..4 + n)? })
 }
 
 /// The ALIVE notification (version 6).
@@ -1213,11 +1209,14 @@ mod tests {
         b[8..13].copy_from_slice(b"hello");
         b[64..72].copy_from_slice(&[4 + 2, 0, 0, 0, 0x28, 1, 7, 0]);
         b[128..132].copy_from_slice(&PACKET_INVALID.to_le_bytes());
-        let v: Vec<_> = packets(&b).map(|p| (p.code, p.slot, p.queue, p.data.len())).collect();
-        assert_eq!(v, [(ALIVE, 0, 0x80, 5), (0x28, 7, 0, 2)]);
+        // (What is behind it is left from before, not a message.)
+        let p = packet(&b).unwrap();
+        assert_eq!((p.code, p.slot, p.queue, p.data), (ALIVE, 0, 0x80, &b"hello"[..]));
         // A length past the end.
         b[0..2].copy_from_slice(&[0xff, 0x3f]);
-        assert_eq!(packets(&b).count(), 0);
+        assert!(packet(&b).is_none());
+        b[0..4].copy_from_slice(&PACKET_INVALID.to_le_bytes());
+        assert!(packet(&b).is_none());
     }
 
     fn ap(channel: u8, extra: &[u8]) -> Bss {

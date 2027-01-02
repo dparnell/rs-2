@@ -1050,7 +1050,7 @@ impl Card {
             let d = ring.1.bytes(rx.at * 32 + 4, 2);
             let i = u16::from_le_bytes([d[0], d[1]]) as usize % RX_BUFS;
             let (b, at) = (&ring.3[i / RX_CHUNK], i % RX_CHUNK * RX_BUF);
-            for p in ix::packets(b.bytes(at, RX_BUF)) {
+            if let Some(p) = ix::packet(b.bytes(at, RX_BUF)) {
                 self.packet(rx, &p);
             }
             b.write(at, &ix::PACKET_INVALID.to_le_bytes());
@@ -1614,6 +1614,7 @@ impl Wlan for Card {
             ("rx_frames".into(), n(&self.rx_frames)),
             ("rx_bad".into(), n(&self.rx_bad)),
             ("rx_replayed".into(), n(&self.replays)),
+            ("rx_old".into(), alloc::format!("{}", self.rx.lock().reorder.old)),
             ("tx_frames".into(), n(&self.tx_frames)),
             ("tx_failed".into(), n(&self.tx_failed)),
             ("tx_dropped".into(), n(&self.tx_dropped)),

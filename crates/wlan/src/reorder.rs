@@ -79,11 +79,15 @@ impl<T> Window<T> {
 /// The reorder windows of one peer (the access point), by TID.
 pub struct Reorder<T> {
     tids: [Option<Window<T>>; TIDS],
+    /// Frames dropped because they came before the window (handed on
+    /// already, or given up). Growing fast: the window is ahead of the
+    /// access point, and nothing gets through.
+    pub old: u64,
 }
 
 impl<T> Default for Reorder<T> {
     fn default() -> Self {
-        Reorder { tids: core::array::from_fn(|_| None) }
+        Reorder { tids: core::array::from_fn(|_| None), old: 0 }
     }
 }
 
@@ -133,6 +137,7 @@ impl<T> Reorder<T> {
         let seq = seq % SEQ_MOD;
         let mut d = diff(seq, w.start);
         if d >= HALF {
+            self.old += 1;
             return; // before the window: already handed on or given up
         }
         if d >= w.size() {
