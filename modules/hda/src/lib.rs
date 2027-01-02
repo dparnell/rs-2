@@ -82,6 +82,12 @@ fn step(n: u32, what: &str) -> bool {
 /// coefficients after its own setup, to try what a machine's speakers need.
 static TRY_COEFS: SpinLock<Vec<(u32, u16, u16)>> = SpinLock::new(Vec::new());
 
+/// `VERB=node:verb` (hexadecimal, several; the verb as its 20 bits): sent
+/// when headphones are found plugged in, and the answers logged, to find out
+/// why a machine's stay silent. `F0700` reads a pin's control, `BA000` and
+/// `B8000` its output amplifier, left and right.
+static TRY_VERBS: SpinLock<Vec<(u32, u32)>> = SpinLock::new(Vec::new());
+
 /// Clear and set bits of coefficient `index`; what it was.
 fn coef(l: &mut Link, cad: u32, index: u32, clear: u16, set: u16) -> Option<u16> {
     coef_of(l, cad, COEFS, index, clear, set)
@@ -157,6 +163,11 @@ fn quirks(l: &mut Link, cad: u32, id: u32, machine: u32) {
 fn init(args: &str) -> bool {
     let hex = |v: &str| u16::from_str_radix(v, 16).ok();
     for a in args.split_whitespace() {
+        if let Some((n, v)) = a.to_ascii_uppercase().strip_prefix("VERB=").and_then(|v| v.split_once(':'))
+            && let (Ok(n), Ok(v)) = (u32::from_str_radix(n, 16), u32::from_str_radix(v, 16))
+        {
+            TRY_VERBS.lock().push((n, v));
+        }
         let mut v = a.to_ascii_uppercase().strip_prefix("COEF=").map(|v| v.split(':').map(hex).collect::<Vec<_>>()).unwrap_or_default().into_iter().flatten();
         if let (Some(index), Some(clear), Some(set)) = (v.next(), v.next(), v.next()) {
             TRY_COEFS.lock().push((index as u32, clear, set));
@@ -647,6 +658,11 @@ fn watch(link: Arc<SpinLock<Link>>, j: Jacks) {
             }
             log!("hda: headphones {}", if plugged { "plugged in: the speakers are off" } else { "not plugged in: the speakers are on" });
             was = Some(plugged);
+            let tries = if plugged { TRY_VERBS.lock().clone() } else { Vec::new() };
+            for (nid, verb) in tries {
+                let r = link.lock().cmd(j.cad, nid, verb);
+                log!("hda: node {nid:#x} verb {verb:05x}: {:#x}", r.unwrap_or(u32::MAX));
+            }
         }
         time::sleep_ms(500);
     }
