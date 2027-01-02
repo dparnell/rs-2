@@ -126,6 +126,7 @@ fn ready() -> bool {
         seed_webbrowser(Hive::System);
         seed_classes(Hive::System, &[(b"{00BB2763-6A77-11D0-A535-00C04FD7D062}", b"Microsoft AutoComplete")], b"shell32.dll", b"Apartment");
         seed_classes(Hive::System, &[(b"{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}", b"File Open Dialog"), (b"{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}", b"File Save Dialog")], b"shell32.dll", b"Apartment");
+        seed_capture(Hive::System);
         seed_fonts();
         seed_no_ie_check();
         seed_protocols();
@@ -178,6 +179,34 @@ fn seed_webbrowser(h: Hive) {
 /// WINDOWSCODECS.DLL's (userland/w32wic).
 fn seed_wic(h: Hive) {
     seed_classes(h, &[(b"{CACAF262-9370-4615-A13B-9F5539DA4C0A}", b"WIC Imaging Factory")], b"windowscodecs.dll", b"Both");
+}
+
+/// DirectShow's classes that W32CAP.DLL has (userland/w32cap), under the
+/// DLLs they are in on Windows.
+fn seed_capture(h: Hive) {
+    let quartz: [(&[u8], &[u8]); 9] = [
+        (b"{E436EBB3-524F-11CE-9F53-0020AF0BA770}", b"Filter Graph"),
+        (b"{E436EBB8-524F-11CE-9F53-0020AF0BA770}", b"Filter Graph without Thread"),
+        (b"{E436EBB1-524F-11CE-9F53-0020AF0BA770}", b"System Clock"),
+        (b"{1E651CC0-B199-11D0-8212-00C04FC32C45}", b"Memory Allocator"),
+        (b"{70E102B0-5556-11CE-97C0-00AA0055595A}", b"Video Renderer"),
+        (b"{6BC1CFFA-8FC1-4261-AC22-CFB4CC38DB50}", b"Default Video Renderer"),
+        (b"{CF49D4E0-1115-11CE-B03A-0020AF0BA770}", b"AVI Decompressor"),
+        (b"{1643E180-90F5-11CE-97D5-00AA0055595A}", b"Color Space Converter"),
+        (b"{301056D0-6DFF-11D2-9EEB-006008039E37}", b"MJPEG Decompressor"),
+    ];
+    let devenum: [(&[u8], &[u8]); 2] = [(b"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", b"System Device Enumerator"), (DEVICE_MONIKER, b"Device Moniker")];
+    let qedit: [(&[u8], &[u8]); 2] = [(b"{C1F400A0-3F08-11D3-9F0B-006008039E37}", b"SampleGrabber"), (b"{C1F400A4-3F08-11D3-9F0B-006008039E37}", b"NullRenderer")];
+    const DEVICE_MONIKER: &[u8] = b"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}";
+    seed_classes(h, &quartz, b"quartz.dll", b"Both");
+    seed_classes(h, &devenum, b"devenum.dll", b"Both");
+    seed_classes(h, &qedit, b"qedit.dll", b"Both");
+    seed_classes(h, &[(b"{BF87B6E1-8C27-11D0-B3F0-00AA003761C5}", b"Capture Graph Builder 2")], b"qcap.dll", b"Both");
+    // What a camera's display name ("@device:pnp:...") is parsed with.
+    const DEVICE: &[u8] = b"SOFTWARE\\Classes\\device\\CLSID";
+    if store::value(&join(b"HKLM", DEVICE), b"").is_none() && create(h, b"HKLM", DEVICE) {
+        store::set_value(&join(b"HKLM", DEVICE), b"", REG_SZ, &z(DEVICE_MONIKER));
+    }
 }
 
 /// Windows' font list, with the fonts W32KERN makes in the Fonts folder

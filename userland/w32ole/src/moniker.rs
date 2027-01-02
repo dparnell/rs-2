@@ -1111,7 +1111,9 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: usize, name: *const u16, e
     }
     let n = unsafe { wstr(name) };
     if let Some(c) = n.iter().position(|&c| c == b':' as u16).filter(|&c| c > 1) {
-        let mut id = n[..c].to_vec();
+        // (A device's name, "@device:pnp:...", begins with an @.)
+        let at = (n[0] == b'@' as u16) as usize;
+        let mut id = n[at..c].to_vec();
         id.push(0);
         let mut clsid = IID_IUNKNOWN;
         if unsafe { crate::com::CLSIDFromProgID(id.as_ptr(), &mut clsid) } == S_OK {

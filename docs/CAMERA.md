@@ -109,5 +109,11 @@ process ended ten times while it streamed (`APITEST DRVEND path 10 3500`), the c
 unplugged and plugged in again, and a hub, keyboard, tablet, network adapter and USB
 disk beside it. The picture came back each time.
 
-Not done: recording video, cameras for Win32 programs (AVICAP32, DirectShow), OS/2
-multimedia and the browsers (`getUserMedia`).
+Windows programs, 32- and 64-bit, use the cameras through AVICAP32 and DirectShow
+([docs/WIN32.md](WIN32.md), "Webcams"); `RS2\CAP32.EXE -test` and `CAP64.EXE` check that:
+
+```
+cargo xtask run --headless --usb-camera=bulk --timeout 60 --init "RS2\CAP32.EXE -test"
+```
+
+Not done: recording video, OS/2 multimedia and the browsers (`getUserMedia`).

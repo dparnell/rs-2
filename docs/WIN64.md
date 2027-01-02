@@ -414,7 +414,8 @@ Left out:
 
 `C:\RS2\DLL64` has every Win32 DLL now but OpenGL's: W32OLE, W32XML, W32MSI
 (and MSIEX64.EXE), W32CAB, W32GDIP, W32WIC, W32RICH, W32MM, W32ODBC,
-W32ODBCP and W32IE joined, whole, from the 32-bit sources.
+W32ODBCP and W32IE joined, whole, from the 32-bit sources (W32CAP, for
+webcams, since 2027-01-02).
 
 | Check | Result |
 |-------|--------|

@@ -941,6 +941,11 @@ file (docs/WIN32.md).
   mshtml.h), each a stand-in for the page script's object in WebRS2;
   execScript, the page's script by IDispatch, the program's objects as
   event handlers (onclick, attachEvent) with window.event. IE32 passes.
+- done (2027-01-02): webcams for Windows programs, 32- and 64-bit (W32CAP
+  as AVICAP32, QUARTZ, DEVENUM, QCAP and QEDIT; docs/WIN32.md "Webcams"):
+  the capture window, and DirectShow's device list, capture filter, graph,
+  sample grabber and video window. CAP32 and CAP64 pass with the emulated
+  camera; no recording, no Media Foundation.
 
 ## Milestone 5: install media
 

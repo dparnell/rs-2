@@ -1380,6 +1380,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32cap-dll"
+version = "0.1.0"
+dependencies = [
+ "camera",
+ "os2",
+]
+
+[[package]]
 name = "w32cctl-dll"
 version = "0.1.0"
 dependencies = [

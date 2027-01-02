@@ -203,7 +203,8 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 USB webcams work through a driver for the USB Video Class and the Camera program in
 Programs > Utilities, which shows the picture and takes photographs
 ([docs/CAMERA.md](docs/CAMERA.md)). Tested in QEMU with an emulated camera; no real one
-was tried yet.
+was tried yet. Windows programs reach them through AVICAP32 and DirectShow
+([docs/WIN32.md](docs/WIN32.md#webcams)).
 
 ### Linux containers
 
@@ -437,6 +438,7 @@ programs. Not yet: OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |
 | WSOCK32, WS2_32 | W32SOCK | Winsock 1.1 and 2 on rs2's TCP/IP (async select, events) |
 | MSVCRT, MSVCR70-120, UCRTBASE, MSVCP60 | W32CRT | the C runtimes (MinGW-w64 C and C++ programs; Visual C++'s SEH and C++ exceptions) |
+| AVICAP32, QUARTZ, DEVENUM, QCAP, QEDIT | W32CAP | webcams: the capture window, and DirectShow from the camera to a window or a sample grabber |
 | other system DLLs | W32STUB | polite stubs, so programs that import them load |
 
 The Delphi 7 IDE (Client/Server, from its CD) runs: designing forms, the
