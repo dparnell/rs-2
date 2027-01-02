@@ -3,15 +3,20 @@ gets it (a click opens the list, then gives the focus). Tooltips show
 titles, not only the alternative text of images. For the browser's developer
 tools (docs/SERVO.md): the debugger is made when they are first opened, runs
 devtools/debugger.js and describes what the console shows; the element of a
-context menu is kept; evaluations may be nested.
+context menu is kept; evaluations may be nested. Cameras (docs/SERVO.md,
+"Cameras"): getUserMedia, enumerateDevices and MediaStreamTrack over ../capture,
+which also knows who may use them.
 sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -250,6 +250,9 @@
+@@ -250,6 +250,12 @@
  version = "=0.9.0"
  package = "servo-media-thread"
  
++[dependencies.capture]
++path = "../../../capture"
++
 +[dependencies.mse]
 +path = "../../../mse"
 +
@@ -144,6 +149,17 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
      }
  
      pub(crate) fn fire_get_possible_breakpoints(
+--- a/dom/document/document.rs
++++ b/dom/document/document.rs
+@@ -1180,6 +1180,8 @@
+                 self.window().suspend(cx);
+             }
+             media.suspend(&client_context_id);
++            // (A page that is gone back to has to switch it on again.)
++            capture::page_hidden(&pipeline_id.to_string());
+             return;
+         }
+ 
 --- a/dom/document/document_embedder_controls.rs
 +++ b/dom/document/document_embedder_controls.rs
 @@ -281,6 +281,9 @@
@@ -382,7 +398,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          if let Err(e) = self.create_media_player(&resource) {
              error!("Create media player error {:?}", e);
              self.resource_selection_algorithm_failure_steps(cx);
-@@ -1689,11 +1737,16 @@
+@@ -1689,26 +1737,36 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::Blob(blob) => {
@@ -398,9 +414,42 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 +                        // (Attached above.)
 +                        SrcObject::MediaSource(_) => {},
                          SrcObject::MediaStream(stream) => {
++                            // (A track that the player cannot play, such as sound
++                            // from WebAudio, does not keep it from the others.)
                              let tracks = &*stream.get_tracks();
-                             for (pos, track) in tracks.iter().enumerate() {
-@@ -1775,7 +1828,7 @@
+-                            for (pos, track) in tracks.iter().enumerate() {
+-                                if self
+-                                    .player
+-                                    .borrow()
+-                                    .as_ref()
+-                                    .unwrap()
+-                                    .lock()
+-                                    .unwrap()
+-                                    .set_stream(&track.id(), pos == tracks.len() - 1)
+-                                    .is_err()
+-                                {
+-                                    self.resource_selection_algorithm_failure_steps(cx);
+-                                }
++                            let played = tracks
++                                .iter()
++                                .enumerate()
++                                .filter(|(pos, track)| {
++                                    self.player
++                                        .borrow()
++                                        .as_ref()
++                                        .unwrap()
++                                        .lock()
++                                        .unwrap()
++                                        .set_stream(&track.id(), *pos == tracks.len() - 1)
++                                        .is_ok()
++                                })
++                                .count();
++                            if played == 0 && !tracks.is_empty() {
++                                self.resource_selection_algorithm_failure_steps(cx);
+                             }
+                         },
+                     }
+@@ -1775,7 +1833,7 @@
              }));
      }
  
@@ -409,7 +458,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          self.error.get().is_some()
      }
  
-@@ -1851,6 +1904,10 @@
+@@ -1851,6 +1909,10 @@
              self.queue_media_element_task_to_fire_event(atom!("abort"));
          }
  
@@ -420,7 +469,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          // Reset the media player for any previously playing media resource (see Step 11).
          self.reset_media_player(cx.no_gc());
  
-@@ -1866,8 +1923,8 @@
+@@ -1866,8 +1928,8 @@
                  current_fetch_context.cancel(CancelReason::Abort);
              }
  
@@ -431,7 +480,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
  
              // Step 7.4. Forget the media element's media-resource-specific tracks.
              self.AudioTracks(cx).clear();
-@@ -2067,7 +2124,7 @@
+@@ -2067,7 +2129,7 @@
      /// <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
      /// => "If the connection is interrupted after some media data has been received..."
      /// => "If the media data is corrupted"
@@ -440,7 +489,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          *self.source_children_pointer.borrow_mut() = None;
          self.current_source_child.set(None);
  
-@@ -2181,6 +2238,14 @@
+@@ -2181,6 +2243,14 @@
          // Step 11. Set the current playback position to the new playback position.
          self.current_playback_position.set(time);
  
@@ -455,7 +504,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          if let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().seek(time)
          {
-@@ -2516,7 +2581,7 @@
+@@ -2516,7 +2586,7 @@
          }
      }
  
@@ -464,7 +513,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          error!("Player error: {:?}", error);
  
          // If we have already flagged an error condition while processing
-@@ -2781,7 +2846,24 @@
+@@ -2781,7 +2851,24 @@
          );
      }
  
@@ -490,7 +539,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2941,22 +3023,30 @@
+@@ -2941,22 +3028,30 @@
          ScriptThread::await_stable_state(cx, Box::new(task));
      }
  
@@ -527,7 +576,7 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
                  // Do not send the media session playback state change event
                  // in this case as a None_ state is expected to clean up the
                  // session.
-@@ -3359,19 +3449,24 @@
+@@ -3359,19 +3454,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -567,6 +616,561 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
          {
              self.owner_document()
                  .embedder_controls()
+--- a/dom/media/mediadevices.rs
++++ b/dom/media/mediadevices.rs
+@@ -2,48 +2,175 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
++use std::sync::{Arc, Mutex};
++use std::thread;
++
++use capture::{Failed, Page, Refused, Setting, Wanted};
+ use dom_struct::dom_struct;
++use embedder_traits::AllowOrDeny;
+ use js::context::JSContext;
+ use js::realm::CurrentRealm;
+ use script_bindings::reflector::reflect_dom_object;
+-use servo_media::ServoMedia;
+-use servo_media::streams::MediaStreamType;
+-use servo_media::streams::capture::{Constrain, ConstrainRange, MediaTrackConstraintSet};
++use servo_base::generic_channel::GenericCallback;
++use servo_media::streams::registry::MediaStreamId;
++use stylo_atoms::Atom;
+ 
+-use crate::conversions::Convert;
++use crate::dom::bindings::codegen::Bindings::DOMStringListBinding::DOMStringListMethods;
++use crate::dom::bindings::codegen::Bindings::MediaDeviceInfoBinding::MediaDeviceKind;
+ use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
+-    MediaDevicesMethods, MediaStreamConstraints,
++    ConstrainDOMStringParameters, ConstrainDoubleRange, ConstrainULongRange, MediaDevicesMethods,
++    MediaStreamConstraints, MediaTrackConstraintSet, MediaTrackConstraints,
++    MediaTrackSupportedConstraints,
+ };
++use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
++    PermissionName, PermissionState,
++};
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::{
+     BooleanOrMediaTrackConstraints, ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
+-    DoubleOrConstrainDoubleRange as ConstrainDouble,
++    DoubleOrConstrainDoubleRange as ConstrainDouble, StringOrStringSequence,
++    StringOrStringSequenceOrConstrainDOMStringParameters as ConstrainDOMString,
+ };
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::media::mediadeviceinfo::MediaDeviceInfo;
+ use crate::dom::media::mediastream::MediaStream;
+ use crate::dom::media::mediastreamtrack::MediaStreamTrack;
++use crate::dom::media::overconstrainederror::OverconstrainedError;
++use crate::dom::permissions::{
++    AsyncPermissionRequest, descriptor_permission_state, record_permission_request_result,
++    request_permission_to_use_async,
++};
+ use crate::dom::promise::{Promise, RootedPromise};
++use crate::dom::window::Window;
+ 
++/// What the crate `capture` knows a page by.
++pub(crate) fn camera_page(global: &GlobalScope) -> Page {
++    let origin = global.origin();
++    let origin = origin.immutable();
++    Page {
++        page: global.pipeline_id().to_string(),
++        view: global
++            .webview_id()
++            .map(|id| id.to_string())
++            .unwrap_or_default(),
++        site: origin
++            .is_tuple()
++            .then(|| origin.ascii_serialization().into_owned()),
++    }
++}
++
++/// Permissions Policy, for cameras only and without its header and the
++/// `allow` attribute: a frame has to be of the same origin as all the pages
++/// around it.
++pub(crate) fn camera_policy(window: &Window) -> bool {
++    let Some(around) = window.Document().ancestor_origins_list() else {
++        return window.is_top_level();
++    };
++    let site = camera_page(window.upcast()).site;
++    (0..around.Length()).all(|i| {
++        around
++            .Item(i)
++            .is_some_and(|o| site.as_ref().is_some_and(|site| o == *site))
++    })
++}
++
+ #[dom_struct]
+ pub(crate) struct MediaDevices {
+     eventtarget: EventTarget,
++    /// Cameras that come and go are looked for.
++    watching: Cell<bool>,
+ }
+ 
+ impl MediaDevices {
+     pub(crate) fn new_inherited() -> MediaDevices {
+         MediaDevices {
+             eventtarget: EventTarget::new_inherited(),
++            watching: Cell::new(false),
+         }
+     }
+ 
+     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<MediaDevices> {
+         reflect_dom_object(cx, Box::new(MediaDevices::new_inherited()), global)
+     }
++
++    /// Fires devicechange from now on.
++    fn watch(&self) {
++        if self.watching.replace(true) {
++            return;
++        }
++        let this = Trusted::new(self);
++        let global = self.global();
++        let source = global
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        capture::watch(&global.pipeline_id().to_string(), move || {
++            let this = this.clone();
++            source.queue(task!(camera_list_changed: move |cx| {
++                this.root()
++                    .upcast::<EventTarget>()
++                    .fire_event(cx, Atom::from("devicechange"));
++            }));
++        });
++    }
++
++    /// The camera was chosen and the page may use it: switch it on, on a
++    /// thread, since that takes some time.
++    fn switch_on(&self, promise: TrustedPromise, page: Page, setting: Setting, wanted: Wanted) {
++        let this = Trusted::new(self);
++        let source = self
++            .global()
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        let id = MediaStreamId::new();
++        let start = move || {
++            let result = capture::open(&page, setting, id.id().as_u128());
++            source.queue(task!(camera_switched_on: move |cx| {
++                let this = this.root();
++                let global = this.global();
++                if !global.as_window().Document().is_fully_active() {
++                    // (The camera goes off again with `result`.)
++                    return;
++                }
++                let promise = promise.root(cx);
++                match result {
++                    Ok(track) => {
++                        let stream = MediaStream::new(cx, &global);
++                        let track = MediaStreamTrack::new_camera(cx, &global, id, track, wanted);
++                        stream.add_track(&track);
++                        promise.resolve_native(cx, &stream);
++                    },
++                    Err(failed) => {
++                        let why = match failed {
++                            Failed::Gone => "The camera is not connected any more.".to_string(),
++                            Failed::Busy => "The camera is busy.".to_string(),
++                            Failed::Error(e) => format!("The camera did not start (error {e})."),
++                        };
++                        promise.reject_error(cx, Error::NotReadable(Some(why)));
++                    },
++                }
++            }));
++        };
++        let _ = thread::Builder::new()
++            .name("CameraStart".to_owned())
++            .spawn(start);
++    }
+ }
+ 
++fn not_allowed(why: &str) -> Error {
++    Error::NotAllowed(Some(why.to_owned()))
++}
++
+ impl MediaDevicesMethods<crate::DomTypeHolder> for MediaDevices {
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-getusermedia>
+     fn GetUserMedia(
+@@ -52,109 +179,288 @@
+         constraints: &MediaStreamConstraints,
+     ) -> RootedPromise {
+         let p = Promise::new_in_realm(cx);
+-        let media = ServoMedia::get();
+-        let stream = MediaStream::new(cx, &self.global());
+-        if let Some(constraints) = convert_constraints(&constraints.audio) &&
+-            let Some(audio) = media.create_audioinput_stream(constraints)
+-        {
+-            let track = MediaStreamTrack::new(cx, &self.global(), audio, MediaStreamType::Audio);
+-            stream.add_track(&track);
++        let global = self.global();
++        let window = global.as_window();
++        let audio = !matches!(
++            constraints.audio,
++            BooleanOrMediaTrackConstraints::Boolean(false)
++        );
++        let wanted = match &constraints.video {
++            BooleanOrMediaTrackConstraints::Boolean(false) => None,
++            BooleanOrMediaTrackConstraints::Boolean(true) => Some(Wanted::default()),
++            BooleanOrMediaTrackConstraints::MediaTrackConstraints(c) => Some(wanted(c)),
++        };
++        if !audio && wanted.is_none() {
++            p.reject_error(
++                cx,
++                Error::Type(c"Neither audio nor video is asked for".to_owned()),
++            );
++            return p;
+         }
+-        if let Some(constraints) = convert_constraints(&constraints.video) &&
+-            let Some(video) = media.create_videoinput_stream(constraints)
+-        {
+-            let track = MediaStreamTrack::new(cx, &self.global(), video, MediaStreamType::Video);
+-            stream.add_track(&track);
++        if !window.Document().is_fully_active() {
++            p.reject_error(
++                cx,
++                Error::InvalidState(Some("The document is not fully active.".to_owned())),
++            );
++            return p;
+         }
++        if !camera_policy(window) {
++            p.reject_error(cx, not_allowed("A frame of another site cannot use cameras."));
++            return p;
++        }
++        // (All that is asked for, or nothing.)
++        let Some(wanted) = wanted.filter(|_| !audio) else {
++            p.reject_error(
++                cx,
++                Error::NotFound(Some("There is no microphone.".to_owned())),
++            );
++            return p;
++        };
++        let page = camera_page(&global);
++        if capture::allowed(&page) == Some(false) {
++            p.reject_error(cx, not_allowed("The camera is not allowed."));
++            return p;
++        }
++        let setting = match capture::choose(&capture::cameras(&page), &wanted) {
++            Ok(setting) => setting,
++            Err(Refused::None) => {
++                p.reject_error(
++                    cx,
++                    Error::NotFound(Some("There is no camera.".to_owned())),
++                );
++                return p;
++            },
++            Err(Refused::Over(constraint)) => {
++                let error = OverconstrainedError::new(cx, &global, constraint);
++                p.reject_native(cx, &error);
++                return p;
++            },
++        };
+ 
+-        p.resolve_native(cx, &stream);
++        let this = Trusted::new(self);
++        let source = global
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        let request = Arc::new(Mutex::new(Some((
++            TrustedPromise::new(&p),
++            page,
++            setting,
++            wanted,
++        ))));
++        let later = request.clone();
++        let callback = GenericCallback::new(move |response: Result<AllowOrDeny, _>| {
++            let this = this.clone();
++            let later = later.clone();
++            source.queue(task!(camera_permission_response: move |cx| {
++                let Some((promise, page, setting, wanted)) = later.lock().unwrap().take() else {
++                    return;
++                };
++                let this = this.root();
++                let state = record_permission_request_result(
++                    PermissionName::Camera,
++                    &this.global(),
++                    response.unwrap_or(AllowOrDeny::Deny),
++                );
++                if state == PermissionState::Granted {
++                    this.switch_on(promise, page, setting, wanted);
++                } else {
++                    promise
++                        .root(cx)
++                        .reject_error(cx, not_allowed("The camera is not allowed."));
++                }
++            }));
++        })
++        .expect("Could not create callback in script.");
++
++        if let AsyncPermissionRequest::Settled(state) =
++            request_permission_to_use_async(PermissionName::Camera, &global, callback) &&
++            let Some((promise, page, setting, wanted)) = request.lock().unwrap().take()
++        {
++            if state == PermissionState::Granted {
++                self.switch_on(promise, page, setting, wanted);
++            } else {
++                p.reject_error(cx, not_allowed("The camera is not allowed."));
++            }
++        }
+         p
+     }
+ 
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-enumeratedevices>
+     fn EnumerateDevices(&self, cx: &mut JSContext) -> RootedPromise {
+-        // Step 1.
+         let mut realm = CurrentRealm::assert(cx);
+         let p = Promise::new_in_realm(&mut realm);
+-
+-        // Step 2.
+-        // XXX These steps should be run in parallel.
+-        // XXX Steps 2.1 - 2.4
+-
+-        // Step 2.5
+-        let media = ServoMedia::get();
+-        let device_monitor = media.get_device_monitor();
+-        let result_list = device_monitor
+-            .enumerate_devices()
+-            .map(|devices| {
+-                devices
+-                    .iter()
+-                    .map(|device| {
+-                        // XXX The media backend has no way to group devices yet.
+-                        MediaDeviceInfo::new(
+-                            cx,
+-                            &self.global(),
+-                            &device.device_id,
+-                            device.kind.convert(),
+-                            &device.label,
+-                            "",
+-                        )
+-                    })
+-                    .collect::<Vec<_>>()
++        let global = self.global();
++        let page = camera_page(&global);
++        let mut cameras = match camera_policy(global.as_window()) {
++            true => capture::cameras(&page),
++            false => Vec::new(),
++        };
++        // Without the permission a page learns whether there is a camera,
++        // not how many, which, or what they are called.
++        let known = descriptor_permission_state(PermissionName::Camera, Some(&global)) ==
++            PermissionState::Granted;
++        if !known {
++            cameras.truncate(1);
++        }
++        let say = |s: &str| if known { s.to_owned() } else { String::new() };
++        let result: Vec<_> = cameras
++            .iter()
++            .map(|c| {
++                MediaDeviceInfo::new(
++                    cx,
++                    &global,
++                    &say(&c.id),
++                    MediaDeviceKind::Videoinput,
++                    &say(&c.name),
++                    &say(&c.group),
++                )
+             })
+-            .unwrap_or_default();
+-
+-        p.resolve_native(cx, &result_list);
+-
+-        // Step 3.
++            .collect();
++        p.resolve_native(cx, &result);
++        // (For listeners that were added without the attribute.)
++        self.watch();
+         p
+     }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-getsupportedconstraints>
++    fn GetSupportedConstraints(&self) -> MediaTrackSupportedConstraints {
++        MediaTrackSupportedConstraints {
++            width: true,
++            height: true,
++            aspectRatio: true,
++            frameRate: true,
++            facingMode: true,
++            deviceId: true,
++            groupId: true,
++        }
++    }
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediadevices-ondevicechange>
++    event_handler!(devicechange, GetOndevicechange, SetOndevicechange);
+ }
+ 
+-fn convert_constraints(js: &BooleanOrMediaTrackConstraints) -> Option<MediaTrackConstraintSet> {
+-    match js {
+-        BooleanOrMediaTrackConstraints::Boolean(false) => None,
+-        BooleanOrMediaTrackConstraints::Boolean(true) => Some(Default::default()),
+-        BooleanOrMediaTrackConstraints::MediaTrackConstraints(c) => Some(MediaTrackConstraintSet {
+-            height: c.parent.height.as_ref().and_then(convert_culong),
+-            width: c.parent.width.as_ref().and_then(convert_culong),
+-            aspect: c.parent.aspectRatio.as_ref().and_then(convert_cdouble),
+-            frame_rate: c.parent.frameRate.as_ref().and_then(convert_cdouble),
+-            sample_rate: c.parent.sampleRate.as_ref().and_then(convert_culong),
+-        }),
++/// A page's constraints as the crate `capture` takes them.
++pub(crate) fn wanted(c: &MediaTrackConstraints) -> Wanted {
++    Wanted {
++        advanced: c.advanced.iter().flatten().map(wanted_set).collect(),
++        ..wanted_set(&c.parent)
+     }
+ }
+ 
+-fn convert_culong(js: &ConstrainULong) -> Option<Constrain<u32>> {
+-    match js {
+-        ConstrainULong::ClampedUnsignedLong(val) => Some(Constrain::Value(*val)),
+-        ConstrainULong::ConstrainULongRange(range) => {
+-            if range.parent.min.is_some() || range.parent.max.is_some() {
+-                Some(Constrain::Range(ConstrainRange {
+-                    min: range.parent.min,
+-                    max: range.parent.max,
+-                    ideal: range.ideal,
+-                }))
+-            } else {
+-                range.exact.map(Constrain::Value)
+-            }
++fn wanted_set(c: &MediaTrackConstraintSet) -> Wanted {
++    let integer = |c: &Option<ConstrainULong>| match c {
++        None => capture::Number::default(),
++        Some(ConstrainULong::ClampedUnsignedLong(v)) => capture::Number {
++            ideal: Some(*v as f64),
++            ..Default::default()
+         },
++        Some(ConstrainULong::ConstrainULongRange(r)) => capture::Number {
++            exact: r.exact.map(f64::from),
++            min: r.parent.min.map(f64::from),
++            max: r.parent.max.map(f64::from),
++            ideal: r.ideal.map(f64::from),
++        },
++    };
++    let double = |c: &Option<ConstrainDouble>| match c {
++        None => capture::Number::default(),
++        Some(ConstrainDouble::Double(v)) => capture::Number {
++            ideal: Some(**v),
++            ..Default::default()
++        },
++        Some(ConstrainDouble::ConstrainDoubleRange(r)) => capture::Number {
++            exact: r.exact.map(|v| *v),
++            min: r.parent.min.map(|v| *v),
++            max: r.parent.max.map(|v| *v),
++            ideal: r.ideal.map(|v| *v),
++        },
++    };
++    let names = |s: &Option<StringOrStringSequence>| match s {
++        None => Vec::new(),
++        Some(StringOrStringSequence::String(s)) => vec![s.to_string()],
++        Some(StringOrStringSequence::StringSequence(all)) => {
++            all.iter().map(|s| s.to_string()).collect()
++        },
++    };
++    let name = |c: &Option<ConstrainDOMString>| match c {
++        None => capture::Name::default(),
++        Some(ConstrainDOMString::String(s)) => capture::Name {
++            ideal: vec![s.to_string()],
++            ..Default::default()
++        },
++        Some(ConstrainDOMString::StringSequence(all)) => capture::Name {
++            ideal: all.iter().map(|s| s.to_string()).collect(),
++            ..Default::default()
++        },
++        Some(ConstrainDOMString::ConstrainDOMStringParameters(p)) => capture::Name {
++            exact: names(&p.exact),
++            ideal: names(&p.ideal),
++        },
++    };
++    Wanted {
++        width: integer(&c.width),
++        height: integer(&c.height),
++        aspect: double(&c.aspectRatio),
++        rate: double(&c.frameRate),
++        device: name(&c.deviceId),
++        group: name(&c.groupId),
++        facing: name(&c.facingMode),
++        advanced: Vec::new(),
+     }
+ }
+ 
+-fn convert_cdouble(js: &ConstrainDouble) -> Option<Constrain<f64>> {
+-    match js {
+-        ConstrainDouble::Double(val) => Some(Constrain::Value(**val)),
+-        ConstrainDouble::ConstrainDoubleRange(range) => {
+-            if range.parent.min.is_some() || range.parent.max.is_some() {
+-                Some(Constrain::Range(ConstrainRange {
+-                    min: range.parent.min.map(|x| *x),
+-                    max: range.parent.max.map(|x| *x),
+-                    ideal: range.ideal.map(|x| *x),
+-                }))
+-            } else {
+-                range.exact.map(|exact| Constrain::Value(*exact))
+-            }
+-        },
++/// The constraints again, for getConstraints().
++pub(crate) fn constraints(w: &Wanted) -> MediaTrackConstraints {
++    MediaTrackConstraints {
++        parent: constraint_set(w),
++        advanced: (!w.advanced.is_empty())
++            .then(|| w.advanced.iter().map(constraint_set).collect()),
+     }
++}
++
++fn constraint_set(w: &Wanted) -> MediaTrackConstraintSet {
++    let integer = |n: &capture::Number| {
++        (*n != capture::Number::default()).then(|| {
++            let mut r = ConstrainULongRange::empty();
++            r.exact = n.exact.map(|v| v as u32);
++            r.ideal = n.ideal.map(|v| v as u32);
++            r.parent.min = n.min.map(|v| v as u32);
++            r.parent.max = n.max.map(|v| v as u32);
++            ConstrainULong::ConstrainULongRange(r)
++        })
++    };
++    let double = |n: &capture::Number| {
++        (*n != capture::Number::default()).then(|| {
++            let mut r = ConstrainDoubleRange::empty();
++            r.exact = n.exact.map(Finite::wrap);
++            r.ideal = n.ideal.map(Finite::wrap);
++            r.parent.min = n.min.map(Finite::wrap);
++            r.parent.max = n.max.map(Finite::wrap);
++            ConstrainDouble::ConstrainDoubleRange(r)
++        })
++    };
++    let names = |all: &[String]| match all {
++        [] => None,
++        [one] => Some(StringOrStringSequence::String(DOMString::from(one.as_str()))),
++        _ => Some(StringOrStringSequence::StringSequence(
++            all.iter().map(|s| DOMString::from(s.as_str())).collect(),
++        )),
++    };
++    let name = |n: &capture::Name| {
++        (*n != capture::Name::default()).then(|| {
++            let mut p = ConstrainDOMStringParameters::empty();
++            p.exact = names(&n.exact);
++            p.ideal = names(&n.ideal);
++            ConstrainDOMString::ConstrainDOMStringParameters(p)
++        })
++    };
++    let mut c = MediaTrackConstraintSet::empty();
++    c.width = integer(&w.width);
++    c.height = integer(&w.height);
++    c.aspectRatio = double(&w.aspect);
++    c.frameRate = double(&w.rate);
++    c.deviceId = name(&w.device);
++    c.groupId = name(&w.group);
++    c.facingMode = name(&w.facing);
++    c
+ }
 --- a/dom/media/mediasource.rs
 +++ b/dom/media/mediasource.rs
 @@ -0,0 +1,303 @@
@@ -873,19 +1477,447 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 +            SupportsMediaType::No
 +        )
 +}
+--- a/dom/media/mediastream.rs
++++ b/dom/media/mediastream.rs
+@@ -10,6 +10,7 @@
+ use servo_media::streams::registry::MediaStreamId;
+ 
+ use crate::dom::bindings::codegen::Bindings::MediaStreamBinding::MediaStreamMethods;
++use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::MediaStreamTrackMethods;
+ use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+@@ -22,6 +23,8 @@
+ #[dom_struct]
+ pub(crate) struct MediaStream {
+     eventtarget: EventTarget,
++    #[no_trace]
++    id: MediaStreamId,
+     tracks: DomRefCell<Vec<Dom<MediaStreamTrack>>>,
+ }
+ 
+@@ -29,6 +32,7 @@
+     pub(crate) fn new_inherited() -> MediaStream {
+         MediaStream {
+             eventtarget: EventTarget::new_inherited(),
++            id: MediaStreamId::new(),
+             tracks: DomRefCell::new(vec![]),
+         }
+     }
+@@ -105,6 +109,22 @@
+         Ok(new)
+     }
+ 
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-id>
++    fn Id(&self) -> DOMString {
++        self.id.id().to_string().into()
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-active>
++    fn Active(&self) -> bool {
++        self.tracks.borrow().iter().any(|track| track.is_live())
++    }
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastream-onaddtrack>
++    event_handler!(addtrack, GetOnaddtrack, SetOnaddtrack);
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastream-onremovetrack>
++    event_handler!(removetrack, GetOnremovetrack, SetOnremovetrack);
++
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-gettracks>
+     fn GetTracks(&self) -> Vec<DomRoot<MediaStreamTrack>> {
+         self.tracks
+@@ -160,7 +180,12 @@
+ 
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-clone>
+     fn Clone(&self, cx: &mut js::context::JSContext) -> DomRoot<MediaStream> {
+-        self.clone_with_proto(cx, None)
++        // (Tracks of its own, unlike a stream constructed from another.)
++        let new = MediaStream::new(cx, &self.global());
++        for track in self.GetTracks() {
++            new.add_track(&track.Clone(cx));
++        }
++        new
+     }
+ }
+ 
+--- a/dom/media/mediastreamtrack.rs
++++ b/dom/media/mediastreamtrack.rs
+@@ -2,17 +2,34 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::{Cell, RefCell};
++use std::rc::Rc;
++use std::sync::{Arc, Mutex};
++
++use capture::{Refused, Track, Wanted};
+ use dom_struct::dom_struct;
+-use script_bindings::reflector::reflect_dom_object;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::reflect_weak_referenceable_dom_object;
++use script_bindings::weakref::WeakRef;
+ use servo_media::streams::MediaStreamType;
+ use servo_media::streams::registry::MediaStreamId;
+ 
+-use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::MediaStreamTrackMethods;
++use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
++    DoubleRange, MediaTrackConstraints, ULongRange,
++};
++use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::{
++    MediaStreamTrackMethods, MediaStreamTrackState, MediaTrackCapabilities, MediaTrackSettings,
++};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::media::mediadevices::{constraints, wanted};
++use crate::dom::media::overconstrainederror::OverconstrainedError;
++use crate::dom::promise::{Promise, RootedPromise};
+ 
+ #[dom_struct]
+ pub(crate) struct MediaStreamTrack {
+@@ -21,14 +38,42 @@
+     id: MediaStreamId,
+     #[no_trace]
+     ty: MediaStreamType,
++    /// The camera it shows, if it is one's.
++    #[ignore_malloc_size_of = "Shared with the camera's thread"]
++    #[no_trace]
++    camera: Option<Arc<Track>>,
++    /// The constraints the page gave.
++    #[ignore_malloc_size_of = "Small"]
++    #[no_trace]
++    wanted: RefCell<Wanted>,
++    /// For what is not a camera.
++    enabled: Cell<bool>,
++    stopped: Cell<bool>,
++    #[ignore_malloc_size_of = "Small"]
++    #[no_trace]
++    ended: RefCell<Option<Arc<Mutex<Ended>>>>,
+ }
+ 
++/// Who hears of a camera's end. It must not keep the track: with a track that
++/// nobody knows any more, the camera goes off. The track owns it, the camera's
++/// thread only passes on a reference to it.
++struct Ended(WeakRef<MediaStreamTrack>);
++
++/// (Looked at only on the track's own thread.)
++#[expect(unsafe_code)]
++unsafe impl Send for Ended {}
++
+ impl MediaStreamTrack {
+     pub(crate) fn new_inherited(id: MediaStreamId, ty: MediaStreamType) -> MediaStreamTrack {
+         MediaStreamTrack {
+             eventtarget: EventTarget::new_inherited(),
+             id,
+             ty,
++            camera: None,
++            wanted: Default::default(),
++            enabled: Cell::new(true),
++            stopped: Cell::new(false),
++            ended: Default::default(),
+         }
+     }
+ 
+@@ -38,13 +83,46 @@
+         id: MediaStreamId,
+         ty: MediaStreamType,
+     ) -> DomRoot<MediaStreamTrack> {
+-        reflect_dom_object(
++        reflect_weak_referenceable_dom_object(
+             cx,
+-            Box::new(MediaStreamTrack::new_inherited(id, ty)),
++            Rc::new(MediaStreamTrack::new_inherited(id, ty)),
+             global,
+         )
+     }
+ 
++    pub(crate) fn new_camera(
++        cx: &mut js::context::JSContext,
++        global: &GlobalScope,
++        id: MediaStreamId,
++        camera: Arc<Track>,
++        wanted: Wanted,
++    ) -> DomRoot<MediaStreamTrack> {
++        let mut track = MediaStreamTrack::new_inherited(id, MediaStreamType::Video);
++        track.camera = Some(camera.clone());
++        track.wanted = RefCell::new(wanted);
++        let track = reflect_weak_referenceable_dom_object(cx, Rc::new(track), global);
++        if !camera.live() {
++            // (A clone of one that has ended.)
++            return track;
++        }
++        let ended = Arc::new(Mutex::new(Ended(WeakRef::new(&track))));
++        let weak = Arc::downgrade(&ended);
++        *track.ended.borrow_mut() = Some(ended);
++        let source = global
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        camera.on_end(move || {
++            source.queue(task!(camera_track_ended: move |cx| {
++                let track = weak.upgrade().and_then(|ended| ended.lock().unwrap().0.root());
++                if let Some(track) = track {
++                    track.upcast::<EventTarget>().fire_event(cx, atom!("ended"));
++                }
++            }));
++        });
++        track
++    }
++
+     pub(crate) fn id(&self) -> MediaStreamId {
+         self.id
+     }
+@@ -52,6 +130,13 @@
+     pub(crate) fn ty(&self) -> MediaStreamType {
+         self.ty
+     }
++
++    pub(crate) fn is_live(&self) -> bool {
++        match &self.camera {
++            Some(camera) => camera.live(),
++            None => !self.stopped.get(),
++        }
++    }
+ }
+ 
+ impl MediaStreamTrackMethods<crate::DomTypeHolder> for MediaStreamTrack {
+@@ -68,8 +153,144 @@
+         self.id.id().to_string().into()
+     }
+ 
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-label>
++    fn Label(&self) -> DOMString {
++        match &self.camera {
++            Some(camera) => camera.setting().camera.name.into(),
++            None => DOMString::new(),
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-enabled>
++    fn Enabled(&self) -> bool {
++        match &self.camera {
++            Some(camera) => camera.enabled(),
++            None => self.enabled.get(),
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-enabled>
++    fn SetEnabled(&self, value: bool) {
++        self.enabled.set(value);
++        if let Some(camera) = &self.camera {
++            camera.enable(value);
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-muted>
++    fn Muted(&self) -> bool {
++        false
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-readystate>
++    fn ReadyState(&self) -> MediaStreamTrackState {
++        match self.is_live() {
++            true => MediaStreamTrackState::Live,
++            false => MediaStreamTrackState::Ended,
++        }
++    }
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onmute>
++    event_handler!(mute, GetOnmute, SetOnmute);
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onunmute>
++    event_handler!(unmute, GetOnunmute, SetOnunmute);
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onended>
++    event_handler!(ended, GetOnended, SetOnended);
++
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-clone>
+     fn Clone(&self, cx: &mut js::context::JSContext) -> DomRoot<MediaStreamTrack> {
+-        MediaStreamTrack::new(cx, &self.global(), self.id, self.ty)
++        match &self.camera {
++            Some(camera) => {
++                let id = MediaStreamId::new();
++                let camera = camera.another(id.id().as_u128());
++                let wanted = self.wanted.borrow().clone();
++                MediaStreamTrack::new_camera(cx, &self.global(), id, camera, wanted)
++            },
++            None => MediaStreamTrack::new(cx, &self.global(), self.id, self.ty),
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-stop>
++    fn Stop(&self) {
++        self.stopped.set(true);
++        if let Some(camera) = &self.camera {
++            camera.stop();
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getcapabilities>
++    fn GetCapabilities(&self) -> MediaTrackCapabilities {
++        let mut c = MediaTrackCapabilities::empty();
++        let Some(camera) = &self.camera else {
++            return c;
++        };
++        let camera = camera.setting().camera;
++        let most = capture::most(&camera);
++        let whole = |max: u32| {
++            let mut r = ULongRange::empty();
++            r.min = Some(1);
++            r.max = Some(max);
++            r
++        };
++        let real = |min: f64, max: f64| {
++            let mut r = DoubleRange::empty();
++            r.min = Some(Finite::wrap(min));
++            r.max = Some(Finite::wrap(max));
++            r
++        };
++        c.width = Some(whole(most.width));
++        c.height = Some(whole(most.height));
++        c.aspectRatio = Some(real(1.0 / most.height as f64, most.width as f64));
++        c.frameRate = Some(real(0.0, most.rate));
++        c.facingMode = Some(Vec::new());
++        c.deviceId = Some(camera.id.into());
++        c.groupId = Some(camera.group.into());
++        c
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getconstraints>
++    fn GetConstraints(&self) -> MediaTrackConstraints {
++        constraints(&self.wanted.borrow())
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getsettings>
++    fn GetSettings(&self) -> MediaTrackSettings {
++        let mut s = MediaTrackSettings::empty();
++        if let Some(camera) = &self.camera {
++            let now = camera.setting();
++            s.width = Some(now.width);
++            s.height = Some(now.height);
++            s.aspectRatio = Some(Finite::wrap(now.width as f64 / now.height as f64));
++            s.frameRate = Some(Finite::wrap(now.rate));
++            s.deviceId = Some(now.camera.id.into());
++            s.groupId = Some(now.camera.group.into());
++        }
++        s
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-applyconstraints>
++    fn ApplyConstraints(
++        &self,
++        cx: &mut CurrentRealm,
++        constraints: &MediaTrackConstraints,
++    ) -> RootedPromise {
++        let p = Promise::new_in_realm(cx);
++        let wanted = wanted(constraints);
++        if let Some(camera) = self.camera.as_ref().filter(|c| c.live()) &&
++            let Err(refused) = camera.apply(&wanted)
++        {
++            let constraint = match refused {
++                Refused::Over(constraint) => constraint,
++                Refused::None => "",
++            };
++            let error = OverconstrainedError::new(cx, &self.global(), constraint);
++            p.reject_native(cx, &error);
++            return p;
++        }
++        *self.wanted.borrow_mut() = wanted;
++        p.resolve_native(cx, &());
++        p
+     }
+ }
 --- a/dom/media/mod.rs
 +++ b/dom/media/mod.rs
-@@ -11,7 +11,10 @@
+@@ -11,7 +11,11 @@
  pub(crate) mod mediaquerylist;
  pub(crate) mod mediaquerylistevent;
  pub(crate) mod mediasession;
 +pub(crate) mod mediasource;
  pub(crate) mod mediastream;
  pub(crate) mod mediastreamtrack;
++pub(crate) mod overconstrainederror;
 +pub(crate) mod sourcebuffer;
 +pub(crate) mod sourcebufferlist;
  pub(crate) mod videotrack;
  pub(crate) mod videotracklist;
+--- a/dom/media/overconstrainederror.rs
++++ b/dom/media/overconstrainederror.rs
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::gc::HandleObject;
++use script_bindings::domstring::TracedDOMString;
++use script_bindings::reflector::{reflect_dom_object, reflect_dom_object_with_proto};
++
++use crate::dom::bindings::codegen::Bindings::OverconstrainedErrorBinding::OverconstrainedErrorMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::types::{DOMException, GlobalScope};
++use crate::dom::window::Window;
++
++/// <https://w3c.github.io/mediacapture-main/#overconstrainederror-interface>
++#[dom_struct]
++pub(crate) struct OverconstrainedError {
++    dom_exception: DOMException,
++    constraint: TracedDOMString,
++}
++
++impl OverconstrainedError {
++    fn new_inherited(constraint: DOMString, message: DOMString) -> Self {
++        Self {
++            dom_exception: DOMException::new_inherited(
++                message,
++                DOMString::from_static("OverconstrainedError"),
++            ),
++            constraint: constraint.traced(),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        constraint: &str,
++    ) -> DomRoot<Self> {
++        let error = Self::new_inherited(
++            DOMString::from(constraint),
++            DOMString::from(format!("No camera can do what {constraint} asks for.")),
++        );
++        reflect_dom_object(cx, Box::new(error), global)
++    }
++}
++
++impl OverconstrainedErrorMethods<crate::DomTypeHolder> for OverconstrainedError {
++    /// <https://w3c.github.io/mediacapture-main/#dom-overconstrainederror-constructor>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        constraint: DOMString,
++        message: DOMString,
++    ) -> DomRoot<Self> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(Self::new_inherited(constraint, message)),
++            window,
++            proto,
++        )
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-overconstrainederror-constraint>
++    fn Constraint(&self) -> DOMString {
++        self.constraint.clone().root()
++    }
++}
 --- a/dom/media/sourcebuffer.rs
 +++ b/dom/media/sourcebuffer.rs
 @@ -0,0 +1,365 @@
@@ -1345,6 +2377,100 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 +    // <https://www.w3.org/TR/media-source-2/#dom-sourcebufferlist-onremovesourcebuffer>
 +    event_handler!(removesourcebuffer, GetOnremovesourcebuffer, SetOnremovesourcebuffer);
 +}
+--- a/dom/permission/permissions.rs
++++ b/dom/permission/permissions.rs
+@@ -30,6 +30,7 @@
+ #[cfg(feature = "bluetooth")]
+ use crate::dom::bluetoothpermissionresult::BluetoothPermissionResult;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::media::mediadevices::{camera_page, camera_policy};
+ use crate::dom::permissionstatus::PermissionStatus;
+ use crate::dom::promise::Promise;
+ use crate::dom::window::Window;
+@@ -316,6 +317,19 @@
+         return PermissionState::Denied;
+     }
+ 
++    // rs2: cameras are allowed by site, and the user can take it back.
++    if feature == PermissionName::Camera {
++        let window = global_scope.downcast::<Window>();
++        if !window.is_some_and(camera_policy) {
++            return PermissionState::Denied;
++        }
++        return match capture::allowed(&camera_page(&global_scope)) {
++            Some(true) => PermissionState::Granted,
++            Some(false) => PermissionState::Denied,
++            None => PermissionState::Prompt,
++        };
++    }
++
+     // Step 5. Let key be the result of generating a permission key for descriptor with settings.
+     // Step 6. Let entry be the result of getting a permission store entry with descriptor and key.
+     // Step 7. If entry is not null, return a PermissionState enum value from entry's state.
+@@ -347,11 +361,7 @@
+     }
+ 
+     let state = prompt_user_from_embedder(name, global_scope);
+-    global_scope
+-        .permission_state_invocation_results()
+-        .borrow_mut()
+-        .insert(name, state);
+-    descriptor_permission_state(name, Some(global_scope))
++    record_permission(name, global_scope, state)
+ }
+ 
+ fn prompt_user_from_embedder(name: PermissionName, global_scope: &GlobalScope) -> PermissionState {
+@@ -359,6 +369,9 @@
+         warn!("Requesting permissions from non-webview-associated global scope");
+         return PermissionState::Denied;
+     };
++    if name == PermissionName::Camera {
++        capture::ask(&camera_page(global_scope));
++    }
+     let (sender, receiver) = generic_channel::channel().expect("Failed to create IPC channel!");
+     global_scope.send_to_embedder(EmbedderMsg::PromptPermission(
+         webview_id,
+@@ -407,6 +420,9 @@
+         return AsyncPermissionRequest::Settled(PermissionState::Denied);
+     };
+ 
++    if name == PermissionName::Camera {
++        capture::ask(&camera_page(global_scope));
++    }
+     global_scope.send_to_embedder(EmbedderMsg::RequestPermission(
+         webview_id,
+         name.convert(),
+@@ -426,10 +442,26 @@
+         AllowOrDeny::Allow => PermissionState::Granted,
+         AllowOrDeny::Deny => PermissionState::Denied,
+     };
+-    global_scope
+-        .permission_state_invocation_results()
+-        .borrow_mut()
+-        .insert(name, state);
++    record_permission(name, global_scope, state)
++}
++
++fn record_permission(
++    name: PermissionName,
++    global_scope: &GlobalScope,
++    state: PermissionState,
++) -> PermissionState {
++    if name == PermissionName::Camera {
++        // (A browser that asked its user has said so already.)
++        let page = camera_page(global_scope);
++        if capture::allowed(&page).is_none() {
++            capture::answer(&page, state == PermissionState::Granted);
++        }
++    } else {
++        global_scope
++            .permission_state_invocation_results()
++            .borrow_mut()
++            .insert(name, state);
++    }
+     descriptor_permission_state(name, Some(global_scope))
+ }
+ 
 --- a/dom/svg/svgsvgelement.rs
 +++ b/dom/svg/svgsvgelement.rs
 @@ -104,12 +104,39 @@
@@ -1437,6 +2563,16 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
  
          if let Ok(url) = ServoUrl::parse(&url.str()) &&
              url.fragment().is_none() &&
+--- a/dom/window/window.rs
++++ b/dom/window/window.rs
+@@ -574,6 +574,7 @@
+ 
+     fn clear_js_runtime_common(&self) {
+         self.stop_geolocation_watches();
++        capture::page_gone(&self.pipeline_id().to_string());
+         self.as_global_scope()
+             .remove_web_messaging_and_dedicated_workers_infra();
+         self.current_state.set(WindowState::Zombie);
 --- a/dom/workers/dedicatedworkerglobalscope.rs
 +++ b/dom/workers/dedicatedworkerglobalscope.rs
 @@ -496,7 +496,10 @@

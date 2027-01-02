@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Camera</title>
+<!-- For trying WEB64 by hand: the camera, a photograph, and what happens. -->
+<style>body { font: 15px sans-serif; margin: 20px } video, canvas { width: 400px; height: 300px; background: #ddd }</style>
+<p><button id="on">Start</button> <button id="off">Stop</button> <button id="shot">Photograph</button> <button id="full">Whole screen</button>
+<a href="camera2.htm">Another page</a></p>
+<video id="v" autoplay></video> <canvas id="c" width="640" height="480"></canvas>
+<p id="say">Nothing yet.</p>
+<script>
+const $ = i => document.getElementById(i);
+const say = t => $('say').textContent = t;
+$('on').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: true });
+    $('v').srcObject = s;
+    s.getTracks()[0].onended = () => say('The camera was switched off.');
+    say('On: ' + s.getTracks()[0].label);
+  } catch (e) { say(e.name + ': ' + e.message); }
+};
+$('off').onclick = () => { if ($('v').srcObject) $('v').srcObject.getTracks().forEach(t => t.stop()); say('Stopped by the page.'); };
+$('shot').onclick = () => $('c').getContext('2d').drawImage($('v'), 0, 0, 640, 480);
+$('full').onclick = () => $('v').requestFullscreen();
+navigator.mediaDevices.ondevicechange = () => say('Cameras changed.');
+navigator.mediaDevices.enumerateDevices().then(all => say('Cameras: ' + all.length));
+</script>

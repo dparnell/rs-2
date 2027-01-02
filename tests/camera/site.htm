@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset="utf-8"><title>camera: sites</title>
+<!-- Who may ask (docs/SERVO.md "Cameras"): a page, a frame of its own site, but no frame of
+     another one. Needs two HTTPS servers with these files: site.htm?https://10.0.2.2:8444 -->
+<pre id="out"></pre>
+<script>
+const other = location.search.slice(1);
+const ask = async () => {
+  if (!navigator.mediaDevices) return 'no mediaDevices';
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: true }); const t = s.getTracks()[0], id = t.getSettings().deviceId; t.stop(); return 'yes ' + id; }
+  catch (e) { return e.name; }
+};
+const say = t => { document.getElementById('out').textContent += t + '\n'; console.log(t); };
+const frame = at => new Promise(yes => {
+  const f = document.createElement('iframe');
+  addEventListener('message', function heard(e) { if (e.source != f.contentWindow) return; removeEventListener('message', heard); yes(e.data); });
+  f.src = at + '/site.htm?frame'; document.body.append(f);
+});
+(async () => {
+  if (other == 'frame') return parent.postMessage(await ask(), '*');
+  const top = await ask();
+  say('top page: ' + top);
+  if (!other) return document.title = 'DONE';
+  const own = await frame(location.origin), theirs = await frame(other);
+  say('frame of this site: ' + own);
+  say('frame of another: ' + theirs);
+  document.title = top.startsWith('yes ') && own == top && theirs == 'NotAllowedError' ? 'DONE' : 'FAILED';
+})();
+</script>

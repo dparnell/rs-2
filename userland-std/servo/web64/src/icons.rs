@@ -13,6 +13,8 @@ pub enum Icon {
     Star,
     StarFull,
     Bookmarks,
+    /// A camera is on.
+    Camera,
 }
 
 /// The toolbar's colour.
@@ -136,6 +138,11 @@ impl Shape {
                 s.width = 2.0;
                 let p = [(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 12.8), (5.5, 17.0), (5.5, 3.0)];
                 s.lines = p.windows(2).map(|w| (w[0], w[1])).collect();
+            }
+            Icon::Camera => {
+                s.width = 1.0;
+                s.boxes = vec![(2.0, 5.5, 13.0, 14.5)];
+                s.triangles = vec![[(12.0, 10.0), (18.5, 5.0), (18.5, 15.0)]];
             }
             Icon::Menu => {
                 s.lines = vec![((4.0, 5.0), (16.0, 5.0)), ((4.0, 10.0), (16.0, 10.0)), ((4.0, 15.0), (16.0, 15.0))];

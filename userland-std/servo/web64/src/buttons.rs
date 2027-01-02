@@ -21,6 +21,8 @@ const INK: u32 = 0x3a4250;
 const GREYED: u32 = 0xa8adb5;
 /// A bookmark's star.
 const GOLD: u32 = 0xe09b00;
+/// A camera that is on.
+const RED: u32 = 0xd81e1e;
 
 thread_local! {
     /// The button under the mouse, and the one held down.
@@ -141,6 +143,7 @@ unsafe extern "C" fn button_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
             let ink = match icon(h) {
                 _ if !enabled() => GREYED,
                 Icon::StarFull => GOLD,
+                Icon::Camera => RED,
                 _ => INK,
             };
             let px = render(w, hh, icon(h), back, ink);

@@ -1,7 +1,8 @@
 //! Servo's media backend on rs2: FFmpeg's decoders in MEDIA64.DLL
 //! (docs/MEDIA64.md), the kernel's mixer, pictures into WebRender. Without
 //! the DLL nothing can be played, as with the backend of Servo's whose place
-//! this crate takes (its name, and that of its type).
+//! this crate takes (its name, and that of its type). Cameras' pictures come
+//! from the crate `capture`, which the page's side asks for them itself.
 
 mod dll;
 mod dummy;
@@ -58,13 +59,13 @@ impl Backend for DummyBackend {
     fn create_player(
         &self,
         id: &ClientContextId,
-        _: StreamType,
+        kind: StreamType,
         element: GenericCallback<PlayerEvent>,
         picture: Option<Arc<Mutex<dyn VideoFrameRenderer>>>,
         graph: Option<Arc<Mutex<dyn AudioRenderer>>>,
         _: Box<dyn PlayerGLContext>,
     ) -> Arc<Mutex<dyn Player>> {
-        Arc::new(Mutex::new(player::Player::new(id, element, picture, graph)))
+        Arc::new(Mutex::new(player::Player::new(id, kind == StreamType::Stream, element, picture, graph)))
     }
 
     fn create_audio_context(&self, id: &ClientContextId, options: AudioContextOptions) -> Result<Arc<Mutex<AudioContext>>, AudioSinkError> {

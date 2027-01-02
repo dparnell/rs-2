@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 rs2libc = { path = "../../rs2libc" }
 os2 = { path = "../../../userland64/os2", default-features = false }
+capture = { path = "../capture" }
 embed = { path = "../embed" }
 jsengine = { path = "../jsengine" }
 servo = { version = "=0.9.0", default-features = false, features = ["devtools"] }
