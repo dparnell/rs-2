@@ -253,7 +253,7 @@ What is already done, by milestone. What is still to do is in
   |-----|------|-|
   | 300 | Rs2AudioQuery(PULONG pulDevices) | 50 without sound hardware, else 1 device |
   | 301 | Rs2AudioOpen(ULONG ulRate, ULONG ulChannels, ULONG ulBits, PULONG phStream) | 50 without hardware |
-  | 302 | Rs2AudioWrite(ULONG hStream, PVOID pData, ULONG cb) | queues; waits while more than 0.5 s is queued |
+  | 302 | Rs2AudioWrite(ULONG hStream, PVOID pData, ULONG cb) | queues; waits while more than 0.5 s is queued. The mixer takes sound 100 ms before it is heard, so keep more than that between what is written and what Rs2AudioQueryPos says is played (200 ms is what rs2's own programs use): with less there are gaps |
   | 303 | Rs2AudioQueryPos(ULONG hStream, PULONG pulBytes) | input bytes played |
   | 304 | Rs2AudioDrain(ULONG hStream, ULONG ulTimeoutMs) | waits until all has played; 640 on timeout |
   | 305 | Rs2AudioStop(ULONG hStream) | discards the queue (blocked writers return) |
