@@ -579,6 +579,9 @@ pub fn idle_report(nap: Option<u64>, demotion: Option<u64>, package: Option<u64>
     let Some(c) = caps() else { return };
     if !c.intel || c.hypervisor {
         crate::println!("idle: no such counters here; naps of up to {} ticks", NAP.load(Relaxed));
+        let then = crate::task::wakes::counts();
+        crate::task::sched::sleep_ms(4000);
+        crate::task::wakes::report(&then, 4000);
         return;
     }
     let read = || {
@@ -591,9 +594,11 @@ pub fn idle_report(nap: Option<u64>, demotion: Option<u64>, package: Option<u64>
     // (What was just set has to show.)
     crate::task::sched::sleep_ms(2000);
     WAITS.iter().for_each(|w| w.store(0, Relaxed));
+    let then = crate::task::wakes::counts();
     let a = read();
     crate::task::sched::sleep_ms(4000);
     let b = read();
+    crate::task::wakes::report(&then, 4000);
     let part = |new: u64, old: u64, all: u64| new.wrapping_sub(old) as u128 * 100 / all.max(1) as u128;
     let mut s = String::new();
     for (i, st) in MSR_PKG_STATES.iter().enumerate() {

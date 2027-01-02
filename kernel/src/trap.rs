@@ -46,6 +46,9 @@ pub extern "C" fn dispatch(f: &mut TrapFrame) {
         v => {
             let depth = &smp::this().irq_depth;
             depth.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if smp::this().index() == 0 {
+                crate::task::wakes::interrupt(v);
+            }
             match v {
                 v if (IRQ_BASE..IRQ_BASE + 16).contains(&v) => crate::irq::handle((v - IRQ_BASE) as u8, f),
                 // Device interrupts (MSI/MSI-X).

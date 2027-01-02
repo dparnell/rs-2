@@ -4,6 +4,7 @@ pub mod kthread;
 pub mod process;
 pub mod sched;
 pub mod thread;
+pub mod wakes;
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;

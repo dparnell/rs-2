@@ -428,6 +428,7 @@ pub fn tick() {
         for t in due {
             if t.state() == State::Blocked && t.wake_at() <= now {
                 t.set_timed_out(true);
+                super::wakes::was_due(t.id);
                 if let Some(i) = make_ready(&mut s, &t) {
                     queues.push(i);
                 }
@@ -578,6 +579,9 @@ pub fn schedule() {
             None => c.idle().clone().unwrap(),
         };
         next.on_cpu.store(true, Ordering::Release);
+        if !next.is_idle() && !Arc::ptr_eq(&next, &me) {
+            super::wakes::ran(next.id);
+        }
         // Free threads that died earlier and are off every stack.
         s.dead.retain(|d| d.on_cpu.load(Ordering::Acquire) || Arc::ptr_eq(d, &me));
         next
