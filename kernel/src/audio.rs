@@ -83,6 +83,41 @@ pub struct Stream {
     primed: bool,
     /// Bumped by Stop: writers blocked on the old queue give up.
     pub generation: u32,
+    /// Plays this instead of a queue, and is closed at its end.
+    tone: Option<Tone>,
+}
+
+/// A beep ([`beep`]): a square wave, as the PC's speaker played it.
+struct Tone {
+    /// Of a period, in 1/2^32.
+    phase: u32,
+    step: u32,
+    /// Frames in all, and played.
+    len: u64,
+    at: u64,
+}
+
+impl Tone {
+    /// About a fifth of full scale: a square wave is loud.
+    const LEVEL: i32 = 6000;
+    /// Frames it swells and fades over, for it not to click.
+    const EDGE: u64 = 96;
+
+    /// Add up to `acc.len() / 2` frames.
+    fn mix(&mut self, acc: &mut [i32], vol: i32) {
+        for o in acc.chunks_exact_mut(2) {
+            if self.at >= self.len {
+                return;
+            }
+            let edge = (self.at + 1).min(self.len - self.at).min(Self::EDGE) as i32;
+            let v = Self::LEVEL * edge / Self::EDGE as i32;
+            let v = if self.phase < 1 << 31 { v } else { -v };
+            o[0] += v * vol;
+            o[1] += v * vol;
+            self.phase = self.phase.wrapping_add(self.step);
+            self.at += 1;
+        }
+    }
 }
 
 impl Stream {
@@ -155,6 +190,9 @@ impl Stream {
 
     /// Add up to `acc.len() / 2` output frames, scaled by the volume.
     fn mix(&mut self, acc: &mut [i32]) {
+        if let Some(t) = &mut self.tone {
+            return t.mix(acc, self.volume as i32);
+        }
         if !self.primed {
             let Some(f) = self.pop_frame() else { return };
             self.prev = f;
@@ -532,6 +570,7 @@ impl Mixer {
             prev: [0; 2],
             primed: false,
             generation: 0,
+            tone: None,
         });
         Some(id)
     }
@@ -695,6 +734,8 @@ impl Mixer {
             }
             self.filled = end;
         }
+        // (The output runs on for longer than it is filled ahead.)
+        self.streams.retain(|s| s.tone.as_ref().is_none_or(|t| t.at < t.len));
     }
 
     /// Account for what the hardware has played.
@@ -798,6 +839,21 @@ impl Mixer {
         self.fill(until);
         true
     }
+}
+
+/// Start a beep of `freq` Hz for `ms` milliseconds; its stream's number,
+/// with process 0 ([`Mixer::close`] ends it early). `None` without a sound
+/// device.
+pub fn beep(freq: u32, ms: u32) -> Option<u32> {
+    if !present() {
+        return None;
+    }
+    let mut m = MIXER.lock();
+    let rate = m.rate;
+    let id = m.open(0, rate, 2, 16)?;
+    let step = (((freq as u64) << 32) / rate as u64) as u32;
+    m.stream(id, 0)?.tone = Some(Tone { phase: 0, step, len: ms as u64 * rate as u64 / 1000, at: 0 });
+    Some(id)
 }
 
 /// From the timer tick (boot processor, interrupt context).

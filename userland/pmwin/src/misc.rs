@@ -131,7 +131,8 @@ pub extern "C" fn WinAlarm(_desk: u32, style: u32) -> u32 {
         0..=2 => (WinQuerySysValue(1, 13 + style as i32), WinQuerySysValue(1, 16 + style as i32)),
         _ => (880, 80),
     };
-    unsafe { DosBeep(f as u32, d as u32) };
+    // (Bit 31: do not wait for its end, with PM's lock held.)
+    unsafe { DosBeep(f as u32, d as u32 & 0x7fff_ffff | 1 << 31) };
     1
 }
 

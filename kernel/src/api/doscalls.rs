@@ -897,7 +897,24 @@ fn dos_get_date_time(c: &mut Ctx) -> u32 {
     write_datetime(c, c.arg(0))
 }
 
-fn dos_beep(_c: &mut Ctx) -> u32 {
+/// DosBeep(freq, ms): returns when the beep is over, or at once if bit 31
+/// of `ms` is set (rs2's own: PM's alarm, which must not hold up its
+/// callers). Silent, and at once, without a sound device.
+fn dos_beep(c: &mut Ctx) -> u32 {
+    const ERROR_INVALID_FREQUENCY: u32 = 395;
+    const NO_WAIT: u32 = 1 << 31;
+    let (freq, ms) = (c.arg(0), c.arg(1));
+    if !(0x25..=0x7fff).contains(&freq) {
+        return ERROR_INVALID_FREQUENCY;
+    }
+    let Some(id) = crate::audio::beep(freq, ms & !NO_WAIT) else { return 0 };
+    if ms & NO_WAIT == 0 {
+        sched::sleep_ms(ms as u64);
+        if c.thread.interrupted() || c.thread.exit_requested() {
+            crate::audio::MIXER.lock().close(id, 0);
+            return err::INTERRUPT;
+        }
+    }
     0
 }
 
