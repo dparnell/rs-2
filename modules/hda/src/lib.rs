@@ -37,7 +37,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{fence, AtomicU32, Ordering};
 
 use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
 use rs2_ddk::dma::Dma;
@@ -51,10 +51,6 @@ rs2_ddk::module! {
     probe: probe,
     exit: exit,
 }
-
-/// `DSP` as an argument (KMOD LOAD), or `hdadsp` on the command line: take
-/// Intel's controllers with an audio DSP.
-static DSP: AtomicBool = AtomicBool::new(false);
 
 /// `STEPS=n`: bring a controller up as far as step `n` of [`step`] and leave
 /// it, each step logged before it is taken: to find out which one a machine
@@ -126,7 +122,6 @@ fn init(args: &str) -> bool {
     }
     let steps = args.split_whitespace().find_map(|a| a.to_ascii_uppercase().strip_prefix("STEPS=").and_then(|n| n.parse().ok()));
     STEPS.store(steps.unwrap_or(u32::MAX), Ordering::Relaxed);
-    DSP.store(args.split_whitespace().any(|a| a.eq_ignore_ascii_case("dsp")), Ordering::Relaxed);
     true
 }
 
@@ -862,10 +857,10 @@ fn probe(dev: &pci::Device) -> bool {
             return false;
         }
         // (A Zenbook UX8402 stopped right here when it started, 2027-01-02.
-        // The same steps do no harm once the system runs, in a process, so
-        // during boot they wait.)
-        if !DSP.load(Ordering::Relaxed) && !rs2_ddk::kernel::cmdline_has("hdadsp") {
-            log!("hda {}: {:04x}:{:04x} has an audio DSP; left alone without DSP or hdadsp", dev.bdf(), dev.vendor, dev.device);
+        // The same steps do no harm once the system runs, so during boot
+        // they wait.)
+        if rs2_ddk::kernel::cmdline_has("nohdadsp") {
+            log!("hda {}: {:04x}:{:04x} has an audio DSP; left alone (nohdadsp)", dev.bdf(), dev.vendor, dev.device);
             return false;
         }
         if rs2_ddk::kernel::probe_later() {

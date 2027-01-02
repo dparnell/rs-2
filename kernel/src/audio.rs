@@ -98,8 +98,9 @@ struct Tone {
 }
 
 impl Tone {
-    /// About a fifth of full scale: a square wave is loud.
-    const LEVEL: i32 = 6000;
+    /// 1/27 of full scale: a square wave is loud (6000 was "very loud" on
+    /// a laptop's speakers).
+    const LEVEL: i32 = 1200;
     /// Frames it swells and fades over, for it not to click.
     const EDGE: u64 = 96;
 
