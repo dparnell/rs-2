@@ -676,7 +676,8 @@ fn try_now(it: &mut Aml, line: &str) {
         }
     }
     if path == "IDLE" {
-        crate::cpupower::idle_report(args.first().and_then(|a| a.int()), args.get(1).and_then(|a| a.int()));
+        let n = |i: usize| args.get(i).and_then(|a| a.int());
+        crate::cpupower::idle_report(n(0), n(1), n(2), n(3));
         return;
     }
     if path == "TABLES" {

@@ -79,7 +79,9 @@ static FORCE_MWAIT: AtomicBool = AtomicBool::new(false);
 static FORCE_NAP: AtomicBool = AtomicBool::new(false);
 
 /// The boot CPU's longest sleep, in ticks.
-pub const NAP_MAX: u64 = 8;
+pub const NAP_MAX: u64 = 64;
+/// With `nap` on the command line.
+const NAP_USUAL: u64 = 8;
 /// The one in use (0 and 1: every tick comes).
 static NAP: AtomicU64 = AtomicU64::new(0);
 /// No naps until this long after the last picture, sound, pointer movement
@@ -99,6 +101,18 @@ pub fn busy() {
 /// package went from 0% in C2 to 71%. So off, but for Performance.
 static DEMOTION: AtomicBool = AtomicBool::new(false);
 const E2_DEMOTION: u64 = 1 << 26 | 1 << 28;
+
+/// To try (the word `IDLE` of ACPITRY.KMD): the package may choose a lighter
+/// state than all its CPUs asked for (MSR E2h bit 29, and bit 30 to take
+/// that back), as the firmware has it; 1: it may not.
+static NO_PACKAGE_DEMOTION: AtomicBool = AtomicBool::new(false);
+const E2_PACKAGE_DEMOTION: u64 = 1 << 29 | 1 << 30;
+/// To try: the deepest C-state for MWAIT whatever the plan, 0 for the plan's.
+static DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// How the boot CPU's waits went, for [`idle_report`]: busy lately,
+/// something due at once, another CPU awake; of 2, 3-4, 5-8 and more ticks.
+static WAITS: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
 
 /// Each CPU's MSR E2h as the firmware left it.
 static E2_AT_START: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
@@ -212,7 +226,7 @@ pub fn init(cmdline: &str) {
     }
     if cmdline.split_whitespace().any(|w| w == "nap") {
         FORCE_NAP.store(true, Relaxed);
-        NAP.store(NAP_MAX, Relaxed);
+        NAP.store(NAP_USUAL, Relaxed);
     }
     let (max, b, c, d) = cpuid(0, 0);
     let intel = (b, d, c) == (0x756e_6547, 0x4965_6e69, 0x6c65_746e);
@@ -348,6 +362,10 @@ fn mwait_hint(ticking: bool) -> Option<u32> {
         BALANCED => 3,
         _ => 7,
     };
+    let depth = DEPTH.load(Relaxed) as usize;
+    if depth != 0 {
+        max = depth.min(7);
+    }
     if !c.arat || !c.invariant_tsc {
         max = 1;
     }
@@ -393,7 +411,13 @@ fn apply_here() {
             let first = if was == u64::MAX { v } else { was };
             E2_AT_START[i].store(first, Relaxed);
             let keep = DEMOTION.load(Relaxed) || p == PERFORMANCE;
-            let new = v & !E2_DEMOTION | if keep { first & E2_DEMOTION } else { 0 };
+            let mut new = v & !(E2_DEMOTION | E2_PACKAGE_DEMOTION) | first & E2_PACKAGE_DEMOTION;
+            if keep {
+                new |= first & E2_DEMOTION;
+            }
+            if NO_PACKAGE_DEMOTION.load(Relaxed) {
+                new &= !E2_PACKAGE_DEMOTION;
+            }
             if new != v {
                 wrmsr_safe(MSR_PKG_CST_CONFIG, new);
             }
@@ -488,19 +512,29 @@ fn nap() -> u64 {
     }
     let now = crate::irq::ticks();
     if now.saturating_sub(BUSY_AT.load(Relaxed)) < NAP_AFTER {
+        WAITS[0].fetch_add(1, Relaxed);
         return 1;
     }
     let due = crate::task::sched::next_due().min(crate::api::timer::next_due());
     let n = due.saturating_sub(now).min(max);
     if n < 2 {
+        WAITS[1].fetch_add(1, Relaxed);
         return 1;
     }
     // One that wakes from here on ends the nap (`end_nap`).
     crate::irq::NAPPING.store(true, SeqCst);
     if smp::online().any(|c| c.index() != 0 && !TICK_STOPPED[c.index()].load(SeqCst)) {
         crate::irq::NAPPING.store(false, SeqCst);
+        WAITS[2].fetch_add(1, Relaxed);
         return 1;
     }
+    WAITS[match n {
+        2 => 3,
+        3..=4 => 4,
+        5..=8 => 5,
+        _ => 6,
+    }]
+    .fetch_add(1, Relaxed);
     n
 }
 
@@ -526,7 +560,15 @@ fn note_residency(i: usize) {
 /// the longest nap, and whether a CPU may choose C1 by itself; then log
 /// how long the package and each CPU slept in which state for some seconds.
 /// Thread context.
-pub fn idle_report(nap: Option<u64>, demotion: Option<u64>) {
+pub fn idle_report(nap: Option<u64>, demotion: Option<u64>, package: Option<u64>, depth: Option<u64>) {
+    if let Some(d) = package {
+        NO_PACKAGE_DEMOTION.store(d == 0, Relaxed);
+        set_plan(plan());
+    }
+    if let Some(d) = depth {
+        DEPTH.store(d as u32, Relaxed);
+        set_plan(plan());
+    }
     if let Some(n) = nap {
         NAP.store(n.min(NAP_MAX), Relaxed);
     }
@@ -548,6 +590,7 @@ pub fn idle_report(nap: Option<u64>, demotion: Option<u64>) {
     };
     // (What was just set has to show.)
     crate::task::sched::sleep_ms(2000);
+    WAITS.iter().for_each(|w| w.store(0, Relaxed));
     let a = read();
     crate::task::sched::sleep_ms(4000);
     let b = read();
@@ -565,6 +608,8 @@ pub fn idle_report(nap: Option<u64>, demotion: Option<u64>) {
         s += &format!(" {}:{}/{}", c.index(), part(x[1], y[1], x[0].wrapping_sub(y[0])), part(x[2], y[2], x[0].wrapping_sub(y[0])));
     }
     crate::println!("idle: CPUs, % in C6/C7:{s}; MSR E2h {:#x}, {} timer interrupts/s", rdmsr_safe(MSR_PKG_CST_CONFIG).unwrap_or(0), TIMER_IRQS_PER_S.load(Relaxed));
+    let w = WAITS.each_ref().map(|w| w.load(Relaxed) / 4);
+    crate::println!("idle: CPU 0's waits/s: {} busy, {} due at once, {} another CPU awake; {} of 2 ticks, {} of 3-4, {} of 5-8, {} longer", w[0], w[1], w[2], w[3], w[4], w[5], w[6]);
 }
 
 /// The idle wait of [`crate::task::sched::idle_loop`]: entered with

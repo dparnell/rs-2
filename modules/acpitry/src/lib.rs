@@ -10,9 +10,10 @@
 //! firmware's ACPI tables are; `DUMP=address+length` (of one of those, and
 //! of nothing else: a wrong address ends rs2) puts them, one behind the
 //! other, in `\DEV\ACPI$` to be copied to a file. `WAIT=ms` waits.
-//! `IDLE[,nap[,0]]` logs how deeply the processor sleeps, after setting the
-//! boot CPU's longest sleep in ticks and keeping CPUs from choosing C1 by
-//! themselves (`kernel/src/cpupower.rs`).
+//! `IDLE[,nap[,demotion[,package[,depth]]]]` logs how deeply the processor
+//! sleeps, after setting the boot CPU's longest sleep in ticks, whether CPUs
+//! and the package may choose lighter states than asked for (0: not), and
+//! the deepest C-state to ask for (`kernel/src/cpupower.rs`).
 //!
 //! ```text
 //! KMOD LOAD C:\ACPITRY.KMD _SB_.PC00.LPCB.EC0_.BAT0._STA PXP*
