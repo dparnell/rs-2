@@ -920,9 +920,13 @@ which apply it on their next tick or before their next idle wait.
   | No demotion | 86% | 71% | 0% | 4.7 W |
   | Both | 90% | 78% | 0% | 4.7 W |
 
-  So the package still gets no deeper than C2, and uses as much: something
-  outside the cores keeps it there (not looked into yet: the display engine
-  without its DC states, PCIe links without ASPM are usual).
+  So the package gets no deeper than C2, and uses as much: what is
+  outside the cores keeps it there.
+- **The link of an SSD behind Intel's VMD** (`drivers/vmd.rs`), which rs2
+  does not drive, may sleep in L1: 4.6 W became 3.8 W there. Without effect
+  on that laptop: unused functions in D3, the display's watermark levels for
+  sleeping memory, L1.1 and L1.2. Not tried: the display's DC states (they
+  need Intel's DMC firmware), and no dock on the processor's USB-C ports.
 - **Readings.** RAPL energy counters (Intel package, cores, DRAM; AMD
   17h+ package) and CPU 0's APERF/MPERF are sampled once a second by
   CPU 0's tick; RS2POWERINFO reports watts, CPU 0's average clock while

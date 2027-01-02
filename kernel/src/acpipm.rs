@@ -951,6 +951,7 @@ fn run() {
     let mut next_read = 0u64;
     let mut need_info = true;
     let mut first = true;
+    crate::drivers::vmd::idle_links();
     loop {
         // The EC's events: run their _Qxx methods.
         if let (Some(e), Some(path)) = (crate::ec::get(), &ec) {
