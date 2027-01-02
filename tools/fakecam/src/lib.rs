@@ -11,8 +11,7 @@
 //! Options (`RS2_FAKECAM`, separated by commas): `bulk` (instead of
 //! isochronous), `super` (USB 3), `uvc15` (class version 1.5), `two` (a
 //! second, infrared camera in the same device), `notables` (Motion JPEG
-//! without Huffman tables), `loss` (every 2000th packet is missing),
-//! `refuse` (takes only the two smallest alternate settings' bandwidth).
+//! without Huffman tables), `loss` (every 2000th packet is missing).
 
 #![allow(non_camel_case_types, clippy::missing_safety_doc, clippy::not_unsafe_ptr_arg_deref)]
 
@@ -31,18 +30,17 @@ pub struct Options {
     pub two: bool,
     pub notables: bool,
     pub loss: bool,
-    pub refuse: bool,
 }
 
 pub static OPTIONS: LazyLock<Options> = LazyLock::new(|| {
     let s = std::env::var("RS2_FAKECAM").unwrap_or_default();
     let on = |w: &str| s.split(',').any(|o| o == w);
     for o in s.split(',').filter(|o| !o.is_empty()) {
-        if !["bulk", "super", "uvc15", "two", "notables", "loss", "refuse", "isoch"].contains(&o) {
+        if !["bulk", "super", "uvc15", "two", "notables", "loss", "isoch"].contains(&o) {
             eprintln!("fakecam: unknown option {o}");
         }
     }
-    Options { bulk: on("bulk"), super_speed: on("super"), uvc15: on("uvc15"), two: on("two"), notables: on("notables"), loss: on("loss"), refuse: on("refuse") }
+    Options { bulk: on("bulk"), super_speed: on("super"), uvc15: on("uvc15"), two: on("two"), notables: on("notables"), loss: on("loss") }
 });
 
 static USB: LazyLock<descriptors::Usb> = LazyLock::new(descriptors::build);

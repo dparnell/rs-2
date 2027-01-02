@@ -128,7 +128,7 @@ pub const ORD_USB_STREAM: u16 = 843;
 /// [`crate::sig::ddk_usb_stream_recv`].
 pub const ORD_USB_STREAM_RECV: u16 = 844;
 
-pub const ORD_LAST: u16 = ORD_DISPLAY_CALL;
+pub const ORD_LAST: u16 = ORD_USB_STREAM_RECV;
 
 /// [`ORD_DISPLAY_CALL`]: what the screens draw into (out).
 pub const DISPLAY_QUERY: u32 = 0;

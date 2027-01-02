@@ -4,7 +4,7 @@ Status (December 2026): stages 1 to 3 are done, 4 and 5 in part. `KMOD LOAD
 /P` and `rs2drvproc=` run these in ring 3, and one that ends is started
 again: DDKTEST ([stage 1](#stage-1-as-built)), VIORNG
 ([stage 2](#stage-2-as-built)), E1000 ([stage 3](#stage-3-as-built)),
-VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT, USBNET, BGA, HDA,
+VIONET, VMXNET3, PCNET, VIOCON, VIOINPUT, VMWARE, PARPORT, USBNET, USBCAM, BGA, HDA,
 AC97, ES137X, MWIFIEX and, without 3D, VIOGPU and SVGA ([stage 4](#stage-4-so-far)). Device Drivers in
 System Setup chooses them ([Loading](#loading)). Behind an Intel IOMMU their devices reach
 nothing but their own DMA memory and send no interrupts but their own
@@ -726,7 +726,9 @@ ended. They reset it first now.
   for the devices it has and no others, and SET_ADDRESS is refused. Whether
   it wants a device cannot be asked under the xHCI lock. The device waits
   without a driver, a thread asks, and the configuration is read again with
-  the answer known. A device whose driver ended is offered again.
+  the answer known. A device whose driver ended is offered again. USBCAM's
+  streams go through RS2API 843 and 844; in QEMU the pictures come as fast as
+  with the driver in the kernel.
 - **Adapters that go away** (836): one that is unplugged gives its slot and
   frame rings back.
 
@@ -878,7 +880,8 @@ device over instead, those pages stay kept.
   had taken, also of types it does not run. VIORNG and its like could not be
   loaded later. It claims only its own now.
 
-`APITEST DRVEND PATH [N]` loads a driver, ends it N times and reads
+`APITEST DRVEND PATH [N [MS]]` loads a driver, ends it N times (each time
+after MS milliseconds of work) and reads
 `\DEV\RANDOM$` all the while; `APITEST DRVEND PATH STOP` ends it until the
 kernel gives up. Tested under QEMU with two processors, release and checked
 kernel:

@@ -198,6 +198,13 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 [Git](docs/WIN64.md#git), [IntelliJ IDEA](docs/WIN64.md#intellij-idea) and
 [ArtCraft](docs/WIN64.md#artcraft).
 
+### Webcams
+
+USB webcams work through a driver for the USB Video Class and the Camera program in
+Programs > Utilities, which shows the picture and takes photographs
+([docs/CAMERA.md](docs/CAMERA.md)). Tested in QEMU with an emulated camera; no real one
+was tried yet.
+
 ### Linux containers
 
 The `container` command runs images made for Docker (`linux/amd64`): rs2's kernel

@@ -308,7 +308,7 @@ fn why() -> Vec<u8> {
 }
 
 fn round_center() -> (i32, i32) {
-    (window_rect(app().client).width() / 2, BAR / 2)
+    (window_rect(app().client).width() - ROUND - 12, BAR / 2)
 }
 
 fn draw_bar(hps: u32) {
@@ -328,7 +328,7 @@ fn draw_bar(hps: u32) {
     };
     let tr = RectL::new(8, 0, x - ROUND - 8, BAR);
     if tr.r > tr.l + 40 {
-        gpi::draw_text(hps, tr, &text, BLACK, face, DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+        gpi::draw_text(hps, tr, &text, BLACK, face, DT_LEFT | DT_VCENTER);
     }
 }
 
@@ -491,10 +491,18 @@ extern "C" fn client_proc(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
         WM_ERASEBACKGROUND => 0,
         WM_PICTURE => {
-            worker::seen();
+            // What has to be painted comes first: PM asks for it only when
+            // no messages wait, and large pictures can follow each other
+            // without a gap. (For the same reason the next one is asked for
+            // after this one is drawn.)
+            unsafe {
+                WinUpdateWindow(a.frame);
+                WinUpdateWindow(hwnd);
+            }
             redraw(|hps| {
                 show_picture(hps);
             });
+            worker::seen();
             0
         }
         WM_CHANGED => {

@@ -25,11 +25,12 @@ const LIT_NONE: u32 = 0xffff;
 
 // ---- Camera and picture size ----
 
-pub fn format_name(f: u32) -> &'static str {
+fn format_name(f: u32) -> alloc::string::String {
     match f {
-        camera::MJPG => "Motion JPEG",
-        camera::GREY => "black and white",
-        _ => "uncompressed",
+        camera::MJPG => "Motion JPEG".into(),
+        camera::GREY => "black and white".into(),
+        // (A camera can have several.)
+        _ => alloc::format!("uncompressed ({})", alloc::string::String::from_utf8_lossy(&f.to_le_bytes())),
     }
 }
 
@@ -87,7 +88,7 @@ extern "C" fn choose_proc(h: u32, m: u32, mp1: u32, mp2: u32) -> u32 {
         WM_CONTROL => {
             match (lo(mp1), hi(mp1)) {
                 (ID_CAMERAS, LN_SELECT) => fill_modes(h),
-                (ID_MODES, LN_ENTER) => {
+                (ID_CAMERAS | ID_MODES, LN_ENTER) => {
                     post(h, WM_COMMAND, DID_OK, 0);
                 }
                 _ => {}
@@ -252,6 +253,24 @@ extern "C" fn settings_proc(h: u32, m: u32, mp1: u32, mp2: u32) -> u32 {
                 s.show(h, c);
             }
             0
+        }
+        // The scroll bar with the focus, by keys: it passes them on.
+        WM_CHAR if lo(mp1) & (KC_KEYUP | KC_VIRTUALKEY) == KC_VIRTUALKEY => {
+            let cmd = match hi(mp2) as u16 {
+                VK_LEFT => SB_LINELEFT,
+                VK_RIGHT => SB_LINERIGHT,
+                VK_PAGEUP => SB_PAGELEFT,
+                VK_PAGEDOWN => SB_PAGERIGHT,
+                _ => return unsafe { WinDefDlgProc(h, m, mp1, mp2) },
+            };
+            let focus = unsafe { WinQueryFocus(HWND_DESKTOP) };
+            match s.controls.iter().map(|c| c.0).find(|c| automatic(*c).is_none() && pmkit::item(h, ID_CONTROL + c) == focus) {
+                Some(c) => {
+                    s.scroll(h, c, cmd, 0);
+                    1
+                }
+                None => unsafe { WinDefDlgProc(h, m, mp1, mp2) },
+            }
         }
         WM_HSCROLL => {
             s.scroll(h, lo(mp1) - ID_CONTROL, hi(mp2), lo(mp2) as i16 as i32);

@@ -1021,7 +1021,27 @@ driver that registers late has the devices without one read again; one
 that is unloaded has its devices' endpoints dropped (a Configure
 Endpoint command with Deconfigure set), and they wait for another
 driver. The resource manager shows a module's CDC device as a network
-adapter, others as `USB device (FILE.KMD)`.
+adapter, USBCAM's as a camera, others as `USB device (FILE.KMD)`.
+
+### Streams
+
+DDK 2.7 adds an endpoint that sends all the time, isochronous or bulk-IN, for
+webcams (`modules/usbcam`, [CAMERA.md](CAMERA.md)). A device has one at a time, and
+`probe` does not claim it (a claim may be empty).
+
+- `ddk_usb_stream_start(dev, &UsbStream)` (`Device::stream_start`) adds the
+  endpoint, which reserves its bandwidth, selects the alternate setting (unless
+  it is 0) and keeps buffers queued. `USB_NO_BANDWIDTH`: the bus is full; try a
+  smaller setting.
+- `ddk_usb_stream_recv(dev, buf, cap, lens, max)` copies out the packets that came:
+  one isochronous packet or bulk transfer each, its length with
+  `USB_PACKET_ERROR` if it was lost or damaged. 0: none yet.
+- `USB_EVENT_STREAM` says that packets wait, once after `recv` returned 0.
+- `ddk_usb_stream_stop(dev)` selects setting 0 (or clears the endpoint's halt) and
+  takes the endpoint off.
+
+Only one of these or of `ddk_usb_control` may run for a device at a time.
+`ddk_usb_control` moves up to 32 KB since 2.7.
 
 `modules/usbnet` builds `USBNET.KMD`, the CDC ECM and NCM driver that
 was `kernel/src/drivers/usbnet.rs` (with its enumeration steps in
@@ -1261,6 +1281,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks |
 | Touchpads on I2C buses (HID over I2C) | `I2CHID.KMD` | The input class, and DDK 2.5's list of such devices ([I2C touchpads](#i2c-touchpads)) |
+| Webcams (USB Video Class) | `USBCAM.KMD` | Streams of DDK 2.7 ([Streams](#streams)); serves `\DEV\CAMERA$` ([CAMERA.md](CAMERA.md)) |
 | USB Ethernet (CDC ECM, NCM) | `USBNET.KMD` | The USB driver class of DDK 2.1 ([USB drivers](#usb-drivers)); xHCI runs its transfers |
 | Parallel ports | `PARPORT.KMD` | The parallel port class of DDK 2.1 ([Parallel ports](#parallel-ports)); the kernel keeps LPT1-LPT3, their IOCtls and the spooler |
 | virtio (block, SCSI) | built in | Boot disks ([What stays built in](#what-stays-built-in)) |

@@ -2130,7 +2130,8 @@ fn mouse_events(seconds: u32) -> u32 {
     0
 }
 
-/// `APITEST DRVEND PATH [N]`: load the driver `PATH` into a process and end
+/// `APITEST DRVEND PATH [N [MS]]` (MS: let it work that long before each
+/// end): load the driver `PATH` into a process and end
 /// that process N times in all (100), twice each time before it is unloaded
 /// (it is started again at once after the first). Meanwhile another thread
 /// reads \DEV\RANDOM$ all the time. `APITEST DRVEND PATH STOP`: until the
@@ -2241,15 +2242,16 @@ fn drv_end(args: &str) -> u32 {
             check("a stopped driver can be unloaded", unload(filez.as_ptr(), msg.as_mut_ptr(), 256) == 0 && line().is_empty());
         } else {
             let ends: u32 = how.parse().unwrap_or(100);
+            let work: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
             let mut done = 0;
             while done < ends {
                 // (Not always at the same point: some before it has its
                 // device, most while it gives bytes.)
                 let p = next(0);
-                DosSleep(done * 7 % 160);
+                DosSleep(work + done * 7 % 160);
                 end_process(p);
                 let q = next(p);
-                DosSleep(done * 11 % 160);
+                DosSleep(work + done * 11 % 160);
                 end_process(q);
                 done += 2;
                 if p == 0 || q == 0 {
