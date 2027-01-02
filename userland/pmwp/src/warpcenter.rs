@@ -349,8 +349,9 @@ pub const CLOSED_KEY: &[u8] = b"Rs2WarpCenterClosed";
 pub const OBJECT: (&[u8], &[u8]) = (b"WarpCenter;SmartCenter;<WP_CONFIG>;PRESERVEOLD", b"OBJECTID=<WP_WARPCENTER>");
 pub const START: (&[u8], &[u8]) = (b"WarpCenter;WPShadow;<WP_START>;PRESERVEOLD", b"SHADOWID=<WP_WARPCENTER>;OBJECTID=<RS2_WARPCENTERSTART>");
 
-/// IBM's first tray: these objects, where they are.
-pub const FIRST_TRAY: [&[u8]; 6] = [b"<WP_DRIVES>", b"<WP_PRINTERSFOLDER>", b"<MMPM2_MMVOLUME>", b"<WP_CONFIG>", b"<WP_PROMPTS>", b"<WP_CONNECTIONSFOLDER>"];
+/// IBM's first tray: these objects, where they are. (Volume Control by the
+/// ID rs2's installer gives it; IBM's is `<MMPM2_MMVOLUME>`.)
+pub const FIRST_TRAY: [&[u8]; 6] = [b"<WP_DRIVES>", b"<WP_PRINTERSFOLDER>", b"<MMPM2_VOLUME>", b"<WP_CONFIG>", b"<WP_PROMPTS>", b"<WP_CONNECTIONSFOLDER>"];
 
 /// The setup string that fills the first tray of a new WarpCenter.
 pub fn first_tray_setup() -> Vec<u8> {

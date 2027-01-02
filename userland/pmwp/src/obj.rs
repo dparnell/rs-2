@@ -1175,6 +1175,8 @@ extern "C" fn wpclsQueryDefaultView(cls: usize) -> u32 {
             // restores the window).
             b"RS2Shutdown" | b"RS2WindowList" | b"WPMinWindow" | b"Mindex" | b"WPLaunchPad" | b"WPPalette" | b"WPClock" => return OPEN_RUNNING,
             b"WPProgram" | b"WPProgramFile" | b"WPDataFile" => return OPEN_RUNNING,
+            // The CD Player and the like, and Volume Control: their programs.
+            b"MMDevice" | b"MMVolume" => return OPEN_RUNNING,
             _ => {}
         }
     }

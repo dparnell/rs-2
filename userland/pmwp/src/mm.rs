@@ -233,7 +233,7 @@ pub const MENU_PLAY: u32 = 0x7f11;
 
 extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_SETTINGS {
-        return som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPDataFile"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
+        return som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
     }
     let title = obj::title(obj);
     let path = quoted_path(obj);
@@ -249,7 +249,7 @@ extern "C" fn df_icon(obj: usize) -> u32 {
     if obj::d(obj).icon == 0 && crate::fs::no_own_icon(obj) {
         return icon_of(media_of(obj, false));
     }
-    som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPDataFile"), m::WPObject::wpQueryIcon, &[obj]) as u32
+    som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPObject"), m::WPObject::wpQueryIcon, &[obj]) as u32
 }
 
 extern "C" fn df_menu_selected(obj: usize, frame: u32, id: u32) -> u32 {
@@ -258,7 +258,7 @@ extern "C" fn df_menu_selected(obj: usize, frame: u32, id: u32) -> u32 {
             df_open(obj, 0, if id == MENU_EDIT { MENU_EDIT } else { OPEN_DEFAULT }, 0);
             1
         }
-        _ => som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPDataFile"), m::WPObject::wpMenuItemSelected, &[obj, frame as usize, id as usize]) as u32,
+        _ => som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[obj, frame as usize, id as usize]) as u32,
     }
 }
 
@@ -294,7 +294,7 @@ extern "C" fn folder_icon(obj: usize) -> u32 {
     if obj::d(obj).icon == 0 && crate::fs::no_own_icon(obj) {
         return icon(mi::FOLDER);
     }
-    som::call_parent(wps::ccd("MMFolder"), wps::cd("WPFolder"), m::WPObject::wpQueryIcon, &[obj]) as u32
+    som::call_parent(wps::ccd("MMFolder"), wps::cd("WPObject"), m::WPObject::wpQueryIcon, &[obj]) as u32
 }
 
 methods! {
@@ -309,7 +309,7 @@ pub fn impl_folder() -> Impl {
 
 fn device_open(class: &str, obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_SETTINGS {
-        return som::call_parent(wps::ccd(class), wps::cd("WPAbstract"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
+        return som::call_parent(wps::ccd(class), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
     }
     let title = obj::title(obj);
     if is_a(obj, "MMVolume") {
@@ -323,7 +323,7 @@ fn device_open(class: &str, obj: usize, cnr: u32, view: u32, param: u32) -> u32 
 
 fn device_icon(class: &str, obj: usize) -> u32 {
     if obj::d(obj).icon != 0 {
-        return som::call_parent(wps::ccd(class), wps::cd("WPAbstract"), m::WPObject::wpQueryIcon, &[obj]) as u32;
+        return som::call_parent(wps::ccd(class), wps::cd("WPObject"), m::WPObject::wpQueryIcon, &[obj]) as u32;
     }
     if is_a(obj, "MMVolume") {
         icon(mi::VOLUME)

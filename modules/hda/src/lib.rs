@@ -22,6 +22,10 @@
 //! offers it), the connections selected and the amplifiers on the way at
 //! 0 dB.
 //!
+//! Headphones: where a codec has both a headphone jack that can tell and
+//! speakers, a thread asks twice a second whether something is plugged in and
+//! turns the speakers off while it is.
+//!
 //! A loadable kernel module (docs/MODULES.md): it was the kernel's
 //! `drivers/hda.rs` and now reaches the kernel only through the DDK
 //! (`crates/rs2-ddk`). The kernel offers it every PCI function of class
@@ -35,6 +39,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU32, Ordering};
@@ -42,7 +47,7 @@ use core::sync::atomic::{fence, AtomicU32, Ordering};
 use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
 use rs2_ddk::dma::Dma;
 use rs2_ddk::sync::SpinLock;
-use rs2_ddk::{log, pci, time, PciMatch};
+use rs2_ddk::{log, pci, thread, time, PciMatch};
 
 rs2_ddk::module! {
     name: "Intel High Definition Audio",
@@ -79,15 +84,51 @@ static TRY_COEFS: SpinLock<Vec<(u32, u16, u16)>> = SpinLock::new(Vec::new());
 
 /// Clear and set bits of coefficient `index`; what it was.
 fn coef(l: &mut Link, cad: u32, index: u32, clear: u16, set: u16) -> Option<u16> {
-    l.cmd(cad, COEFS, SET_COEF_INDEX << 16 | index)?;
-    let was = l.cmd(cad, COEFS, GET_COEF << 16)? as u16;
+    coef_of(l, cad, COEFS, index, clear, set)
+}
+
+/// The same of the coefficients behind node `nid`.
+fn coef_of(l: &mut Link, cad: u32, nid: u32, index: u32, clear: u16, set: u16) -> Option<u16> {
+    l.cmd(cad, nid, SET_COEF_INDEX << 16 | index)?;
+    let was = l.cmd(cad, nid, GET_COEF << 16)? as u16;
     let new = was & !clear | set;
     if new != was {
-        l.cmd(cad, COEFS, SET_COEF_INDEX << 16 | index)?;
-        l.cmd(cad, COEFS, SET_COEF << 16 | new as u32)?;
+        l.cmd(cad, nid, SET_COEF_INDEX << 16 | index)?;
+        l.cmd(cad, nid, SET_COEF << 16 | new as u32)?;
     }
-    log!("hda: codec {cad}: coefficient {index:#x} {was:#06x} -> {new:#06x}");
+    log!("hda: codec {cad}: coefficient {nid:#x}:{index:#x} {was:#06x} -> {new:#06x}");
     Some(was)
+}
+
+/// Wait, letting others run where that is allowed.
+fn pause(ms: u64) {
+    if thread::may_sleep() { time::sleep_ms(ms) } else { time::delay_ms(ms) }
+}
+
+/// The ALC294's headphone amplifier starts once after power-on: its
+/// procedure against the pop, with the pin off and mute. Without it the
+/// headphones may stay silent.
+fn start_headphones(l: &mut Link, cad: u32) {
+    const PIN: u32 = 0x21;
+    const AMP: u32 = 0x58;
+    l.cmd(cad, PIN, SET_AMP << 16 | 0xb080);
+    pause(100);
+    l.cmd(cad, PIN, SET_PIN_CTL << 8);
+    // By hand, start, until it is done, by itself again.
+    coef(l, cad, 0x6f, 0xf, 0);
+    coef_of(l, cad, AMP, 0, 0x8000, 0x8000);
+    let mut n = 0;
+    while n < 20 {
+        l.cmd(cad, AMP, SET_COEF_INDEX << 16 | 1);
+        if l.cmd(cad, AMP, GET_COEF << 16).is_none_or(|v| v & 0x80 == 0) {
+            break;
+        }
+        pause(50);
+        n += 1;
+    }
+    log!("hda: codec {cad}: headphone amplifier started after {} ms", n * 50);
+    coef(l, cad, 0x6f, 0xf, 0xb);
+    pause(50);
 }
 
 /// What a codec needs that its widgets do not tell. `id` its vendor and
@@ -105,6 +146,7 @@ fn quirks(l: &mut Link, cad: u32, id: u32, machine: u32) {
             coef(l, cad, 0x66, 1 << 4, 0);
             coef(l, cad, 0x1b, 0, 1 << 10);
         }
+        start_headphones(l, cad);
     }
     let tries = TRY_COEFS.lock().clone();
     for (index, clear, set) in tries {
@@ -214,6 +256,8 @@ const SET_POWER: u32 = 0x705;
 const SET_STREAM: u32 = 0x706;
 const SET_PIN_CTL: u32 = 0x707;
 const SET_EAPD: u32 = 0x70c;
+const GET_PIN_SENSE: u32 = 0xf09;
+const MEASURE_PIN_SENSE: u32 = 0x709;
 const GET_CONFIG_DEFAULT: u32 = 0xf1c;
 const GET_SUBSYSTEM: u32 = 0xf20;
 // Verbs with a 16-bit payload (4-bit verb).
@@ -291,6 +335,10 @@ struct Link {
     rings: Option<(*mut u32, *mut u32, usize, usize)>,
     rirb_rp: usize,
 }
+
+// SAFETY: the register window and the rings are not tied to a thread; the
+// lock around a shared one keeps its users apart.
+unsafe impl Send for Link {}
 
 impl Link {
     /// Send `verb` to node `nid` of codec `cad`; the response, if any.
@@ -544,6 +592,66 @@ fn unmute(l: &mut Link, g: &Group, w: &Widget, output: bool, index: usize) {
     l.cmd(g.cad, w.nid, SET_AMP << 16 | payload);
 }
 
+/// A codec's headphone jacks and the speakers that are quiet while one of
+/// them is in use.
+struct Jacks {
+    cad: u32,
+    /// Pins, and whether their sense has to be measured first.
+    headphones: Vec<(u32, bool)>,
+    speakers: Vec<u32>,
+}
+
+/// The jacks worth watching, if there are speakers to silence.
+fn jacks(g: &Group) -> Option<Jacks> {
+    let pins = |device: u32| {
+        g.widgets.iter().filter(move |w| w.kind() == W_PIN && w.pin_caps & 1 << 4 != 0 && w.config >> 30 != 1 && w.config >> 20 & 0xf == device)
+    };
+    // Those that can tell (the pin: presence detect; the board: it is wired).
+    let headphones: Vec<_> = pins(2).filter(|w| w.pin_caps & 1 << 2 != 0 && w.config & 1 << 8 == 0).map(|w| (w.nid, w.pin_caps & 1 << 1 != 0)).collect();
+    let speakers: Vec<_> = pins(1).map(|w| w.nid).collect();
+    (!headphones.is_empty() && !speakers.is_empty()).then_some(Jacks { cad: g.cad, headphones, speakers })
+}
+
+/// Look after the jacks until the module is unloaded.
+fn watch(link: Arc<SpinLock<Link>>, j: Jacks) {
+    let mut was = None;
+    let mut failures = 0;
+    while !thread::stopping() {
+        let (mut plugged, mut failed) = (false, false);
+        for &(pin, measure) in &j.headphones {
+            if measure {
+                link.lock().cmd(j.cad, pin, MEASURE_PIN_SENSE << 8);
+                time::sleep_ms(10);
+            }
+            match link.lock().cmd(j.cad, pin, GET_PIN_SENSE << 8) {
+                Some(v) if v != u32::MAX => plugged |= v >> 31 != 0,
+                _ => failed = true,
+            }
+        }
+        if thread::stopping() {
+            return;
+        }
+        if failed {
+            failures += 1;
+            if failures == 3 {
+                log!("hda: the codec no longer says whether headphones are plugged in");
+                return;
+            }
+            time::sleep_ms(500);
+            continue;
+        }
+        failures = 0;
+        if was != Some(plugged) {
+            for &pin in &j.speakers {
+                link.lock().cmd(j.cad, pin, SET_PIN_CTL << 8 | if plugged { 0 } else { 0x40 });
+            }
+            log!("hda: headphones {}", if plugged { "plugged in: the speakers are off" } else { "not plugged in: the speakers are on" });
+            was = Some(plugged);
+        }
+        time::sleep_ms(500);
+    }
+}
+
 /// Find the output pins of a codec and route them to its DACs. Returns
 /// a description of the paths.
 fn route(l: &mut Link, g: &Group) -> Vec<String> {
@@ -726,7 +834,7 @@ pub struct Input {
     bdl: u64,
     ring: u64,
     running: bool,
-    link: Link,
+    link: Arc<SpinLock<Link>>,
     group: Group,
     adc: u32,
     /// The path from the ADC to each source's pin.
@@ -780,7 +888,7 @@ impl audio::Input for Input {
             return 0;
         };
         let (src, path) = (self.routes[i].0, self.routes[i].1.clone());
-        let (l, g) = (&mut self.link, &self.group);
+        let (l, g) = (&mut *self.link.lock(), &self.group);
         for &(nid, idx) in &path {
             let Some(w) = g.widget(nid) else { continue };
             if w.caps & 1 << 10 != 0 {
@@ -880,10 +988,14 @@ fn probe(dev: &pci::Device) -> bool {
         }
     }
     match bring_up(dev) {
-        Some((out, inp)) => {
+        Some((out, inp, to_watch)) => {
             let regs = out.regs;
             if audio::register(out, inp) {
                 RUNNING.lock().push(regs as usize);
+                // (Only now: the rings are freed when it is not taken.)
+                if let Some((link, j)) = to_watch {
+                    thread::spawn("hda jacks", move || watch(link, j));
+                }
                 true
             } else {
                 quiet(regs);
@@ -896,7 +1008,8 @@ fn probe(dev: &pci::Device) -> bool {
 
 /// Bring up an HDA controller: the output stream if a codec has an
 /// output path, and the input stream if one has an input path.
-fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
+#[allow(clippy::type_complexity)]
+fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>, Option<(Arc<SpinLock<Link>>, Jacks)>)> {
     // Registers only, no bus mastering yet: a controller whose driver ended
     // without stopping it would go on playing from that driver's memory.
     if !step(2, "command register") {
@@ -1000,6 +1113,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     let rings = setup_rings(regs, mem.ptr(0) as *mut u32, mem.ptr(1024) as *mut u32, corb, rirb);
     let mut link = Link { regs, rings, rirb_rp: 0 };
     let mut out = None;
+    let mut watched = None;
     let mut input: Option<(Group, u32, Vec<(u32, Vec<(u32, usize)>)>)> = None;
     for cad in 0..15u32 {
         if codecs & 1 << cad == 0 {
@@ -1058,6 +1172,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         log!("{name}: codec {cad}: machine {sub:08x}, pins {}", pins.join(" "));
         if !paths.is_empty() && out.is_none() {
             out = Some(());
+            watched = jacks(&g);
         }
         if let Some((adc, routes)) = ins {
             input = Some((g, adc, routes));
@@ -1075,6 +1190,8 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     let sd = SD_BASE + iss * 0x20;
     let o = Output { regs, sd, bdl, ring, running: false, mem };
     o.reset_stream();
+    let link = Arc::new(SpinLock::new(link));
+    let to_watch = watched.map(|j| (link.clone(), j));
     // The input: its BDL page and ring.
     let inp = input.and_then(|(group, adc, routes)| {
         let mem = Dma::below(PAGE + RING_BYTES, limit)?;
@@ -1085,7 +1202,7 @@ fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         i.set_source(SOURCE_LINE);
         Some(i)
     });
-    Some((o, inp))
+    Some((o, inp, to_watch))
 }
 
 /// Program and start the CORB and RIRB; `None` if they cannot be set up
