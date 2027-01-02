@@ -10,6 +10,7 @@ use pmwin::{ws, HWND_DESKTOP};
 
 use crate::color;
 use crate::gpiapi::{self, PointL, RectL};
+use crate::menu;
 use crate::msg::{notify, send};
 use crate::pointer;
 use crate::frame::{self, FCF_SHELLPOSITION, FID_CLIENT};
@@ -1257,6 +1258,9 @@ pub extern "C" fn WinQueryDesktopWindow(_hab: u32, _hdc: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetParent(h: u32, parent: u32, _redraw: u32) -> u32 {
     let parent = if parent == 0 { HWND_DESKTOP } else { parent };
+    if parent != HWND_DESKTOP && menu::is_menu(h) {
+        menu::adopt(h, parent);
+    }
     st().desk.set_parent(h, parent) as u32
 }
 

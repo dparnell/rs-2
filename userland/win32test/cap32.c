@@ -743,7 +743,6 @@ int main(int argc, char **argv)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = ME;
     RegisterClassA(&wc);
-    PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE);
     bar = CreateMenu();
     menu = CreatePopupMenu();
     AppendMenuA(menu, MF_STRING, 1, "Video &Format...");

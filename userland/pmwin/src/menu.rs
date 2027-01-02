@@ -280,6 +280,7 @@ pub extern "C" fn WinPopupMenu(parent: u32, owner: u32, menu: u32, x: i32, y: i3
     if let Some(w) = st().desk.get_mut(menu) {
         w.owner = owner;
     }
+    adopt(menu, owner);
     let (cw, chh) = popup_size(menu);
     let (sw, sh) = (st().surface.width, st().surface.height);
     let left = (o.x + x).clamp(0, (sw - cw).max(0));
@@ -290,6 +291,21 @@ pub extern "C" fn WinPopupMenu(parent: u32, owner: u32, menu: u32, x: i32, y: i3
     let sel = if fs & PU_SELECTITEM != 0 { find(menu, id as u16, false).map(|(_, i)| i) } else { None };
     start(menu, sel, false);
     1
+}
+
+/// A menu made by a thread without a message queue (Windows' menus
+/// belong to no thread: a program's first call can be CreateMenu) has
+/// none, and nobody would paint it. Where it is put to use it gets the
+/// queue of the window it is for.
+pub fn adopt(menu: u32, window: u32) {
+    let s = st();
+    let q = match s.queue_of(window) {
+        0 => s.my_queue(),
+        q => q,
+    };
+    if let Some(w) = s.desk.get_mut(menu).filter(|w| w.queue == 0) {
+        w.queue = q;
+    }
 }
 
 // ---- Layout ----
@@ -973,6 +989,7 @@ fn open_sub(h: u32, i: usize, first: bool) -> bool {
     }
     st().desk.set_pos(sub, left, top - hh, w, hh);
     st().desk.to_top(sub);
+    adopt(sub, h);
     win::show(sub, true);
     if let Some(m) = data(h) {
         m.open = sub;
