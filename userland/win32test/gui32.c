@@ -2412,13 +2412,126 @@ static void propsheet_checks(void)
     mfc_sheet_checks(&s, p);
 }
 
+/* ---- Menus made before the thread has a queue ---- */
+
+/* Menus belong to no thread: one made by the program's first call, or by
+ * another thread, is drawn in the window that uses it. */
+static HMENU make_menu(BOOL bar)
+{
+    HMENU m = bar ? CreateMenu() : CreatePopupMenu(), sub = CreatePopupMenu();
+    AppendMenuA(sub, MF_STRING, 1, "One item of this menu");
+    AppendMenuA(sub, MF_STRING, 2, "Another item of this menu");
+    AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, "First");
+    AppendMenuA(m, MF_STRING, 3, "Second");
+    return m;
+}
+
+static DWORD WINAPI menu_thread(void *p)
+{
+    ((HMENU *)p)[0] = make_menu(TRUE);
+    ((HMENU *)p)[1] = make_menu(FALSE);
+    return 0;
+}
+
+/* Of 40 x 10 points of the screen from (x, y), those in the menus' colour
+ * (the colour of a bar that is drawn; not the desktop's, at its corner). */
+static COLORREF menu_colour;
+
+static int menu_pixels(int x, int y)
+{
+    HDC dc = GetDC(NULL);
+    int i, n = 0;
+    if (menu_colour != GetPixel(dc, GetSystemMetrics(SM_CXSCREEN) - 2, 2))
+        for (i = 0; i < 400; i++)
+            n += GetPixel(dc, x + i % 40, y + i / 40) == menu_colour;
+    ReleaseDC(NULL, dc);
+    return n;
+}
+
+static int popup_seen;
+static POINT popup_at;
+
+static LRESULT CALLBACK menus_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_TIMER) {
+        KillTimer(h, wp);
+        popup_seen = menu_pixels(popup_at.x + 50, popup_at.y + 30);
+        EndMenu();
+        return 0;
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void first_menu_checks(HMENU first)
+{
+    static const char *who[3] = { "the program's first call", "the main thread", "another thread" };
+    WNDCLASSA wc;
+    HMENU by_thread[2] = { NULL, NULL }, popups[2];
+    HANDLE th;
+    HWND w[3];
+    MSG m;
+    DWORD t;
+    int i;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = menus_proc;
+    wc.hInstance = inst;
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "GUI32Menus";
+    RegisterClassA(&wc);
+    popups[0] = make_menu(FALSE);
+    th = CreateThread(NULL, 0, menu_thread, by_thread, 0, NULL);
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    popups[1] = by_thread[1];
+    for (i = 0; i < 3; i++) {
+        w[i] = CreateWindowA("GUI32Menus", "Menus", WS_OVERLAPPEDWINDOW, 40, 40 + i * 130, 400, 120, NULL, i == 0 ? first : i == 1 ? make_menu(TRUE) : by_thread[0], inst, NULL);
+        ShowWindow(w[i], SW_SHOW);
+        UpdateWindow(w[i]);
+    }
+    for (t = GetTickCount(); GetTickCount() - t < 500; Sleep(10))
+        while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageA(&m);
+    {
+        /* (The second window's menu was made when there was a queue.) */
+        POINT p = { 300, -15 };
+        HDC dc = GetDC(NULL);
+        ClientToScreen(w[1], &p);
+        menu_colour = GetPixel(dc, p.x, p.y);
+        ReleaseDC(NULL, dc);
+    }
+    for (i = 0; i < 3; i++) {
+        char b[100];
+        POINT p = { 300, -15 };
+        int n;
+        ClientToScreen(w[i], &p);
+        n = menu_pixels(p.x, p.y);
+        snprintf(b, sizeof b, "a menu bar made by %s is drawn", who[i]);
+        checkv(b, n == 400, n);
+    }
+    for (i = 0; i < 2; i++) {
+        char b[100];
+        popup_at.x = 500;
+        popup_at.y = 100;
+        popup_seen = -1;
+        SetTimer(w[0], 7, 400, NULL);
+        TrackPopupMenu(popups[i], TPM_RETURNCMD, popup_at.x, popup_at.y, 0, w[0], NULL);
+        snprintf(b, sizeof b, "a pop-up menu made by %s is drawn", who[i + 1]);
+        checkv(b, popup_seen > 100, popup_seen);
+        DestroyMenu(popups[i]);
+    }
+    for (i = 0; i < 3; i++)
+        DestroyWindow(w[i]);
+}
+
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
 {
     WNDCLASSEXA wc;
     MSG msg;
+    HMENU first = make_menu(TRUE);   /* (before any other call to USER32) */
     (void)prev;
     inst = hi;
     main_tid = GetCurrentThreadId();
+    first_menu_checks(first);
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc;
     wc.style = CS_HREDRAW | CS_VREDRAW;

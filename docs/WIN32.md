@@ -642,7 +642,7 @@ the program's OS/2 calls, among them W32KERN's on its behalf.
 | Printing: printer DCs, StartDoc...EndDoc, Escape, PrintDlg | done (PageSetupDlg not yet) |
 | COMDLG32: Open, Save As, Color, Font, Find, Replace, Print, Print Setup (A and W), GetFileTitle | done (PageSetupDlg fails) |
 
-`GUI32.EXE` passes `gui32 done: 0 failure(s) in 280 checks`
+`GUI32.EXE` passes `gui32 done: 0 failure(s) in 376 checks`
 (`cargo xtask run --headless --timeout 120 --init "RS2\GUI32.EXE"`;
 `RS2\GUI32.EXE WAIT` keeps its window and dialog up; `OPEN`, `COLOR` and
 `FONT` leave that common dialog up, for a screenshot).
