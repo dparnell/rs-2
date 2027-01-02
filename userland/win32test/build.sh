@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in pty32.c | ntf32.c | mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | wasapi32.c | schan32.c | ie32.c | mm32.c | hello64s.c | avx.c | dbg64.c | keylog32.c | tlsdll.c) continue ;; esac
+    case "$(basename "$src")" in pty32.c | ntf32.c | mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | frame32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | lib32.c | fdlg32.c | kern32.c | rust32.c | bigexe.c | mklnk.c | showwin.c | clip32.c | var32.c | gdip64.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | wasapi32.c | schan32.c | ie32.c | cap32.c | mm32.c | hello64s.c | avx.c | dbg64.c | keylog32.c | tlsdll.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -120,6 +120,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # IE32: a container of the WebBrowser control (W32IE), and its test.
     (cd "$dir" && i686-w64-mingw32-windres ie32.rc -o obj/ie32res.o)
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/IE32.EXE" "$dir/ie32.c" "$dir/obj/ie32res.o" -lole32 -loleaut32 -luuid
+    # CAP32: webcams, AVICAP32 and DirectShow (W32CAP).
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/CAP32.EXE" "$dir/cap32.c" -lavicap32 -lole32 -loleaut32 -lstrmiids -luuid -lgdi32
     # SHOWWIN: a window shown as started (a shortcut's "Run" setting).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/SHOWWIN.EXE" "$dir/showwin.c"
     # ODBC32 (the driver manager's tests), its drivers: ODBC 3 with UTF-16
@@ -147,7 +149,8 @@ fi
 # ADV64, CLIP64, VAR64 and HLINK64: ADV32, CLIP32, VAR32 and HLINK32.
 # ADV64, CLIP64, VAR64 and MM64: ADV32, CLIP32, VAR32 and MM32.
 # ADV64, CLIP64 and VAR64: ADV32, CLIP32 and VAR32; ODBC64, its drivers
-# ODBDR64*.DLL and ODBCAD64: ODBC32, ODBCDRV*.DLL and ODBCAD32; IE64: IE32.
+# ODBDR64*.DLL and ODBCAD64: ODBC32, ODBCDRV*.DLL and ODBCAD32; IE64: IE32;
+# CAP64: CAP32.
 if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -shared -o "$dir/bin/W32DLL64.DLL" "$dir/w32dll.c" -Wl,--out-implib,"$dir/obj/w32dll64.a"
     # (W32TEST has __try, which GCC does not know.)
@@ -206,6 +209,8 @@ if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/ODBCAD64.EXE" "$dir/odbcad32.c" -lodbccp32
     (cd "$dir" && x86_64-w64-mingw32-windres ie32.rc -o obj/ie64res.o)
     x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/IE64.EXE" "$dir/ie32.c" "$dir/obj/ie64res.o" -lole32 -loleaut32 -luuid
+    # CAP64: CAP32 for x64.
+    x86_64-w64-mingw32-gcc -O1 -o "$dir/bin/CAP64.EXE" "$dir/cap32.c" -lavicap32 -lole32 -loleaut32 -lstrmiids -luuid -lgdi32
 fi
 
 # MSCXX64: Visual C++'s exceptions for x64 (clang's MSVC target).

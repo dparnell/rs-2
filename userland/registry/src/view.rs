@@ -105,9 +105,23 @@ pub fn locate(base: &[u8], sub: &[u8], sam: u32) -> Option<Vec<u8>> {
 /// DLLs there are for both. 32-bit programs' classes are not taken over.
 pub fn seed() {
     /// Counted up when there are more classes.
-    const VERSION: &[u8] = b"1";
+    const VERSION: &[u8] = b"2";
     const MARK: &[u8] = b"RS2VIEW";
-    const DLLS: [&[u8]; 9] = [b"hlink.dll", b"shdocvw.dll", b"shell32.dll", b"msxml3.dll", b"msxml6.dll", b"windowscodecs.dll", b"ole32.dll", b"oleaut32.dll", b"comctl32.dll"];
+    const DLLS: [&[u8]; 13] = [
+        b"hlink.dll",
+        b"shdocvw.dll",
+        b"shell32.dll",
+        b"msxml3.dll",
+        b"msxml6.dll",
+        b"windowscodecs.dll",
+        b"ole32.dll",
+        b"oleaut32.dll",
+        b"comctl32.dll",
+        b"quartz.dll",
+        b"devenum.dll",
+        b"qcap.dll",
+        b"qedit.dll",
+    ];
     if !win64() || store::value(NODE, MARK).is_some_and(|v| v.2.starts_with(VERSION)) {
         return;
     }

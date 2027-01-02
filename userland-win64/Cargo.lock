@@ -28,6 +28,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera"
+version = "0.1.0"
+dependencies = [
+ "mmimage",
+]
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -288,6 +295,15 @@ dependencies = [
  "cab",
  "os2",
  "setupinf",
+ "w64build",
+]
+
+[[package]]
+name = "w32cap"
+version = "0.1.0"
+dependencies = [
+ "camera",
+ "os2",
  "w64build",
 ]
 

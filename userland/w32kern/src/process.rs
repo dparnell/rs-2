@@ -1154,6 +1154,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"RICHED32" | b"RICHED20" | b"MSFTEDIT" => Some(b"W32RICH"),
         b"MSXML" | b"MSXML2" | b"MSXML3" | b"MSXML6" => Some(b"W32XML"),
         b"SHDOCVW" | b"IEFRAME" => Some(b"W32IE"),
+        b"AVICAP32" | b"QUARTZ" | b"DEVENUM" | b"QCAP" | b"QEDIT" => Some(b"W32CAP"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"SHCORE" | b"MSCTF" | b"DWMAPI" => Some(b"W32USER"),

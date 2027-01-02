@@ -1105,6 +1105,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | MSI | W32MSI | Windows Installer: the database API, installing packages (MsiInstallProduct, MSIEXEC.EXE), custom actions, the installer's dialogs (see "Windows Installer") | crates/msi, crates/cab |
 | HLINK | W32HLINK | hyperlink objects and browse contexts (done, see "Hyperlinks") | |
 | ODBC32, ODBCCP32 | W32ODBC, W32ODBCP | the ODBC driver manager and installer (done, see "ODBC") | |
+| AVICAP32, QUARTZ, DEVENUM, QCAP, QEDIT | W32CAP | webcams: the capture window, and DirectShow from the camera to a window or a sample grabber (done, see "Webcams") | crates/camera |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -2731,7 +2732,7 @@ its menu only when DefWindowProc sees it.
 | `W32EXC=1` | exceptions raised, with a .NET exception's message; faults with the calls that led there; 2 and 3 say more |
 | `W32OLE=1` | activations, marshaling, calls between apartments |
 | `W32FILE=1`, `W32WAIT=1`, `W32DBG=1` | files opened, waits, debug events |
-| `W32WIC=1`, `W32GDIP=1`, `W32IE=1`, `REGTRACE=1`, `MSITRACE=1` | those parts |
+| `W32CAP=1`, `W32WIC=1`, `W32GDIP=1`, `W32IE=1`, `REGTRACE=1`, `MSITRACE=1` | those parts |
 
 `Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
 is, with the return addresses on its stack.
@@ -3346,6 +3347,52 @@ from the machine it runs on:
 
 Klotz for NT plays its waves (WIN16.md "Games" has the 16-bit games).
 Not tried yet: CD audio through MCI.
+
+### Webcams
+
+W32CAP.DLL (`userland/w32cap`, both widths) is AVICAP32, and the part of
+DirectShow a webcam needs: DEVENUM, QCAP, QEDIT and QUARTZ. The pictures
+come from `\DEV\CAMERA$` (docs/CAMERA.md), so several programs, Windows'
+and OS/2's, can watch one camera; the first one's mode counts.
+
+- **AVICAP32**: capGetDriverDescription gives the cameras,
+  capCreateCaptureWindow the window. WM_CAP_* in ANSI and Unicode: connect
+  and disconnect, the driver's name, version and capabilities, status, get
+  and set the video format (every mode the camera has, as RGB 24 or as it
+  is), preview with its rate and scaling, grab a frame, copy it, save it
+  as a DIB, the callbacks (error, status, yield, frame, video stream,
+  control), capture without a file (WM_CAP_SEQUENCE_NOFILE, also in a
+  thread), stop and abort, and the Video Format and Video Source dialogs.
+- **Devices**: ICreateDevEnum lists the video input category: a moniker for
+  each camera, with FriendlyName and DevicePath in its property bag and a
+  display name (`@device:pnp:...`) that MkParseDisplayName takes.
+- **The capture filter** has one output pin, with IAMStreamConfig (the
+  camera's sizes and rates as Motion JPEG or RGB 24, YUY2, NV12),
+  IKsPropertySet (the pin's category), IAMVideoProcAmp and
+  IAMCameraControl (what the camera has of them).
+- **The graph**: IFilterGraph2 and IGraphBuilder, with Connect and Render
+  that put the decoder in between (Motion JPEG, YUY2 and NV12 to RGB),
+  IMediaControl, IMediaEventEx with a notify window, IMediaFilter,
+  ICaptureGraphBuilder2's RenderStream and FindInterface, the system clock.
+  Programs can put filters of their own in it.
+- **The sample grabber** with BufferCB, SampleCB, one-shot and
+  GetCurrentBuffer, and the null renderer.
+- **The video renderer** with IVideoWindow (put_Owner, SetWindowPosition)
+  and IBasicVideo (GetCurrentImage). W32USER does not change a window with
+  a frame into a child, so the renderer makes its window again then.
+
+Not done: recording to AVI (WM_CAP_SEQUENCE to a file, the file messages,
+single frames), sound with the pictures, palettes, overlay and MCI
+devices; in DirectShow the VMR and EVR renderers, property pages, the
+Smart Tee and the filter mapper, playing files, full screen, late binding
+(IDispatch::Invoke) and aggregation. Media Foundation is not there.
+Only tried with the emulated camera and our own program, not with a real
+camera or other Windows programs.
+
+`SET W32CAP=1` traces the calls to the kernel log. `CAP32.EXE` and
+`CAP64.EXE` (`cap32.c`) show both previews side by side, AVICAP32's on the
+left; with `-test` they check the above (76 checks) and end with
+`CAP32: PASS 76 checks`. They need a camera: `--usb-camera=bulk`.
 
 ## Out of scope
 

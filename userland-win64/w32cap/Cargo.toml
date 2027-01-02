@@ -1,0 +1,17 @@
+[package]
+name = "w32cap"
+description = "The 64-bit W32CAP.DLL: userland/w32cap for x86-64 (docs/WIN64.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+path = "../../userland/w32cap/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+os2 = { path = "../../userland/os2" }
+camera = { path = "../../crates/camera" }
+
+[build-dependencies]
+w64build = { path = "../w64build" }

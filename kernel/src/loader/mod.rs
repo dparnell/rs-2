@@ -1359,6 +1359,13 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // Explorer 7, IEFRAME after.
     ("SHDOCVW", "W32IE"),
     ("IEFRAME", "W32IE"),
+    // Webcams: Video for Windows' capture window, and DirectShow's capture
+    // graph (userland/w32cap).
+    ("AVICAP32", "W32CAP"),
+    ("QUARTZ", "W32CAP"),
+    ("DEVENUM", "W32CAP"),
+    ("QCAP", "W32CAP"),
+    ("QEDIT", "W32CAP"),
     // SHLWAPI's path and string calls (userland/w32shlw).
     ("SHLWAPI", "W32SHLW"),
     // Hyperlink objects and browse contexts (userland/w32hlink).

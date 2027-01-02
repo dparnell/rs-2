@@ -112,5 +112,11 @@ disk beside it. The picture came back each time.
 Web pages in the Web Browser (WEB64) can use cameras, after asking: see
 [SERVO.md](SERVO.md#cameras). `tests/camera` has pages to test it with.
 
-Not done: recording video, and cameras for Win32 programs (AVICAP32, DirectShow), OS/2
-multimedia, WebRS2 and Ombrine.
+Windows programs, 32- and 64-bit, use the cameras through AVICAP32 and DirectShow
+([docs/WIN32.md](WIN32.md), "Webcams"); `RS2\CAP32.EXE -test` and `CAP64.EXE` check that:
+
+```
+cargo xtask run --headless --usb-camera=bulk --timeout 60 --init "RS2\CAP32.EXE -test"
+```
+
+Not done: recording video, OS/2 multimedia, WebRS2 and Ombrine.
