@@ -2356,6 +2356,7 @@ pub mod usb {
     use alloc::boxed::Box;
     use core::ffi::c_void;
 
+    pub use crate::{UsbStream as Stream, USB_CONTROL_MAX as CONTROL_MAX, USB_PACKET_ERROR as PACKET_ERROR};
     use crate::{sys, UsbClaim, UsbDeviceInfo, UsbDriverOps};
 
     /// A USB device a module drives; it stops working once removed.
@@ -2369,6 +2370,8 @@ pub mod usb {
         Gone,
         Timeout,
         Failed,
+        /// A stream: no bandwidth left on the bus.
+        Bandwidth,
     }
 
     /// A setup packet.
@@ -2395,9 +2398,9 @@ pub mod usb {
 
     impl Device {
         /// A control transfer; `data` is at least `s.length` bytes (at
-        /// most 4096). The bytes moved.
+        /// most [`CONTROL_MAX`]). The bytes moved.
         pub fn control(&self, s: Setup, data: &mut [u8], timeout_ms: u64) -> Result<usize, Error> {
-            if data.len() < s.length as usize || s.length > 4096 {
+            if data.len() < s.length as usize || s.length as usize > CONTROL_MAX {
                 return Err(Error::Failed);
             }
             let r = unsafe { sys::ddk_usb_control(self.0, s.bytes().as_ptr(), data.as_mut_ptr(), timeout_ms) };
@@ -2426,12 +2429,40 @@ pub mod usb {
             let n = unsafe { sys::ddk_usb_recv(self.0, buf.as_mut_ptr(), buf.len()) };
             (n >= 0).then_some(n as usize)
         }
+
+        /// DDK 2.7. Start the stream `s`. Waits; not together with another
+        /// call for the device but [`Device::stream_recv`].
+        pub fn stream_start(&self, s: &Stream) -> Result<(), Error> {
+            match unsafe { sys::ddk_usb_stream_start(self.0, s) } {
+                0 => Ok(()),
+                crate::USB_STALL => Err(Error::Stall),
+                crate::USB_GONE => Err(Error::Gone),
+                crate::USB_TIMEOUT => Err(Error::Timeout),
+                crate::USB_NO_BANDWIDTH => Err(Error::Bandwidth),
+                _ => Err(Error::Failed),
+            }
+        }
+
+        /// DDK 2.7. The packets that came, one after another in `buf`,
+        /// with their lengths (and [`PACKET_ERROR`]) in `lens`; how many.
+        pub fn stream_recv(&self, buf: &mut [u8], lens: &mut [u32]) -> Result<usize, Error> {
+            let n = unsafe { sys::ddk_usb_stream_recv(self.0, buf.as_mut_ptr(), buf.len(), lens.as_mut_ptr(), lens.len()) };
+            if n >= 0 { Ok(n as usize) } else { Err(Error::Gone) }
+        }
+
+        /// DDK 2.7. End the stream, if there is one. Waits.
+        pub fn stream_stop(&self) {
+            unsafe { sys::ddk_usb_stream_stop(self.0) }
+        }
     }
 
     /// What happened on a device ([`Driver::event`]).
     pub enum Event<'a> {
         Received,
         Interrupt(&'a [u8]),
+        /// DDK 2.7. Packets of the stream wait ([`Device::stream_recv`]);
+        /// not told again until that has returned 0.
+        Stream,
         Gone,
     }
 
@@ -2473,6 +2504,7 @@ pub mod usb {
             crate::USB_EVENT_RECEIVED => Event::Received,
             crate::USB_EVENT_INTERRUPT => Event::Interrupt(unsafe { slice(data, len) }),
             crate::USB_EVENT_GONE => Event::Gone,
+            crate::USB_EVENT_STREAM => Event::Stream,
             _ => return,
         };
         d.event(Device(dev), ev);

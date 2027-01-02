@@ -23,7 +23,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 
-use rs2_ddk::{UsbClaim, UsbDeviceInfo, UsbDriverOps};
+use rs2_ddk::{UsbClaim, UsbDeviceInfo, UsbDriverOps, UsbStream};
 
 use crate::drivers::xhci::{self, Handle, XferError};
 use crate::drvproc::usb::Client;
@@ -210,7 +210,7 @@ pub(super) unsafe fn control(dev: u64, setup: *const u8, data: *mut u8, timeout_
     let mut s = [0u8; 8];
     unsafe { core::ptr::copy_nonoverlapping(setup, s.as_mut_ptr(), 8) };
     let len = u16::from_le_bytes([s[6], s[7]]) as usize;
-    if len > 4096 || (len > 0 && data.is_null()) {
+    if len > rs2_ddk::USB_CONTROL_MAX || (len > 0 && data.is_null()) {
         return rs2_ddk::USB_FAILED;
     }
     let buf = if len == 0 { &mut [][..] } else { unsafe { core::slice::from_raw_parts_mut(data, len) } };
@@ -221,11 +221,28 @@ pub(super) unsafe fn control(dev: u64, setup: *const u8, data: *mut u8, timeout_
 pub fn transfer(dev: u64, setup: [u8; 8], buf: &mut [u8], timeout_ms: u64) -> i32 {
     match xhci::func_control(handle(dev), setup, buf, timeout_ms.clamp(1, 60_000)) {
         Ok(n) => n as i32,
-        Err(XferError::Stall) => rs2_ddk::USB_STALL,
-        Err(XferError::Gone) => rs2_ddk::USB_GONE,
-        Err(XferError::Timeout) => rs2_ddk::USB_TIMEOUT,
-        Err(XferError::Failed(_)) => rs2_ddk::USB_FAILED,
+        Err(e) => code(e),
     }
+}
+
+fn code(e: XferError) -> i32 {
+    match e {
+        XferError::Stall => rs2_ddk::USB_STALL,
+        XferError::Gone => rs2_ddk::USB_GONE,
+        XferError::Timeout => rs2_ddk::USB_TIMEOUT,
+        XferError::Bandwidth => rs2_ddk::USB_NO_BANDWIDTH,
+        XferError::Failed(_) => rs2_ddk::USB_FAILED,
+    }
+}
+
+/// Start a device's stream: 0 or a `USB_*` error.
+pub fn stream_start(dev: u64, s: &UsbStream) -> i32 {
+    xhci::stream_start(handle(dev), s).map_or_else(code, |()| 0)
+}
+
+/// The packets of the stream that came: how many, or [`rs2_ddk::USB_GONE`].
+pub fn stream_receive(dev: u64, buf: &mut [u8], lens: &mut [u32]) -> i32 {
+    xhci::stream_recv(handle(dev), buf, lens).map_or_else(code, |n| n as i32)
 }
 
 pub fn start_endpoints(dev: u64, rx_size: usize) -> bool {

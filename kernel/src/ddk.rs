@@ -119,6 +119,9 @@ exports! {
     ddk_usb_start,
     ddk_usb_send,
     ddk_usb_recv,
+    ddk_usb_stream_start,
+    ddk_usb_stream_recv,
+    ddk_usb_stream_stop,
     ddk_parport_register,
     ddk_acpi_device,
     ddk_isa_irq_setup,
@@ -1678,6 +1681,24 @@ extern "C" fn ddk_usb_start(dev: u64, rx_size: usize) -> bool {
 
 unsafe extern "C" fn ddk_usb_send(dev: u64, data: *const u8, len: usize) -> bool {
     unsafe { usb::send(dev, data, len) }
+}
+
+unsafe extern "C" fn ddk_usb_stream_start(dev: u64, stream: *const rs2_ddk::UsbStream) -> i32 {
+    if stream.is_null() {
+        return rs2_ddk::USB_FAILED;
+    }
+    usb::stream_start(dev, unsafe { &*stream })
+}
+
+unsafe extern "C" fn ddk_usb_stream_recv(dev: u64, buf: *mut u8, cap: usize, lens: *mut u32, max: usize) -> i32 {
+    if buf.is_null() || lens.is_null() {
+        return rs2_ddk::USB_FAILED;
+    }
+    usb::stream_receive(dev, unsafe { core::slice::from_raw_parts_mut(buf, cap) }, unsafe { core::slice::from_raw_parts_mut(lens, max) })
+}
+
+extern "C" fn ddk_usb_stream_stop(dev: u64) {
+    crate::drivers::xhci::stream_stop(usb::handle(dev));
 }
 
 unsafe extern "C" fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize {

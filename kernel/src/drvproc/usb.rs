@@ -12,6 +12,7 @@ use rs2_ddk::process::UsbEvent;
 use rs2_ddk::{UsbClaim, UsbDeviceInfo};
 
 use crate::ddk::usb as ddk;
+use crate::drivers::xhci;
 
 /// For `attach`: some control transfers of a second each.
 const ATTACH_MS: u64 = 30_000;
@@ -43,7 +44,7 @@ impl Client {
     pub fn event(&self, dev: u64, kind: u32, data: &[u8]) {
         {
             let mut q = self.queue.lock();
-            if kind == rs2_ddk::USB_EVENT_RECEIVED && q.iter().any(|h| h.dev == dev && h.kind == kind) {
+            if matches!(kind, rs2_ddk::USB_EVENT_RECEIVED | rs2_ddk::USB_EVENT_STREAM) && q.iter().any(|h| h.dev == dev && h.kind == kind) {
                 // It takes all there is, once.
                 return;
             }
@@ -145,7 +146,7 @@ pub(super) fn control(c: &mut Ctx) -> u32 {
         return err::INVALID_ADDRESS;
     }
     let len = u16::from_le_bytes([s[6], s[7]]) as u32;
-    let r = if len as u64 > PAGE || (s[0] & 0x7f, s[1]) == SET_ADDRESS {
+    let r = if len as usize > rs2_ddk::USB_CONTROL_MAX || (s[0] & 0x7f, s[1]) == SET_ADDRESS {
         rs2_ddk::USB_FAILED
     } else {
         let mut buf = alloc::vec![0u8; len as usize];
@@ -174,12 +175,46 @@ pub(super) fn send(c: &mut Ctx) -> u32 {
         return err::INVALID_PARAMETER;
     }
     let Some(data) = c.uread_vec(c.uptr(1), len as u32) else { return err::INVALID_ADDRESS };
-    if crate::drivers::xhci::func_send(ddk::handle(dev), &data) { 0 } else { ERROR_GEN_FAILURE }
+    if xhci::func_send(ddk::handle(dev), &data) { 0 } else { ERROR_GEN_FAILURE }
 }
 
 pub(super) fn recv(c: &mut Ctx) -> u32 {
     let dev = its_device!(c);
     let (at, cap, out) = (c.uptr(1), c.arg64(2).min(RX_MAX as u64) as usize, c.uptr(3));
-    let Some(data) = crate::drivers::xhci::func_recv_vec(ddk::handle(dev), cap) else { return ERROR_GEN_FAILURE };
+    let Some(data) = xhci::func_recv_vec(ddk::handle(dev), cap) else { return ERROR_GEN_FAILURE };
     if (data.is_empty() || c.uwrite(at, &data)) && c.uwrite_u32(out, data.len() as u32) { 0 } else { err::INVALID_ADDRESS }
+}
+
+pub(super) fn stream(c: &mut Ctx) -> u32 {
+    let dev = its_device!(c);
+    let (at, out) = (c.uptr(1), c.uptr(2));
+    let r = if c.arg64(1) == 0 {
+        xhci::stream_stop(ddk::handle(dev));
+        0
+    } else {
+        let mut s = rs2_ddk::UsbStream::default();
+        if !c.uread(at, bytes_of_mut(&mut s)) {
+            return err::INVALID_ADDRESS;
+        }
+        ddk::stream_start(dev, &s)
+    };
+    if c.uwrite_u32(out, r as u32) { 0 } else { err::INVALID_ADDRESS }
+}
+
+pub(super) fn stream_recv(c: &mut Ctx) -> u32 {
+    /// What is copied at a time.
+    const MOST: u64 = 256 * 1024;
+    let dev = its_device!(c);
+    let (at, cap, lens_at, max, out) = (c.uptr(1), c.arg64(2).min(MOST) as usize, c.uptr(3), c.arg64(4).min(256) as usize, c.uptr(5));
+    let (mut buf, mut lens) = (alloc::vec![0u8; cap], alloc::vec![0u32; max]);
+    let r = ddk::stream_receive(dev, &mut buf, &mut lens);
+    if r > 0 {
+        let lens = &lens[..r as usize];
+        let n: usize = lens.iter().map(|l| (l & !rs2_ddk::USB_PACKET_ERROR) as usize).sum();
+        let raw: Vec<u8> = lens.iter().flat_map(|l| l.to_le_bytes()).collect();
+        if (n > 0 && !c.uwrite(at, &buf[..n])) || !c.uwrite(lens_at, &raw) {
+            return err::INVALID_ADDRESS;
+        }
+    }
+    if c.uwrite_u32(out, r as u32) { 0 } else { err::INVALID_ADDRESS }
 }

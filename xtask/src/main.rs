@@ -110,7 +110,9 @@
 //! controller: CDC ECM) or `--net-model`
 //! names any QEMU device; `--virtio-net` is short for `--net virtio`,
 //! `--usb-net` for `--net usb` (id `usbnet` for `--monitor` device_del;
-//! `device_add usb-net,netdev=n0,bus=xhci.0` plugs one in again). Host port 5555 is forwarded to
+//! `device_add usb-net,netdev=n0,bus=xhci.0` plugs one in again).
+//! `--usb-camera[=OPTIONS]` connects a webcam that shows colour bars
+//! (tools/fakecam, which has the options; id `camera`). Host port 5555 is forwarded to
 //! guest port 23 (when free; not with --built), and each `--hostfwd tcp::HOSTPORT-:GUESTPORT` adds a
 //! rule; `--guestfwd tcp:10.0.2.100:79-tcp:127.0.0.1:7979` sends the guest's
 //! connections to that address to a host port (servers on ports a user
@@ -209,6 +211,8 @@ struct Opts {
     /// QEMU's usb-tablet (a report-protocol HID with absolute X/Y)
     /// instead of the USB mouse, so the monitor's mouse_move reaches it.
     usb_tablet: bool,
+    /// A webcam of ours (tools/fakecam), with its options.
+    usb_camera: Option<String>,
     /// `run`: raw images attached as USB mass storage devices.
     usb_disks: Vec<PathBuf>,
     /// `run`: tiers of USB hubs in front of the USB devices.
@@ -301,6 +305,7 @@ fn parse(args: &[String]) -> Opts {
         cmdline_extra: vec![],
         usb_mouse: false,
         usb_tablet: false,
+        usb_camera: None,
         usb_disks: vec![],
         usb_hubs: 0,
         vmware: false,
@@ -399,6 +404,7 @@ fn parse(args: &[String]) -> Opts {
             }
             "--usb-mouse" => o.usb_mouse = true,
             "--usb-tablet" => o.usb_tablet = true,
+            a if a == "--usb-camera" || a.starts_with("--usb-camera=") => o.usb_camera = Some(a["--usb-camera".len()..].trim_start_matches('=').to_string()),
             "--usb-hub" => o.usb_hubs += 1,
             "--vmware" => o.vmware = true,
             "--pvscsi" => {
@@ -1414,6 +1420,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("iconedit", "OS2\\ICONEDIT.EXE"),
         ("glocale", "OS2\\GLOCALE.EXE"),
         ("picview", "OS2\\APPS\\PICVIEW.EXE"),
+        // Webcams (docs/CAMERA.md).
+        ("camera", "OS2\\APPS\\CAMERA.EXE"),
         ("pmseek", "OS2\\APPS\\PMSEEK.EXE"),
         ("pkgmgr", "OS2\\APPS\\PKGMGR.EXE"),
         ("klondike", "OS2\\APPS\\KLONDIKE.EXE"),
@@ -1454,6 +1462,7 @@ const HELP_FILES: &[(&str, &str)] = &[
     ("iconedit/ICONEDIT.IPF", "OS2\\HELP\\ICONEDIT.HLP"),
     ("glocale/GLOCALE.IPF", "OS2\\HELP\\GLOCALE.HLP"),
     ("picview/PICVIEW.IPF", "OS2\\HELP\\PICVIEW.HLP"),
+    ("camera/CAMERA.IPF", "OS2\\HELP\\CAMERA.HLP"),
     ("pmseek/PMSEEK.IPF", "OS2\\HELP\\PMSEEK.HLP"),
     ("klondike/KLONDIKE.IPF", "OS2\\HELP\\KLONDIKE.HLP"),
     ("mahjongg/MAHJONGG.IPF", "OS2\\HELP\\MAHJONGG.HLP"),
@@ -1499,7 +1508,7 @@ const APP_DATA: &[(&str, &str)] = &[
 ];
 
 /// Programs marked as PM applications (WINDOWAPI).
-const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "pmcont", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup", "pmupd"];
+const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "taskmgr", "pmcont", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "camera", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm", "drvsetup", "pmupd"];
 
 /// Build the userland workspace and convert each program to LX.
 fn build_userland() -> Option<image::FileList> {
@@ -2550,10 +2559,23 @@ fn ovmf() -> (PathBuf, PathBuf) {
     (code, vars)
 }
 
+/// Build tools/fakecam; a folder with it under libusb's name.
+fn build_fakecam() -> PathBuf {
+    let ok = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(root()).args(["build", "--release", "-p", "fakecam"]).status();
+    if !ok.is_ok_and(|s| s.success()) {
+        eprintln!("xtask: tools/fakecam did not build");
+        std::process::exit(1);
+    }
+    let (lib, name) = if cfg!(target_os = "macos") { ("libfakecam.dylib", "libusb-1.0.0.dylib") } else { ("libfakecam.so", "libusb-1.0.so.0") };
+    let dir = run_dir().join("fakecam");
+    copy(&root().join("target/release").join(lib), &dir.join(name));
+    dir
+}
+
 /// The xHCI controller, hubs and USB devices.
 fn usb_devices(o: &Opts, c: &mut Command) {
     let usb_net = o.net.as_deref() == Some("usb-net");
-    if !o.usb_kbd && !o.usb_mouse && !o.usb_tablet && o.usb_disks.is_empty() && o.usb_hubs == 0 && !usb_net {
+    if !o.usb_kbd && !o.usb_mouse && !o.usb_tablet && o.usb_disks.is_empty() && o.usb_hubs == 0 && !usb_net && o.usb_camera.is_none() {
         return;
     }
     c.args(["-device", "qemu-xhci,id=xhci"]);
@@ -2577,6 +2599,13 @@ fn usb_devices(o: &Opts, c: &mut Command) {
     }
     if o.usb_tablet {
         c.arg("-device").arg(format!("usb-tablet,bus=xhci.0,id=usbtablet{}", port()));
+    }
+    if let Some(options) = &o.usb_camera {
+        // QEMU has no webcam: it gets one from our stand-in for libusb.
+        let dir = build_fakecam();
+        let var = if cfg!(target_os = "macos") { "DYLD_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
+        c.env(var, dir).env("RS2_FAKECAM", options);
+        c.arg("-device").arg(format!("usb-host,bus=xhci.0,hostbus=1,hostaddr=1,id=camera{}", port()));
     }
     for (n, d) in o.usb_disks.iter().enumerate() {
         c.arg("-drive").arg(format!("if=none,id=ud{n},format=raw,file={}", d.display()));

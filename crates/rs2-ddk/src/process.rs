@@ -120,6 +120,14 @@ pub const ORD_DISPLAY_WAIT: u16 = 841;
 /// (what, [`crate::Framebuffer`], width, height): `DISPLAY_*`. An error: no.
 pub const ORD_DISPLAY_CALL: u16 = 842;
 
+/// (dev, [`crate::UsbStream`] or null, out i32): as
+/// [`crate::sig::ddk_usb_stream_start`]; null is
+/// [`crate::sig::ddk_usb_stream_stop`].
+pub const ORD_USB_STREAM: u16 = 843;
+/// (dev, buf, cap, lens, max, out i32): as
+/// [`crate::sig::ddk_usb_stream_recv`].
+pub const ORD_USB_STREAM_RECV: u16 = 844;
+
 pub const ORD_LAST: u16 = ORD_DISPLAY_CALL;
 
 /// [`ORD_DISPLAY_CALL`]: what the screens draw into (out).
@@ -534,6 +542,7 @@ unsafe impl Plain for crate::AcpiDevice {}
 unsafe impl Plain for crate::ParportInfo {}
 unsafe impl Plain for crate::UsbDeviceInfo {}
 unsafe impl Plain for crate::UsbClaim {}
+unsafe impl Plain for crate::UsbStream {}
 unsafe impl Plain for crate::Framebuffer {}
 unsafe impl Plain for DisplayWork {}
 unsafe impl Plain for crate::WlanResult {}

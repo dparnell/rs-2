@@ -85,6 +85,10 @@ pub(crate) mod sys {
         pub fn usb_send(dev: u64, data: *const u8, len: usize) -> u32;
         #[link_name = "RS2API.835"]
         pub fn usb_recv(dev: u64, buf: *mut u8, cap: usize, out: *mut u32) -> u32;
+        #[link_name = "RS2API.843"]
+        pub fn usb_stream(dev: u64, stream: *const rs2_ddk::UsbStream, out: *mut i32) -> u32;
+        #[link_name = "RS2API.844"]
+        pub fn usb_stream_recv(dev: u64, buf: *mut u8, cap: usize, lens: *mut u32, max: usize, out: *mut i32) -> u32;
         #[link_name = "RS2API.836"]
         pub fn net_drop(id: u32) -> u32;
         #[link_name = "RS2API.837"]

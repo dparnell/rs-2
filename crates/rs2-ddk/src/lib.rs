@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 6;
+pub const DDK_MINOR: u16 = 7;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -1097,7 +1097,8 @@ pub const USB_SPEED_SUPER: u8 = 4;
 /// bulk-OUT and one interrupt-IN endpoint, by address (0: none). They may
 /// belong to any interface or alternate setting of the configuration; the
 /// driver selects alternate settings itself (SET_INTERFACE) before
-/// [`sig::ddk_usb_start`].
+/// [`sig::ddk_usb_start`]. A driver that only needs control requests and a
+/// stream ([`UsbStream`]) claims none.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UsbClaim {
@@ -1113,6 +1114,9 @@ pub struct UsbClaim {
 pub const USB_EVENT_RECEIVED: u32 = 1;
 pub const USB_EVENT_INTERRUPT: u32 = 2;
 pub const USB_EVENT_GONE: u32 = 3;
+/// DDK 2.7. Packets of the stream wait for [`sig::ddk_usb_stream_recv`];
+/// told again only once that has returned 0.
+pub const USB_EVENT_STREAM: u32 = 4;
 
 /// [`sig::ddk_usb_control`] errors (anything not negative is the bytes
 /// moved).
@@ -1120,6 +1124,44 @@ pub const USB_STALL: i32 = -1;
 pub const USB_GONE: i32 = -2;
 pub const USB_TIMEOUT: i32 = -3;
 pub const USB_FAILED: i32 = -4;
+/// DDK 2.7. [`sig::ddk_usb_stream_start`]: the bus has no bandwidth left
+/// for this alternate setting.
+pub const USB_NO_BANDWIDTH: i32 = -5;
+
+/// The longest control transfer of a module's (4096 before DDK 2.7).
+pub const USB_CONTROL_MAX: usize = 32768;
+
+/// A device's stream (DDK 2.7, [`sig::ddk_usb_stream_start`]): an
+/// isochronous-IN or bulk-IN endpoint that is only there, and only takes
+/// bandwidth, while it runs (a camera's pictures). The fields are those of
+/// its descriptors.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbStream {
+    pub interface: u8,
+    /// The alternate setting with the endpoint; the kernel selects it, and
+    /// setting 0 when the stream stops.
+    pub alternate: u8,
+    /// bEndpointAddress, bmAttributes, bInterval.
+    pub endpoint: u8,
+    pub attributes: u8,
+    pub interval: u8,
+    /// SuperSpeed companion: bMaxBurst, bmAttributes.
+    pub burst: u8,
+    pub companion: u8,
+    pub _reserved: u8,
+    /// wMaxPacketSize, with the additional transactions of a high-speed
+    /// isochronous endpoint (bits 11 and 12).
+    pub max_packet: u16,
+    /// SuperSpeed companion: wBytesPerInterval.
+    pub bytes_per_interval: u16,
+    /// Bulk: bytes per transfer (rounded up to pages, at most 64 KB).
+    pub transfer: u32,
+}
+
+/// [`sig::ddk_usb_stream_recv`]: in a packet's length, it was lost or
+/// damaged.
+pub const USB_PACKET_ERROR: u32 = 1 << 31;
 
 /// A module's USB driver (DDK 2.1, [`sig::ddk_usb_register`]). The
 /// kernel's xHCI driver enumerates devices and runs their transfer rings;
@@ -1531,7 +1573,7 @@ api! {
     fn ddk_usb_register(ops: *const UsbDriverOps, ctx: *mut c_void) -> bool;
     /// DDK 2.1. A control transfer on the device's endpoint 0 (thread
     /// context): `setup` the 8-byte setup packet, `data` its wLength
-    /// bytes (at most 4096). The bytes moved, or [`USB_STALL`] (endpoint
+    /// bytes (at most [`USB_CONTROL_MAX`]). The bytes moved, or [`USB_STALL`] (endpoint
     /// 0 is recovered already), [`USB_GONE`], ...
     fn ddk_usb_control(dev: u64, setup: *const u8, data: *mut u8, timeout_ms: u64) -> i32;
     /// DDK 2.1. Start the claimed endpoints: receive transfers of up to
@@ -1596,6 +1638,20 @@ api! {
     /// front of one of the machine's own screens: 0 the main one, 1 the one
     /// below it (ignored while the desktop does not go on there).
     fn ddk_input_pointer_screen(handle: u32, screen: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32);
+    /// DDK 2.7. Start a stream on a device the module drives (one at a
+    /// time): its endpoint is set up, the alternate setting selected and
+    /// transfers stay queued. Waits; not at the same time as another call
+    /// for the device but [`sig::ddk_usb_stream_recv`]. 0 or a `USB_*`
+    /// error.
+    fn ddk_usb_stream_start(dev: u64, stream: *const UsbStream) -> i32;
+    /// DDK 2.7. The packets that came, oldest first: their bytes one after
+    /// another in `buf`, their lengths in `lens` (with
+    /// [`USB_PACKET_ERROR`]; a packet longer than `cap` is cut). How many,
+    /// at most `max`; 0 when none waits, or [`USB_GONE`]. A bulk stream's
+    /// packets are whole transfers. Does not wait.
+    fn ddk_usb_stream_recv(dev: u64, buf: *mut u8, cap: usize, lens: *mut u32, max: usize) -> i32;
+    /// DDK 2.7. End the stream, if there is one. Waits.
+    fn ddk_usb_stream_stop(dev: u64);
 }
 
 /// A module in a process of its own: the kernel's and DRVHOST's side.
@@ -1665,6 +1721,7 @@ mod tests {
         assert_eq!(size_of::<EntropyOps>(), 2 * 8);
         assert_eq!(size_of::<UsbDeviceInfo>(), 12);
         assert_eq!(size_of::<UsbClaim>(), 4);
+        assert_eq!(size_of::<UsbStream>(), 16);
         assert_eq!(size_of::<UsbDriverOps>(), 4 * 8);
         assert_eq!(size_of::<ParportInfo>(), 16);
         assert_eq!(size_of::<ParportWrite>(), 8);

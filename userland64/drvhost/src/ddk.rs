@@ -40,6 +40,7 @@ exports! {
     ddk_entropy_register, ddk_gpu3d_register, ddk_gpu3d_signal, ddk_display_host_size_changed, ddk_usb_register,
     ddk_usb_control, ddk_usb_start, ddk_usb_send, ddk_usb_recv, ddk_parport_register, ddk_acpi_device, ddk_isa_irq_setup,
     ddk_may_sleep, ddk_thread_interrupted, ddk_input_touch, ddk_input_pointer_screen, ddk_acpi_second_screen, ddk_probe_later, ddk_card_power, ddk_acpi_try, ddk_acpi_i2c_hid,
+    ddk_usb_stream_start, ddk_usb_stream_recv, ddk_usb_stream_stop,
 }
 
 /// Not in a driver process yet.
@@ -537,6 +538,21 @@ unsafe extern "C" fn ddk_usb_send(dev: u64, data: *const u8, len: usize) -> bool
 unsafe extern "C" fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize {
     let mut n = 0;
     if unsafe { sys::usb_recv(dev, buf, cap, &mut n) } == 0 { n as isize } else { -1 }
+}
+unsafe extern "C" fn ddk_usb_stream_start(dev: u64, s: *const UsbStream) -> i32 {
+    let mut r = USB_GONE;
+    if s.is_null() {
+        return USB_FAILED;
+    }
+    if unsafe { sys::usb_stream(dev, s, &mut r) } == 0 { r } else { USB_GONE }
+}
+unsafe extern "C" fn ddk_usb_stream_recv(dev: u64, buf: *mut u8, cap: usize, lens: *mut u32, max: usize) -> i32 {
+    let mut r = USB_GONE;
+    if unsafe { sys::usb_stream_recv(dev, buf, cap, lens, max, &mut r) } == 0 { r } else { USB_GONE }
+}
+extern "C" fn ddk_usb_stream_stop(dev: u64) {
+    let mut r = 0;
+    unsafe { sys::usb_stream(dev, core::ptr::null(), &mut r) };
 }
 
 /// The module's parallel port driver.

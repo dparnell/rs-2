@@ -1,0 +1,17 @@
+[package]
+name = "camera-app"
+description = "CAMERA.EXE: shows a webcam's picture and takes photographs (docs/CAMERA.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "camera"
+path = "src/main.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+pmkit = { path = "../pmkit" }
+
+camera = { path = "../../crates/camera" }
+mmimage = { path = "../../crates/mmimage" }

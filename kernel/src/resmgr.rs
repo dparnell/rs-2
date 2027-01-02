@@ -803,6 +803,7 @@ fn usb_text(d: &xhci::UsbInfo) -> (&'static str, String, u16, u16) {
         // USBNET.KMD's CDC Ethernet adapters; other module drivers' devices
         // by their class.
         xhci::UsbKind::Module { class: 2 | 0x0a, .. } => ("USBNET", s("USB Ethernet adapter"), AS_BASE_NETWORK, 1),
+        xhci::UsbKind::Module { driver, .. } if driver.eq_ignore_ascii_case("USBCAM.KMD") => ("USBCAM", s("USB camera"), AS_BASE_MMEDIA, 1),
         xhci::UsbKind::Module { driver, .. } => ("USBDEV", alloc::format!("USB device ({driver})"), AS_BASE_RESERVED, 0x80),
         xhci::UsbKind::Hid(k) => match k.as_slice() {
             [Hid::Keyboard] => ("USBKBD", s("USB keyboard"), AS_BASE_INPUT, 1),

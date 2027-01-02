@@ -1,0 +1,14 @@
+[package]
+name = "fakecam"
+description = "A webcam for tests in QEMU: a stand-in for libusb with one USB Video device"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+mmimage = { path = "../../crates/mmimage" }

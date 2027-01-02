@@ -1,0 +1,17 @@
+[package]
+name = "camera"
+description = "no_std: webcams: USB Video Class descriptors and payloads, rs2's camera device (\\DEV\\CAMERA$), pixel formats"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = ["pixels"]
+# Conversion to RGB (programs; the driver passes pictures on as they are).
+pixels = ["dep:mmimage"]
+
+[dependencies]
+mmimage = { path = "../mmimage", optional = true }

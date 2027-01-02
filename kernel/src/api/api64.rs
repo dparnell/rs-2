@@ -211,6 +211,8 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (840, 0),
     (841, 0),
     (842, 0),
+    (843, 0),
+    (844, 0),
     // SMBHOST's (fs/redirproc.rs, smb::remote::ord): any address.
     (850, 0),
     (851, 0),

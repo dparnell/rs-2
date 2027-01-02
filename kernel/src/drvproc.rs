@@ -6,7 +6,7 @@
 //! those as its imports and maps it into the process ([`attach`]). From
 //! then on:
 //!
-//! - what the driver asks of the kernel are RS2API calls 810-842
+//! - what the driver asks of the kernel are RS2API calls 810-844
 //!   (`rs2_ddk::process`), checked against what the [`Driver`] was given:
 //!   its PCI functions, their registers and interrupts, its DMA memory;
 //! - what the kernel asks of the driver are requests ([`Driver::call`]) that
@@ -1177,7 +1177,7 @@ impl Driver {
 const ERROR_INTERRUPT: u32 = 95;
 
 // ---------------------------------------------------------------------
-// RS2API 810-842: what DRVHOST calls.
+// RS2API 810-844: what DRVHOST calls.
 
 /// The handler of `ordinal`.
 pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
@@ -1208,6 +1208,8 @@ pub fn api(ordinal: u16) -> Option<crate::api::Handler> {
         proto::ORD_USB_START => usb::start,
         proto::ORD_USB_SEND => usb::send,
         proto::ORD_USB_RECV => usb::recv,
+        proto::ORD_USB_STREAM => usb::stream,
+        proto::ORD_USB_STREAM_RECV => usb::stream_recv,
         proto::ORD_NET_DROP => net::drop_nic,
         proto::ORD_SOUND_REGISTER => sound::register,
         proto::ORD_SOUND_WAIT => sound::wait,

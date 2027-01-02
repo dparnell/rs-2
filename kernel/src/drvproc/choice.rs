@@ -41,7 +41,7 @@ fn fit(file: &str, kernel_only: bool) -> (Fit, &'static str) {
         "NVGPU.KMD" => (Fit::Kernel, "This driver has to stay in the kernel: it is for 3D graphics, which works with other programs' memory."),
         "E1000.KMD" | "VIONET.KMD" | "VMXNET3.KMD" | "PCNET.KMD" => (Fit::Slower, "This driver works in a process of its own, but the network is slower and takes more processor time."),
         "SVGA.KMD" | "VIOGPU.KMD" => (Fit::Slower, "This driver works in a process of its own, but without 3D acceleration."),
-        "VIOCON.KMD" | "VMWARE.KMD" | "VIORNG.KMD" | "VIOINPUT.KMD" | "USBNET.KMD" | "PARPORT.KMD" | "BGA.KMD" | "HDA.KMD" | "AC97.KMD" | "ES137X.KMD" | "DDKTEST.KMD" => (Fit::Good, "This driver works in a process of its own."),
+        "VIOCON.KMD" | "VMWARE.KMD" | "VIORNG.KMD" | "VIOINPUT.KMD" | "USBNET.KMD" | "USBCAM.KMD" | "PARPORT.KMD" | "BGA.KMD" | "HDA.KMD" | "AC97.KMD" | "ES137X.KMD" | "DDKTEST.KMD" => (Fit::Good, "This driver works in a process of its own."),
         "MWIFIEX.KMD" | "IWX.KMD" | "VBOX.KMD" => (Fit::Untested, "This driver should work in a process of its own, but nobody has tried it with the real device yet."),
         _ if kernel_only => (Fit::Kernel, "This driver has to stay in the kernel: it serves disks or 3D graphics."),
         _ => (Fit::Untested, "Nobody has tried this driver in a process yet."),

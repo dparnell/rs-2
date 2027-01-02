@@ -72,6 +72,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera"
+version = "0.1.0"
+dependencies = [
+ "mmimage",
+]
+
+[[package]]
+name = "camera-app"
+version = "0.1.0"
+dependencies = [
+ "camera",
+ "mmimage",
+ "os2",
+ "pmkit",
+]
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

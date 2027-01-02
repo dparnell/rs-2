@@ -15,10 +15,11 @@
 //! Colour: one component is grey, three are YCbCr (or RGB when an Adobe
 //! APP14 segment says transform 0), four are Adobe CMYK (inverted) or
 //! YCCK (transform 2). Chroma is upsampled by replication. The IDCT and
-//! FDCT are straightforward separable integer matrix products.
+//! FDCT are separable, in integers.
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::Wrapping;
 
 use crate::{Error, Image, be16};
 
@@ -72,23 +73,59 @@ const fn dct_table() -> [[i32; 8]; 8] {
     t
 }
 
-/// In-place inverse DCT of dequantized coefficients (natural order) to
-/// samples with the level shift and clamping.
-fn idct(c: &[i32; 64], out: &mut [u8; 64]) {
-    let mut r = [0i32; 64];
-    for v in 0..8 {
-        for x in 0..8 {
-            let mut s = 0i32;
-            for u in 0..8 { s += c[v * 8 + u] * T[x][u]; }
-            r[v * 8 + x] = (s + 256) >> 9;
-        }
+/// A constant of the inverse DCT, 12 bits after the point.
+const fn fix(v: f64) -> Wrapping<i32> {
+    Wrapping((v * 4096.0 + if v < 0.0 { -0.5 } else { 0.5 }) as i32)
+}
+
+/// Eight values' inverse DCT (Loeffler, Ligtenberg and Moschytz), 12 bits
+/// larger; `round` is added to each.
+#[inline(always)]
+fn idct8(s: [Wrapping<i32>; 8], round: i32) -> [Wrapping<i32>; 8] {
+    let e = (s[2] + s[6]) * const { fix(0.541196100) };
+    let e2 = e + s[6] * const { fix(-1.847759065) };
+    let e3 = e + s[2] * const { fix(0.765366865) };
+    let e0 = ((s[0] + s[4]) << 12) + Wrapping(round);
+    let e1 = ((s[0] - s[4]) << 12) + Wrapping(round);
+    let x = [e0 + e3, e1 + e2, e1 - e2, e0 - e3];
+    let p5 = (s[7] + s[3] + s[5] + s[1]) * const { fix(1.175875602) };
+    let p1 = p5 + (s[7] + s[1]) * const { fix(-0.899976223) };
+    let p2 = p5 + (s[5] + s[3]) * const { fix(-2.562915447) };
+    let p3 = (s[7] + s[3]) * const { fix(-1.961570560) };
+    let p4 = (s[5] + s[1]) * const { fix(-0.390180644) };
+    let t = [
+        s[1] * const { fix(1.501321110) } + p1 + p4,
+        s[3] * const { fix(3.072711026) } + p2 + p3,
+        s[5] * const { fix(2.053119869) } + p2 + p4,
+        s[7] * const { fix(0.298631336) } + p1 + p3,
+    ];
+    [x[0] + t[0], x[1] + t[1], x[2] + t[2], x[3] + t[3], x[3] - t[3], x[2] - t[2], x[1] - t[1], x[0] - t[0]]
+}
+
+/// Inverse DCT of a block's coefficients (natural order, not yet
+/// dequantized) to samples with the level shift and clamping. Most columns
+/// of most blocks have little but zeros, which is where the time is saved.
+/// (Wrapping: damaged files have coefficients no picture gives.)
+fn idct(c: &[i16], q: &[u16; 64], out: &mut [u8; 64]) {
+    let c: &[i16; 64] = c.try_into().unwrap();
+    let at = |k: usize| Wrapping(c[k] as i32) * Wrapping(q[k] as i32);
+    if c[1..].iter().all(|&v| v == 0) {
+        out.fill((((at(0).0.clamp(-32767, 32767) + 4) >> 3) + 128).clamp(0, 255) as u8);
+        return;
     }
+    let mut r = [Wrapping(0i32); 64];
     for x in 0..8 {
-        for y in 0..8 {
-            let mut s = 0i64;
-            for v in 0..8 { s += r[v * 8 + x] as i64 * T[y][v] as i64; }
-            out[y * 8 + x] = (((s + (1 << 16)) >> 17) + 128).clamp(0, 255) as u8;
+        if (1..8).all(|y| c[y * 8 + x] == 0) {
+            let v = at(x) << 2;
+            for y in 0..8 { r[y * 8 + x] = v; }
+            continue;
         }
+        let v = idct8(core::array::from_fn(|y| at(y * 8 + x)), 512);
+        for y in 0..8 { r[y * 8 + x] = v[y] >> 10; }
+    }
+    for (line, o) in r.as_chunks::<8>().0.iter().zip(out.as_chunks_mut::<8>().0) {
+        let v = idct8(*line, 65536 + (128 << 17));
+        for x in 0..8 { o[x] = (v[x] >> 17).0.clamp(0, 255) as u8; }
     }
 }
 
@@ -259,6 +296,13 @@ pub fn decode(data: &[u8]) -> Result<Image, Error> {
     let mut qt: [Option<[u16; 64]>; 4] = [None; 4];
     let mut dc: [Option<Huff>; 4] = [None, None, None, None];
     let mut ac: [Option<Huff>; 4] = [None, None, None, None];
+    // The standard tables, for a file without its own (Motion JPEG).
+    for (to, tc) in [(&mut dc, 0x00), (&mut ac, 0x10)] {
+        for id in 0..2 {
+            let (_, bits, vals) = standard(tc | id as u8);
+            to[id] = Some(Huff::new(bits, &vals)?);
+        }
+    }
     let mut frame: Option<Frame> = None;
     let mut restart = 0usize;
     let mut adobe: Option<u8> = None;
@@ -403,13 +447,11 @@ pub fn decode(data: &[u8]) -> Result<Image, Error> {
         let q = qt[c.tq].ok_or(Error::Corrupt)?;
         let pw = c.bw * 8;
         let mut plane = vec![0u8; pw * c.bh * 8];
-        let mut deq = [0i32; 64];
         let mut out = [0u8; 64];
         for by in 0..c.bh {
             for bx in 0..c.bw {
                 let b = &c.coefs[(by * c.bw + bx) * 64..][..64];
-                for k in 0..64 { deq[k] = (b[k] as i32 * q[k] as i32).clamp(-32767, 32767); }
-                idct(&deq, &mut out);
+                idct(b, &q, &mut out);
                 for y in 0..8 {
                     let at = (by * 8 + y) * pw + bx * 8;
                     plane[at..at + 8].copy_from_slice(&out[y * 8..y * 8 + 8]);
@@ -435,6 +477,32 @@ pub fn decode(data: &[u8]) -> Result<Image, Error> {
     let mut img = Image::alloc(w, h, 24)?;
     let ids: Vec<u8> = f.comps.iter().map(|c| c.id).collect();
     let rgb = f.comps.len() == 3 && (adobe == Some(0) || ids == b"RGB");
+    // The usual layouts: luminance for every pel, a pair of chrominances
+    // for each one or two across.
+    let l = &f.comps[0];
+    let (u, v) = (&f.comps[1], &f.comps[2]);
+    if f.comps.len() == 3 && !rgb && (l.h, l.v) == (f.hmax, f.vmax) && u.h == v.h && u.v == v.v && f.hmax % u.h == 0 && f.hmax / u.h <= 2 {
+        let half = f.hmax / u.h == 2;
+        for y in 0..f.height {
+            let ys = &planes[0].0[y * planes[0].1..][..f.width];
+            let cy = y * u.v / f.vmax;
+            let (us, vs) = (&planes[1].0[cy * planes[1].1..], &planes[2].0[cy * planes[2].1..]);
+            let n = f.width.div_ceil(if half { 2 } else { 1 });
+            let chroma = us[..n].iter().zip(&vs[..n]);
+            let out = &mut img.row_mut(y as u32)[..f.width * 3];
+            if half {
+                for ((d, s), (&cb, &cr)) in out.chunks_mut(6).zip(ys.chunks(2)).zip(chroma) {
+                    let c = Chroma::new(cb as i32, cr as i32);
+                    for (d, &s) in d.as_chunks_mut::<3>().0.iter_mut().zip(s) { *d = c.bgr(s as i32); }
+                }
+            } else {
+                for ((d, &s), (&cb, &cr)) in out.as_chunks_mut::<3>().0.iter_mut().zip(ys).zip(chroma) {
+                    *d = Chroma::new(cb as i32, cr as i32).bgr(s as i32);
+                }
+            }
+        }
+        return Ok(img);
+    }
     for y in 0..f.height {
         for x in 0..f.width {
             let (a, b, c) = (sample(0, x, y), sample(1, x, y), sample(2, x, y));
@@ -451,12 +519,29 @@ pub fn decode(data: &[u8]) -> Result<Image, Error> {
     Ok(img)
 }
 
+/// What a pair of chrominances adds to a luminance.
+struct Chroma {
+    r: i32,
+    g: i32,
+    b: i32,
+}
+
+impl Chroma {
+    #[inline(always)]
+    fn new(cb: i32, cr: i32) -> Chroma {
+        let (cb, cr) = (cb - 128, cr - 128);
+        Chroma { r: (91881 * cr + 32768) >> 16, g: (22554 * cb + 46802 * cr - 32768) >> 16, b: (116130 * cb + 32768) >> 16 }
+    }
+
+    #[inline(always)]
+    fn bgr(&self, y: i32) -> [u8; 3] {
+        [(y + self.b).clamp(0, 255) as u8, (y - self.g).clamp(0, 255) as u8, (y + self.r).clamp(0, 255) as u8]
+    }
+}
+
 fn ycc(y: i32, cb: i32, cr: i32) -> [u8; 3] {
-    let (cb, cr) = (cb - 128, cr - 128);
-    let r = y + ((91881 * cr + 32768) >> 16);
-    let g = y - ((22554 * cb + 46802 * cr - 32768) >> 16);
-    let b = y + ((116130 * cb + 32768) >> 16);
-    [r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8]
+    let [b, g, r] = Chroma::new(cb, cr).bgr(y);
+    [r, g, b]
 }
 
 struct ScanCtx {
@@ -618,6 +703,45 @@ fn ac_vals(lead: &[u8]) -> Vec<u8> {
         }
     }
     v
+}
+
+/// The standard Huffman table `tc` (class << 4 | number): its bytes in a
+/// DHT segment are `tc`, the counts and the symbols.
+fn standard(tc: u8) -> (u8, &'static [u8; 16], Vec<u8>) {
+    match tc {
+        0x00 => (tc, &DC_LUMA_BITS, DC_VALS.to_vec()),
+        0x10 => (tc, &AC_LUMA_BITS, ac_vals(AC_LUMA_LEAD)),
+        0x01 => (tc, &DC_CHROMA_BITS, DC_VALS.to_vec()),
+        _ => (0x11, &AC_CHROMA_BITS, ac_vals(AC_CHROMA_LEAD)),
+    }
+}
+
+/// A Motion JPEG picture made a JPEG file: with the standard Huffman
+/// tables, if it has none of its own. None if it is no JPEG picture.
+pub fn with_tables(data: &[u8]) -> Option<Vec<u8>> {
+    if !data.starts_with(&[0xFF, 0xD8]) { return None; }
+    let mut at = 2;
+    loop {
+        while *data.get(at)? != 0xFF { at += 1; }
+        while *data.get(at)? == 0xFF { at += 1; }
+        match data[at] {
+            0xC4 => return Some(data.to_vec()),
+            0xDA => break,
+            0xD9 => return None,
+            _ => at += 1 + be16(data, at + 1)? as usize,
+        }
+    }
+    let mut dht = Vec::new();
+    for tc in [0x00, 0x10, 0x01, 0x11] {
+        let (tc, bits, vals) = standard(tc);
+        dht.push(tc);
+        dht.extend_from_slice(bits);
+        dht.extend_from_slice(&vals);
+    }
+    let mut o = vec![0xFF, 0xD8];
+    segment(&mut o, 0xC4, &dht);
+    o.extend_from_slice(&data[2..]);
+    Some(o)
 }
 
 struct Enc {
@@ -812,10 +936,10 @@ mod tests {
             assert_eq!(bits.iter().map(|&b| b as usize).sum::<usize>(), 162);
         }
         // The IDCT of a lone DC coefficient is flat.
-        let mut c = [0i32; 64];
+        let mut c = [0i16; 64];
         c[0] = 80;
         let mut o = [0u8; 64];
-        idct(&c, &mut o);
+        idct(&c, &[1u16; 64], &mut o);
         assert!(o.iter().all(|&v| v == 138));
     }
 

@@ -38,6 +38,11 @@
 //! has no driver has its other configurations read (QEMU's usb-net lists
 //! RNDIS first, Realtek RTL8153 adapters their vendor mode).
 //!
+//! A module's device can have a stream besides ([`stream_start`], DDK 2.7;
+//! a camera's pictures, `USBCAM.KMD`): an isochronous-IN or bulk-IN
+//! endpoint of an alternate setting, which is added to the configuration
+//! (and so takes its bandwidth) only while it runs.
+//!
 //! Mass storage transfers are synchronous instead and run in the thread
 //! doing the I/O (`storage`): [`bulk`] and [`control`] queue the TRBs under
 //! the controller lock, then poll the event ring themselves, dropping the
@@ -86,6 +91,16 @@ const FUNC_INT_MAX: usize = 64;
 const FUNC_RX_BUFS: usize = 8;
 const FUNC_RX_MAX_PAGES: usize = 4;
 const FUNC_TX_BUFS: usize = 16;
+/// The device page of the stream's ring (the function's endpoints have
+/// those before it).
+const STREAM_RING_PAGE: usize = 7;
+/// Memory of a stream's transfers at most: 24 ms of the fastest high-speed
+/// endpoint, a few of a SuperSpeed one.
+const STREAM_PAGES: usize = 192;
+/// Pages of one transfer at most (a SuperSpeed interval is 48 KB).
+const STREAM_TD_PAGES: usize = 16;
+/// An interrupt every so many packets of an isochronous stream.
+const STREAM_BATCH: u64 = 8;
 const FUNC_BUF_PAGES: usize = FUNC_RX_BUFS * FUNC_RX_MAX_PAGES + FUNC_TX_BUFS;
 /// Time allowed for one command or control transfer.
 const STEP_TIMEOUT_MS: u64 = 1000;
@@ -179,6 +194,7 @@ const TRB_NORMAL: u32 = 1;
 const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
+const TRB_ISOCH: u32 = 5;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_DISABLE_SLOT: u32 = 10;
@@ -201,18 +217,29 @@ const TRB_ISP: u32 = 1 << 2;
 const TRB_CH: u32 = 1 << 4;
 const TRB_IOC: u32 = 1 << 5;
 const TRB_IDT: u32 = 1 << 6;
+/// The event of this TRB raises no interrupt.
+const TRB_BEI: u32 = 1 << 9;
+/// Isochronous: in the next interval there is.
+const TRB_SIA: u32 = 1 << 31;
 const TRB_DIR_IN: u32 = 1 << 16;
 
 // Completion codes.
 const CC_SUCCESS: u8 = 1;
 const CC_STALL: u8 = 6;
+const CC_NO_RESOURCES: u8 = 7;
+const CC_NO_BANDWIDTH: u8 = 8;
 const CC_SHORT: u8 = 13;
+const CC_RING_UNDERRUN: u8 = 14;
+const CC_RING_OVERRUN: u8 = 15;
+const CC_MISSED_SERVICE: u8 = 23;
 const CC_STOPPED: u8 = 26;
 const CC_STOPPED_LENGTH: u8 = 27;
+const CC_STOPPED_SHORT: u8 = 28;
 
 // Endpoint types (endpoint context).
 const EP_BULK_OUT: u32 = 2;
 const EP_CONTROL: u32 = 4;
+const EP_ISOCH_IN: u32 = 5;
 const EP_BULK_IN: u32 = 6;
 const EP_INTERRUPT_IN: u32 = 7;
 
@@ -485,6 +512,60 @@ struct FuncDev {
     started: bool,
     /// Its `attach` succeeded: it is told when the device goes.
     attached: bool,
+    /// An endpoint was configured: the slot has to be deconfigured.
+    configured: bool,
+    stream: Option<Stream>,
+    /// The stream's interface.
+    stream_iface: u8,
+}
+
+/// A stream's transfer: what came.
+#[derive(Clone, Copy, Default)]
+struct StreamTd {
+    /// Its first TRB's place in the ring.
+    trb: usize,
+    len: usize,
+    error: bool,
+}
+
+/// A stream ([`stream_start`]). Its transfers go round: those numbered
+/// `read..done` have arrived and wait for the module, `done..queued` are
+/// the controller's; number n uses slot n % `tds.len()`.
+struct Stream {
+    dci: u8,
+    /// bEndpointAddress.
+    address: u8,
+    /// The interface's setting it is in.
+    alternate: u8,
+    isoch: bool,
+    mps: usize,
+    /// Packets per burst (SuperSpeed; else 1).
+    burst: usize,
+    ring: Ring,
+    /// `td_pages` for each transfer.
+    pages: Vec<u64>,
+    td_pages: usize,
+    /// Bytes of a transfer.
+    size: usize,
+    tds: Vec<StreamTd>,
+    read: u64,
+    done: u64,
+    queued: u64,
+    /// Transfers may be queued: not while it is set up, recovers from an
+    /// error or ends.
+    running: bool,
+    errors: u32,
+}
+
+impl Stream {
+    /// Bytes of a transfer's TRB `k`.
+    fn trb_len(&self, k: usize) -> usize {
+        (self.size - k * PAGE).min(PAGE)
+    }
+
+    fn page(&self, slot: usize, k: usize) -> u64 {
+        self.pages[slot * self.td_pages + k]
+    }
 }
 
 impl FuncDev {
@@ -497,7 +578,7 @@ impl FuncDev {
     }
 
     fn is_ep(&self, dci: u8) -> bool {
-        [self.ep_in, self.ep_out, self.ep_int].iter().flatten().any(|e| e.dci() == dci)
+        [self.ep_in, self.ep_out, self.ep_int].iter().flatten().any(|e| e.dci() == dci) || self.stream.as_ref().is_some_and(|s| s.dci == dci)
     }
 }
 
@@ -647,6 +728,8 @@ impl Device {
                 return Some(&mut f.ring_out);
             } else if f.ep_int.is_some_and(|e| e.dci() == dci) {
                 return Some(&mut f.ring_int);
+            } else if let Some(s) = f.stream.as_mut().filter(|s| s.dci == dci) {
+                return Some(&mut s.ring);
             }
         }
         let m = self.msc.as_mut()?;
@@ -711,6 +794,11 @@ struct Ctrl {
     ev_idx: usize,
     ev_cycle: bool,
     cmds: Vec<(u64, usize, u32, Cmd)>,
+    /// Streams of removed devices, by the Disable Slot command after which
+    /// their memory is free.
+    old_streams: Vec<(u64, Stream)>,
+    /// The controller follows xHCI 1.0 or later.
+    v1: bool,
     /// The command at the head of the ring and since when it is there.
     head: (u64, u64),
     /// A Command Abort was asked for at this time (0: none).
@@ -1043,6 +1131,8 @@ fn start(dev: &pci::Device) -> Option<Ctrl> {
         ev_idx: 0,
         ev_cycle: true,
         cmds: Vec::new(),
+        old_streams: Vec::new(),
+        v1: rd32(cap, CAPLENGTH) >> 16 >= 0x100,
         head: (0, 0),
         aborting: 0,
         disabled: 0,
@@ -1253,7 +1343,7 @@ impl Ctrl {
 
     /// Forget device `i` (and everything behind it) and release its slot.
     fn remove(&mut self, i: usize) {
-        let Some(d) = self.devs[i].take() else { return };
+        let Some(mut d) = self.devs[i].take() else { return };
         if matches!(d.step, Step::Running | Step::Unused) {
             changed();
         }
@@ -1295,6 +1385,9 @@ impl Ctrl {
         if d.slot != 0 {
             let trb = self.cmd.push(0, 0, TRB_DISABLE_SLOT << 10 | (d.slot as u32) << 24);
             self.cmds.push((trb, i, 0, Cmd::DisableSlot(d.mem, d.func.as_ref().map_or(0, |f| f.bufs))));
+            if let Some(s) = d.func.as_mut().and_then(|f| f.stream.take()) {
+                self.old_streams.push((trb, s));
+            }
             self.ring_doorbell(0, 0);
         } else {
             if d.mem != 0 {
@@ -1661,6 +1754,9 @@ impl Ctrl {
                 if bufs != 0 {
                     free_func(bufs);
                 }
+                if let Some(n) = self.old_streams.iter().position(|s| s.0 == trb) {
+                    free_stream(self.old_streams.swap_remove(n).1);
+                }
                 return;
             }
             Cmd::Sync => {
@@ -1701,21 +1797,7 @@ impl Ctrl {
             }
             Step::Evaluate => self.get_device_desc(i),
             Step::Configure => self.start_running(i),
-            Step::Deconfigure => {
-                let d = self.dev(i);
-                let mut again = false;
-                if let Some(f) = d.func.take() {
-                    free_func(f.bufs);
-                    // Another driver may have registered meanwhile (the same
-                    // one, in a new process).
-                    again = !crate::ddk::usb::registered(f.drv.gate.id);
-                }
-                d.step = Step::Unused;
-                changed();
-                if again {
-                    self.reread(i);
-                }
-            }
+            Step::Deconfigure => self.deconfigured(i),
             Step::Ep0Reset => {
                 let d = self.dev(i);
                 let ctl = TRB_SET_DEQ << 10 | (d.slot as u32) << 24 | 1 << 16;
@@ -2237,6 +2319,9 @@ impl Ctrl {
             errors: 0,
             started: false,
             attached: false,
+            configured: false,
+            stream: None,
+            stream_iface: 0,
         });
         Choice::Taken
     }
@@ -2314,6 +2399,17 @@ impl Ctrl {
                 eps.push((e, EP_INTERRUPT_IN, f.ring_int.base));
             }
         }
+        if d.func.is_some() {
+            if eps.is_empty() {
+                // (Nothing to tell the controller: not every one takes a
+                // configuration without endpoints.)
+                self.dev(i).step = Step::Configure;
+                self.start_running(i);
+                return;
+            }
+            self.dev(i).func.as_mut().unwrap().configured = true;
+        }
+        let d = self.devs[i].as_ref().unwrap();
         let mut add = 1u32;
         let mut max_dci = 1;
         for (ep, kind, ring) in &eps {
@@ -2457,6 +2553,10 @@ impl Ctrl {
         let d = self.dev(i);
         let (data, h) = (d.data(), Handle { ctrl: index, dev: i, epoch: d.epoch });
         let f = d.func.as_mut().unwrap();
+        if f.stream.as_ref().is_some_and(|s| s.dci == dci) {
+            self.stream_event(i, ev);
+            return;
+        }
         let failed = if f.ep_in.is_some_and(|e| e.dci() == dci) {
             let pages = f.rx_pages;
             let found = (0..FUNC_RX_BUFS)
@@ -2534,7 +2634,161 @@ impl Ctrl {
         }
         let ctl = TRB_CONFIGURE << 10 | 1 << 9 | (d.slot as u32) << 24;
         d.step = Step::Deconfigure;
+        if d.func.as_ref().is_some_and(|f| !f.configured) {
+            self.deconfigured(i);
+            return;
+        }
         self.command(i, Cmd::Step, 0, ctl);
+    }
+
+    /// The endpoints of a module's device are gone: it waits for another
+    /// driver.
+    fn deconfigured(&mut self, i: usize) {
+        let d = self.dev(i);
+        let mut again = false;
+        if let Some(mut f) = d.func.take() {
+            free_func(f.bufs);
+            if let Some(s) = f.stream.take() {
+                free_stream(s);
+            }
+            // Another driver may have registered meanwhile (the same
+            // one, in a new process).
+            again = !crate::ddk::usb::registered(f.drv.gate.id);
+        }
+        d.step = Step::Unused;
+        changed();
+        if again {
+            self.reread(i);
+        }
+    }
+
+    // Streams.
+
+    /// Queue every free transfer of a stream.
+    fn stream_queue(&mut self, i: usize) {
+        let v1 = self.v1;
+        let Some(d) = self.devs[i].as_mut() else { return };
+        let (slot, fast) = (d.slot, d.speed >= speed::SUPER);
+        let Some(s) = d.func.as_mut().and_then(|f| f.stream.as_mut()).filter(|s| s.running) else { return };
+        let count = s.tds.len() as u64;
+        let mut any = false;
+        while s.queued < s.read + count {
+            let t = (s.queued % count) as usize;
+            s.tds[t] = StreamTd { trb: s.ring.idx, len: 0, error: false };
+            for k in 0..s.td_pages {
+                let last = k + 1 == s.td_pages;
+                let len = s.trb_len(k);
+                let mut flags = TRB_ISP | if last { TRB_IOC } else { TRB_CH };
+                if s.isoch && s.queued % STREAM_BATCH != STREAM_BATCH - 1 {
+                    flags |= TRB_BEI;
+                }
+                if s.isoch && k == 0 {
+                    // Transfer Burst Count, and the packets of the last one.
+                    let packets = s.size.div_ceil(s.mps).max(1);
+                    let (bursts, rest) = match (v1, fast) {
+                        (false, _) => (0, 0),
+                        (true, false) => (0, packets - 1),
+                        (true, true) => (packets.div_ceil(s.burst) - 1, (packets - 1) % s.burst),
+                    };
+                    flags |= TRB_ISOCH << 10 | TRB_SIA | (bursts as u32 & 3) << 7 | (rest as u32 & 0xf) << 16;
+                } else {
+                    flags |= TRB_NORMAL << 10;
+                }
+                let left = s.size - k * PAGE - len;
+                let at = s.page(t, k);
+                s.ring.push(at, len as u32 | td_size(left, s.mps) << 17, flags);
+            }
+            s.queued += 1;
+            any = true;
+        }
+        let dci = s.dci;
+        if any {
+            self.ring_doorbell(slot, dci);
+        }
+    }
+
+    /// Something happened on a stream's endpoint.
+    fn stream_event(&mut self, i: usize, ev: &Event) {
+        let code = ev.code();
+        let index = self.index;
+        let d = self.dev(i);
+        let h = Handle { ctrl: index, dev: i, epoch: d.epoch };
+        let f = d.func.as_mut().unwrap();
+        let s = f.stream.as_mut().unwrap();
+        // The endpoint stopped, or found nothing queued (the doorbell of
+        // the next transfer starts it again), or an interval was missed
+        // (the transfers skipped are seen when a later one completes).
+        if matches!(code, CC_RING_UNDERRUN | CC_RING_OVERRUN | CC_MISSED_SERVICE | CC_STOPPED | CC_STOPPED_LENGTH | CC_STOPPED_SHORT) {
+            return;
+        }
+        let ok = code == CC_SUCCESS || code == CC_SHORT;
+        let count = s.tds.len() as u64;
+        let at = ev.param.wrapping_sub(s.ring.base) / 16;
+        let place = |n: u64| (at as usize + TRBS - 1 - s.tds[(n % count) as usize].trb) % (TRBS - 1);
+        // (A second event of a transfer, for its last TRB after a short
+        // packet, finds it done.)
+        let found = if at < TRBS as u64 - 1 { (s.done..s.queued).find(|&n| place(n) < s.td_pages) } else { None };
+        let Some(n) = found else { return };
+        let k = place(n);
+        for m in s.done..n {
+            s.tds[(m % count) as usize].error = true;
+        }
+        let residue = (ev.status & 0xff_ffff) as usize;
+        let len = k * PAGE + s.trb_len(k).saturating_sub(residue);
+        let t = &mut s.tds[(n % count) as usize];
+        t.error = !ok;
+        t.len = if ok { len } else { 0 };
+        let empty = s.read == s.done;
+        s.done = n + 1;
+        let dci = s.dci;
+        let halted = !ok && !s.isoch;
+        if halted {
+            // What is queued behind it goes, and is queued again.
+            s.running = false;
+            s.errors += 1;
+            for m in s.done..s.queued {
+                s.tds[(m % count) as usize].error = true;
+            }
+            s.done = s.queued;
+        } else if ok {
+            s.errors = 0;
+        }
+        let (errors, address) = (s.errors, s.address);
+        if empty && f.attached {
+            f.drv.event(h.to_u64(), rs2_ddk::USB_EVENT_STREAM, &[]);
+        }
+        if halted {
+            crate::trace!("usb: slot {} endpoint {dci} (stream) completion code {code}", d.slot);
+            if code == CC_STALL && !d.ctl_busy && d.sync.is_none() {
+                d.ctl_busy = true;
+                self.control(i, Setup::clear_halt(address));
+            }
+            self.endpoint_error(i, dci, errors);
+        }
+    }
+
+    /// The input context for a stream's endpoint to be added (`Some`, with
+    /// its context's words) or dropped; the Configure Endpoint command.
+    fn stream_context(&self, d: &Device, dci: u8, add: Option<[u32; 2]>, ring: u64, esit: u32) -> (u64, u32) {
+        self.clear_input(d);
+        let f = d.func.as_ref();
+        let others = f.iter().flat_map(|f| [f.ep_in, f.ep_out, f.ep_int]).flatten().map(|e| e.dci()).max().unwrap_or(1);
+        let icc = self.ctx(d.in_ctx(), 0);
+        let entries = if add.is_some() { others.max(dci) } else { others };
+        unsafe {
+            write_volatile(icc.add(add.is_some() as usize), 1 << dci);
+            write_volatile(icc.add(1), read_volatile(icc.add(1)) | 1);
+            if let Some([w0, w1]) = add {
+                let ctx = self.ctx(d.in_ctx(), 1 + dci as usize);
+                write_volatile(ctx, w0);
+                write_volatile(ctx.add(1), w1);
+                write_volatile(ctx.add(2), ring as u32 | 1);
+                write_volatile(ctx.add(3), (ring >> 32) as u32);
+                write_volatile(ctx.add(4), (esit & 0xffff) << 16 | if esit != 0 { esit.min(0xffff) } else { 3072 });
+            }
+        }
+        self.slot_context(d, entries as u32);
+        (d.in_ctx(), TRB_CONFIGURE << 10 | (d.slot as u32) << 24)
     }
 
     /// Read the configurations of a device without a driver again.
@@ -2560,6 +2814,9 @@ impl Ctrl {
             self.func_queue_rx(i);
         } else if f.ep_out.is_some_and(|e| e.dci() == dci) {
             f.tx = [0; FUNC_TX_BUFS];
+        } else if let Some(s) = f.stream.as_mut().filter(|s| s.dci == dci) {
+            s.running = true;
+            self.stream_queue(i);
         } else {
             self.queue_interrupt(i, dci);
         }
@@ -2630,6 +2887,8 @@ pub enum XferError {
     /// The device was removed.
     Gone,
     Timeout,
+    /// The bus has no bandwidth left for an endpoint.
+    Bandwidth,
     /// Another completion code.
     Failed(u8),
 }
@@ -2948,6 +3207,12 @@ fn free_func(bufs: u64) {
     }
 }
 
+fn free_stream(s: Stream) {
+    for p in s.pages {
+        phys::free(p);
+    }
+}
+
 fn free_pages(mem: u64) {
     for i in 0..DEV_PAGES {
         phys::free(mem + (i * PAGE) as u64);
@@ -3040,7 +3305,8 @@ pub fn func_start(h: Handle, rx_size: usize) -> bool {
 }
 
 /// A control transfer for a module (through a bounce page below the
-/// controller's address limit). A stall is recovered from on our side.
+/// controller's address limit); `buf` has room for wLength bytes. A stall is
+/// recovered from on our side.
 pub fn func_control(h: Handle, setup: [u8; 8], buf: &mut [u8], timeout_ms: u64) -> Result<usize, XferError> {
     let s = Setup {
         request_type: setup[0],
@@ -3049,12 +3315,20 @@ pub fn func_control(h: Handle, setup: [u8; 8], buf: &mut [u8], timeout_ms: u64) 
         index: u16::from_le_bytes([setup[4], setup[5]]),
         length: u16::from_le_bytes([setup[6], setup[7]]),
     };
-    let len = (s.length as usize).min(buf.len()).min(PAGE);
+    let len = s.length as usize;
+    if len > buf.len() {
+        return Err(XferError::Failed(0));
+    }
     let limit = with_dev(h, |c| c.limit)?;
-    let page = alloc_pages(1, limit).ok_or(XferError::Failed(0))?;
+    // (Twice the length to be sure of a piece in one 64 KB block, which a
+    // TRB's buffer may not leave; one page always is.)
+    let need = len.div_ceil(PAGE).max(1);
+    let pages = if need == 1 { 1 } else { 2 * need };
+    let mem = alloc_pages(pages, limit).ok_or(XferError::Failed(0))?;
+    let page = if mem >> 16 == (mem + (need * PAGE) as u64 - 1) >> 16 { mem } else { (mem | 0xffff) + 1 };
     let p = phys::phys_to_virt(page);
     unsafe {
-        core::ptr::write_bytes(p, 0, PAGE);
+        core::ptr::write_bytes(p, 0, need * PAGE);
         if !s.is_in() {
             core::ptr::copy_nonoverlapping(buf.as_ptr(), p, len);
         }
@@ -3065,7 +3339,9 @@ pub fn func_control(h: Handle, setup: [u8; 8], buf: &mut [u8], timeout_ms: u64) 
     {
         unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), n.min(len)) };
     }
-    phys::free(page);
+    for k in 0..pages {
+        phys::free(mem + (k * PAGE) as u64);
+    }
     if r == Err(XferError::Stall) {
         let _ = clear_halt(h, 1);
     }
@@ -3129,6 +3405,201 @@ pub fn func_recv(h: Handle, buf: &mut [u8]) -> Option<usize> {
     })
     .ok()
     .flatten()
+}
+
+/// Standard request SET_INTERFACE.
+const SET_INTERFACE: u8 = 11;
+
+fn select(h: Handle, interface: u8, alternate: u8) -> Result<usize, XferError> {
+    let s = Setup { request_type: 0x01, request: SET_INTERFACE, value: alternate as u16, index: interface as u16, length: 0 };
+    func_control(h, s.bytes(), &mut [], STEP_TIMEOUT_MS)
+}
+
+/// Start a stream on a module's device (DDK 2.7): reserve its endpoint's
+/// bandwidth, select the alternate setting, queue transfers.
+pub fn stream_start(h: Handle, x: &rs2_ddk::UsbStream) -> Result<(), XferError> {
+    let bad = XferError::Failed(0);
+    let (kind, dci) = (x.attributes & 3, (x.endpoint & 0xf) * 2 + 1);
+    let isoch = kind == 1;
+    if x.endpoint & 0x80 == 0 || dci < 3 || !(isoch || kind == usb::EP_BULK) {
+        return Err(bad);
+    }
+    let mps = (x.max_packet & 0x7ff) as usize;
+    let (speed, limit) = with_dev(h, |c| {
+        let limit = c.limit;
+        let d = c.dev(h.dev);
+        let free = d.func.as_ref().is_some_and(|f| !f.is_ep(dci) && f.stream.is_none());
+        free.then_some((d.speed, limit))
+    })?
+    .ok_or(bad)?;
+    if mps == 0 || mps > 1024 {
+        return Err(bad);
+    }
+    // Packets per burst and bursts per interval; an interval's bytes.
+    let (burst, mult) = match speed {
+        speed::SUPER.. => (x.burst.min(15) as usize + 1, if isoch { (x.companion & 3) as usize + 1 } else { 1 }),
+        speed::HIGH if isoch => ((x.max_packet >> 11 & 3).min(2) as usize + 1, 1),
+        _ => (1, 1),
+    };
+    let mut size = mps * burst * mult;
+    if !isoch {
+        size = (x.transfer as usize).div_ceil(PAGE).clamp(1, STREAM_TD_PAGES) * PAGE;
+    } else if speed >= speed::SUPER && x.bytes_per_interval != 0 {
+        size = size.min(x.bytes_per_interval as usize);
+    }
+    let td_pages = size.div_ceil(PAGE);
+    let count = (STREAM_PAGES / td_pages).min((TRBS - 2) / td_pages);
+    let interval = match speed {
+        _ if !isoch => 0,
+        speed::SUPER.. | speed::HIGH => (x.interval.clamp(1, 16) - 1) as u32,
+        // Full speed: 2^(n-1) frames.
+        _ => (x.interval.clamp(1, 16) + 2).min(18) as u32,
+    };
+    let (kind, tries) = if isoch { (EP_ISOCH_IN, 0) } else { (EP_BULK_IN, 3) };
+    let esit = if isoch { size as u32 } else { 0 };
+    let words = [
+        interval << 16 | (mult as u32 - 1) << 8 | (esit >> 16) << 24,
+        tries << 1 | kind << 3 | (burst as u32 - 1) << 8 | (mps as u32) << 16,
+    ];
+    let mut pages = Vec::new();
+    while pages.len() < count * td_pages {
+        let Some(p) = alloc_pages(1, limit) else {
+            pages.into_iter().for_each(phys::free);
+            return Err(bad);
+        };
+        pages.push(p);
+    }
+    let mut new = Some(Stream {
+        dci,
+        address: x.endpoint,
+        alternate: x.alternate,
+        isoch,
+        mps,
+        burst,
+        ring: Ring { base: 0, idx: 0, cycle: true },
+        pages,
+        td_pages,
+        size,
+        tds: alloc::vec![StreamTd::default(); count],
+        read: 0,
+        done: 0,
+        queued: 0,
+        running: false,
+        errors: 0,
+    });
+    let added = with_dev(h, |c| {
+        let d = c.dev(h.dev);
+        let ring = Ring::new(d.page(STREAM_RING_PAGE));
+        let base = ring.base;
+        // (Its driver may have gone meanwhile.)
+        let f = d.func.as_mut().filter(|f| f.stream.is_none())?;
+        let mut s = new.take()?;
+        s.ring = ring;
+        f.stream = Some(s);
+        f.stream_iface = x.interface;
+        f.configured = true;
+        let d = c.devs[h.dev].as_ref().unwrap();
+        Some(c.stream_context(d, dci, Some(words), base, esit))
+    });
+    let cmd = match added {
+        Ok(Some(cmd)) => cmd,
+        other => {
+            if let Some(s) = new {
+                free_stream(s);
+            }
+            return Err(other.err().unwrap_or(bad));
+        }
+    };
+    match command_sync(h, cmd.0, cmd.1)? {
+        CC_SUCCESS => {}
+        code => {
+            // The endpoint was not added.
+            if let Ok(Some(s)) = with_dev(h, |c| c.dev(h.dev).func.as_mut().and_then(|f| f.stream.take())) {
+                free_stream(s);
+            }
+            return Err(if matches!(code, CC_NO_BANDWIDTH | CC_NO_RESOURCES) { XferError::Bandwidth } else { XferError::Failed(code) });
+        }
+    }
+    // (An endpoint of the interface's first setting is there already.
+    // Asking for that setting again would stop a webcam that has just been
+    // told to send.)
+    if x.alternate != 0
+        && let Err(e) = select(h, x.interface, x.alternate)
+    {
+        stream_stop(h);
+        return Err(e);
+    }
+    with_dev(h, |c| {
+        if let Some(s) = c.dev(h.dev).func.as_mut().and_then(|f| f.stream.as_mut()) {
+            s.running = true;
+        }
+        c.stream_queue(h.dev);
+    })
+}
+
+/// The packets that came, oldest first, copied to `buf`; their buffers are
+/// queued again. How many.
+pub fn stream_recv(h: Handle, buf: &mut [u8], lens: &mut [u32]) -> Result<usize, XferError> {
+    with_dev(h, |c| {
+        let Some(s) = c.dev(h.dev).func.as_mut().and_then(|f| f.stream.as_mut()) else { return 0 };
+        let (mut at, mut n) = (0, 0);
+        while s.read < s.done && n < lens.len() {
+            let slot = (s.read % s.tds.len() as u64) as usize;
+            let t = s.tds[slot];
+            if t.len > buf.len() - at && n > 0 {
+                break;
+            }
+            let len = t.len.min(buf.len() - at);
+            for (k, piece) in buf[at..at + len].chunks_mut(PAGE).enumerate() {
+                let from = phys::phys_to_virt(s.page(slot, k));
+                unsafe { core::ptr::copy_nonoverlapping(from, piece.as_mut_ptr(), piece.len()) };
+            }
+            lens[n] = len as u32 | if t.error { rs2_ddk::USB_PACKET_ERROR } else { 0 };
+            at += len;
+            n += 1;
+            s.read += 1;
+        }
+        if n > 0 {
+            c.stream_queue(h.dev);
+        }
+        n
+    })
+}
+
+/// End a device's stream: its endpoint goes, with its bandwidth.
+pub fn stream_stop(h: Handle) {
+    let found = with_dev(h, |c| {
+        let d = c.dev(h.dev);
+        let slot = d.slot;
+        let f = d.func.as_mut()?;
+        let s = f.stream.as_mut()?;
+        s.running = false;
+        Some((slot, s.dci, s.address, s.alternate, f.stream_iface))
+    });
+    let Ok(Some((slot, dci, address, alternate, interface))) = found else { return };
+    let stopped = command_sync(h, 0, TRB_STOP_EP << 10 | (slot as u32) << 24 | (dci as u32) << 16);
+    // How a device learns of it: its setting without the endpoint or, with
+    // only one, as Windows and Linux do it, a cleared halt (which also
+    // starts the data toggle at 0 again).
+    let _ = if alternate != 0 { select(h, interface, 0) } else { func_control(h, Setup::clear_halt(address).bytes(), &mut [], STEP_TIMEOUT_MS) };
+    let cmd = with_dev(h, |c| {
+        let d = c.devs[h.dev].as_ref().unwrap();
+        d.func.as_ref().is_some_and(|f| f.stream.is_some()).then(|| c.stream_context(d, dci, None, 0, 0))
+    });
+    let Ok(Some(cmd)) = cmd else { return };
+    let dropped = command_sync(h, cmd.0, cmd.1);
+    if dropped == Err(XferError::Gone) {
+        // Its memory went with the device.
+        return;
+    }
+    if let Ok(Some(mut s)) = with_dev(h, |c| c.dev(h.dev).func.as_mut().and_then(|f| f.stream.take())) {
+        if dropped != Ok(CC_SUCCESS) {
+            crate::println!("usb: slot {slot}: endpoint {dci} does not stop ({stopped:?}, {dropped:?})");
+            // The controller may still write to it: not used again.
+            s.pages.clear();
+        }
+        free_stream(s);
+    }
 }
 
 /// A module's USB driver registered: devices without a driver have their

@@ -122,6 +122,16 @@ fn draw(name: &str, size: i32) -> Option<Image> {
             p.frame(2.0, 8.0, 26.0, 29.0, DARK);
             magnifier(&mut p, 22.0, 9.0, 5.0);
         }
+        // Camera: a webcam on its foot.
+        "CAMERA" => {
+            p.polygon(&[(8.0, 2.0), (24.0, 2.0), (20.0, 7.0), (12.0, 7.0)], rgb(0x808890), DARK);
+            p.line((16.0, 6.0), (16.0, 10.0), 3.0, DARK);
+            p.disc(16.0, 19.0, 11.5, rgb(0xc8d0d8), DARK);
+            p.disc(16.0, 19.0, 7.5, rgb(0x303840), DARK);
+            p.disc(16.0, 19.0, 4.5, BLUE, rgb(0x102040));
+            p.disc(14.3, 20.8, 1.3, WHITE, WHITE);
+            p.disc(24.2, 26.5, 1.4, RED, RED);
+        }
         // Package Manager: a parcel, and an arrow going into it.
         "PKGMGR" => {
             let tan = rgb(0xd8a860);
@@ -369,7 +379,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
-    "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCONT", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
+    "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCONT", "PMCHKDSK", "PMFORMAT", "PICVIEW", "CAMERA", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
     "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "DRVSETUP", "PMUPD", "HOOPFLY",
     "INSTALL", "UNINSTAL", "CALIBRAT",
 ];

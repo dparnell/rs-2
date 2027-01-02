@@ -562,6 +562,8 @@ impl Driver for CdcDriver {
                     }
                 }
             }
+            // (No stream is started.)
+            Event::Stream => {}
             Event::Gone => {
                 nic.alive.store(false, Ordering::Release);
                 NICS.lock().retain(|x| x.dev != dev);

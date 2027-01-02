@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"26";
+const DESKTOP_VERSION: &[u8] = b"27";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -131,6 +131,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         // rs2's applets (version 12): IBM's titles, object IDs, folders,
         // help panels and associations (INI.RC).
         (b"OS2\\APPS\\PICVIEW.EXE", b"Picture Viewer", b"<WP_PICV>", b"<WP_TOOLS>", b"ASSOCTYPE=Metafile,PIF file,,;ASSOCFILTER=*.MET,*.PIF,,;"),
+        // Version 27: webcams (docs/CAMERA.md).
+        (b"OS2\\APPS\\CAMERA.EXE", b"Camera", b"<RS2_CAMERA>", b"<WP_TOOLS>", b""),
         (b"OS2\\APPS\\PMSEEK.EXE", b"Seek and Scan Files", b"<WP_SEEK>", b"<WP_TOOLS>", b"HELPPANEL=20285;"),
         (b"OS2\\ICONEDIT.EXE", b"Icon Editor", b"<WP_ICON>", b"<WP_TOOLS>", b"ASSOCFILTER=*.BMP,*.PTR,*.ICO;HELPPANEL=20279;"),
         (b"OS2\\MPCPUMON.EXE", b"Pulse", b"<WP_PULSE>", b"<WP_TOOLS>", b"HELPPANEL=20284;"),
@@ -341,7 +343,7 @@ pub fn run() {
     // version 19 the BonusPak installer; version 20 Hoop Flyer;
     // version 22 the Shared Resources and Network Connections notebook;
     // version 23 the Task Manager; version 24 Ombrine; version 25 Device Drivers;
-    // version 26 Containers;
+    // version 26 Containers; version 27 Camera;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless
