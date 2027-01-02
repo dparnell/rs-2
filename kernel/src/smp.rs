@@ -59,6 +59,12 @@ pub struct PerCpu {
     /// Run queue index (class * 32 + level) of the running thread, for
     /// preemption decisions made on other CPUs.
     pub cur_class: AtomicU8,
+    /// The other CPUs of this one's core (hyper-threading), as [`PerCpu::bit`]s.
+    pub siblings: AtomicU64,
+    /// A small core of a processor that also has big ones.
+    pub small: AtomicBool,
+    /// The number of its core ([`note_core`]).
+    core: AtomicU32,
     /// The thread whose FPU state is in the registers (its id; see
     /// `task::sched::schedule`).
     pub fpu_owner: AtomicU32,
@@ -115,6 +121,9 @@ impl PerCpu {
             slice_end: AtomicU64::new(0),
             charged: AtomicU64::new(0),
             cur_class: AtomicU8::new(IDLE_CLASS),
+            siblings: AtomicU64::new(0),
+            small: AtomicBool::new(false),
+            core: AtomicU32::new(u32::MAX),
             space_root: AtomicU64::new(0),
             dr7_loaded: AtomicBool::new(false),
             tlb_req: AtomicU64::new(0),
@@ -604,12 +613,46 @@ pub fn start_aps() {
         }
     }
     crate::println!("smp: {} processor(s) online", started + 1);
+    note_core(this());
+    link_cores();
     if offset != 0 {
         crate::println!("smp: {offset} time-stamp counter(s) had an offset of their own (up to {most}); now the first processor's");
     }
     if apart != 0 {
         crate::println!("smp: {apart} time-stamp counter(s) do not agree with the first processor's");
     }
+}
+
+/// Which core this CPU is a part of, and its kind, as CPUID says.
+fn note_core(c: &PerCpu) {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let top = __cpuid(0).eax;
+    for leaf in [0x1f, 0xb] {
+        if top < leaf {
+            continue;
+        }
+        let r = __cpuid_count(leaf, 0);
+        // The first level: threads of a core, and how far to shift the APIC
+        // ID to have the same number for all of them.
+        if r.ebx & 0xffff != 0 && r.ecx >> 8 & 0xff == 1 {
+            c.core.store(r.edx >> (r.eax & 0x1f), Ordering::Relaxed);
+            break;
+        }
+    }
+    let hybrid = top >= 0x1a && __cpuid_count(7, 0).edx & 1 << 15 != 0;
+    c.small.store(hybrid && __cpuid_count(0x1a, 0).eax >> 24 == 0x20, Ordering::Relaxed);
+}
+
+/// Tell each CPU its siblings, once all have started.
+fn link_cores() {
+    let core = |c: &PerCpu| c.core.load(Ordering::Relaxed);
+    for c in online() {
+        let all = online().filter(|o| core(o) != u32::MAX && core(o) == core(c)).fold(0, |m, o| m | o.bit());
+        c.siblings.store(all & !c.bit(), Ordering::Relaxed);
+    }
+    let first = |c: &&PerCpu| c.siblings.load(Ordering::Relaxed) & (c.bit() - 1) == 0;
+    let (cores, small) = (online().filter(first).count(), online().filter(|c| c.small.load(Ordering::Relaxed)).count());
+    crate::println!("smp: {cores} core(s), {small} of them small");
 }
 
 fn cmdline_has(w: &str) -> bool {
@@ -664,6 +707,7 @@ extern "C" fn ap_main(c: &'static PerCpu) -> ! {
     unsafe { arch::wrmsr(MSR_PAT, PAT.load(Ordering::Relaxed)) };
     tsc_like_bsp();
     crate::apic::init_ap();
+    note_core(c);
     let idle = Thread::new_idle();
     *c.idle() = Some(idle.clone());
     *c.current() = Some(idle);

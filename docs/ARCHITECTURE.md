@@ -137,6 +137,14 @@ zone fields hold the minutes west of UTC now. Without `TZ` they are -1
 - The C libraries, Win32 (WIN32.md), TCP/IP's gettimeofday and the guest
   agent report UTC from the same offset.
 
+**Which CPU a woken thread gets.** Every wake-up claims an idle CPU for itself
+(`need_resched` of an idle CPU means it has been given a thread), so several
+threads woken at once run at once; an idle CPU has no timer tick and looks at the
+run queues only when told to. Preferred are cores with nothing else to do, big
+ones before small ones, then the other half of a busy core (`smp::note_core`, from
+CPUID leaves 0x1F/0x0B and 0x1A), and among equals the CPU the thread ran on last.
+`STRESS bench wake` measures it.
+
 **Interrupts.** The local APICs run in x2APIC mode where the processor
 has it (registers as MSRs: an IPI is one write without waiting for the
 last one to be accepted, and hypervisors virtualise EOIs and IPIs that

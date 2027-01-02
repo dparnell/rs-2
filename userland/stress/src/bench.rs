@@ -169,6 +169,7 @@ pub fn run() {
         DosCloseEventSem(ev);
         DosCloseMutexSem(mtx);
     }
+    burst();
     rest();
 }
 
@@ -198,6 +199,59 @@ fn ping_pong() {
     unsafe {
         DosCloseEventSem(ping);
         DosCloseEventSem(pong);
+    }
+}
+
+static BURST: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static AWAKE: AtomicU32 = AtomicU32::new(0);
+const SLEEPERS: u32 = 3;
+
+unsafe extern "C" fn burst_sleeper(rounds: u32) {
+    for r in 0..rounds {
+        unsafe { DosWaitEventSem(BURST[r as usize & 1].load(Ordering::Relaxed), SEM_INDEFINITE_WAIT) };
+        AWAKE.fetch_add(1, Ordering::SeqCst);
+        // At work until the others are too: each needs a CPU of its own.
+        while AWAKE.load(Ordering::SeqCst) < (r + 1) * SLEEPERS {}
+    }
+}
+
+/// One post that wakes several threads while this one goes on computing:
+/// until the last of them runs, in the middle and at worst.
+fn burst() {
+    const NAME: &str = "wake 3 at once, until the last runs";
+    if !FILTER.wants(NAME) {
+        return;
+    }
+    for e in &BURST {
+        let mut h = 0;
+        unsafe { DosCreateEventSem(null(), &mut h, 0, 0) };
+        e.store(h, Ordering::Relaxed);
+    }
+    AWAKE.store(0, Ordering::SeqCst);
+    const ROUNDS: u32 = 400;
+    let ts: alloc::vec::Vec<u32> = (0..SLEEPERS).map(|_| thread(burst_sleeper, ROUNDS)).collect();
+    let mut took = alloc::vec::Vec::new();
+    for r in 0..ROUNDS {
+        // Time for them to go to sleep.
+        let t = now();
+        while now().wrapping_sub(t) < freq() / 1000 {}
+        let (this, other) = (&BURST[r as usize & 1], &BURST[r as usize + 1 & 1]);
+        let mut c = 0;
+        unsafe { DosResetEventSem(other.load(Ordering::Relaxed), &mut c) };
+        let t0 = now();
+        unsafe { DosPostEventSem(this.load(Ordering::Relaxed)) };
+        while AWAKE.load(Ordering::SeqCst) < (r + 1) * SLEEPERS {}
+        took.push(now().wrapping_sub(t0));
+    }
+    for t in ts {
+        join(t);
+    }
+    let late: alloc::vec::Vec<usize> = took.iter().enumerate().filter(|x| *x.1 > freq() / 1000).map(|x| x.0).collect();
+    took.sort_unstable();
+    let us = |t: u64| t * 1_000_000 / freq();
+    println!("BENCH {NAME}: {} us, 95 in 100 below {}, worst {}; over 1 ms: {} of {ROUNDS}, rounds {:?}", us(took[took.len() / 2]), us(took[took.len() * 95 / 100]), us(took[took.len() - 1]), late.len(), &late[..late.len().min(12)]);
+    for e in &BURST {
+        unsafe { DosCloseEventSem(e.load(Ordering::Relaxed)) };
     }
 }
 

@@ -181,20 +181,54 @@ fn enqueue(s: &mut Sched, t: &Arc<Thread>) -> usize {
     i
 }
 
-/// Make another CPU (or this one) run a thread that became ready on queue
-/// `i`: an idle CPU takes it, else one running something lower.
-fn preempt_for(i: usize) {
-    let me = smp::this();
-    if me.cur_class.load(Ordering::Relaxed) == smp::IDLE_CLASS {
-        me.need_resched.store(true, Ordering::Relaxed);
-        return;
+/// An idle CPU nobody has given a thread yet, for one that last ran on CPU
+/// `last`: of a core with nothing else to do, a big one before a small one;
+/// then the other half of a busy core. Among equals `last` (its caches and
+/// its clock are warm), then the CPU this runs on (awake already).
+fn idle_cpu(last: usize) -> Option<&'static smp::PerCpu> {
+    let (mut free, mut busy) = (0u64, 0u64);
+    for c in smp::online() {
+        if c.cur_class.load(Ordering::SeqCst) == smp::IDLE_CLASS && !c.need_resched.load(Ordering::SeqCst) {
+            free |= c.bit();
+        } else {
+            busy |= c.bit();
+        }
     }
-    if let Some(c) = smp::online().find(|c| c.cur_class.load(Ordering::Relaxed) == smp::IDLE_CLASS) {
-        // Also ask it to reschedule: it may have just picked up a thread
-        // and not updated its class yet.
-        c.need_resched.store(true, Ordering::Relaxed);
-        smp::kick(c);
-        return;
+    if free == 0 {
+        return None;
+    }
+    let (mut big, mut small) = (0u64, 0u64);
+    for c in smp::online().filter(|c| free & c.bit() != 0) {
+        if c.siblings.load(Ordering::Relaxed) & busy == 0 {
+            *if c.small.load(Ordering::Relaxed) { &mut small } else { &mut big } |= c.bit();
+        }
+    }
+    let best = [big, small, free].into_iter().find(|&m| m != 0)?;
+    let me = smp::this().index();
+    let i = [last, me].into_iter().find(|&i| i < smp::MAX_CPUS && best >> i & 1 != 0).unwrap_or(best.trailing_zeros() as usize);
+    Some(smp::cpu(i))
+}
+
+/// Make another CPU (or this one) run a thread that became ready on queue
+/// `i` and last ran on CPU `last`: an idle CPU takes it, else one running
+/// something lower.
+///
+/// Each thread gets a CPU of its own: `need_resched` of an idle CPU says
+/// that it has been given one. Several woken at once all went to the first
+/// idle CPU before, which ran one of them, while the others waited for a
+/// tick of a CPU that still had one (an idle CPU looks at the queues only
+/// when it wakes up).
+fn preempt_for(i: usize, last: usize) {
+    while let Some(c) = idle_cpu(last) {
+        if c.need_resched.swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        // (It may have found itself a thread meanwhile; being asked to look
+        // again then does no harm.)
+        if c.cur_class.load(Ordering::SeqCst) == smp::IDLE_CLASS {
+            smp::kick(c);
+            return;
+        }
     }
     // The CPU running the lowest-priority thread, if lower than `i`.
     let lowest = smp::online().min_by_key(|c| c.cur_class.load(Ordering::Relaxed));
@@ -227,7 +261,7 @@ pub fn reprioritize(t: &Arc<Thread>) {
         t.ready_since.store(since, Ordering::Relaxed);
         i
     };
-    preempt_for(i);
+    preempt_for(i, t.last_cpu());
 }
 
 /// Make a thread runnable.
@@ -246,7 +280,7 @@ pub fn wake(t: &Arc<Thread>) {
         let Some(i) = make_ready(&mut s, t) else { return };
         i
     };
-    preempt_for(i);
+    preempt_for(i, t.last_cpu());
 }
 
 /// [`wake`] under the scheduler lock: the run queue it went on, if any.
@@ -430,13 +464,13 @@ pub fn tick() {
                 t.set_timed_out(true);
                 super::wakes::was_due(t.id);
                 if let Some(i) = make_ready(&mut s, &t) {
-                    queues.push(i);
+                    queues.push((i, t.last_cpu()));
                 }
             }
         }
     }
-    for i in queues {
-        preempt_for(i);
+    for (i, last) in queues {
+        preempt_for(i, last);
     }
     if now % 100 == 0 && DYNAMIC.load(Ordering::Relaxed) {
         boost_starved(now);
@@ -467,7 +501,7 @@ fn boost_starved(now: u64) {
         !moved.is_empty()
     };
     if boosted {
-        preempt_for(BOOST_QUEUE);
+        preempt_for(BOOST_QUEUE, usize::MAX);
     }
 }
 
@@ -584,11 +618,15 @@ pub fn schedule() {
         }
         // Free threads that died earlier and are off every stack.
         s.dead.retain(|d| d.on_cpu.load(Ordering::Acquire) || Arc::ptr_eq(d, &me));
+        // Under the lock: whoever queues a thread after this look at the
+        // queues sees whether this CPU is idle (`preempt_for`). One that
+        // becomes idle looks at READY_GEN once more before it waits.
+        c.cur_class.store(if next.is_idle() { smp::IDLE_CLASS } else { queue_index(&next) as u8 }, Ordering::SeqCst);
+        c.need_resched.store(false, Ordering::SeqCst);
         next
     };
     c.slice_end.store(irq::ticks() + slice(), Ordering::Relaxed);
-    c.need_resched.store(false, Ordering::Relaxed);
-    c.cur_class.store(if next.is_idle() { smp::IDLE_CLASS } else { queue_index(&next) as u8 }, Ordering::Relaxed);
+    next.ran_on.store(c.index() as u32, Ordering::Relaxed);
     if !me.kstack_intact() {
         panic!("kernel stack overflow in thread {} (tid {})", me.id, me.tid);
     }

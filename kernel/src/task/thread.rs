@@ -150,6 +150,8 @@ pub struct Thread {
     /// The CPU (index + 1) that saved `fpu` last and may still have it in
     /// its registers; 0 after a change to `fpu` by someone else.
     pub fpu_cpu: AtomicU32,
+    /// The CPU it ran on last (`u32::MAX`: none yet).
+    pub ran_on: AtomicU32,
     /// Rs2InterruptThread asked for an exception at the next return to
     /// 64-bit code (api/api64.rs).
     pub async_xcpt: AtomicBool,
@@ -238,6 +240,7 @@ impl Thread {
             lis_page: AtomicU64::new(0),
             must_complete: AtomicU32::new(0),
             fpu_cpu: AtomicU32::new(0),
+            ran_on: AtomicU32::new(u32::MAX),
             async_xcpt: AtomicBool::new(false),
             xcpt_stack: AtomicU64::new(0),
             watch_hits: AtomicU8::new(0),
@@ -324,6 +327,11 @@ impl Thread {
 
     pub fn rsp_slot(&self) -> *mut u64 {
         self.rsp.get()
+    }
+
+    /// The CPU it ran on last, `usize::MAX` or so if none.
+    pub fn last_cpu(&self) -> usize {
+        self.ran_on.load(Ordering::Relaxed) as usize
     }
 
     pub fn process(&self) -> Option<Arc<Process>> {
