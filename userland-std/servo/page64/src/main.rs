@@ -9,6 +9,7 @@
 //!   --ca FILE        trust the certificates in this PEM file, not Mozilla's
 //!   --eval SCRIPT    run this in the loaded page and print its value
 //!   --profile DIR    keep cookies, local storage and the like there
+//!   --camera YES|NO  let pages use the cameras, or not (not)
 //!   --log            print Servo's log (RS2_LOG=debug, info, warn)
 
 extern crate rs2libc as _;
@@ -52,6 +53,7 @@ struct Page {
     complete: Cell<bool>,
     title: RefCell<Option<String>>,
     crashed: RefCell<Option<String>>,
+    camera: bool,
 }
 
 impl WebViewDelegate for Page {
@@ -68,6 +70,11 @@ impl WebViewDelegate for Page {
     }
     fn notify_crashed(&self, _view: WebView, reason: String, backtrace: Option<String>) {
         *self.crashed.borrow_mut() = Some(format!("{reason} {}", backtrace.unwrap_or_default()));
+    }
+    fn request_permission(&self, view: WebView, r: PermissionRequest) {
+        let page = capture::asked(&view.id().to_string());
+        println!("permission {:?}: {:?}", r.feature(), page.as_ref().map(|p| &p.site));
+        if self.camera && matches!(r.feature(), PermissionFeature::Camera) { r.allow() } else { r.deny() }
     }
     fn show_console_message(&self, _view: WebView, level: ConsoleLogLevel, message: String) {
         println!("console {level:?}: {message}");
@@ -95,10 +102,11 @@ struct Options {
     until: Option<String>,
     before: Option<String>,
     profile: Option<PathBuf>,
+    camera: bool,
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, until: None, before: None, profile: None };
+    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, until: None, before: None, profile: None, camera: false };
     let mut plain = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -113,6 +121,7 @@ fn options() -> Result<Options, String> {
             "--until" => o.until = Some(value()?),
             "--before" => o.before = Some(value()?),
             "--eval" => o.script = Some(value()?),
+            "--camera" => o.camera = value()?.eq_ignore_ascii_case("yes"),
             "--profile" => o.profile = Some(value()?.into()),
             "--log" => {
                 let level = std::env::var("RS2_LOG").ok().and_then(|l| l.parse().ok()).unwrap_or(log::LevelFilter::Warn);
@@ -123,7 +132,7 @@ fn options() -> Result<Options, String> {
             _ => plain.push(a),
         }
     }
-    let [page, out] = <[String; 2]>::try_from(plain).map_err(|_| "usage: PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--log]")?;
+    let [page, out] = <[String; 2]>::try_from(plain).map_err(|_| "usage: PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--camera YES|NO] [--log]")?;
     o.out = out;
     // "C:\X.HTM" parses as a URL with the scheme c.
     o.url = match url::Url::parse(&page) {
@@ -159,7 +168,7 @@ fn run(o: Options) -> Result<(), String> {
     let opts = Opts { certificate_path: ca, config_dir: profile, ..Default::default() };
     let servo = ServoBuilder::default().opts(opts).preferences(embed::preferences()).event_loop_waker(Box::new(waker.clone())).build();
     took("Servo started");
-    let page = Rc::new(Page::default());
+    let page = Rc::new(Page { camera: o.camera, ..Default::default() });
     let mut view = WebViewBuilder::new(&servo, context.clone()).url(o.url).delegate(page.clone());
     if let Some(file) = &o.before {
         let script = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;

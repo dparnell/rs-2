@@ -1,10 +1,11 @@
 Media Source Extensions' interfaces (docs/SERVO.md, "Film and sound"). Their
-code is in the patch of servo-script, their data in ../mse.
+code is in the patch of servo-script, their data in ../mse. The interfaces for
+cameras (docs/SERVO.md, "Cameras"), which do not wait for WebRTC's setting.
 sha256: 09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423
 
 --- a/codegen/Bindings.conf
 +++ b/codegen/Bindings.conf
-@@ -1166,6 +1166,10 @@
+@@ -1166,7 +1166,13 @@
      'cx': ['GetMetadata'],
  },
  
@@ -13,9 +14,12 @@ sha256: 09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423
 +},
 +
  'MediaStreamTrack': {
++    'weakReferenceable': True,
++    'realm': ['ApplyConstraints'],
      'cx': ['Clone'],
  },
-@@ -1636,6 +1640,10 @@
+ 
+@@ -1636,6 +1642,10 @@
  'Text': {
      'cx': ['SplitText'],
      'cx_no_gc': ['WholeText', 'GetAssignedSlot']
@@ -37,6 +41,100 @@ sha256: 09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423
  
  [Exposed=Window, Abstract]
  interface HTMLMediaElement : HTMLElement {
+--- a/webidls/MediaDeviceInfo.webidl
++++ b/webidls/MediaDeviceInfo.webidl
+@@ -5,7 +5,7 @@
+  // https://w3c.github.io/mediacapture-main/#device-info
+ 
+ [Exposed=Window,
+-SecureContext, Pref="dom_webrtc_enabled"]
++SecureContext]
+ interface MediaDeviceInfo {
+   readonly attribute DOMString deviceId;
+   readonly attribute MediaDeviceKind kind;
+--- a/webidls/MediaDevices.webidl
++++ b/webidls/MediaDevices.webidl
+@@ -5,19 +5,18 @@
+ // https://w3c.github.io/mediacapture-main/#dom-mediadevices
+ 
+ [Exposed=Window,
+-SecureContext, Pref="dom_webrtc_enabled"]
++SecureContext]
+ interface MediaDevices : EventTarget {
+-    //                attribute EventHandler ondevicechange;
++    attribute EventHandler ondevicechange;
+     Promise<sequence<MediaDeviceInfo>> enumerateDevices();
+ };
+ 
+ partial interface Navigator {
+-    // [SameObject, SecureContext]
+-    [Pref="dom_webrtc_enabled"] readonly        attribute MediaDevices mediaDevices;
++    [SameObject, SecureContext] readonly attribute MediaDevices mediaDevices;
+ };
+ 
+ partial interface MediaDevices {
+-    // MediaTrackSupportedConstraints getSupportedConstraints();
++    MediaTrackSupportedConstraints getSupportedConstraints();
+     Promise<MediaStream> getUserMedia(optional MediaStreamConstraints constraints = {});
+ };
+ 
+@@ -47,31 +46,25 @@
+              [Clamp] unsigned long ideal;
+ };
+ 
+-// dictionary ConstrainBooleanParameters {
+-//              boolean exact;
+-//              boolean ideal;
+-// };
++dictionary ConstrainDOMStringParameters {
++             (DOMString or sequence<DOMString>) exact;
++             (DOMString or sequence<DOMString>) ideal;
++};
+ 
+-// dictionary ConstrainDOMStringParameters {
+-//              (DOMString or sequence<DOMString>) exact;
+-//              (DOMString or sequence<DOMString>) ideal;
+-// };
+-
+ dictionary MediaTrackConstraints : MediaTrackConstraintSet {
+              sequence<MediaTrackConstraintSet> advanced;
+ };
+ 
+ typedef ([Clamp] unsigned long or ConstrainULongRange) ConstrainULong;
+ typedef (double or ConstrainDoubleRange) ConstrainDouble;
+-// typedef (boolean or ConstrainBooleanParameters) ConstrainBoolean;
+-// typedef (DOMString or sequence<DOMString> or ConstrainDOMStringParameters) ConstrainDOMString;
++typedef (DOMString or sequence<DOMString> or ConstrainDOMStringParameters) ConstrainDOMString;
+ 
+ dictionary MediaTrackConstraintSet {
+              ConstrainULong width;
+              ConstrainULong height;
+              ConstrainDouble aspectRatio;
+              ConstrainDouble frameRate;
+-             // ConstrainDOMString facingMode;
++             ConstrainDOMString facingMode;
+              // ConstrainDOMString resizeMode;
+              // ConstrainDouble volume;
+              ConstrainULong sampleRate;
+@@ -81,6 +74,16 @@
+              // ConstrainBoolean noiseSuppression;
+              // ConstrainDouble latency;
+              // ConstrainULong channelCount;
+-             // ConstrainDOMString deviceId;
+-             // ConstrainDOMString groupId;
++             ConstrainDOMString deviceId;
++             ConstrainDOMString groupId;
++};
++
++dictionary MediaTrackSupportedConstraints {
++             boolean width = true;
++             boolean height = true;
++             boolean aspectRatio = true;
++             boolean frameRate = true;
++             boolean facingMode = true;
++             boolean deviceId = true;
++             boolean groupId = true;
+ };
 --- a/webidls/MediaSource.webidl
 +++ b/webidls/MediaSource.webidl
 @@ -0,0 +1,27 @@
@@ -66,6 +164,98 @@ sha256: 09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423
 +  [Throws] undefined setLiveSeekableRange(double start, double end);
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
++};
+--- a/webidls/MediaStream.webidl
++++ b/webidls/MediaStream.webidl
+@@ -9,7 +9,7 @@
+     [Throws] constructor();
+     [Throws] constructor(MediaStream stream);
+     [Throws] constructor(sequence<MediaStreamTrack> tracks);
+-    // readonly        attribute DOMString id;
++    readonly        attribute DOMString id;
+     sequence<MediaStreamTrack> getAudioTracks();
+     sequence<MediaStreamTrack> getVideoTracks();
+     sequence<MediaStreamTrack> getTracks();
+@@ -17,7 +17,7 @@
+     undefined addTrack(MediaStreamTrack track);
+     undefined removeTrack(MediaStreamTrack track);
+     MediaStream clone();
+-    // readonly        attribute boolean active;
+-    //                 attribute EventHandler onaddtrack;
+-    //                 attribute EventHandler onremovetrack;
++    readonly        attribute boolean active;
++                    attribute EventHandler onaddtrack;
++                    attribute EventHandler onremovetrack;
+ };
+--- a/webidls/MediaStreamTrack.webidl
++++ b/webidls/MediaStreamTrack.webidl
+@@ -8,17 +8,41 @@
+ interface MediaStreamTrack : EventTarget {
+     readonly        attribute DOMString kind;
+     readonly        attribute DOMString id;
+-    // readonly        attribute DOMString label;
+-    //                 attribute boolean enabled;
+-    // readonly        attribute boolean muted;
+-    //                 attribute EventHandler onmute;
+-    //                 attribute EventHandler onunmute;
+-    // readonly        attribute MediaStreamTrackState readyState;
+-    //                 attribute EventHandler onended;
++    readonly        attribute DOMString label;
++                    attribute boolean enabled;
++    readonly        attribute boolean muted;
++                    attribute EventHandler onmute;
++                    attribute EventHandler onunmute;
++    readonly        attribute MediaStreamTrackState readyState;
++                    attribute EventHandler onended;
+     MediaStreamTrack clone();
+-    // void stop();
+-    // MediaTrackCapabilities getCapabilities();
+-    // MediaTrackConstraints getConstraints();
+-    // MediaTrackSettings getSettings();
+-    // Promise<void> applyConstraints(optional MediaTrackConstraints constraints);
++    undefined stop();
++    MediaTrackCapabilities getCapabilities();
++    MediaTrackConstraints getConstraints();
++    MediaTrackSettings getSettings();
++    Promise<undefined> applyConstraints(optional MediaTrackConstraints constraints = {});
++};
++
++enum MediaStreamTrackState {
++    "live",
++    "ended"
++};
++
++dictionary MediaTrackCapabilities {
++    ULongRange width;
++    ULongRange height;
++    DoubleRange aspectRatio;
++    DoubleRange frameRate;
++    sequence<DOMString> facingMode;
++    DOMString deviceId;
++    DOMString groupId;
++};
++
++dictionary MediaTrackSettings {
++    unsigned long width;
++    unsigned long height;
++    double aspectRatio;
++    double frameRate;
++    DOMString deviceId;
++    DOMString groupId;
+ };
+--- a/webidls/OverconstrainedError.webidl
++++ b/webidls/OverconstrainedError.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/mediacapture-main/#overconstrainederror-interface
++
++[Exposed=Window]
++interface OverconstrainedError : DOMException {
++  constructor(DOMString constraint, optional DOMString message = "");
++  readonly attribute DOMString constraint;
 +};
 --- a/webidls/SourceBuffer.webidl
 +++ b/webidls/SourceBuffer.webidl

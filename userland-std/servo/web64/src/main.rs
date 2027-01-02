@@ -78,6 +78,9 @@ const ID_HBAR: u16 = 114;
 const ID_STAR: u16 = 115;
 const ID_MARKS: u16 = 116;
 
+const ID_CAMERA: u16 = 117;
+const ID_LAMP: u16 = 118;
+
 const IDM_NEW_TAB: u16 = 201;
 const IDM_CLOSE_TAB: u16 = 202;
 const IDM_SET_HOME: u16 = 203;
@@ -105,6 +108,10 @@ const IDM_CONTEXT: u16 = 1000;
 const IDM_SAVE_LINK: u16 = 1900;
 const IDM_SAVE_IMAGE: u16 = 1901;
 const IDM_INSPECT: u16 = 1902;
+
+/// Switches the cameras of a tab off, in the order of `Shown::cameras`.
+const IDM_CAMERA: u16 = 3000;
+const MENU_CAMERAS: usize = 30;
 
 /// The bookmarks in their menu, in the order of `App::listed`.
 const IDM_MARK: u16 = 4000;
@@ -186,8 +193,10 @@ struct App {
     tools: Tools,
     strip: HWND,
     address: HWND,
-    buttons: [HWND; 7],
+    buttons: [HWND; 8],
     tip: HWND,
+    /// Says that a camera is on while there is no toolbar.
+    lamp: HWND,
     /// The page's scroll bars, down and across.
     bars: [HWND; 2],
     scroll: Cell<Scrolled>,
@@ -249,7 +258,10 @@ struct Shown {
     loading: bool,
     /// The page is a bookmark.
     marked: bool,
-    tabs: Vec<(String, bool)>,
+    /// With "is loading" and "has a camera on".
+    tabs: Vec<(String, bool, bool)>,
+    /// The tabs (Servo's ids) with a camera on, and what to say of each.
+    cameras: Vec<(String, String)>,
     current: usize,
 }
 
@@ -271,6 +283,8 @@ struct Settings {
     file: Option<PathBuf>,
     home: Option<String>,
     search: Option<String>,
+    /// What sites' names for the cameras are made with (`capture::key`).
+    cameras: Option<String>,
 }
 
 impl Settings {
@@ -278,12 +292,29 @@ impl Settings {
         let file = profile.map(|p| p.join("settings.txt"));
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let get = |k: &str| text.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k).map(|(_, v)| v.trim().to_string())).filter(|v| !v.is_empty());
-        Settings { home: get("home"), search: get("search"), file }
+        Settings { home: get("home"), search: get("search"), cameras: get("cameras"), file }
     }
+
+    /// Cameras have the names that sites know from the last time, or new ones.
+    fn name_cameras(&mut self) {
+        let old = self.cameras.as_ref().and_then(|c| Some((u64::from_str_radix(c.get(..16)?, 16).ok()?, u64::from_str_radix(c.get(16..)?, 16).ok()?)));
+        let key = old.unwrap_or_else(|| {
+            use std::hash::{BuildHasher, RandomState};
+            (RandomState::new().hash_one(0), RandomState::new().hash_one(1))
+        });
+        capture::set_key(key);
+        if old.is_none() {
+            self.cameras = Some(format!("{:016x}{:016x}", key.0, key.1));
+            if let Err(e) = self.save() {
+                println!("settings: {e}");
+            }
+        }
+    }
+
     fn save(&self) -> std::io::Result<()> {
         let Some(f) = &self.file else { return Ok(()) };
         let mut t = String::new();
-        for (k, v) in [("home", &self.home), ("search", &self.search)] {
+        for (k, v) in [("home", &self.home), ("search", &self.search), ("cameras", &self.cameras)] {
             if let Some(v) = v {
                 t += &format!("{k}={v}\n");
             }
@@ -306,6 +337,8 @@ fn app() -> Option<&'static App> {
 
 static WINDOW: AtomicU32 = AtomicU32::new(0);
 static WOKEN: AtomicBool = AtomicBool::new(false);
+/// A camera went on or off.
+static CAMERAS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Waker;
@@ -619,7 +652,7 @@ impl App {
             self.tools.paint();
             self.spinning.set(false);
         }
-        if self.chrome.replace(false) {
+        if self.chrome.replace(false) | CAMERAS.swap(false, Ordering::SeqCst) {
             self.show_chrome();
         }
     }
@@ -870,11 +903,23 @@ impl App {
                     self.drop_menu();
                 }
             }
+            // (Servo says which tab asks, `capture` which page: the tab may
+            // show another one by now.)
+            Action::Permission(v, r) if matches!(r.feature(), PermissionFeature::Camera) => {
+                let Some(page) = capture::asked(&v.id().to_string()) else { return r.deny() };
+                // (Answered already, if it asked twice.)
+                let yes = capture::allowed(&page).unwrap_or_else(|| {
+                    let text = format!("{} wants to use the camera.\n\nAllow it? A site that may use it can switch it on again until the browser ends or you switch it off. The toolbar shows when a camera is on.", camera_site(&page));
+                    let yes = self.modal(|| pm::message(self.frame, NAME, &text, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION));
+                    capture::answer(&page, yes);
+                    yes
+                });
+                if yes { r.allow() } else { r.deny() }
+            }
             Action::Permission(v, r) => {
                 let what = match r.feature() {
                     PermissionFeature::Geolocation => "know where you are",
                     PermissionFeature::Notifications | PermissionFeature::Push => "show you notifications",
-                    PermissionFeature::Camera => "use the camera",
                     PermissionFeature::Microphone => "use the microphone",
                     PermissionFeature::PersistentStorage => "keep data on this computer for good",
                     _ => return r.deny(),
@@ -1197,6 +1242,16 @@ impl App {
         self.toolbar_menu(4, &items);
     }
 
+    /// The cameras that are on, to switch them off.
+    fn camera_menu(&self) {
+        let cameras = self.shown.borrow().cameras.clone();
+        let names: Vec<String> = cameras.iter().take(MENU_CAMERAS).map(|(_, what)| format!("Switch off: {what}")).collect();
+        let items: Vec<Item> = names.iter().zip(IDM_CAMERA..).map(|(n, id)| Item::Text(id, n, true)).collect();
+        if !items.is_empty() {
+            self.toolbar_menu(7, &items);
+        }
+    }
+
     /// A menu below one of the toolbar's buttons.
     fn toolbar_menu(&self, button: usize, items: &[Item]) {
         thread_local!(static OLD: Cell<HWND> = const { Cell::new(0) });
@@ -1495,6 +1550,10 @@ impl App {
                 if self.modal(|| pm::message(self.frame, NAME, "Forget all pages that were visited?", MB_OKCANCEL | MB_ICONQUESTION)) {
                     let r = self.history.borrow_mut().clear();
                     self.history_changed(r);
+                    capture::forget_all();
+                    let mut s = self.settings.borrow_mut();
+                    s.cameras = None;
+                    s.name_cameras();
                 }
             }
             _ => {}
@@ -1565,6 +1624,7 @@ impl App {
     fn forget(&self, i: usize) {
         let v = self.tabs.borrow_mut().remove(i);
         devtools::forget(v.id());
+        capture::view_gone(&v.id().to_string());
         drop(v);
         let left = self.tabs.borrow().len();
         if left == 0 {
@@ -1640,15 +1700,17 @@ impl App {
             }
             // The menu's, the bookmarks' and the star, from the right.
             let mut right = w - 4;
-            for i in [4, 6, 5] {
+            let camera = !self.shown.borrow().cameras.is_empty();
+            for i in [4, 6, 5].into_iter().chain(camera.then_some(7)) {
                 right -= bw + 2;
                 pm::place(self.buttons[i], right, top + 3, bw, bh);
             }
             pm::place(self.address, x + 8, top + 9, right - x - 16, TOOLBAR_H - 18);
         }
-        for &c in self.buttons.iter().chain([&self.strip, &self.address]) {
+        for &c in self.buttons[..7].iter().chain([&self.strip, &self.address]) {
             pm::show(c, !full);
         }
+        self.show_lamp();
         self.close_list(false);
         let mut low = self.status_height();
         if let Some(t) = self.tools.web() {
@@ -1680,6 +1742,21 @@ impl App {
         pm::invalidate(self.client);
     }
 
+    /// Where it is seen that a camera is on: the toolbar's button, or a sign
+    /// on the page where there is no toolbar.
+    fn show_lamp(&self) {
+        let on = !self.shown.borrow().cameras.is_empty();
+        let full = self.full.get().is_some();
+        pm::show(self.buttons[7], on && !full);
+        if on && full {
+            let (w, h) = pm::size(self.client);
+            pm::place(self.lamp, w - 110, h - 30, 100, 20);
+            unsafe { WinSetWindowPos(self.lamp, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER | SWP_SHOW) };
+        } else {
+            pm::show(self.lamp, false);
+        }
+    }
+
     fn fullscreen(&self, on: bool) {
         match self.full.get() {
             None if on => unsafe {
@@ -1709,7 +1786,10 @@ impl App {
         let tabs = self.tabs.borrow().clone();
         let name = |t: &WebView| t.page_title().filter(|s| !s.trim().is_empty()).or_else(|| t.url().map(|u| if u.scheme() == "data" { String::new() } else { plain(&u) })).unwrap_or_default();
         let busy = |t: &WebView| !matches!(t.load_status(), LoadStatus::Complete | LoadStatus::Stopped);
-        let mut s = Shown { tabs: tabs.iter().map(|t| (name(t), busy(t))).collect(), current: self.current.get(), ..Default::default() };
+        let mut cameras: Vec<(String, String)> = capture::in_use().iter().map(|(p, camera)| (p.view.clone(), format!("{} ({camera})", camera_site(p)))).collect();
+        cameras.dedup_by(|b, a| a.0 == b.0);
+        let on = |t: &WebView| cameras.iter().any(|c| c.0 == t.id().to_string());
+        let mut s = Shown { tabs: tabs.iter().map(|t| (name(t), busy(t), on(t))).collect(), current: self.current.get(), ..Default::default() };
         if let Some(t) = tabs.get(s.current) {
             let title = name(t);
             s.title = if title.is_empty() { NAME.into() } else { format!("{title} - {NAME}") };
@@ -1733,6 +1813,11 @@ impl App {
                 }
             });
         }
+        if !cameras.is_empty() {
+            // (Seen in the window list, too.)
+            s.title = format!("(Camera on) {}", s.title);
+        }
+        s.cameras = cameras;
         s
     }
 
@@ -1761,6 +1846,9 @@ impl App {
         pm::enable(self.buttons[5], bookmarks::allowed(&new.url));
         pm::enable(self.buttons[0], new.back);
         pm::enable(self.buttons[1], new.forward);
+        if new.cameras.is_empty() != old.cameras.is_empty() {
+            self.layout();
+        }
         if new.tabs != old.tabs || new.current != old.current {
             pm::invalidate(self.strip);
         }
@@ -1846,6 +1934,13 @@ impl App {
             }
             (ID_STAR, _) => self.star(),
             (ID_MARKS, _) => self.marks_menu(),
+            (ID_CAMERA, _) => self.camera_menu(),
+            (IDM_CAMERA..IDM_MARK, _) => {
+                let view = self.shown.borrow().cameras.get((id - IDM_CAMERA) as usize).map(|c| c.0.clone());
+                if let Some(v) = view {
+                    capture::switch_off(&v);
+                }
+            }
             (IDM_MARK_EDIT, _) => {
                 if let Some(id) = self.this_mark() {
                     self.edit_mark(id);
@@ -2000,6 +2095,29 @@ fn site(v: &WebView) -> String {
     }
 }
 
+/// Who uses a camera or wants to.
+fn camera_site(p: &capture::Page) -> String {
+    let Some(site) = &p.site else { return "A page on this computer".into() };
+    let u = Url::parse(site).ok();
+    let port = u.as_ref().and_then(|u| u.port()).map(|p| format!(":{p}")).unwrap_or_default();
+    u.as_ref().and_then(|u| u.host_str()).map_or(site.clone(), |h| format!("{h}{port}"))
+}
+
+/// PM has posted messages before keys, the mouse, painting and timers. Servo
+/// wakes us for each picture of a film or camera, so where drawing one takes
+/// longer than that, the rest would wait for ever: a few of them come first.
+fn others_first() {
+    let mut q = QMSG::default();
+    for (first, last) in [(WM_MOUSEMOVE, WM_CHAR), (WM_PAINT, WM_TIMER)] {
+        for _ in 0..20 {
+            if unsafe { WinPeekMsg(0, &mut q, 0, first, last, PM_REMOVE) } == 0 {
+                break;
+            }
+            unsafe { WinDispatchMsg(0, &mut q) };
+        }
+    }
+}
+
 // ---- Window procedures ----
 
 unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
@@ -2008,6 +2126,7 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
     match m {
         WMU_WAKE => {
             WOKEN.store(false, Ordering::SeqCst);
+            others_first();
             app.spin();
         }
         WMU_LIST => {
@@ -2366,14 +2485,21 @@ unsafe extern "C" fn tabs_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
                 let t = pm::encode(t);
                 WinDrawText(hps, t.len() as LONG, Low::new(&t).ptr(), &mut r, CLR_BLACK, back, (fl | DT_VCENTER) as ULONG);
             };
-            for (i, (title, busy)) in s.tabs.iter().enumerate() {
+            for (i, (title, busy, camera)) in s.tabs.iter().enumerate() {
                 let x = i as i32 * each;
                 let back = if i == s.current { CLR_WHITE } else { CLR_PALEGRAY };
                 let close = n > 1 && each > 60;
-                let room = ((each - if close { 34 } else { 14 }) / 8).max(1) as usize;
+                let dot = if *camera { 14 } else { 0 };
+                let room = ((each - dot - if close { 34 } else { 14 }) / 8).max(1) as usize;
                 let name = if *busy && title.is_empty() { "Loading..." } else { title };
                 let name: String = if name.chars().count() > room { name.chars().take(room.saturating_sub(2)).chain("..".chars()).collect() } else { name.into() };
-                draw(x, each, &name, back, DT_LEFT);
+                draw(x, each, "", back, DT_LEFT);
+                draw(x + dot, each - dot, &name, back, DT_LEFT);
+                if *camera {
+                    let y = (hh - 3) / 2;
+                    let mut r = RECTL { xLeft: x + 6, yBottom: y - 4, xRight: x + 14, yTop: y + 4 };
+                    WinFillRect(hps, &mut r, CLR_RED);
+                }
                 if close {
                     let mut r = RECTL { xLeft: x + each - 20, yBottom: 0, xRight: x + each - 4, yTop: hh - 3 };
                     WinDrawText(hps, 1, Low::new(b"x").ptr(), &mut r, CLR_DARKGRAY, back, (DT_CENTER | DT_VCENTER) as ULONG);
@@ -2555,7 +2681,7 @@ fn run(hab: HAB) -> Result<(), String> {
         tools: Tools::new(pm::child(client, name(1).ptr(), "", WS_CLIPSIBLINGS, ID_TOOLS as ULONG), pm::child(client, name(3).ptr(), "", 0, ID_BAR as ULONG)),
         strip: pm::child(client, name(2).ptr(), "", WS_VISIBLE, ID_TABS as ULONG),
         address: pm::child(client, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | WS_VISIBLE, ID_URL as ULONG),
-        buttons: [button("Back", ID_BACK, Icon::Back), button("Forward", ID_FORWARD, Icon::Forward), button("Reload", ID_RELOAD, Icon::Reload), button("Home", ID_HOME, Icon::Home), button("Menu", ID_MENU, Icon::Menu), button("Bookmark", ID_STAR, Icon::Star), button("Bookmarks", ID_MARKS, Icon::Bookmarks)],
+        buttons: [button("Back", ID_BACK, Icon::Back), button("Forward", ID_FORWARD, Icon::Forward), button("Reload", ID_RELOAD, Icon::Reload), button("Home", ID_HOME, Icon::Home), button("Menu", ID_MENU, Icon::Menu), button("Bookmark", ID_STAR, Icon::Star), button("Bookmarks", ID_MARKS, Icon::Bookmarks), button("A camera is on", ID_CAMERA, Icon::Camera)],
         bars: [bar(SBS_VERT, ID_VBAR), bar(SBS_HORZ, ID_HBAR)],
         scroll: Cell::default(),
         measuring: Cell::new(false),
@@ -2566,6 +2692,7 @@ fn run(hab: HAB) -> Result<(), String> {
         hot: Cell::new(None),
         grab: RefCell::new(None),
         tip: pm::child(client, WC_STATIC, "", SS_TEXT | (DT_CENTER | DT_VCENTER) as ULONG, ID_TIP as ULONG),
+        lamp: pm::child(client, WC_STATIC, "Camera on", SS_TEXT | (DT_CENTER | DT_VCENTER) as ULONG, ID_LAMP as ULONG),
         servo: RefCell::default(),
         context: OnceCell::new(),
         tabs: RefCell::default(),
@@ -2598,7 +2725,15 @@ fn run(hab: HAB) -> Result<(), String> {
     let c = Low::new(&colour.to_le_bytes());
     colour = 4;
     unsafe { WinSetPresParam(a.tip, PP_BACKGROUNDCOLORINDEX, colour as ULONG, c.ptr()) };
+    for (what, c) in [(PP_BACKGROUNDCOLORINDEX, CLR_RED), (PP_FOREGROUNDCOLORINDEX, CLR_WHITE)] {
+        unsafe { WinSetPresParam(a.lamp, what, 4, Low::new(&c.to_le_bytes()).ptr()) };
+    }
+    a.settings.borrow_mut().name_cameras();
     let _ = APP.with(|x| x.set(a));
+    capture::on_use(|| {
+        CAMERAS.store(true, Ordering::SeqCst);
+        Waker.wake();
+    });
     // Most of the screen.
     let (sw, sh) = pm::size(HWND_DESKTOP);
     let (w, h) = ((sw * 9 / 10).min(1280), (sh * 9 / 10).min(1000));
@@ -2654,6 +2789,7 @@ fn run(hab: HAB) -> Result<(), String> {
     // Servo writes cookies and storage to the disk as it ends.
     unsafe { WinShowWindow(frame, 0) };
     a.downloads.borrow().iter().for_each(|d| d.cancelled.store(true, Ordering::Relaxed));
+    capture::end_all();
     a.drop_menu();
     a.actions.borrow_mut().clear();
     a.spinning.set(true);

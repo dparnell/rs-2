@@ -109,5 +109,8 @@ process ended ten times while it streamed (`APITEST DRVEND path 10 3500`), the c
 unplugged and plugged in again, and a hub, keyboard, tablet, network adapter and USB
 disk beside it. The picture came back each time.
 
-Not done: recording video, cameras for Win32 programs (AVICAP32, DirectShow), OS/2
-multimedia and the browsers (`getUserMedia`).
+Web pages in the Web Browser (WEB64) can use cameras, after asking: see
+[SERVO.md](SERVO.md#cameras). `tests/camera` has pages to test it with.
+
+Not done: recording video, and cameras for Win32 programs (AVICAP32, DirectShow), OS/2
+multimedia, WebRS2 and Ombrine.

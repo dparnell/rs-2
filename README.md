@@ -202,7 +202,8 @@ programs. Notes: [docs/WIN64.md](docs/WIN64.md#what-stage-2-showed),
 
 USB webcams work through a driver for the USB Video Class and the Camera program in
 Programs > Utilities, which shows the picture and takes photographs
-([docs/CAMERA.md](docs/CAMERA.md)). Tested in QEMU with an emulated camera; no real one
+([docs/CAMERA.md](docs/CAMERA.md)). Web pages can use them in the Web Browser, which
+asks first ([docs/SERVO.md](docs/SERVO.md#cameras)). Tested in QEMU with an emulated camera; no real one
 was tried yet.
 
 ### Linux containers

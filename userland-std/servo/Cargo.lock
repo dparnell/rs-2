@@ -533,6 +533,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera"
+version = "0.1.0"
+dependencies = [
+ "mmimage",
+]
+
+[[package]]
+name = "capture"
+version = "0.1.0"
+dependencies = [
+ "camera",
+ "os2",
+]
+
+[[package]]
 name = "cbindgen"
 version = "0.29.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3138,6 +3153,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmimage"
+version = "0.1.0"
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3797,6 +3816,7 @@ dependencies = [
 name = "page64"
 version = "0.1.0"
 dependencies = [
+ "capture",
  "dpi",
  "embed",
  "image",
@@ -5633,6 +5653,7 @@ dependencies = [
 name = "servo-media-dummy"
 version = "0.9.0"
 dependencies = [
+ "capture",
  "libc",
  "log",
  "malloc_size_of_derive",
@@ -6020,6 +6041,7 @@ dependencies = [
  "bitflags 2.13.2",
  "buf-read-ext",
  "bytes",
+ "capture",
  "chardetng",
  "content-security-policy",
  "cookie 0.18.4",
@@ -7795,6 +7817,7 @@ dependencies = [
 name = "web64"
 version = "0.1.0"
 dependencies = [
+ "capture",
  "cookie 0.18.4",
  "dpi",
  "embed",

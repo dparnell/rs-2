@@ -149,7 +149,7 @@ comparison.
 
 ```text
 userland-std/servo/cargo.sh build --release -p page64
-PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--until TITLE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--log]
+PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--until TITLE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--camera YES|NO] [--log]
 ```
 
 In a VM, with the program (copied as PAGE64.EXE) and the page in a folder of
@@ -161,7 +161,8 @@ cargo xtask run --headless --mem 6G --virtio-net --virtfs FOLDER --init "F:\PAGE
 
 `--until` waits for a title, which a test page sets when it is done; `--before`
 runs a script in each page before the page's own (pages with frames never
-finish loading with it: for tests of single pages only).
+finish loading with it: for tests of single pages only). `--camera` answers
+when a page asks for the camera (no, if it is not given).
 
 The crates of Servo that we change are in `patches/` (`cargo.sh` applies them
 into `target/patched`; `mkpatch.sh NAME-VERSION` writes a patch anew from
@@ -424,6 +425,76 @@ page could see. rs2 does not try to get around such checks.
 
 **shadertoy.com** answers with Cloudflare's "Performing security verification"
 page, also for its /embed/ addresses, and stays there.
+
+## Cameras
+
+A page can show a webcam: `navigator.mediaDevices.getUserMedia({ video: ... })`
+gives a stream for a `<video>`'s `srcObject`, which a canvas can read.
+`enumerateDevices`, `devicechange`, `applyConstraints`, clones of tracks,
+`enabled` and the permission `camera` of `navigator.permissions` work too.
+There are no microphones: a page that asks for sound gets `NotFoundError`, also
+when it asks for a picture with it.
+
+**Who may.** WEB64 asks the first time a site wants the camera, naming the
+site; "No" is the default.
+
+| Answer | For whom | How long |
+|--------|----------|----------|
+| Yes | the site (scheme, host and port) | until the browser ends, browsing data are cleared or the user switches the camera off |
+| No, or switched off | the page | until it is loaded again |
+
+A file has no site, so its answer is for that page alone. Only pages from https,
+localhost and files have `navigator.mediaDevices`. Frames may use the camera if
+they and all pages around them are of one site; others are refused (the
+attribute `allow` is not looked at). Until it may use one, a page sees that there
+is a camera, but not its name. Each site knows a camera by another `deviceId`,
+made with a secret in `settings.txt`; "Clear browsing data" makes a new one.
+
+**What shows that it is on.** A red camera in the toolbar, whose menu switches it
+off, "(Camera on)" in the title, a red square in the page's tab and, in full
+screen, a red sign at the corner. The camera goes off when the page stops its
+last track, is left, or its tab or the browser is closed. If the browser
+crashes, the driver does it after 3 seconds.
+
+**How.** `servo/capture` has the cameras that are on, the choice of a mode, and
+the rights. Each camera has a thread that takes pictures from `\DEV\CAMERA$`
+([CAMERA.md](CAMERA.md)). Where no mode has the size or rate that a page insists
+on, it cuts, scales or leaves pictures out. `servo/media` plays them like a
+film; the classes are in servo-script's patch. `capture/test.sh` runs its tests on the
+Mac, with made-up cameras. Servo had `getUserMedia` only as a part of WebRTC,
+switched off, without asking anyone.
+
+Servo queues every picture it gets. Under emulation a picture takes longer to draw
+than the camera needs for the next, so the page fell behind by a minute and the
+window no longer answered. Now a picture is left out while the one before it
+waits to be drawn (`InFlight` in `media/src/player.rs`), and WEB64 handles keys,
+the mouse and painting before Servo's turn (`others_first`).
+
+**Checked** in QEMU with the emulated camera (`cargo xtask run --usb-camera`),
+no real one:
+
+```text
+PAGE64 F:\CAMERA.HTM F:\OUT.PNG --camera yes --until DONE       tests/camera/camera.htm, 36 checks
+PAGE64 file:///F:/CAMERA.HTM?no F:\OUT.PNG --until DONE         the user refuses
+PAGE64 file:///F:/CAMERA.HTM?none F:\OUT.PNG --until DONE       no camera is there
+```
+
+`site.htm` checks frames of the same and of another site, over https; `show.htm` is for
+WEB64 by hand: the question, both answers, the menu, full screen, following a
+link, closing the tab and the browser, unplugging the camera and plugging it in
+again while it is on. 640x480 came at 12 to 17 pictures a second in WEB64 there.
+
+**Not done:** `MediaRecorder`, `ImageCapture`, a canvas's `captureStream`, the camera's
+brightness and so on as constraints, tracks added to a stream that is shown
+already, and choosing between several cameras in the question (the page
+chooses, with `deviceId`).
+
+**Video calls** need WebRTC, which Servo leaves to a backend that rs2 has not
+(`RTCPeerConnection` stays hidden, so that sites can tell). It would take: ICE with
+STUN and TURN over UDP, DTLS and SRTP, RTP and RTCP with control of the rate, SDP,
+an *encoder* for H.264 or VP8 (MEDIA64.DLL only decodes) and one for Opus,
+and for sound a microphone in `getUserMedia`: rs2 records sound already
+([MMPM.md](MMPM.md)), but not for the browser, and echoes would have to be cancelled.
 
 ## Sources
 

@@ -1,0 +1,22 @@
+# Cameras for web pages (docs/SERVO.md "Cameras"): \DEV\CAMERA$, the choice
+# of a mode by a page's constraints, who may use a camera and who does. The
+# patched servo-script asks for cameras here, the player (../media) takes the
+# pictures, WEB64 asks the user and shows that one is on. Nothing of Servo's,
+# so that its tests run on the build machine too: ./test.sh.
+[package]
+name = "capture"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = ["device"]
+# The system's cameras; without it (tests) two that are made up.
+device = ["dep:os2"]
+
+[dependencies]
+camera = { path = "../../../crates/camera" }
+os2 = { path = "../../../userland64/os2", default-features = false, optional = true }

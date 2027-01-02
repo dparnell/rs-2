@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>camera test</title>
+<!-- getUserMedia and what belongs to it, with the emulated camera (docs/SERVO.md "Cameras"):
+     PAGE64 CAMERA.HTM OUT.PNG -camera yes -until DONE (with two hyphens each)
+     camera.htm?no expects that the user refuses, camera.htm?none that there is no camera. -->
+<style>body { font: 14px sans-serif } video, canvas { width: 320px; height: 240px; background: #ccc } pre { white-space: pre-wrap }</style>
+<video id="v" autoplay muted playsinline></video> <canvas id="c"></canvas>
+<pre id="out"></pre>
+<script>
+const v = document.getElementById('v'), c = document.getElementById('c'), g = c.getContext('2d', { willReadFrequently: true });
+const expect = location.search.slice(1);
+let bad = 0, n = 0;
+function say(t) { document.getElementById('out').textContent += t + '\n'; console.log(t); }
+function check(what, ok, more) { n++; if (!ok) bad++; if (!ok || more !== undefined) say((ok ? 'ok   ' : 'FAIL ') + what + (more === undefined ? '' : ': ' + more)); }
+const later = ms => new Promise(r => setTimeout(r, ms));
+const event = (o, name, ms = 20000) => new Promise((yes, no) => { o.addEventListener(name, yes, { once: true }); setTimeout(() => no(new Error('no ' + name + ' event')), ms); });
+async function until(f, ms = 20000) { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) return false; await later(50); } return true; }
+async function fails(what, constraints, name, constraint) {
+  try { const s = await navigator.mediaDevices.getUserMedia(constraints); s.getTracks().forEach(t => t.stop()); check(what, false, 'it worked'); }
+  catch (e) { check(what, e.name == name && e.constraint == constraint && e instanceof (name == 'TypeError' ? TypeError : DOMException), e.name + (e.constraint ? ' ' + e.constraint : '') + ' "' + e.message + '"'); }
+}
+function picture() {
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  g.drawImage(v, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  const at = (x, y) => { const i = (Math.floor(y * c.height) * c.width + Math.floor(x * c.width)) * 4; return [...d.slice(i, i + 3)]; };
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum = (sum * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0;
+  return { at, sum };
+}
+async function test() {
+  const m = navigator.mediaDevices;
+  check('navigator.mediaDevices', m instanceof MediaDevices);
+  const state = async () => (await navigator.permissions.query({ name: 'camera' })).state;
+  let all = await m.enumerateDevices();
+  if (expect == 'none') {
+    check('no camera', all.length == 0, all.length);
+    return fails('no camera', { video: true }, 'NotFoundError');
+  }
+  check('before the permission', all.length == 1 && all[0].kind == 'videoinput' && all[0].label == '' && all[0].deviceId == '', JSON.stringify(all));
+  check('permission', await state() == 'prompt', await state());
+  check('supported', m.getSupportedConstraints().deviceId === true);
+  await fails('nothing', {}, 'TypeError');
+  await fails('sound', { video: true, audio: true }, 'NotFoundError');
+  await fails('too wide', { video: { width: { exact: 20000 } } }, 'OverconstrainedError', 'width');
+  await fails('at the back', { video: { facingMode: { exact: 'environment' } } }, 'OverconstrainedError', 'facingMode');
+  if (expect == 'no') {
+    await fails('refused', { video: true }, 'NotAllowedError');
+    check('permission', await state() == 'denied', await state());
+    await fails('refused again', { video: true }, 'NotAllowedError');
+    all = await m.enumerateDevices();
+    return check('still unnamed', all.length == 1 && all[0].label == '');
+  }
+
+  const s = await m.getUserMedia({ video: true });
+  const t = s.getVideoTracks()[0];
+  check('stream', s.active && s.id && s.getTracks().length == 1 && s.getAudioTracks().length == 0);
+  check('track', t.kind == 'video' && t.readyState == 'live' && t.enabled && !t.muted && t.label != '', t.label);
+  const now = t.getSettings();
+  check('settings', now.width == 640 && now.height == 480 && now.deviceId, JSON.stringify(now));
+  check('capabilities', t.getCapabilities().width.max >= 1280, JSON.stringify(t.getCapabilities()));
+  check('permission', await state() == 'granted', await state());
+  all = await m.enumerateDevices();
+  check('named now', all[0].label == t.label && all[0].deviceId == now.deviceId, all.map(d => d.label).join(', '));
+
+  const loaded = event(v, 'loadeddata');
+  v.srcObject = s;
+  check('srcObject', v.srcObject === s);
+  await loaded;
+  await v.play();
+  check('video', v.videoWidth == 640 && v.videoHeight == 480 && v.duration == Infinity && !v.paused && !v.ended, v.videoWidth + 'x' + v.videoHeight);
+  const first = picture(), colours = [.07, .5, .93].map(x => first.at(x, .3));
+  check('colour bars', new Set(colours.map(String)).size == 3, colours.join(' | '));
+  check('it moves', await until(() => picture().sum != first.sum));
+  check('not tainted', c.toDataURL('image/png').length > 1000);
+  const at = v.currentTime;
+  check('time passes', await until(() => v.currentTime > at));
+  v.pause();
+  await later(500);
+  const still = picture().sum;
+  await later(1000);
+  check('paused', picture().sum == still);
+  await v.play();
+  check('goes on', await until(() => picture().sum != still));
+
+  t.enabled = false;
+  check('black', await until(() => String(picture().at(.07, .3)) == '0,0,0'));
+  t.enabled = true;
+  check('colours again', await until(() => String(picture().at(.07, .3)) != '0,0,0'));
+
+  const resized = event(v, 'resize');
+  await t.applyConstraints({ width: { exact: 320 }, height: { exact: 240 } });
+  await resized;
+  check('applyConstraints', v.videoWidth == 320 && t.getSettings().width == 320 && t.getConstraints().width.exact == 320, v.videoWidth + 'x' + v.videoHeight);
+  try { await t.applyConstraints({ width: { min: 20000 } }); check('too wide', false); } catch (e) { check('too wide', e.constraint == 'width' && t.getSettings().width == 320); }
+
+  // Two uses of one camera.
+  const s2 = s.clone(), t2 = s2.getTracks()[0];
+  let heard = false;
+  t.onended = t2.onended = () => heard = true;
+  const ended = event(v, 'ended');
+  t.stop();
+  check('stopped', t.readyState == 'ended' && !s.active && t2.readyState == 'live' && s2.active && t2.id != t.id);
+  await ended;
+  check('video ended', v.ended);
+  t2.stop();
+  await later(300);
+  check('no ended event for stop()', !heard && t2.readyState == 'ended');
+
+  // The same size again, in an element that has ended.
+  const again = async what => {
+    const s = await m.getUserMedia({ video: { width: 320, height: 240 } });
+    const old = picture().sum;
+    v.srcObject = s;
+    check(what + ' plays', await until(() => !v.paused && !v.ended && v.readyState >= 2, 5000), 'paused ' + v.paused + ', ended ' + v.ended + ', readyState ' + v.readyState);
+    check(what + ' moves', await until(() => v.videoWidth && picture().sum != old, 5000) && await until((was => () => picture().sum != was)(picture().sum), 5000));
+    return s;
+  };
+  (await again('again')).getTracks()[0].stop();
+  await event(v, 'ended');
+  const s4 = await again('a third time');
+  await again('in place of one that runs');
+  s4.getTracks()[0].stop();
+
+  // A size that no mode has.
+  const s3 = await m.getUserMedia({ video: { deviceId: { exact: now.deviceId }, width: { exact: 300 }, height: { exact: 300 }, frameRate: { max: 10 } } });
+  v.srcObject = s3;
+  check('square', await until(() => v.videoWidth == 300 && v.videoHeight == 300 && v.readyState >= 2), v.videoWidth + 'x' + v.videoHeight + ' ' + JSON.stringify(s3.getTracks()[0].getSettings()));
+  picture();
+}
+test().catch(e => check('no exception', false, e.name + ' ' + e.message)).then(() => { say((n - bad) + ' of ' + n + ' right'); document.title = bad ? 'FAILED' : 'DONE'; });
+</script>

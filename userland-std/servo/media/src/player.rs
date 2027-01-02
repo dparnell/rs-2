@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use capture::Viewer;
 use malloc_size_of_derive::MallocSizeOf;
 use mse::source::{seconds, time};
 use mse::{Cursor, Desc, Frame, Kind, Next, Source};
@@ -37,6 +38,8 @@ const LATE: i64 = 40_000;
 const LONGEST: Duration = Duration::from_millis(300);
 
 enum Input {
+    /// A camera (docs/SERVO.md "Cameras"), once the element has named it.
+    Camera(Mutex<Option<Viewer>>),
     File(Arc<File>),
     Source(Arc<Source>),
 }
@@ -138,6 +141,7 @@ impl Shared {
 
     fn next(&self, kind: Kind, c: &mut Cursor, epoch: u32) -> Next {
         match &self.input {
+            Input::Camera(_) => Next::End,
             Input::File(f) => f.next(kind, epoch),
             Input::Source(s) => s.next(kind, c),
         }
@@ -145,6 +149,7 @@ impl Shared {
 
     fn duration(&self) -> Option<i64> {
         match &self.input {
+            Input::Camera(_) => None,
             Input::File(f) => f.duration(),
             Input::Source(s) => s.duration().filter(|d| d.is_finite()).map(time),
         }
@@ -156,10 +161,91 @@ impl Shared {
         Ok(())
     }
 
+    /// The thread for a camera: there is only now, no seeking and no end
+    /// that is known before.
+    fn live(&self, camera: &Mutex<Option<Viewer>>) {
+        let mut viewer = loop {
+            if let Some(v) = camera.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                break v;
+            }
+            let s = self.lock();
+            if s.stop {
+                return;
+            }
+            drop(self.changed.wait_timeout(s, Duration::from_millis(50)));
+        };
+        let mut first = true;
+        let mut told = Instant::now();
+        let mut sent = InFlight::default();
+        loop {
+            let next = viewer.next(Duration::from_millis(100));
+            let (stop, playing) = {
+                let s = self.lock();
+                (s.stop, s.playing && !s.suspended)
+            };
+            if stop {
+                return;
+            }
+            match next {
+                // (The first one is shown before it plays, too.)
+                capture::Next::Frame(f) if playing || first => {
+                    let (w, h) = (f.width as i32, f.height as i32);
+                    if first {
+                        self.tell(PlayerEvent::MetadataUpdated(Metadata {
+                            duration: None,
+                            width: f.width,
+                            height: f.height,
+                            format: "camera".into(),
+                            is_seekable: false,
+                            video_tracks: vec!["camera".into()],
+                            audio_tracks: Vec::new(),
+                            is_live: true,
+                            title: None,
+                        }));
+                    }
+                    if !sent.room(f.width, &f.bgra) {
+                        // (The next one is newer.)
+                    } else if let (Some(p), Some(to)) = (VideoFrame::new(w, h, Arc::new(Picture(f.bgra.clone()))), &self.picture) {
+                        to.lock().unwrap_or_else(|e| e.into_inner()).render(p);
+                        self.tell(PlayerEvent::VideoFrameUpdated);
+                    }
+                    if std::mem::take(&mut first) {
+                        let mut s = self.lock();
+                        s.ready = true;
+                        s.update();
+                        let now = if s.playing { PlaybackState::Playing } else { PlaybackState::Paused };
+                        drop(s);
+                        self.tell(PlayerEvent::StateChanged(now));
+                    }
+                }
+                capture::Next::Ended => {
+                    let mut s = self.lock();
+                    s.ready = false;
+                    s.update();
+                    let now = s.now().max(0);
+                    drop(s);
+                    self.tell(PlayerEvent::DurationChanged(Some(Duration::from_micros(now as u64))));
+                    self.tell(PlayerEvent::PositionChanged(seconds(now)));
+                    return self.tell(PlayerEvent::EndOfStream);
+                }
+                _ => {}
+            }
+            if playing && !first && told.elapsed() >= Duration::from_millis(100) {
+                told = Instant::now();
+                let now = self.lock().now();
+                self.tell(PlayerEvent::PositionChanged(seconds(now)));
+            }
+        }
+    }
+
     /// The thread that watches.
     fn run(self: &Arc<Shared>) {
+        if let Input::Camera(c) = &self.input {
+            return self.live(c);
+        }
         let descs = loop {
             let there = match &self.input {
+                Input::Camera(_) => return,
                 Input::File(f) => f.descs(),
                 Input::Source(s) => Ok(s.descs()),
             };
@@ -223,6 +309,7 @@ impl Shared {
                 let enough = !dry || {
                     drop(s);
                     let ahead = match &self.input {
+                        Input::Camera(_) => RESUME,
                         Input::File(f) => f.ahead(),
                         Input::Source(m) => m.ahead(now),
                     };
@@ -319,6 +406,39 @@ impl Shared {
 }
 
 struct Picture(Arc<Vec<u8>>);
+
+/// The pictures of a camera that Servo still has. It queues all that it gets:
+/// where drawing takes longer than the camera, the page would show what was
+/// some time ago, later and later, and the memory would fill up.
+#[derive(Default)]
+struct InFlight {
+    sent: Vec<Weak<Vec<u8>>>,
+    width: u32,
+    last: Option<Instant>,
+}
+
+impl InFlight {
+    /// May `p` be sent now? Servo keeps the picture it shows; if there is
+    /// another one, the last is still on its way to the screen.
+    fn room(&mut self, width: u32, p: &Arc<Vec<u8>>) -> bool {
+        if self.width != width || self.sent.last().is_some_and(|l| l.upgrade().is_some_and(|l| l.len() != p.len())) {
+            // (Servo gives back those of another size only after the next ones.)
+            self.sent.clear();
+            self.width = width;
+        }
+        self.sent.retain(|s| s.strong_count() > 0);
+        if self.sent.last().is_some_and(|l| l.as_ptr() == Arc::as_ptr(p)) {
+            return false;
+        }
+        // (Should one never come back, the picture is slow, but does not stop.)
+        if self.sent.len() > 1 && self.last.is_some_and(|l| l.elapsed() < Duration::from_secs(2)) {
+            return false;
+        }
+        self.sent.push(Arc::downgrade(p));
+        self.last = Some(Instant::now());
+        true
+    }
+}
 
 impl malloc_size_of::MallocSizeOf for Picture {
     fn size_of(&self, _: &mut malloc_size_of::MallocSizeOfOps) -> usize {
@@ -698,6 +818,7 @@ pub fn suspend(id: &ClientContextId, suspended: bool) {
 impl Player {
     pub fn new(
         context: &ClientContextId,
+        stream: bool,
         element: GenericCallback<PlayerEvent>,
         picture: Option<Arc<Mutex<dyn VideoFrameRenderer>>>,
         graph: Option<Arc<Mutex<dyn AudioRenderer>>>,
@@ -712,6 +833,7 @@ impl Player {
                 }
             };
             let input = match mse::take_source() {
+                _ if stream => Input::Camera(Mutex::new(None)),
                 Some(s) => {
                     s.on_change(Arc::new(wake));
                     Input::Source(s)
@@ -772,7 +894,7 @@ impl Player {
     fn file(&self) -> Result<&File, PlayerError> {
         match &self.shared.input {
             Input::File(f) => Ok(f),
-            Input::Source(_) => Err(PlayerError::Backend("not a file".into())),
+            _ => Err(PlayerError::Backend("not a file".into())),
         }
     }
 
@@ -821,6 +943,11 @@ impl servo_media_player::Player for Player {
     }
 
     fn seek(&self, to: f64) -> Done {
+        if let Input::Camera(_) = self.shared.input {
+            // (Nowhere to go; the element waits for the answer.)
+            self.shared.tell(PlayerEvent::SeekDone(to));
+            return Ok(());
+        }
         let to = time(to.max(0.0));
         self.change(|s| {
             s.epoch = s.epoch.wrapping_add(1);
@@ -834,6 +961,7 @@ impl servo_media_player::Player for Player {
             }
             // (Within the lock: the threads ask for frames of this epoch.)
             match &self.shared.input {
+                Input::Camera(_) => {}
                 Input::File(f) => f.seek(to, s.epoch),
                 Input::Source(m) => m.set_position(to),
             }
@@ -843,6 +971,7 @@ impl servo_media_player::Player for Player {
 
     fn seekable(&self) -> Vec<Range<f64>> {
         match &self.shared.input {
+            Input::Camera(_) => Vec::new(),
             Input::File(_) => {
                 self.shared.duration().filter(|d| *d > 0).map(|d| 0.0..seconds(d)).into_iter().collect()
             }
@@ -908,13 +1037,25 @@ impl servo_media_player::Player for Player {
 
     fn buffered(&self) -> Vec<Range<f64>> {
         match &self.shared.input {
+            Input::Camera(_) => Vec::new(),
             Input::File(f) => f.ranges(),
             Input::Source(m) => m.ranges(),
         }
     }
 
-    fn set_stream(&self, _: &MediaStreamId, _: bool) -> Done {
-        Err(PlayerError::SetStreamFailed)
+    /// One of the element's tracks: the first camera's is shown.
+    fn set_stream(&self, id: &MediaStreamId, _: bool) -> Done {
+        let (Input::Camera(c), Some(t)) = (&self.shared.input, capture::track(id.id().as_u128())) else {
+            log::info!("not a camera's track");
+            return Err(PlayerError::SetStreamFailed);
+        };
+        let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+        if c.is_none() {
+            *c = Some(t.view());
+        }
+        drop(c);
+        self.shared.changed.notify_all();
+        Ok(())
     }
 
     fn render_use_gl(&self) -> bool {
